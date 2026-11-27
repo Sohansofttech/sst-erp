@@ -3,6 +3,7 @@
 import React, { useState, useEffect, Suspense } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { InstitutionProvider, useInstitution } from "@/lib/store";
+import { fetchAuthMe } from "@/lib/auth/auth-client";
 import { DivisionProvider } from "@/lib/division-store";
 import { DEFAULT_INSTITUTION_THEME } from "@/lib/theme-utils";
 import { AdminHeader } from "./AdminHeader";
@@ -122,17 +123,13 @@ export const AdminLayout: React.FC<{
 
     let active = true;
 
-    // Guard: Verify authenticated role on admin portal routes
-    fetch("/api/auth/me", { credentials: "include" })
-      .then(async (res) => {
-        if (res.status === 401) {
-          router.replace("/admin/login");
-          return null;
-        }
-        return res.json();
-      })
+    // Guard: Verify authenticated role on admin portal routes (deduplicated client request)
+    fetchAuthMe()
       .then((json) => {
-        if (!json) return;
+        if (!json || json.status === 401) {
+          router.replace("/admin/login");
+          return;
+        }
         if (!active) return;
         if (!json.success || !json.data?.session) {
           router.replace("/admin/login");
