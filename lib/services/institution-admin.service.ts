@@ -2674,7 +2674,16 @@ export async function createStaff(
 // ----------------------------------------------------------------------------
 // 5, 6, 7 & 8. ACADEMIC STRUCTURE
 // ----------------------------------------------------------------------------
+const adminAcademicYearsCache = new Map<string, { data: any[]; timestamp: number }>();
+const adminDepartmentsCache = new Map<string, { data: any[]; timestamp: number }>();
+const adminCoursesCache = new Map<string, { data: any[]; timestamp: number }>();
+
 export async function getAcademicYears(institutionId: string) {
+  const cached = adminAcademicYearsCache.get(institutionId);
+  if (cached && Date.now() - cached.timestamp < 30_000) {
+    return cached.data;
+  }
+
   const years = await db.academicYear.findMany({
     where: { institutionId },
     orderBy: { startDate: "desc" },
@@ -2711,10 +2720,12 @@ export async function getAcademicYears(institutionId: string) {
     // academic_terms table pending migration in production database
   }
 
-  return years.map((ay) => ({
+  const result = years.map((ay) => ({
     ...ay,
     terms: termsByYearId[ay.id] || [],
   }));
+  adminAcademicYearsCache.set(institutionId, { data: result, timestamp: Date.now() });
+  return result;
 }
 
 export async function createAcademicYear(
@@ -2727,6 +2738,7 @@ export async function createAcademicYear(
     terms?: { name: string; termNumber?: number; startDate: Date; endDate: Date; isCurrent?: boolean }[];
   }
 ) {
+  adminAcademicYearsCache.delete(institutionId);
   const normalizedName = (data.name || "").trim();
   if (!normalizedName) {
     throw new Error("Academic year name is required.");
@@ -2875,6 +2887,10 @@ export async function createAcademicYear(
 }
 
 export async function getDepartments(institutionId: string) {
+  const cached = adminDepartmentsCache.get(institutionId);
+  if (cached && Date.now() - cached.timestamp < 30_000) {
+    return cached.data;
+  }
   try {
     // Derive active departments dynamically from live courses and teachers tables
     const [courseDepts, teacherDepts] = await Promise.all([
@@ -2908,7 +2924,7 @@ export async function getDepartments(institutionId: string) {
       ])
     ).filter((d): d is string => Boolean(d));
 
-    return deptNames.map((name, idx) => {
+    const result = deptNames.map((name, idx) => {
       const matchingTeachers = teacherDepts.filter(
         (t) => t.department?.trim().toLowerCase() === name.toLowerCase()
       );
@@ -2940,6 +2956,8 @@ export async function getDepartments(institutionId: string) {
         staff: matchingTeachers,
       };
     });
+    adminDepartmentsCache.set(institutionId, { data: result, timestamp: Date.now() });
+    return result;
   } catch (err: any) {
     console.warn("[getDepartments] Error deriving departments:", err?.message);
     return [];
@@ -2956,6 +2974,7 @@ export async function createDepartment(
     hodEmail?: string;
   }
 ) {
+  adminDepartmentsCache.delete(institutionId);
   const cleanCode = data.code.trim().toUpperCase();
   const cleanName = data.name.trim();
 
@@ -2992,6 +3011,11 @@ export async function createDepartment(
 }
 
 export async function getCourses(institutionId: string) {
+  const cached = adminCoursesCache.get(institutionId);
+  if (cached && Date.now() - cached.timestamp < 30_000) {
+    return cached.data;
+  }
+
   // Query supported live PostgreSQL models (subjects exist; classes and departmentRel tables do not exist in live DB)
   const courses = await db.course.findMany({
     where: { institutionId },
@@ -3001,10 +3025,12 @@ export async function getCourses(institutionId: string) {
     orderBy: { name: "asc" },
   });
 
-  return courses.map((c) => ({
+  const result = courses.map((c) => ({
     ...c,
     departmentName: c.department || undefined,
   }));
+  adminCoursesCache.set(institutionId, { data: result, timestamp: Date.now() });
+  return result;
 }
 
 export async function createCourse(
@@ -3022,6 +3048,7 @@ export async function createCourse(
     status?: any;
   }
 ) {
+  adminCoursesCache.delete(institutionId);
   const isUuid = (val?: string | null): boolean =>
     !!val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
 
@@ -3125,6 +3152,7 @@ export async function updateCourse(
     status: any;
   }>
 ) {
+  adminCoursesCache.delete(institutionId);
   const isUuid = (val?: string | null): boolean =>
     !!val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
 
