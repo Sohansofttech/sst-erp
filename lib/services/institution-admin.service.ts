@@ -40,32 +40,27 @@ export async function recordAuditLog(
     let effectiveActorUserId = data.actorUserId || null;
     let effectiveUserId = data.userId || null;
 
-    // Verify foreign keys to prevent constraint violations that abort transactions
-    if (effectiveActorUserId && client.user) {
+    // Verify foreign keys concurrently to prevent constraint violations that abort transactions
+    if (client.user && (effectiveActorUserId || effectiveUserId)) {
       try {
-        const actorExists = await client.user.findUnique({
-          where: { id: effectiveActorUserId },
-          select: { id: true },
-        });
-        if (!actorExists) {
-          effectiveActorUserId = null;
-        }
+        const [actorExists, userExists] = await Promise.all([
+          effectiveActorUserId
+            ? client.user.findUnique({
+                where: { id: effectiveActorUserId },
+                select: { id: true },
+              })
+            : Promise.resolve(null),
+          effectiveUserId
+            ? client.user.findUnique({
+                where: { id: effectiveUserId },
+                select: { id: true },
+              })
+            : Promise.resolve(null),
+        ]);
+        if (effectiveActorUserId && !actorExists) effectiveActorUserId = null;
+        if (effectiveUserId && !userExists) effectiveUserId = null;
       } catch {
-        effectiveActorUserId = null;
-      }
-    }
-
-    if (effectiveUserId && client.user) {
-      try {
-        const userExists = await client.user.findUnique({
-          where: { id: effectiveUserId },
-          select: { id: true },
-        });
-        if (!userExists) {
-          effectiveUserId = null;
-        }
-      } catch {
-        effectiveUserId = null;
+        // Fallback: if check fails, proceed with null guards
       }
     }
 
