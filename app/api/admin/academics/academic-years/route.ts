@@ -4,6 +4,7 @@ import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-a
 import {
   getAcademicYears,
   createAcademicYear,
+  adminAcademicYearsCache,
 } from "@/lib/services/institution-admin.service";
 import db from "@/lib/db";
 import { parseDateSafely, DateValidationError } from "@/lib/utils/date-parser";
@@ -313,6 +314,8 @@ export async function PUT(req: NextRequest) {
       };
     });
 
+    adminAcademicYearsCache.delete(institutionId);
+
     return NextResponse.json({
       success: true,
       message: "Academic year updated successfully.",
@@ -354,6 +357,8 @@ export async function DELETE(req: NextRequest) {
         throw new ApiError(404, "Academic year not found or access denied.");
       }
     });
+
+    adminAcademicYearsCache.delete(institutionId);
 
     return NextResponse.json({
       success: true,

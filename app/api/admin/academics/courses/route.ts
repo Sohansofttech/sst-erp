@@ -4,6 +4,7 @@ import {
   getCourses,
   createCourse,
   updateCourse,
+  adminCoursesCache,
 } from "@/lib/services/institution-admin.service";
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
@@ -136,6 +137,8 @@ export async function DELETE(req: NextRequest) {
         { status: 404 }
       );
     }
+
+    adminCoursesCache.delete(institutionId);
 
     return NextResponse.json({ success: true, message: "Course removed." });
   } catch (error) {

@@ -2674,9 +2674,33 @@ export async function createStaff(
 // ----------------------------------------------------------------------------
 // 5, 6, 7 & 8. ACADEMIC STRUCTURE
 // ----------------------------------------------------------------------------
-const adminAcademicYearsCache = new Map<string, { data: any[]; timestamp: number }>();
-const adminDepartmentsCache = new Map<string, { data: any[]; timestamp: number }>();
-const adminCoursesCache = new Map<string, { data: any[]; timestamp: number }>();
+export const adminAcademicYearsCache = new Map<string, { data: any[]; timestamp: number }>();
+export const adminDepartmentsCache = new Map<string, { data: any[]; timestamp: number }>();
+export const adminCoursesCache = new Map<string, { data: any[]; timestamp: number }>();
+
+export function invalidateAcademicYearsCache(institutionId?: string) {
+  if (institutionId) {
+    adminAcademicYearsCache.delete(institutionId);
+  } else {
+    adminAcademicYearsCache.clear();
+  }
+}
+
+export function invalidateDepartmentsCache(institutionId?: string) {
+  if (institutionId) {
+    adminDepartmentsCache.delete(institutionId);
+  } else {
+    adminDepartmentsCache.clear();
+  }
+}
+
+export function invalidateCoursesCache(institutionId?: string) {
+  if (institutionId) {
+    adminCoursesCache.delete(institutionId);
+  } else {
+    adminCoursesCache.clear();
+  }
+}
 
 export async function getAcademicYears(institutionId: string) {
   const cached = adminAcademicYearsCache.get(institutionId);
