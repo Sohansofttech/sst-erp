@@ -4,6 +4,7 @@ import db from "@/lib/db";
 import {
   signToken,
   AUTH_COOKIE_NAME,
+  SUPPORT_ACCESS_COOKIE_NAME,
   computePasswordSignature,
   verifyOtpLoginProof,
   verifyGoogleLoginProof,
@@ -31,6 +32,19 @@ import { resolveTeacherAssignmentsFromDb } from "@/lib/security/tenant-context";
 import { isInstitutionOperational } from "@/lib/services/institution-lifecycle";
 import { getRoleLandingRoute, isAdminPortalRole } from "@/lib/security/rbac";
 import { resolveUserPermissionsFromDb } from "@/lib/security/rbac-server";
+import { getRequestHostname, isMainErpHostname } from "@/lib/tenant-hostname";
+import { resolveInstitutionDomain } from "@/lib/institution-domain";
+import {
+  checkLoginRateLimit,
+  recordFailedLogin,
+  recordSuccessfulLogin,
+} from "@/lib/security/login-rate-limiter";
+import {
+  getAdminMfaRecord,
+  signMfaChallengeToken,
+  MFA_CHALLENGE_COOKIE,
+} from "@/lib/security/totp-mfa";
+import { getClientIp } from "@/lib/security/client-ip";
 
 export async function POST(req: NextRequest) {
   try {
@@ -38,11 +52,12 @@ export async function POST(req: NextRequest) {
       email: requestEmail,
       password,
       loginType,
-      institutionCode,
+      institutionCode: requestedInstitutionCode,
       portalRole: requestedPortalRole,
       otpProof,
       googleProof,
     } = await req.json();
+    let institutionCode: unknown = requestedInstitutionCode;
     let email = requestEmail;
     let verifiedOtpProof: Awaited<ReturnType<typeof verifyOtpLoginProof>> = null;
     let verifiedGoogleProof: Awaited<ReturnType<typeof verifyGoogleLoginProof>> = null;
@@ -79,25 +94,80 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const clientIp = getClientIp(req);
+
+    const rateLimit = await checkLoginRateLimit({ ip: clientIp, identifier: email });
+    if (!rateLimit.allowed) {
+      const isDbDown = rateLimit.reason === "DATABASE_UNAVAILABLE";
+      return NextResponse.json(
+        {
+          success: false,
+          error: isDbDown
+            ? "Authentication service temporarily unavailable. Rate limit check failed."
+            : "Too many failed login attempts. Please wait before trying again.",
+        },
+        {
+          status: isDbDown ? 503 : 429,
+          headers: { "Retry-After": String(rateLimit.retryAfterSeconds ?? (isDbDown ? 60 : 900)) },
+        }
+      );
+    }
+
     const accountLookupEmail =
       verifiedGoogleProof?.role === "SUPER_ADMIN"
         ? normalizeEmail(verifiedGoogleProof.email)
         : email.trim();
+
+    const hostname = getRequestHostname(req.headers);
+    if (hostname && !isMainErpHostname(hostname)) {
+      const tenant = await resolveInstitutionDomain(hostname);
+      if (tenant.status !== "ACTIVE") {
+        return NextResponse.json(
+          { success: false, error: "This institution domain is not active." },
+          { status: 403 }
+        );
+      }
+
+      if (typeof institutionCode === "string" && institutionCode.trim()) {
+        const requestedCode = institutionCode.trim();
+        const matchesPinnedInstitution =
+          (tenant.institutionCode &&
+            requestedCode.toLowerCase() === tenant.institutionCode.toLowerCase()) ||
+          requestedCode.toLowerCase() === tenant.institutionSlug.toLowerCase();
+        if (!matchesPinnedInstitution) {
+          return NextResponse.json(
+            { success: false, error: "The supplied institution does not match this portal domain." },
+            { status: 403 }
+          );
+        }
+      }
+
+      // The hostname is resolved and verified by the server. It becomes the
+      // authoritative institution code for this login request.
+      institutionCode = tenant.institutionCode || tenant.institutionSlug;
+    }
 
     // Find institution if code provided, or search by email domain / lookup
     let institutionId: string | undefined;
     let resolvedInstitutionName = "";
     const trimmedCode = typeof institutionCode === "string" ? institutionCode.trim() : "";
     if (trimmedCode) {
-      let inst = await db.institution.findFirst({
+      const matches = await db.institution.findMany({
         where: {
           OR: [
             { code: { equals: trimmedCode, mode: "insensitive" } },
-            { id: { equals: trimmedCode, mode: "insensitive" } },
             { slug: { equals: trimmedCode, mode: "insensitive" } },
           ],
         },
+        take: 2,
       });
+      if (matches.length > 1) {
+        return NextResponse.json(
+          { success: false, error: "This College Code is ambiguous. Contact your platform administrator." },
+          { status: 409 }
+        );
+      }
+      let inst: any = matches[0] || null;
 
       if (!inst) {
         // Fallback: check table "Institution" (PlatformInstitution)
@@ -107,10 +177,15 @@ export async function POST(req: NextRequest) {
             FROM "Institution"
             WHERE LOWER(code) = LOWER(${trimmedCode})
                OR LOWER(slug) = LOWER(${trimmedCode})
-               OR id::text = ${trimmedCode}
-            LIMIT 1
+            LIMIT 2
           `;
-          if (rawInst && rawInst.length > 0) {
+          if (rawInst && rawInst.length > 1) {
+            return NextResponse.json(
+              { success: false, error: "This College Code is ambiguous. Contact your platform administrator." },
+              { status: 409 }
+            );
+          }
+          if (rawInst && rawInst.length === 1) {
             inst = rawInst[0];
             await syncInstitutionToAppDb(rawInst[0].id);
           }
@@ -169,9 +244,9 @@ export async function POST(req: NextRequest) {
 
 
     if (!user || !user.isActive || user.status !== "ACTIVE") {
-
+      await recordFailedLogin({ ip: clientIp, identifier: email });
       return NextResponse.json(
-        { success: false, error: "Account is inactive, suspended, or archived." },
+        { success: false, error: "Invalid email or password." },
         { status: 401 }
       );
     }
@@ -260,12 +335,15 @@ export async function POST(req: NextRequest) {
     if (loginType !== "OTP" && loginType !== "GOOGLE") {
       const isPwValid = user.passwordHash ? await bcrypt.compare(password, user.passwordHash) : false;
       if (!isPwValid) {
+        await recordFailedLogin({ ip: clientIp, identifier: email });
         return NextResponse.json(
           { success: false, error: "Invalid email or password." },
           { status: 401 }
         );
       }
     }
+
+    await recordSuccessfulLogin({ identifier: email });
 
     // Normalize and verify role from trusted database record
     const userRole = (user.role || (user.platformRole === "SUPER_ADMIN" ? "SUPER_ADMIN" : "")).toUpperCase();
@@ -592,6 +670,41 @@ export async function POST(req: NextRequest) {
       passwordSig,
     };
 
+    // For SUPER_ADMIN role: Check if MFA is required
+    if (userRole === "SUPER_ADMIN") {
+      try {
+        const mfaRecord = await getAdminMfaRecord(user.id);
+        if (mfaRecord && mfaRecord.isEnrolled) {
+          const challengeToken = await signMfaChallengeToken({ userId: user.id, email: user.email });
+          const mfaRes = NextResponse.json({
+            success: true,
+            mfaRequired: true,
+            message: "Two-factor authentication code required.",
+            redirectTo: "/super-admin/mfa/verify",
+          });
+          mfaRes.cookies.set({
+            name: MFA_CHALLENGE_COOKIE,
+            value: challengeToken,
+            httpOnly: true,
+            secure: process.env.NODE_ENV === "production",
+            sameSite: "lax",
+            path: "/",
+            maxAge: 300,
+          });
+          return mfaRes;
+        }
+      } catch (mfaErr) {
+        console.error("[Login] Database failure checking Super Admin MFA status (failing closed):", mfaErr);
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Authentication service temporarily unavailable. Super Admin security verification could not be completed.",
+          },
+          { status: 503 }
+        );
+      }
+    }
+
     const token = await signToken(sessionUser);
 
     // Update last login timestamp without corrupting audit history
@@ -641,6 +754,17 @@ export async function POST(req: NextRequest) {
       sameSite: "lax",
       path: "/",
       maxAge: 60 * 60 * 24, // 24 hours
+    });
+
+    // A normal login must never inherit a Super Admin support context.
+    response.cookies.set({
+      name: SUPPORT_ACCESS_COOKIE_NAME,
+      value: "",
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      path: "/",
+      expires: new Date(0),
     });
 
     if (teacherToken) {
