@@ -1700,32 +1700,55 @@ export async function submitAttendance(
     throw new TeacherAuthError("Duplicate student IDs found in attendance submission.", "BAD_REQUEST", 400)
   }
 
-  // TSEC-06: Verify teacher allocation to the submitted section
-  const isSectionAlloc = await checkTeacherSectionAllocation(resolved, input.sectionId)
+  // TSEC-06 & TSEC-09: Validate section, subject, enrollment, and existing sessions concurrently
+  const { semester, section } = parseSectionId(input.sectionId)
+  const [
+    isSectionAlloc,
+    isSubjAlloc,
+    validStudents,
+    resolvedSubjectObj,
+    liveSessions,
+  ] = await Promise.all([
+    checkTeacherSectionAllocation(resolved, input.sectionId),
+    input.subjectId
+      ? checkTeacherSubjectAllocation(resolved, input.subjectId)
+      : Promise.resolve(true),
+    prisma.students.findMany({
+      where: {
+        institutionId: activeTenantId,
+        id: { in: studentIds },
+        currentSemester: semester,
+        currentSection: { equals: section, mode: "insensitive" },
+        status: "ACTIVE",
+      },
+      select: { id: true },
+    }),
+    input.subjectId
+      ? prisma.subjects.findFirst({
+          where: { id: input.subjectId, institutionId: activeTenantId },
+          select: { id: true },
+        })
+      : prisma.timetable_slots.findFirst({
+          where: {
+            institutionId: activeTenantId,
+            teacherId: teacher.id,
+            semester,
+            section: { equals: section, mode: "insensitive" },
+            periodNumber: input.period ?? 1,
+          },
+          select: { subjectId: true },
+        }),
+    getAttendanceSessions({ institutionId: activeTenantId }),
+  ])
+
   if (!isSectionAlloc) {
     throw new TeacherAuthError(`Forbidden: You are not assigned to class section ${input.sectionId}.`, "FORBIDDEN", 403)
   }
 
-  // TSEC-09: Verify teacher allocation to the subject
-  if (input.subjectId) {
-    const isSubjAlloc = await checkTeacherSubjectAllocation(resolved, input.subjectId)
-    if (!isSubjAlloc) {
-      throw new TeacherAuthError(`Forbidden: You are not assigned to teach subject ${input.subjectId}.`, "FORBIDDEN", 403)
-    }
+  if (input.subjectId && !isSubjAlloc) {
+    throw new TeacherAuthError(`Forbidden: You are not assigned to teach subject ${input.subjectId}.`, "FORBIDDEN", 403)
   }
 
-  // TSEC-06: Validate that all submitted students are actively enrolled in the specified section
-  const { semester, section } = parseSectionId(input.sectionId)
-  const validStudents = await prisma.students.findMany({
-    where: {
-      institutionId: activeTenantId,
-      id: { in: studentIds },
-      currentSemester: semester,
-      currentSection: { equals: section, mode: "insensitive" },
-      status: "ACTIVE",
-    },
-    select: { id: true },
-  })
   const validStudentIdSet = new Set(validStudents.map((s: any) => s.id))
   const invalidStudentIds = studentIds.filter((id) => !validStudentIdSet.has(id))
   if (invalidStudentIds.length > 0) {
@@ -1736,37 +1759,21 @@ export async function submitAttendance(
     )
   }
 
-  // TSEC-09: Subject resolution strictly scoped to active tenant
-  let resolvedSubjectId = input.subjectId
-  if (resolvedSubjectId) {
-    const validSubj = await prisma.subjects.findFirst({
-      where: { id: resolvedSubjectId, institutionId: activeTenantId },
-      select: { id: true },
-    })
-    if (!validSubj) {
-      throw new TeacherAuthError(`Subject '${resolvedSubjectId}' not found in this institution.`, "BAD_REQUEST", 400)
+  let resolvedSubjectId: string | undefined = undefined
+  if (input.subjectId) {
+    if (!resolvedSubjectObj) {
+      throw new TeacherAuthError(`Subject '${input.subjectId}' not found in this institution.`, "BAD_REQUEST", 400)
     }
+    resolvedSubjectId = input.subjectId
   } else {
-    // Resolve from teacher's timetable
-    const slot = await prisma.timetable_slots.findFirst({
-      where: {
-        institutionId: activeTenantId,
-        teacherId: teacher.id,
-        semester,
-        section: { equals: section, mode: "insensitive" },
-        periodNumber: input.period ?? 1,
-      },
-      select: { subjectId: true },
-    })
-    if (slot?.subjectId) {
-      resolvedSubjectId = slot.subjectId
+    if ((resolvedSubjectObj as any)?.subjectId) {
+      resolvedSubjectId = (resolvedSubjectObj as any).subjectId
     } else {
       throw new TeacherAuthError("Subject ID is required for recording attendance.", "BAD_REQUEST", 400)
     }
   }
 
   // 1. Validation: check if existing slot is locked or already submitted without correction reason
-  const liveSessions = await getAttendanceSessions({ institutionId: activeTenantId })
   const existing = liveSessions.find(
     (s) =>
       (input.sessionId && s.id === input.sessionId) ||
@@ -2159,48 +2166,62 @@ export async function saveIAMarks(
 
   // 1. Transaction: batch upsert assessment_records & approval request
   await prisma.$transaction(async (tx: any) => {
-    const enrollments = await tx.enrollments.findMany({
-      where: {
-        institutionId: activeTenantId,
-        studentId: { in: input.marks.map((m) => m.studentId) },
-        status: "ACTIVE",
-      },
-    })
-    const enrollmentMap = new Map(enrollments.map((e: any) => [e.studentId, e.id]))
-
     const subjectId = assessment.subjectId
-    const validSubj = await tx.subjects.findFirst({
-      where: { id: subjectId, institutionId: activeTenantId },
-      select: { id: true },
-    })
+    const studentIds = input.marks.map((m) => m.studentId)
+    const [enrollments, validSubj, existingRecords] = await Promise.all([
+      tx.enrollments.findMany({
+        where: {
+          institutionId: activeTenantId,
+          studentId: { in: studentIds },
+          status: "ACTIVE",
+        },
+      }),
+      tx.subjects.findFirst({
+        where: { id: subjectId, institutionId: activeTenantId },
+        select: { id: true },
+      }),
+      tx.assessment_records.findMany({
+        where: {
+          institutionId: activeTenantId,
+          studentId: { in: studentIds },
+          assessmentName: assessment.title,
+        },
+      }),
+    ])
+
     if (!validSubj) {
       throw new TeacherAuthError(`Subject '${subjectId}' not found in this institution.`, "BAD_REQUEST", 400)
     }
+
+    const enrollmentMap = new Map<string, string>(
+      enrollments.map((e: any) => [e.studentId, e.id])
+    )
+    const missingEnrollmentStudentIds = studentIds.filter((id) => !enrollmentMap.has(id))
+    if (missingEnrollmentStudentIds.length > 0) {
+      const fallbackEnrollments = await tx.enrollments.findMany({
+        where: {
+          studentId: { in: missingEnrollmentStudentIds },
+          institutionId: activeTenantId,
+        },
+        orderBy: { enrolledDate: "desc" },
+      })
+      for (const fe of fallbackEnrollments) {
+        if (!enrollmentMap.has((fe as any).studentId)) {
+          enrollmentMap.set((fe as any).studentId, (fe as any).id)
+        }
+      }
+    }
+
+    const existingRecordMap = new Map<string, any>(
+      existingRecords.map((r: any) => [r.studentId, r])
+    )
 
     for (const mark of input.marks) {
       const isAbsent = Boolean(mark.isAbsent)
       const obtained = isAbsent ? 0 : (mark.obtainedMarks ?? 0)
       const remarks = isAbsent ? "ABSENT" : (mark.remarks ?? null)
-
-      let enrId = enrollmentMap.get(mark.studentId)
-      if (!enrId) {
-        const existingEnr = await tx.enrollments.findFirst({
-          where: { studentId: mark.studentId, institutionId: activeTenantId },
-          orderBy: { enrolledDate: "desc" },
-        })
-        if (existingEnr) {
-          enrId = existingEnr.id
-          enrollmentMap.set(mark.studentId, enrId)
-        }
-      }
-
-      const existingRecord = await tx.assessment_records.findFirst({
-        where: {
-          institutionId: activeTenantId,
-          studentId: mark.studentId,
-          assessmentName: assessment.title,
-        },
-      })
+      const enrId = enrollmentMap.get(mark.studentId)
+      const existingRecord: any = existingRecordMap.get(mark.studentId)
 
       if (existingRecord) {
         await tx.assessment_records.update({

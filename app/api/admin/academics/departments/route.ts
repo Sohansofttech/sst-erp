@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
-import { getDepartments, createDepartment } from "@/lib/services/institution-admin.service";
+import { getDepartments, createDepartment, adminDepartmentsCache } from "@/lib/services/institution-admin.service";
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 
@@ -64,6 +64,8 @@ export async function PUT(req: NextRequest) {
       },
     });
 
+    adminDepartmentsCache.delete(institutionId);
+
     return NextResponse.json({
       success: true,
       message: "Department updated successfully.",
@@ -113,6 +115,8 @@ export async function DELETE(req: NextRequest) {
         { status: 409 }
       );
     }
+
+    adminDepartmentsCache.delete(institutionId);
 
     return NextResponse.json({ success: true, message: "Department deleted successfully." });
   } catch (error) {

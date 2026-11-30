@@ -63,8 +63,21 @@ export async function GET(req: NextRequest) {
     // Retrieve attendance records scoped by student, tenant and filters
     const records = await db.attendanceRecord.findMany({
       where: whereClause,
-      include: {
-        subject: true,
+      select: {
+        id: true,
+        studentId: true,
+        institutionId: true,
+        subjectId: true,
+        date: true,
+        status: true,
+        remarks: true,
+        recordedAt: true,
+        subject: {
+          select: {
+            code: true,
+            name: true,
+          },
+        },
       },
       orderBy: { date: "desc" },
     });

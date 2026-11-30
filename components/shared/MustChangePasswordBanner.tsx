@@ -24,7 +24,7 @@ export function MustChangePasswordBanner() {
 
     fetchClientSession()
       .then((data) => {
-        if (data.success && data.data?.session?.mustChangePassword) {
+        if (data?.success && data.data?.session?.mustChangePassword) {
           setMustChange(true);
         }
       })

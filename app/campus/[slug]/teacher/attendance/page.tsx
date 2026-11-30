@@ -8,6 +8,7 @@ import {
   CheckCheck,
   Clock,
   History,
+  Loader2,
   Lock,
   Save,
   Search,
@@ -772,7 +773,11 @@ export default function TeacherAttendancePage() {
                   disabled={submitting || loadingStudents}
                   onClick={() => void performSave("draft")}
                 >
-                  <Save className="size-4" />
+                  {submitting ? (
+                    <Loader2 className="size-4 animate-spin text-muted-foreground" />
+                  ) : (
+                    <Save className="size-4" />
+                  )}
                   Save Draft
                 </Button>
               )}
@@ -1053,7 +1058,14 @@ export default function TeacherAttendancePage() {
               disabled={submitting}
               onClick={() => void performSave("submitted")}
             >
-              {submitting ? "Submitting..." : "Confirm & Submit"}
+              {submitting ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" />
+                  Submitting...
+                </>
+              ) : (
+                "Confirm & Submit"
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>
