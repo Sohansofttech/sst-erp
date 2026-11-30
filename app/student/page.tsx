@@ -19,22 +19,16 @@ async function StudentPortalRedirect() {
     redirect("/login?role=student");
   }
 
-  switch (session.role) {
-    case "STUDENT":
-      redirect("/student/dashboard");
-    case "PARENT":
-      redirect("/parent");
-    case "TEACHER":
-      redirect("/teacher");
-    case "ADMIN":
-    case "INSTITUTION_ADMIN":
-      redirect("/admin");
-    case "SUPER_ADMIN":
-      redirect("/super-admin");
-    default:
-      redirect("/login?role=student");
+  const role = (session.role || "").toUpperCase();
+  if (role === "STUDENT") {
+    redirect("/student/dashboard");
+  }
+  if (role === "PARENT" || role === "GUARDIAN") {
+    redirect("/parent");
   }
 
+  // Ensure only the Student Portal login or dashboard opens
+  redirect("/login?role=student");
   return null;
 }
 

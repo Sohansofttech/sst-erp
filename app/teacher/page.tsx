@@ -19,27 +19,17 @@ async function TeacherPortalRedirect() {
     redirect("/login?role=teacher");
   }
 
-  switch (session.role) {
-    case "TEACHER": {
-      const institutionRoute = session.institutionId;
-      if (!institutionRoute) {
-        redirect("/login?role=teacher");
-      }
-      redirect(`/campus/${encodeURIComponent(institutionRoute)}/teacher`);
-    }
-    case "STUDENT":
-      redirect("/student/dashboard");
-    case "PARENT":
-      redirect("/parent");
-    case "ADMIN":
-    case "INSTITUTION_ADMIN":
-      redirect("/admin");
-    case "SUPER_ADMIN":
-      redirect("/super-admin");
-    default:
+  const role = (session.role || "").toUpperCase();
+  if (role === "TEACHER") {
+    const institutionRoute = session.institutionSlug || session.institutionId;
+    if (!institutionRoute) {
       redirect("/login?role=teacher");
+    }
+    redirect(`/campus/${encodeURIComponent(institutionRoute)}/teacher`);
   }
 
+  // Ensure only the Teacher Portal login or dashboard opens
+  redirect("/login?role=teacher");
   return null;
 }
 

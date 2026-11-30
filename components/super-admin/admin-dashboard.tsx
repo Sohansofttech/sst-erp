@@ -48,7 +48,7 @@ export function AdminDashboard({
         <div>
           <p className="sa-eyebrow">PLATFORM OVERVIEW</p>
           <h2 id="welcome-title">Super Admin Dashboard</h2>
-          <p>Platform Overview &amp; Management</p>
+          <p>Sohan Soft Tech · Platform Overview &amp; Management</p>
         </div>
         <Link className="sa-button sa-button-secondary sa-refresh-button" href="/super-admin" title="Refresh dashboard data"><RefreshCw size={15} /> Refresh</Link>
       </section>

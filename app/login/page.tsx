@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, Suspense } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import type { LucideIcon } from "lucide-react";
@@ -86,24 +87,12 @@ const portalConfigs: Record<
     welcome: "Welcome, Super Admin",
     subtitle: "Govern institutions, platform users, subscriptions, security, and global operations.",
     emailLabel: "Super Admin Email",
-    emailPlaceholder: "e.g. kiran@junkitout.in",
+    emailPlaceholder: "e.g. superadmin@sohansofttech.com",
     helperText: "Use an active Super Admin platform account.",
     buttonText: "Sign In to Super Admin Portal",
     icon: ShieldCheck,
   },
 };
-
-const demoAccounts: Array<{
-  role: PortalRole;
-  label: string;
-  email: string;
-  icon: LucideIcon;
-}> = [
-  { role: "STUDENT", label: "Student", email: "student@campus.portal", icon: GraduationCap },
-  { role: "TEACHER", label: "Teacher", email: "teacher@campus.portal", icon: BookOpen },
-  { role: "ADMIN", label: "Institution Admin", email: "admin@campus.portal", icon: Building2 },
-  { role: "SUPER_ADMIN", label: "Super Admin", email: "superadmin@sohansofttech.com", icon: ShieldCheck },
-];
 
 function LoginForm() {
   const searchParams = useSearchParams();
@@ -111,6 +100,13 @@ function LoginForm() {
     const roleParam = (searchParams.get("role") || searchParams.get("portal") || "").toLowerCase();
     return portalRoleByQuery[roleParam] || "ADMIN";
   });
+
+  React.useEffect(() => {
+    const roleParam = (searchParams.get("role") || searchParams.get("portal") || "").toLowerCase();
+    if (roleParam && portalRoleByQuery[roleParam]) {
+      setSelectedRole(portalRoleByQuery[roleParam]);
+    }
+  }, [searchParams]);
   const [email, setEmail] = useState("");
   const [institutionCode, setInstitutionCode] = useState(() => (searchParams.get("institutionCode") || "").slice(0, 80));
   const [showCollegeCode, setShowCollegeCode] = useState(false);
@@ -267,6 +263,11 @@ function LoginForm() {
       }
 
       if (json.data?.token) {
+        try {
+          localStorage.removeItem("erp_user");
+          localStorage.removeItem("erp_institution");
+          localStorage.removeItem("erp_institution_name");
+        } catch {}
         localStorage.setItem("erp_token", json.data.token);
       }
       if (json.data?.user) {
@@ -305,20 +306,6 @@ function LoginForm() {
     }
   };
 
-  const handleDemoFill = (role: PortalRole, demoEmail: string) => {
-    setSelectedRole(role);
-    setEmail(demoEmail);
-    if (emailInputRef.current) {
-      emailInputRef.current.value = demoEmail;
-    }
-    setInstitutionCode("");
-    if (collegeCodeInputRef.current) {
-      collegeCodeInputRef.current.value = "";
-    }
-    setError(null);
-    setSuccessMessage(null);
-  };
-
   const portal = portalConfigs[selectedRole];
   const PortalIcon = portal.icon;
 
@@ -340,23 +327,25 @@ function LoginForm() {
         {/* Top Branding Bar on Hero */}
         <div className="relative z-10 flex items-center gap-3.5">
           <div className="w-12 h-12 rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 flex items-center justify-center shadow-lg shrink-0 overflow-hidden">
-            {institutionLogo ? (
+            {selectedRole === "SUPER_ADMIN" ? (
+              <Image src="/sohan_logo.png" alt="Sohan Soft Tech" width={38} height={38} priority className="w-9 h-9 object-contain rounded-xl" />
+            ) : institutionLogo ? (
               <img src={institutionLogo} alt={institutionName} className="w-9 h-9 object-contain rounded-xl" />
             ) : (
-              <School className="w-6 h-6 text-[#F5A000]" />
+              <School className="w-6 h-6 text-white" />
             )}
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="font-extrabold text-xl tracking-tight text-white truncate max-w-[280px] xl:max-w-[360px]" title={institutionName}>
-                {institutionName}
+              <span className="font-extrabold text-xl tracking-tight text-white truncate max-w-[280px] xl:max-w-[360px]" title={selectedRole === "SUPER_ADMIN" ? "Sohan Soft Tech" : institutionName}>
+                {selectedRole === "SUPER_ADMIN" ? "Sohan Soft Tech" : institutionName}
               </span>
-              <span className="bg-[#F5A000] text-[#123B5A] text-[10px] font-black px-2 py-0.5 rounded-md uppercase tracking-wider shadow-sm shrink-0">
-                ERP
+              <span className="bg-white/20 text-white text-[10px] font-bold px-2 py-0.5 rounded-md uppercase tracking-wider border border-white/20 shrink-0">
+                {selectedRole === "SUPER_ADMIN" ? "PLATFORM" : "ERP"}
               </span>
             </div>
             <p className="text-xs text-slate-300 font-medium">
-              Smart Campus Management System
+              {selectedRole === "SUPER_ADMIN" ? "SST-ERP Platform Console" : "Smart Campus Management System"}
             </p>
           </div>
         </div>
@@ -365,22 +354,26 @@ function LoginForm() {
         <div className="relative z-10 my-auto py-12 max-w-xl">
           <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/15 backdrop-blur-md border border-white/20 text-[#F5A000] text-xs font-bold tracking-wide uppercase mb-6 shadow-sm">
             <Sparkles className="w-4 h-4 text-[#F5A000]" />
-            <span>Unified Campus Ecosystem</span>
+            <span>{selectedRole === "SUPER_ADMIN" ? "Central Platform Infrastructure" : "Unified Campus Ecosystem"}</span>
           </div>
 
           <h2 className="text-3xl xl:text-4xl font-extrabold leading-tight tracking-tight text-white drop-shadow-sm">
-            Empowering Academic Excellence & Seamless Campus Governance
+            {selectedRole === "SUPER_ADMIN"
+              ? "Sohan Soft Tech Platform Governance & Multi-Institution Administration"
+              : "Empowering Academic Excellence & Seamless Campus Governance"}
           </h2>
 
           <p className="mt-4 text-sm xl:text-base text-slate-200 leading-relaxed font-normal">
-            A secure single-entry portal designed for students, teachers, departmental leadership, and administrators.
+            {selectedRole === "SUPER_ADMIN"
+              ? "Centralized administrative platform to govern multiple institutions, manage subscriptions, monitor system health, and oversee platform security."
+              : "A secure single-entry portal designed for students, teachers, departmental leadership, and administrators."}
           </p>
 
           {/* Value Proposition Pills */}
           <div className="mt-8 grid grid-cols-1 gap-3">
             <div className="flex items-center gap-3 bg-white/10 backdrop-blur-md border border-white/15 rounded-xl px-4 py-3 shadow-xs">
-              <div className="w-8 h-8 rounded-lg bg-[#F5A000]/20 flex items-center justify-center shrink-0">
-                <GraduationCap className="w-4 h-4 text-[#F5A000]" />
+              <div className="w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
+                <GraduationCap className="w-4 h-4 text-white" />
               </div>
               <div className="text-xs">
                 <p className="font-bold text-white">Academic Lifecycle Management</p>
@@ -389,8 +382,8 @@ function LoginForm() {
             </div>
 
             <div className="flex items-center gap-3 bg-white/10 backdrop-blur-md border border-white/15 rounded-xl px-4 py-3 shadow-xs">
-              <div className="w-8 h-8 rounded-lg bg-[#F5A000]/20 flex items-center justify-center shrink-0">
-                <Building2 className="w-4 h-4 text-[#F5A000]" />
+              <div className="w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
+                <Building2 className="w-4 h-4 text-white" />
               </div>
               <div className="text-xs">
                 <p className="font-bold text-white">Automated Role-Based Redirection</p>
@@ -399,8 +392,8 @@ function LoginForm() {
             </div>
 
             <div className="flex items-center gap-3 bg-white/10 backdrop-blur-md border border-white/15 rounded-xl px-4 py-3 shadow-xs">
-              <div className="w-8 h-8 rounded-lg bg-[#F5A000]/20 flex items-center justify-center shrink-0">
-                <ShieldCheck className="w-4 h-4 text-[#F5A000]" />
+              <div className="w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-4 h-4 text-white" />
               </div>
               <div className="text-xs">
                 <p className="font-bold text-white">Multi-Tenant Institutional Security</p>
@@ -414,9 +407,11 @@ function LoginForm() {
         <div className="relative z-10 pt-6 border-t border-white/15 flex items-center justify-between text-xs text-slate-300">
           <div className="flex items-center gap-2">
             <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="font-medium">Institutional System Operational</span>
+            <span className="font-medium">
+              {selectedRole === "SUPER_ADMIN" ? "Platform System Operational" : "Institutional System Operational"}
+            </span>
           </div>
-          <span className="text-[11px] text-slate-400">© 2026 {institutionName}</span>
+          <span className="text-[11px] text-slate-400">© 2026 {selectedRole === "SUPER_ADMIN" ? "Sohan Soft Tech" : institutionName}</span>
         </div>
       </div>
 
@@ -662,53 +657,12 @@ function LoginForm() {
               </a>
             </div>
 
-            {/* Quick Demo Credentials Helper */}
-            <div className="mt-6 pt-5 border-t border-[#E2E8F0]">
-              <p className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider mb-2.5 text-center">
-                Quick Demo Access (Click to auto-fill)
-              </p>
-              <div className="grid grid-cols-2 gap-2 text-left">
-                {demoAccounts.map((account) => {
-                  const Icon = account.icon;
-                  const isSelected = selectedRole === account.role;
-
-                  return (
-                    <button
-                      key={account.role}
-                      type="button"
-                      onClick={() => handleDemoFill(account.role, account.email)}
-                      aria-pressed={isSelected}
-                      className={`p-2.5 rounded-xl border transition-all text-[11px] group cursor-pointer text-left ${
-                        isSelected
-                          ? "border-[#F5A000] bg-[#FFFBEB] shadow-xs ring-1 ring-[#F5A000]/50"
-                          : "border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#F5A000] hover:bg-amber-50/50"
-                      }`}
-                    >
-                      <div
-                        className={`flex items-center gap-1.5 font-bold transition-colors ${
-                          isSelected
-                            ? "text-[#D97706]"
-                            : "text-[#123B5A] group-hover:text-[#F5A000]"
-                        }`}
-                      >
-                        <Icon className="w-3.5 h-3.5 text-[#F5A000]" />
-                        <span>{account.label}</span>
-                      </div>
-                      <span
-                        className={`text-[10px] block truncate mt-0.5 ${
-                          isSelected ? "text-[#92400E]" : "text-[#64748B]"
-                        }`}
-                      >
-                        {account.email}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="mt-2 text-[10px] text-center text-[#94A3B8]">
+            {/* Portal Helper / Instructions */}
+            {portal.helperText && (
+              <p className="mt-5 text-[11px] text-center text-[#788391] font-medium">
                 {portal.helperText}
               </p>
-            </div>
+            )}
           </div>
 
           {/* Security & Support Note */}
