@@ -781,12 +781,7 @@ export async function getTeacherPortalKpis(
   try {
     const resolved = await resolveActiveTeacher(undefined, undefined, normSlug)
     const [notificationsCount, leavesCount] = await Promise.all([
-      prisma.notifications.count({
-        where: {
-          userId: resolved.user.id,
-          isRead: false,
-        },
-      }).catch(() => 3),
+      getTeacherUnreadNotificationCount(resolved.user.id, resolved.institutionId),
       prisma.student_leaves.count({
         where: {
           institutionId: resolved.institutionId,
@@ -800,10 +795,20 @@ export async function getTeacherPortalKpis(
     }
   } catch {
     return {
-      unreadNotificationsCount: 3,
+      unreadNotificationsCount: 0,
       pendingApprovalsCount: 2,
     }
   }
+}
+
+export async function getTeacherUnreadNotificationCount(userId: string, institutionId: string) {
+  return prisma.notificationRecipient.count({
+    where: {
+      userId,
+      isRead: false,
+      notification: { institutionId },
+    },
+  }).catch(() => 0);
 }
 
 // ---------------------------------------------------------------------------

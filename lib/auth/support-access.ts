@@ -24,7 +24,13 @@ export function isSupportContextAllowed(
 }
 
 export async function resolveSuperAdminSupportSession(): Promise<SessionUser | null> {
-  const cookieStore = await cookies();
+  let cookieStore: Awaited<ReturnType<typeof cookies>>;
+  try {
+    cookieStore = await cookies();
+  } catch {
+    // Support access is optional; outside a Next request there is no support cookie to honor.
+    return null;
+  }
   const supportCookie = cookieStore.get(SUPPORT_ACCESS_COOKIE_NAME)?.value;
   if (!supportCookie) return null;
 
