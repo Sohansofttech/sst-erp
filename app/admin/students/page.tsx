@@ -2,6 +2,7 @@
 
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { useInstitution } from "@/lib/store";
+import { useDebounce } from "@/lib/hooks/use-debounce";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -63,6 +64,7 @@ export default function StudentsPage() {
 
   // Search, Filters & Sorting
   const [searchQuery, setSearchQuery] = useState("");
+  const debouncedSearchQuery = useDebounce(searchQuery, 300);
   const [deptFilter, setDeptFilter] = useState("ALL");
   const [courseFilter, setCourseFilter] = useState("ALL");
   const [classFilter, setClassFilter] = useState("ALL");
@@ -120,15 +122,15 @@ export default function StudentsPage() {
       if (directoryView === "active" && s.status === "Archived") return false;
       if (directoryView === "archived" && s.status !== "Archived") return false;
 
-      const query = searchQuery.toLowerCase();
+      const query = debouncedSearchQuery.toLowerCase();
       const matchesSearch =
-        searchQuery === "" ||
+        debouncedSearchQuery === "" ||
         s.fullName.toLowerCase().includes(query) ||
         s.studentId.toLowerCase().includes(query) ||
         s.admissionNumber.toLowerCase().includes(query) ||
         s.rollNumber.toLowerCase().includes(query) ||
         s.email.toLowerCase().includes(query) ||
-        s.phone.includes(searchQuery);
+        s.phone.includes(debouncedSearchQuery);
 
       const matchesDept = deptFilter === "ALL" || s.departmentId === deptFilter;
       const matchesCourse = courseFilter === "ALL" || s.courseId === courseFilter;
@@ -150,7 +152,7 @@ export default function StudentsPage() {
     });
 
     return result;
-  }, [students, directoryView, searchQuery, deptFilter, courseFilter, classFilter, statusFilter, sortBy]);
+  }, [students, directoryView, debouncedSearchQuery, deptFilter, courseFilter, classFilter, statusFilter, sortBy]);
 
   // Statistics
   const stats = useMemo(() => {

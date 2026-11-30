@@ -8,9 +8,13 @@ const nextConfig: NextConfig = {
     process.env.NEXT_DEPLOYMENT_ID ||
     process.env.GIT_COMMIT_SHA ||
     undefined,
+  compress: true,
   cacheComponents: true,
   partialPrefetching: true,
   devIndicators: false,
+  experimental: {
+    optimizePackageImports: ["lucide-react", "sonner"],
+  },
   turbopack: {
     rules: {
       "*.css": {

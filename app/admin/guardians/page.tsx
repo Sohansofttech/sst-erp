@@ -3,6 +3,7 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useInstitution } from "@/lib/store";
+import { useDebounce } from "@/lib/hooks/use-debounce";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -69,6 +70,7 @@ export default function GuardiansPage() {
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState("");
+  const debouncedSearchQuery = useDebounce(searchQuery, 300);
   const [relationshipFilter, setRelationshipFilter] = useState("ALL");
   const [emergencyFilter, setEmergencyFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
@@ -209,27 +211,38 @@ export default function GuardiansPage() {
 
   // Filtered Guardians List
   const filteredGuardians = useMemo(() => {
+    const studentMap = new Map<string, string>();
+    for (const s of students) {
+      const text = `${s.fullName} ${s.rollNumber}`.toLowerCase();
+      studentMap.set(s.id, text);
+      studentMap.set(s.studentId, text);
+    }
+    const query = debouncedSearchQuery.toLowerCase();
+
     return guardians.filter((g) => {
       // Filter by directory view (Active vs Archived)
       if (directoryView === "active" && g.status === "Archived") return false;
       if (directoryView === "archived" && g.status !== "Archived") return false;
 
-      // Find linked students for search matching
-      const linkedStudents = students.filter(
-        (s) => g.studentIds.includes(s.id) || g.studentIds.includes(s.studentId)
-      );
-      const studentNames = linkedStudents.map((s) => s.fullName.toLowerCase()).join(" ");
-      const studentRolls = linkedStudents.map((s) => s.rollNumber.toLowerCase()).join(" ");
+      let linkedStudentMatches = false;
+      if (query !== "") {
+        for (const sid of g.studentIds) {
+          const studentInfo = studentMap.get(sid);
+          if (studentInfo && studentInfo.includes(query)) {
+            linkedStudentMatches = true;
+            break;
+          }
+        }
+      }
 
       const matchesSearch =
-        searchQuery === "" ||
-        g.fullName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        g.guardianId.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        g.phone.includes(searchQuery) ||
-        g.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        g.occupation.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        studentNames.includes(searchQuery.toLowerCase()) ||
-        studentRolls.includes(searchQuery.toLowerCase());
+        query === "" ||
+        g.fullName.toLowerCase().includes(query) ||
+        g.guardianId.toLowerCase().includes(query) ||
+        g.phone.includes(debouncedSearchQuery) ||
+        g.email.toLowerCase().includes(query) ||
+        g.occupation.toLowerCase().includes(query) ||
+        linkedStudentMatches;
 
       const matchesRelationship =
         relationshipFilter === "ALL" || g.relationship === relationshipFilter;
@@ -243,7 +256,7 @@ export default function GuardiansPage() {
 
       return matchesSearch && matchesRelationship && matchesEmergency && matchesStatus;
     });
-  }, [guardians, students, directoryView, searchQuery, relationshipFilter, emergencyFilter, statusFilter]);
+  }, [guardians, students, directoryView, debouncedSearchQuery, relationshipFilter, emergencyFilter, statusFilter]);
 
   const handleOpenArchiveModal = async (g: GuardianItem) => {
     setArchivingGuardian(g);

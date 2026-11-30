@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from "react";
 import { ShieldAlert, ArrowRight, X } from "lucide-react";
 import { ChangePasswordModal } from "./ChangePasswordModal";
+import { fetchAuthMe } from "@/lib/auth/auth-client";
 
 export function MustChangePasswordBanner() {
   const [mustChange, setMustChange] = useState(false);
@@ -21,10 +22,9 @@ export function MustChangePasswordBanner() {
       return;
     }
 
-    fetch("/api/auth/me")
-      .then((res) => res.json())
+    fetchAuthMe()
       .then((data) => {
-        if (data.success && data.data?.session?.mustChangePassword) {
+        if (data?.success && data.data?.session?.mustChangePassword) {
           setMustChange(true);
         }
       })

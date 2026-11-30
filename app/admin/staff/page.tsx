@@ -3,6 +3,7 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { useInstitution } from "@/lib/store";
+import { useDebounce } from "@/lib/hooks/use-debounce";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -67,6 +68,7 @@ export default function StaffPage() {
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState("");
+  const debouncedSearchQuery = useDebounce(searchQuery, 300);
   const [deptFilter, setDeptFilter] = useState("ALL");
   const [typeFilter, setTypeFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
@@ -228,15 +230,16 @@ export default function StaffPage() {
       if (directoryView === "active" && st.status === "Archived") return false;
       if (directoryView === "archived" && st.status !== "Archived") return false;
 
+      const query = debouncedSearchQuery.toLowerCase();
       const matchesSearch =
-        searchQuery === "" ||
-        st.fullName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        st.employeeId.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        st.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        st.phone.includes(searchQuery) ||
-        st.designation.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        st.qualification.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (st.specialization && st.specialization.toLowerCase().includes(searchQuery.toLowerCase()));
+        debouncedSearchQuery === "" ||
+        st.fullName.toLowerCase().includes(query) ||
+        st.employeeId.toLowerCase().includes(query) ||
+        st.email.toLowerCase().includes(query) ||
+        st.phone.includes(debouncedSearchQuery) ||
+        st.designation.toLowerCase().includes(query) ||
+        st.qualification.toLowerCase().includes(query) ||
+        (st.specialization && st.specialization.toLowerCase().includes(query));
 
       const matchesDept = deptFilter === "ALL" || st.departmentId === deptFilter;
       const matchesType = typeFilter === "ALL" || st.employmentType === typeFilter;
@@ -245,7 +248,7 @@ export default function StaffPage() {
 
       return matchesSearch && matchesDept && matchesType && matchesStatus && matchesRole;
     });
-  }, [staff, directoryView, searchQuery, deptFilter, typeFilter, statusFilter, roleFilter]);
+  }, [staff, directoryView, debouncedSearchQuery, deptFilter, typeFilter, statusFilter, roleFilter]);
 
   const handleOpenArchiveModal = async (st: StaffItem) => {
     setArchivingStaff(st);
