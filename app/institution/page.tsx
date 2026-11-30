@@ -15,26 +15,12 @@ async function InstitutionSessionRedirect() {
   await connection();
   const session = await getSession();
 
-  if (!session) {
-    redirect("/admin/login");
+  if (session && (session.role === "ADMIN" || session.role === "INSTITUTION_ADMIN")) {
+    redirect("/admin");
   }
 
-  switch (session.role) {
-    case "ADMIN":
-    case "INSTITUTION_ADMIN":
-      redirect("/admin");
-    case "SUPER_ADMIN":
-      redirect("/admin/login");
-    case "TEACHER":
-      redirect("/teacher");
-    case "STUDENT":
-      redirect("/dashboard");
-    case "PARENT":
-      redirect("/parent");
-    default:
-      redirect("/admin/login");
-  }
-
+  // Ensure only the Institution Admin portal login opens
+  redirect("/login?role=admin");
   return null;
 }
 

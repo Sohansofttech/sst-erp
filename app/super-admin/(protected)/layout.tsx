@@ -9,7 +9,7 @@ import { getSession } from "@/lib/auth/session";
 import "../super-admin.css";
 
 export const metadata: Metadata = {
-  title: "Super Admin | SST-ERP",
+  title: "Super Admin | Sohan Soft Tech SST-ERP",
   description: "Platform administration dashboard for SST-ERP.",
 };
 
@@ -27,7 +27,7 @@ export default async function ProtectedAdminLayout({ children }: { children: Rea
     });
     if (isAuthorized) {
       return (
-        <SuperAdminShell userEmail={erpSession.email || "kiran@junkitout.in"}>
+        <SuperAdminShell userEmail={erpSession.email || "superadmin@sohansofttech.com"}>
           {children}
         </SuperAdminShell>
       );

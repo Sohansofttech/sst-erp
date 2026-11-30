@@ -777,6 +777,16 @@ export async function POST(req: NextRequest) {
         path: "/",
         maxAge: 60 * 60 * 24, // 24 hours
       });
+    } else {
+      response.cookies.set({
+        name: TEACHER_AUTH_COOKIE,
+        value: "",
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+        path: "/",
+        expires: new Date(0),
+      });
     }
 
     return response;
