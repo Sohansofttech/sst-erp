@@ -1,5 +1,6 @@
 import "server-only";
 import { cookies } from "next/headers";
+import type { NextRequest } from "next/server";
 import { prisma as db } from "@/lib/super-admin/prisma";
 import type { SessionUser } from "@/types";
 import {
@@ -23,15 +24,37 @@ export function isSupportContextAllowed(
   return !!base && base.role === "SUPER_ADMIN" && base.userId === tokenSuperAdminId;
 }
 
-export async function resolveSuperAdminSupportSession(): Promise<SessionUser | null> {
-  const cookieStore = await cookies();
-  const supportCookie = cookieStore.get(SUPPORT_ACCESS_COOKIE_NAME)?.value;
+export async function resolveSuperAdminSupportSession(req?: NextRequest): Promise<SessionUser | null> {
+  let supportCookie: string | undefined;
+  let baseToken: string | undefined;
+
+  if (req) {
+    supportCookie = req.cookies.get(SUPPORT_ACCESS_COOKIE_NAME)?.value;
+    baseToken = req.cookies.get(AUTH_COOKIE_NAME)?.value || req.cookies.get("sst_session")?.value;
+    if (!baseToken) {
+      const rawCookie = req.headers.get("cookie");
+      if (rawCookie) {
+        const supportMatch = rawCookie.match(new RegExp(`(?:^|; )${SUPPORT_ACCESS_COOKIE_NAME}=([^;]*)`));
+        if (supportMatch) supportCookie = decodeURIComponent(supportMatch[1]);
+        const baseMatch = rawCookie.match(new RegExp(`(?:^|; )(?:${AUTH_COOKIE_NAME}|sst_session)=([^;]*)`));
+        if (baseMatch) baseToken = decodeURIComponent(baseMatch[1]);
+      }
+    }
+  } else {
+    try {
+      const cookieStore = await cookies();
+      supportCookie = cookieStore.get(SUPPORT_ACCESS_COOKIE_NAME)?.value;
+      baseToken = cookieStore.get(AUTH_COOKIE_NAME)?.value || cookieStore.get("sst_session")?.value;
+    } catch {
+      return null;
+    }
+  }
+
   if (!supportCookie) return null;
 
   const token = await verifySuperAdminSupportToken(supportCookie);
   if (!token || token.expiresAt <= Date.now()) return null;
 
-  const baseToken = cookieStore.get(AUTH_COOKIE_NAME)?.value || cookieStore.get("sst_session")?.value;
   const base = baseToken ? await verifyToken(baseToken) : null;
   if (!isSupportContextAllowed(base, token.superAdminId)) return null;
 
