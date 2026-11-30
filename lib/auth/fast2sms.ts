@@ -46,6 +46,24 @@ export type Fast2SmsOtpSettings = {
   otpLength: number;
 };
 
+export function resolveVariablesValues(
+  otp: string,
+  otpExpiry: number,
+  explicitVariables?: string
+): string | undefined {
+  const configured = explicitVariables?.trim() ?? process.env.FAST2SMS_VARIABLES_VALUES?.trim();
+  if (configured !== undefined && configured !== "") {
+    if (configured.toLowerCase() === "omit" || configured.toLowerCase() === "none") {
+      return undefined;
+    }
+    return configured
+      .replace(/\{otp\}/gi, otp)
+      .replace(/\{expiry\}/gi, String(otpExpiry));
+  }
+  // Confirmed template mapping: include the generated OTP in variables_values without assuming unverified additional variables
+  return otp;
+}
+
 export function getFast2SmsOtpSettings(): Fast2SmsOtpSettings {
   const envOtpId = process.env.FAST2SMS_OTP_ID?.trim();
   const envOtpExpiry = process.env.FAST2SMS_OTP_EXPIRY?.trim();
@@ -203,7 +221,7 @@ export async function sendOtp(mobile: string, otp: string, variablesValues?: str
     otp,
   };
 
-  const variables = variablesValues?.trim() || process.env.FAST2SMS_VARIABLES_VALUES?.trim();
+  const variables = resolveVariablesValues(otp, otpExpiry, variablesValues);
   if (variables) {
     payload.variables_values = variables;
   }
