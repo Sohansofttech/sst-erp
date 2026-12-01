@@ -11,6 +11,15 @@ const CLIENT_SESSION_RESPONSE_TTL_MS = 15_000;
 let clientSessionCacheGeneration = 0;
 
 export const CLIENT_SESSION_INVALIDATED_EVENT = "sst:client-session-invalidated";
+export const CLIENT_BRANDING_UPDATED_EVENT = "sst:institution-branding-updated";
+
+function sessionCacheKey(
+  expectedSessionIdentity: string | null | undefined,
+  token: string | null | undefined,
+  endpoint: string,
+): string {
+  return JSON.stringify([expectedSessionIdentity ?? "__default__", token ?? null, endpoint]);
+}
 
 export interface ClientSessionIdentityInput {
   userId?: string | null;
@@ -183,9 +192,10 @@ export function isClientSessionCacheGenerationCurrent(
 
 export async function fetchClientSession(
   token?: string | null,
-  expectedSessionIdentity?: string | null
+  expectedSessionIdentity?: string | null,
+  endpoint = "/api/auth/me",
 ): Promise<ClientSessionResponse> {
-  const cacheKey = JSON.stringify([expectedSessionIdentity ?? "__default__", token ?? null]);
+  const cacheKey = sessionCacheKey(expectedSessionIdentity, token, endpoint);
   const cachedResponse = cachedMeResponses.get(cacheKey);
   if (
     cachedResponse &&
@@ -204,7 +214,7 @@ export async function fetchClientSession(
     headers["Authorization"] = `Bearer ${token}`;
   }
 
-  const request = fetch("/api/auth/me", {
+  const request = fetch(endpoint, {
     cache: "no-store",
     credentials: "include",
     headers,
@@ -238,15 +248,36 @@ export async function fetchClientSession(
 }
 
 export function clearClientSessionCache(): void {
-  clientSessionCacheGeneration += 1;
-  cachedMePromises.clear();
-  cachedMeResponses.clear();
+  invalidateClientSessionResponseCache();
   if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof Event === "function") {
     try {
       window.dispatchEvent(new Event(CLIENT_SESSION_INVALIDATED_EVENT));
     } catch {
       // Ignore event dispatch errors in restricted/mock environments
     }
+  }
+}
+
+export function invalidateClientSessionResponseCache(): void {
+  clientSessionCacheGeneration += 1;
+  cachedMePromises.clear();
+  cachedMeResponses.clear();
+}
+
+export function getInstitutionBrandingStorageKey(institutionId: string): string {
+  return `sst:institution-branding:${institutionId}`;
+}
+
+export function notifyInstitutionBrandingUpdated(institutionId: string): void {
+  if (!institutionId || typeof window === "undefined") return;
+  invalidateClientSessionResponseCache();
+  try {
+    window.dispatchEvent(
+      new CustomEvent(CLIENT_BRANDING_UPDATED_EVENT, { detail: { institutionId } }),
+    );
+    window.localStorage.setItem(getInstitutionBrandingStorageKey(institutionId), String(Date.now()));
+  } catch {
+    // The local session cache is already invalidated if cross-tab notification is unavailable.
   }
 }
 

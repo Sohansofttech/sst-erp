@@ -1,10 +1,17 @@
 ﻿import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
-import { DEFAULT_INSTITUTION_THEME } from "@/lib/theme-utils";
+import {
+  DEFAULT_INSTITUTION_THEME,
+  normalizeInstitutionThemeConfig,
+} from "@/lib/theme-utils";
 import { InstitutionProfile, InstitutionType } from "@/types/institution";
 import { applyDatabaseAuthority, normalizeInstitutionType } from "@/lib/institution-type-config";
 import db from "@/lib/db";
+import {
+  resolveInstitutionBranding,
+  saveInstitutionBranding,
+} from "@/lib/services/institution-branding.service";
 
 const globalSettingsRegistry = new Map<string, InstitutionProfile>();
 
@@ -69,37 +76,14 @@ export async function GET(req: NextRequest) {
   try {
     const { institutionId, institutionName } = await resolveAdminContext(req);
     await requireReadReq(req, institutionId);
-
-    // Resolve saved theme for this institution (database PlatformSetting -> Branding -> Registry -> Default)
-    let savedTheme: any = null;
-    try {
-      const settingKey = `theme:${institutionId}`;
-      const rows: any = await db.$queryRaw`
-        SELECT value FROM "PlatformSetting" WHERE key = ${settingKey} LIMIT 1
-      `;
-      if (rows && rows.length > 0 && rows[0]?.value) {
-        savedTheme = rows[0].value;
-      }
-    } catch {}
-
-    if (!savedTheme) {
-      try {
-        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(institutionId);
-        if (isUuid) {
-          const branding = await db.institutionBranding.findUnique({
-            where: { institutionId },
-          });
-          if (branding) {
-            savedTheme = {
-              ...DEFAULT_INSTITUTION_THEME,
-              sidebarBackground: branding.primaryColor || DEFAULT_INSTITUTION_THEME.sidebarBackground,
-              primaryButtonColor: branding.secondaryColor || DEFAULT_INSTITUTION_THEME.primaryButtonColor,
-              activeSidebarNav: branding.secondaryColor || DEFAULT_INSTITUTION_THEME.activeSidebarNav,
-            };
-          }
-        }
-      } catch {}
-    }
+    const resolvedBranding = await resolveInstitutionBranding(institutionId, institutionName);
+    const withResolvedBranding = (profile: InstitutionProfile): InstitutionProfile => ({
+      ...profile,
+      logoUrl: resolvedBranding.logoUrl || profile.logoUrl,
+      primaryColor: resolvedBranding.primaryColor,
+      accentColor: resolvedBranding.themeConfig.accentColor,
+      themeConfig: resolvedBranding.themeConfig,
+    });
 
     // 1. Try finding in table "institutions"
     try {
@@ -124,11 +108,9 @@ export async function GET(req: NextRequest) {
           website: inst.website || "",
         };
         const cached = globalSettingsRegistry.get(institutionId);
-        const merged = applyDatabaseAuthority(profile, cached, DATABASE_AUTHORITATIVE_KEYS);
-        const effectiveTheme = savedTheme || merged.themeConfig || DEFAULT_INSTITUTION_THEME;
-        merged.themeConfig = effectiveTheme;
-        merged.primaryColor = effectiveTheme.sidebarBackground || merged.primaryColor;
-        merged.accentColor = effectiveTheme.accentColor || merged.accentColor;
+        const merged = withResolvedBranding(
+          applyDatabaseAuthority(profile, cached, DATABASE_AUTHORITATIVE_KEYS),
+        );
         globalSettingsRegistry.set(institutionId, merged);
 
         return NextResponse.json({
@@ -170,11 +152,9 @@ export async function GET(req: NextRequest) {
         };
 
         const cached = globalSettingsRegistry.get(institutionId);
-        const merged = applyDatabaseAuthority(mappedProfile, cached, DATABASE_AUTHORITATIVE_KEYS);
-        const effectiveTheme = savedTheme || merged.themeConfig || DEFAULT_INSTITUTION_THEME;
-        merged.themeConfig = effectiveTheme;
-        merged.primaryColor = effectiveTheme.sidebarBackground || merged.primaryColor;
-        merged.accentColor = effectiveTheme.accentColor || merged.accentColor;
+        const merged = withResolvedBranding(
+          applyDatabaseAuthority(mappedProfile, cached, DATABASE_AUTHORITATIVE_KEYS),
+        );
         globalSettingsRegistry.set(institutionId, merged);
 
         return NextResponse.json({
@@ -187,15 +167,10 @@ export async function GET(req: NextRequest) {
       console.warn("Platform institution lookup error in settings GET:", err);
     }
 
-    const cached = globalSettingsRegistry.get(institutionId) || createDefaultInstitutionProfile(
+    const cached = withResolvedBranding(globalSettingsRegistry.get(institutionId) || createDefaultInstitutionProfile(
       institutionId,
       institutionName || "Educational Institution"
-    );
-    if (savedTheme) {
-      cached.themeConfig = savedTheme;
-      cached.primaryColor = savedTheme.sidebarBackground || cached.primaryColor;
-      cached.accentColor = savedTheme.accentColor || cached.accentColor;
-    }
+    ));
 
     return NextResponse.json({
       success: true,
@@ -213,7 +188,7 @@ export async function POST(req: NextRequest) {
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
-    if (!body || typeof body !== "object") {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
       return NextResponse.json(
         { success: false, error: "Settings payload required." },
         { status: 400 }
@@ -234,6 +209,60 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    let persistedBranding:
+      | Awaited<ReturnType<typeof saveInstitutionBranding>>
+      | undefined;
+    const brandingInput: Parameters<typeof saveInstitutionBranding>[0] = {
+      institutionId,
+    };
+    if (body.name !== undefined) {
+      if (typeof body.name !== "string") {
+        return NextResponse.json(
+          { success: false, error: "Institution name must be a string." },
+          { status: 400 },
+        );
+      }
+      brandingInput.displayName = body.name;
+    }
+    if (body.logoUrl !== undefined) {
+      if (typeof body.logoUrl !== "string" && body.logoUrl !== null) {
+        return NextResponse.json(
+          { success: false, error: "Institution logo URL must be a string or null." },
+          { status: 400 },
+        );
+      }
+      if (typeof body.logoUrl === "string" && /^data:/i.test(body.logoUrl)) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Direct logo image uploads are not configured. Provide a public HTTP(S) image URL.",
+          },
+          { status: 400 },
+        );
+      }
+      brandingInput.logoUrl = body.logoUrl;
+    }
+    if (body.themeConfig !== undefined) {
+      if (!body.themeConfig || typeof body.themeConfig !== "object" || Array.isArray(body.themeConfig)) {
+        return NextResponse.json(
+          { success: false, error: "themeConfig must be a JSON object." },
+          { status: 400 },
+        );
+      }
+      const currentBranding = await resolveInstitutionBranding(institutionId);
+      brandingInput.themeConfig = normalizeInstitutionThemeConfig(
+        body.themeConfig,
+        currentBranding.themeConfig,
+      );
+    }
+    if (
+      brandingInput.displayName !== undefined ||
+      brandingInput.logoUrl !== undefined ||
+      brandingInput.themeConfig !== undefined
+    ) {
+      persistedBranding = await saveInstitutionBranding(brandingInput);
+    }
+
     const current = globalSettingsRegistry.get(institutionId) || createDefaultInstitutionProfile(
       institutionId,
       body.name || institutionName || "Educational Institution"
@@ -241,7 +270,20 @@ export async function POST(req: NextRequest) {
     // The institution type and code are managed by the platform (Super Admin); never accept them from the browser.
     const { type: _ignoredType, institutionType: _ignoredKind, institutionCategory: _ignoredCategory, code: _ignoredCode, ...safeBody } = body;
     void _ignoredType; void _ignoredKind; void _ignoredCategory; void _ignoredCode;
-    const updated = { ...current, ...safeBody, id: institutionId };
+    const updated = {
+      ...current,
+      ...safeBody,
+      id: institutionId,
+      ...(persistedBranding
+        ? {
+            name: persistedBranding.displayName,
+            logoUrl: persistedBranding.logoUrl || "",
+            themeConfig: persistedBranding.themeConfig,
+            primaryColor: persistedBranding.primaryColor,
+            accentColor: persistedBranding.themeConfig.accentColor,
+          }
+        : {}),
+    };
     globalSettingsRegistry.set(institutionId, updated);
 
     // Update table "institutions"
@@ -280,25 +322,10 @@ export async function POST(req: NextRequest) {
       // Non-critical mirror update
     }
 
-    if (body.themeConfig) {
-      try {
-        const settingKey = `theme:${institutionId}`;
-        const themeJson = JSON.stringify(body.themeConfig);
-        await db.$executeRawUnsafe(
-          `INSERT INTO "PlatformSetting" (id, key, value, "updatedAt")
-           VALUES (gen_random_uuid(), $1, $2::jsonb, NOW())
-           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = NOW()`,
-          settingKey,
-          themeJson
-        );
-      } catch (themeDbErr: any) {
-        console.warn("Could not persist themeConfig to PlatformSetting:", themeDbErr.message);
-      }
-    }
-
     return NextResponse.json({
       success: true,
       message: "Institution settings updated successfully.",
+      institutionId,
       data: updated,
     });
   } catch (error) {

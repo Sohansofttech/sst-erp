@@ -30,6 +30,7 @@ import {
   DEFAULT_INSTITUTION_THEME,
   InstitutionThemeConfig,
   isValidHex,
+  normalizeInstitutionThemeConfig,
   normalizeHex,
 } from "@/lib/theme-utils";
 export const MAX_LOGO_BYTES = 2 * 1024 * 1024; // 2 MB
@@ -52,39 +53,6 @@ export interface ResolvedInstitutionBranding {
 function nonEmpty(val?: string | null): string | null {
   const trimmed = typeof val === "string" ? val.trim() : "";
   return trimmed.length > 0 ? trimmed : null;
-}
-
-function mergeValidatedTheme(
-  base: InstitutionThemeConfig,
-  candidate: unknown
-): InstitutionThemeConfig {
-  if (!candidate || typeof candidate !== "object") {
-    return base;
-  }
-  const raw = candidate as Record<string, unknown>;
-  const pickHex = (key: keyof Omit<InstitutionThemeConfig, "chartPalette">, fallback: string) => {
-    const val = raw[key];
-    return typeof val === "string" && isValidHex(val) ? val : fallback;
-  };
-
-  const chartPalette =
-    Array.isArray(raw.chartPalette) &&
-    raw.chartPalette.length > 0 &&
-    raw.chartPalette.every((c) => typeof c === "string" && isValidHex(c))
-      ? (raw.chartPalette as string[])
-      : base.chartPalette;
-
-  return {
-    sidebarBackground: pickHex("sidebarBackground", base.sidebarBackground),
-    primaryButtonColor: pickHex("primaryButtonColor", base.primaryButtonColor),
-    activeSidebarNav: pickHex("activeSidebarNav", base.activeSidebarNav),
-    workspaceBackground: pickHex("workspaceBackground", base.workspaceBackground),
-    cardBackground: pickHex("cardBackground", base.cardBackground),
-    primaryTextColor: pickHex("primaryTextColor", base.primaryTextColor),
-    secondaryTextColor: pickHex("secondaryTextColor", base.secondaryTextColor),
-    accentColor: pickHex("accentColor", base.accentColor),
-    chartPalette,
-  };
 }
 
 export async function resolveInstitutionBranding(
@@ -128,6 +96,7 @@ export async function resolveInstitutionBranding(
       // Non-fatal fallback
     }
   }
+  let themeConfig: InstitutionThemeConfig;
 
   let brandingDisplayName: string | null = null;
   let brandingLogoUrl: string | null = null;
@@ -162,7 +131,7 @@ export async function resolveInstitutionBranding(
     }
   }
 
-  let themeConfig: InstitutionThemeConfig = {
+  const baseTheme: InstitutionThemeConfig = {
     ...DEFAULT_INSTITUTION_THEME,
     ...(brandingPrimary ? { sidebarBackground: brandingPrimary } : {}),
     ...(brandingSecondary
@@ -173,6 +142,7 @@ export async function resolveInstitutionBranding(
         }
       : {}),
   };
+  themeConfig = baseTheme;
 
   try {
     const settingKey = `theme:${institutionId}`;
@@ -180,7 +150,7 @@ export async function resolveInstitutionBranding(
       SELECT value FROM "PlatformSetting" WHERE key = ${settingKey} LIMIT 1
     `;
     if (rows && rows.length > 0 && rows[0]?.value) {
-      themeConfig = mergeValidatedTheme(themeConfig, rows[0].value);
+      themeConfig = normalizeInstitutionThemeConfig(rows[0].value, baseTheme);
     }
   } catch {
     // Non-fatal fallback when PlatformSetting is unavailable
@@ -297,7 +267,7 @@ export function validateBrandingLogoUrl(raw?: string | null): string | null {
   if (!trimmed) return null;
   if (/^data:/i.test(trimmed)) {
     throw new Error(
-      "Base64 data URLs are not allowed for institution logos. Upload the image file to object storage or provide an HTTPS URL."
+      "Base64 logo uploads are not supported. Provide a public HTTPS image URL."
     );
   }
   if (trimmed.length > 2048) {
@@ -382,7 +352,7 @@ export async function saveInstitutionBranding(
 
   let nextTheme: InstitutionThemeConfig = current.themeConfig;
   if (input.themeConfig) {
-    nextTheme = mergeValidatedTheme(current.themeConfig, input.themeConfig);
+    nextTheme = normalizeInstitutionThemeConfig(input.themeConfig, current.themeConfig);
   }
   if (input.primaryColor && isValidHex(input.primaryColor)) {
     const p = normalizeHex(input.primaryColor);

@@ -186,6 +186,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Sidebar Container - Deep Navy Vertical Sidebar matching Institution Admin */}
       <aside
+        style={{ backgroundColor: "var(--portal-sidebar-bg, #123B5A)" }}
         className={cn(
           "fixed top-0 bottom-0 left-0 z-50 w-64 bg-[#123B5A] text-white flex flex-col transition-transform duration-300 ease-in-out shadow-xl",
           "lg:static lg:h-full lg:shrink-0 lg:translate-x-0",
@@ -195,7 +196,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Brand / Logo Area (Fixed Top, h-16 px-5) */}
         <div className="flex items-center justify-between h-16 px-5 border-b border-[#16466C] bg-[#0D2B42] shrink-0">
           <Link href={isParent ? "/parent/dashboard" : "/student/dashboard"} className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-[#F5A000] flex items-center justify-center font-black text-white text-base shadow-xs shrink-0 overflow-hidden">
+            <div
+              className="w-8 h-8 rounded-lg flex items-center justify-center font-black text-white text-base shadow-xs shrink-0 overflow-hidden"
+              style={{ backgroundColor: "var(--portal-primary-btn, #F5A000)" }}
+            >
               {institutionLogo ? (
                 <img src={institutionLogo} alt={institutionName} className="w-full h-full object-contain p-1" />
               ) : (
@@ -275,9 +279,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 className={cn(
                   "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
                   isActive
-                    ? "bg-[#F5A000] text-white shadow-xs"
+                    ? "text-white shadow-xs"
                     : "text-white hover:bg-[#16466C] hover:text-white"
                 )}
+                style={isActive ? { backgroundColor: "var(--portal-active-nav, #F5A000)" } : undefined}
               >
                 <Icon
                   className="w-4 h-4 shrink-0 text-white"

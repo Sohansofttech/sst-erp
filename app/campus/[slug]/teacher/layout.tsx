@@ -6,6 +6,7 @@ import { getTeacherSession } from "@/lib/auth/teacher-session"
 import { LoadingState } from "@/components/shared/StateViews"
 import { TeacherPortalShell } from "./teacher-portal-shell"
 import type { TeacherRole } from "@/lib/auth/roles"
+import { resolvePortalBrandingSnapshot } from "@/lib/services/portal-branding.service"
 
 function formatInstitutionName(slug: string): string {
   if (slug === "demo-school") return "Vidya Niketan Public School"
@@ -59,6 +60,16 @@ async function TeacherLayoutResolver({
   }
 
   const institutionName = teacherSession.institution?.name || formatInstitutionName(slug)
+  const initialBranding = await resolvePortalBrandingSnapshot({
+    userId: teacherSession.user.id,
+    email: teacherSession.profile.email,
+    role: "TEACHER",
+    fullName: teacherSession.profile.fullName,
+    institutionId: teacherSession.institution.id,
+    institutionName,
+    institutionCode: teacherSession.institution.code,
+    institutionSlug: teacherSession.institution.slug,
+  })
   const activeRole: TeacherRole = teacherSession.activeRole || "teacher"
   const availableRoles: TeacherRole[] = teacherSession.availableRoles || ["teacher"]
 
@@ -87,6 +98,7 @@ async function TeacherLayoutResolver({
       academicYears={academicYearsList}
       initialAcademicYear={initialAcademicYear}
       user={userContext}
+      initialBranding={initialBranding}
     >
       {children}
     </TeacherPortalShell>

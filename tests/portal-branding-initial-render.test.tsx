@@ -6,16 +6,21 @@ import {
   type AppRouterInstance,
 } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import {
+  PortalBrandingProvider,
+  usePortalBranding,
+} from "../components/layout/PortalBrandingProvider";
+import {
   getPortalBrandingProviderKey,
   getPortalBrandingSnapshot,
   isPortalBrandingSnapshotForSession,
-  PortalBrandingProvider,
-  usePortalBranding,
   type PortalBrandingSnapshot,
-} from "../components/layout/PortalBrandingProvider";
+} from "../lib/auth/portal-branding";
 import type { ClientSessionResponse } from "../lib/auth/client-session";
 import { InstitutionProvider, useInstitution } from "../lib/store";
-import { DEFAULT_INSTITUTION_THEME } from "../lib/theme-utils";
+import {
+  DEFAULT_INSTITUTION_THEME,
+  normalizeInstitutionThemeConfig,
+} from "../lib/theme-utils";
 
 function sessionResponse(
   tenantId: string,
@@ -107,6 +112,7 @@ test("server-seeded portal branding is rendered on the first frame", () => {
   assert.match(markup, /Beta Institute/);
   assert.match(markup, /beta-logo\.png/);
   assert.match(markup, /#1E3A8A/);
+  assert.match(markup, /--portal-sidebar-bg:#1E3A8A/);
   assert.doesNotMatch(markup, /Campus Portal/);
 });
 
@@ -256,10 +262,41 @@ test("same-session branding changes are accepted and remount the seeded provider
     ),
     true,
   );
+  assert.equal(updated.themeConfig.sidebarBackground, "#581C87");
   assert.notEqual(
     getPortalBrandingProviderKey(current),
     getPortalBrandingProviderKey(updated),
   );
+});
+
+test("student, parent, faculty, and admin session responses resolve tenant branding", () => {
+  for (const role of ["STUDENT", "PARENT", "GUARDIAN", "TEACHER", "ADMIN"]) {
+    const response = sessionResponse(
+      "tenant-b",
+      "Beta Institute",
+      "https://cdn.example.test/beta-logo.png",
+      "#1E3A8A",
+    );
+    if (!response.success) throw new Error("Expected successful test session.");
+    response.data.session!.role = role;
+
+    const branding = getPortalBrandingSnapshot(response);
+    assert.equal(branding?.role, role);
+    assert.equal(branding?.institutionId, "tenant-b");
+    assert.equal(branding?.themeConfig.sidebarBackground, "#1E3A8A");
+  }
+});
+
+test("missing and invalid theme values use safe defaults while valid short hex is normalized", () => {
+  const invalidTheme = normalizeInstitutionThemeConfig({
+    sidebarBackground: "url(javascript:alert(1))",
+    primaryButtonColor: "#abc",
+    chartPalette: ["#000000"],
+  });
+
+  assert.equal(invalidTheme.sidebarBackground, DEFAULT_INSTITUTION_THEME.sidebarBackground);
+  assert.equal(invalidTheme.primaryButtonColor, "#AABBCC");
+  assert.deepEqual(invalidTheme.chartPalette, DEFAULT_INSTITUTION_THEME.chartPalette);
 });
 
 test("unauthenticated session responses clear the portal branding snapshot", () => {

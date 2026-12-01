@@ -4,6 +4,8 @@ import { ForbiddenError, getSession, UnauthorizedError } from "@/lib/auth/sessio
 import { requireInstitutionAdminSession } from "@/lib/security/admin-auth";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import { SubscriptionPortalShell } from "@/components/subscriptions/SubscriptionPortalShell";
+import { PortalBrandingProvider } from "@/components/layout/PortalBrandingProvider";
+import { resolvePortalBrandingSnapshot } from "@/lib/services/portal-branding.service";
 import type { Metadata } from "next";
 import "./subscriptions.css";
 
@@ -57,7 +59,22 @@ export default async function SubscriptionsLayout({
       throw error;
     }
 
-    return <SubscriptionPortalShell role="INSTITUTION_ADMIN">{children}</SubscriptionPortalShell>;
+    const initialBranding = await resolvePortalBrandingSnapshot({
+      userId: session.userId,
+      email: session.email || "",
+      role: session.role,
+      fullName: session.fullName || "",
+      institutionId: session.institutionId,
+      institutionName: session.institutionName || "",
+      institutionCode: session.institutionCode,
+      institutionSlug: session.institutionSlug,
+      permissions: session.permissions,
+    });
+    return (
+      <PortalBrandingProvider initialBranding={initialBranding}>
+        <SubscriptionPortalShell role="INSTITUTION_ADMIN">{children}</SubscriptionPortalShell>
+      </PortalBrandingProvider>
+    );
   }
 
   // Supabase fallback or another authenticated identity is handled by the

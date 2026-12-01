@@ -6,6 +6,7 @@ import { TEACHER_AUTH_COOKIE } from "@/lib/auth/teacher-session";
 import { isTemporaryPasswordActive } from "@/lib/services/credential-management.service";
 import { getRoleLandingRoute, isAdminPortalRole } from "@/lib/security/rbac";
 import { resolveUserPermissionsFromDb } from "@/lib/security/rbac-server";
+import { resolveInstitutionBranding } from "@/lib/services/institution-branding.service";
 
 export async function GET(req: NextRequest) {
   try {
@@ -19,6 +20,10 @@ export async function GET(req: NextRequest) {
 
     if (session.supportSessionId && session.supportInstitutionId) {
       const institutionDetails = session.institution || null;
+      const branding = await resolveInstitutionBranding(
+        session.supportInstitutionId,
+        institutionDetails?.name || session.institutionName,
+      );
       const safeSession: any = {
         ...session,
         role: "ADMIN",
@@ -37,6 +42,7 @@ export async function GET(req: NextRequest) {
         data: {
           session: safeSession,
           institution: institutionDetails,
+          branding,
         },
       }, {
         headers: {
@@ -129,6 +135,17 @@ export async function GET(req: NextRequest) {
         );
       }
 
+      if (
+        session.institutionId &&
+        userRecord.institutionId &&
+        session.institutionId !== userRecord.institutionId
+      ) {
+        return NextResponse.json(
+          { success: false, error: "Institution access changed. Please sign in again." },
+          { status: 401 },
+        );
+      }
+
       if (userRecord.role) {
         session.role = userRecord.role.toUpperCase() as any;
       }
@@ -153,8 +170,12 @@ export async function GET(req: NextRequest) {
     }
 
     // Retrieve live institution details from DB so any updates made by Admin/Super Admin immediately reflect in the portal
-    const targetInstitutionId = session.institutionId || additionalInfo.student?.institutionId;
+    const targetInstitutionId =
+      userRecord?.institutionId || session.institutionId || additionalInfo.student?.institutionId;
     let institutionDetails: any = null;
+    const resolvedBranding = targetInstitutionId
+      ? await resolveInstitutionBranding(targetInstitutionId, session.institutionName)
+      : null;
     if (targetInstitutionId) {
       try {
         let inst: any =
@@ -236,6 +257,18 @@ export async function GET(req: NextRequest) {
         console.warn("Live institution details fetch error:", err);
       }
     }
+    if (resolvedBranding) {
+      institutionDetails = {
+        ...institutionDetails,
+        id: targetInstitutionId,
+        institutionId: targetInstitutionId,
+        displayName: resolvedBranding.displayName,
+        logoUrl: resolvedBranding.logoUrl,
+        primaryColor: resolvedBranding.primaryColor,
+        secondaryColor: resolvedBranding.secondaryColor,
+        themeConfig: resolvedBranding.themeConfig,
+      };
+    }
 
     // Strip internal security signatures from client session output
     const safeSession: any = {
@@ -254,6 +287,7 @@ export async function GET(req: NextRequest) {
       data: {
         session: safeSession,
         institution: institutionDetails,
+        branding: resolvedBranding,
         ...additionalInfo,
       },
     }, {

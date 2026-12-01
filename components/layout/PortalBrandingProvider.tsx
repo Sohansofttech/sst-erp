@@ -3,134 +3,28 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
+  CLIENT_BRANDING_UPDATED_EVENT,
   CLIENT_SESSION_INVALIDATED_EVENT,
   fetchClientSession,
+  getInstitutionBrandingStorageKey,
   getClientSessionCacheGeneration,
-  getClientSessionIdentityFromResponse,
+  invalidateClientSessionResponseCache,
   isClientSessionCacheGenerationCurrent,
-  type ClientSessionResponse,
 } from "@/lib/auth/client-session";
 import {
-  DEFAULT_INSTITUTION_THEME,
-  isValidHex,
-  type InstitutionThemeConfig,
-} from "@/lib/theme-utils";
+  getPortalBrandingSnapshot,
+  isPortalBrandingSnapshotForSession,
+  type PortalBrandingSnapshot,
+} from "@/lib/auth/portal-branding";
 
-export interface PortalBrandingSnapshot {
-  institutionId: string;
-  fullName: string;
-  email: string;
-  role: "STUDENT" | "PARENT";
-  institutionName: string;
-  institutionCode: string | null;
-  institutionLogo: string | null;
-  themeConfig: InstitutionThemeConfig;
-  sessionIdentity: string | null;
-}
+export {
+  getPortalBrandingProviderKey,
+  getPortalBrandingSnapshot,
+  isPortalBrandingSnapshotForSession,
+  type PortalBrandingSnapshot,
+} from "@/lib/auth/portal-branding";
 
 const PortalBrandingContext = createContext<PortalBrandingSnapshot | null>(null);
-
-export function getPortalBrandingProviderKey(
-  branding: PortalBrandingSnapshot | null
-): string {
-  return JSON.stringify([
-    branding?.sessionIdentity ?? null,
-    branding?.institutionId ?? null,
-    branding?.fullName ?? null,
-    branding?.email ?? null,
-    branding?.role ?? null,
-    branding?.institutionName ?? null,
-    branding?.institutionCode ?? null,
-    branding?.institutionLogo ?? null,
-    branding?.themeConfig ?? null,
-  ]);
-}
-
-export function isPortalBrandingSnapshotForSession(
-  branding: PortalBrandingSnapshot,
-  expectedSessionIdentity: string | null,
-  expectedInstitutionId: string | null
-): boolean {
-  return (
-    (!expectedSessionIdentity ||
-      branding.sessionIdentity === expectedSessionIdentity) &&
-    (!expectedInstitutionId || branding.institutionId === expectedInstitutionId)
-  );
-}
-
-function resolveTheme(
-  rawTheme: Partial<InstitutionThemeConfig> | null | undefined,
-  primaryColor: string | null | undefined,
-  secondaryColor: string | null | undefined,
-): InstitutionThemeConfig {
-  const primary =
-    typeof primaryColor === "string" && isValidHex(primaryColor)
-      ? primaryColor
-      : undefined;
-  const secondary =
-    typeof secondaryColor === "string" && isValidHex(secondaryColor)
-      ? secondaryColor
-      : undefined;
-  const theme = rawTheme ?? {};
-  const color = (value: string | undefined, fallback: string): string =>
-    typeof value === "string" && isValidHex(value) ? value : fallback;
-
-  return {
-    ...DEFAULT_INSTITUTION_THEME,
-    sidebarBackground: color(theme.sidebarBackground, primary ?? DEFAULT_INSTITUTION_THEME.sidebarBackground),
-    activeSidebarNav: color(theme.activeSidebarNav, secondary ?? DEFAULT_INSTITUTION_THEME.activeSidebarNav),
-    primaryButtonColor: color(theme.primaryButtonColor, secondary ?? DEFAULT_INSTITUTION_THEME.primaryButtonColor),
-    workspaceBackground: color(theme.workspaceBackground, DEFAULT_INSTITUTION_THEME.workspaceBackground),
-    cardBackground: color(theme.cardBackground, DEFAULT_INSTITUTION_THEME.cardBackground),
-    primaryTextColor: color(theme.primaryTextColor, DEFAULT_INSTITUTION_THEME.primaryTextColor),
-    secondaryTextColor: color(theme.secondaryTextColor, DEFAULT_INSTITUTION_THEME.secondaryTextColor),
-    accentColor: color(theme.accentColor, secondary ?? DEFAULT_INSTITUTION_THEME.accentColor),
-    chartPalette:
-      Array.isArray(theme.chartPalette) && theme.chartPalette.every(isValidHex)
-        ? theme.chartPalette
-        : DEFAULT_INSTITUTION_THEME.chartPalette,
-  };
-}
-
-export function getPortalBrandingSnapshot(
-  response: ClientSessionResponse,
-): PortalBrandingSnapshot | null {
-  if (!response.success || !response.data?.session) return null;
-
-  const session = response.data.session;
-  const branding = response.data.branding;
-  const institution = session.institution;
-  const brandingInstitutionId = branding?.institutionId || branding?.id || "";
-  const sessionInstitutionId = session.institutionId || institution?.institutionId || institution?.id || "";
-  if (
-    brandingInstitutionId &&
-    sessionInstitutionId &&
-    brandingInstitutionId !== sessionInstitutionId
-  ) {
-    return null;
-  }
-  const institutionId = brandingInstitutionId || sessionInstitutionId;
-  const role = session.role.toUpperCase();
-  if (!institutionId || (role !== "STUDENT" && role !== "PARENT")) return null;
-
-  const rawTheme = branding?.themeConfig ?? institution?.themeConfig;
-  return {
-    institutionId,
-    fullName: session.fullName || session.name || "",
-    email: session.email || "",
-    role,
-    institutionName:
-      branding?.displayName || institution?.name || session.institutionName || "Campus Portal",
-    institutionCode: branding?.code || institution?.code || null,
-    institutionLogo: branding?.logoUrl || institution?.logoUrl || null,
-    themeConfig: resolveTheme(
-      rawTheme,
-      branding?.primaryColor || institution?.primaryColor,
-      branding?.secondaryColor || institution?.secondaryColor,
-    ),
-    sessionIdentity: getClientSessionIdentityFromResponse(response),
-  };
-}
 
 function sameBranding(
   left: PortalBrandingSnapshot | null,
@@ -188,9 +82,11 @@ function clearCachedPortalInstitution(): void {
 
 export function PortalBrandingProvider({
   initialBranding,
+  sessionEndpoint = "/api/auth/me",
   children,
 }: {
   initialBranding: PortalBrandingSnapshot | null;
+  sessionEndpoint?: string;
   children: React.ReactNode;
 }) {
   const router = useRouter();
@@ -218,7 +114,8 @@ export function PortalBrandingProvider({
       try {
         const response = await fetchClientSession(
           undefined,
-          requestedSessionIdentity
+          requestedSessionIdentity,
+          sessionEndpoint,
         );
         if (
           !active ||
@@ -264,10 +161,29 @@ export function PortalBrandingProvider({
       }
     };
 
+    const handleBrandingUpdated = (event: Event) => {
+      const updatedInstitutionId = (event as CustomEvent<{ institutionId?: string }>).detail?.institutionId;
+      if (updatedInstitutionId && updatedInstitutionId === expectedInstitutionId.current) {
+        invalidateClientSessionResponseCache();
+        void refresh();
+      }
+    };
+    const handleStorage = (event: StorageEvent) => {
+      if (
+        expectedInstitutionId.current &&
+        event.key === getInstitutionBrandingStorageKey(expectedInstitutionId.current)
+      ) {
+        invalidateClientSessionResponseCache();
+        void refresh();
+      }
+    };
+
     window.addEventListener(
       CLIENT_SESSION_INVALIDATED_EVENT,
       handleSessionInvalidated
     );
+    window.addEventListener(CLIENT_BRANDING_UPDATED_EVENT, handleBrandingUpdated);
+    window.addEventListener("storage", handleStorage);
     void refresh();
     const intervalId = window.setInterval(() => void refresh(), 60_000);
     const handleFocus = () => void refresh();
@@ -285,14 +201,39 @@ export function PortalBrandingProvider({
         CLIENT_SESSION_INVALIDATED_EVENT,
         handleSessionInvalidated
       );
+      window.removeEventListener(CLIENT_BRANDING_UPDATED_EVENT, handleBrandingUpdated);
+      window.removeEventListener("storage", handleStorage);
       window.removeEventListener("focus", handleFocus);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [initialBranding, router]);
+  }, [initialBranding, router, sessionEndpoint]);
+
+  const theme = branding?.themeConfig;
+  const themeStyle = {
+    "--portal-sidebar-bg": theme?.sidebarBackground ?? "#123B5A",
+    "--portal-primary-btn": theme?.primaryButtonColor ?? "#F5A000",
+    "--portal-active-nav": theme?.activeSidebarNav ?? "#F5A000",
+    "--portal-workspace-bg": theme?.workspaceBackground ?? "#EEF1F5",
+    "--portal-card-bg": theme?.cardBackground ?? "#FFFFFF",
+    "--portal-text-primary": theme?.primaryTextColor ?? "#1E293B",
+    "--portal-text-secondary": theme?.secondaryTextColor ?? "#64748B",
+    "--portal-accent": theme?.accentColor ?? "#F5A000",
+    "--portal-chart-1": theme?.chartPalette[0] ?? "#123B5A",
+    "--portal-chart-2": theme?.chartPalette[1] ?? "#F5A000",
+    "--portal-chart-3": theme?.chartPalette[2] ?? "#14B8A6",
+    "--portal-chart-4": theme?.chartPalette[3] ?? "#3B82F6",
+    "--portal-chart-5": theme?.chartPalette[4] ?? "#8B5CF6",
+  } as React.CSSProperties;
 
   return (
     <PortalBrandingContext.Provider value={branding}>
-      {children}
+      <div
+        className="sst-institution-portal-theme"
+        data-institution-id={branding?.institutionId}
+        style={themeStyle}
+      >
+        {children}
+      </div>
     </PortalBrandingContext.Provider>
   );
 }

@@ -56,7 +56,10 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
   return (
-    <header className="sticky top-0 z-30 flex items-center justify-between h-16 px-4 md:px-6 bg-white border-b border-[#E2E8F0] shadow-xs shrink-0">
+    <header
+      className="sticky top-0 z-30 flex items-center justify-between h-16 px-4 md:px-6 border-b border-[#E2E8F0] shadow-xs shrink-0"
+      style={{ backgroundColor: "var(--portal-card-bg, #FFFFFF)" }}
+    >
       {/* Left side: Mobile Toggle & Institution Breadcrumb */}
       <div className="flex items-center gap-3">
         <button
@@ -68,7 +71,10 @@ export const Header: React.FC<HeaderProps> = ({
         </button>
 
         <div className="flex items-center gap-2.5">
-          <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-[#123B5A] text-white font-bold shadow-xs shrink-0 overflow-hidden">
+          <div
+            className="flex items-center justify-center w-9 h-9 rounded-lg text-white font-bold shadow-xs shrink-0 overflow-hidden"
+            style={{ backgroundColor: "var(--portal-sidebar-bg, #123B5A)" }}
+          >
             {institutionLogo ? (
               <img src={institutionLogo} alt={institutionName} className="w-full h-full object-contain p-1" />
             ) : (
@@ -76,7 +82,7 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </div>
           <div className="min-w-0">
-            <h1 className="text-sm md:text-base font-bold text-[#1E293B] leading-tight truncate max-w-[200px] sm:max-w-xs md:max-w-md" title={institutionName}>
+            <h1 className="text-sm md:text-base font-bold leading-tight truncate max-w-[200px] sm:max-w-xs md:max-w-md" style={{ color: "var(--portal-text-primary, #1E293B)" }} title={institutionName}>
               {institutionName}
             </h1>
             <p className="text-[11px] text-[#64748B] font-medium hidden sm:block">
@@ -126,7 +132,10 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="h-6 w-px bg-[#E2E8F0] hidden sm:block" />
 
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-full bg-[#123B5A] text-white flex items-center justify-center font-bold text-xs shadow-xs">
+          <div
+            className="w-8 h-8 rounded-full text-white flex items-center justify-center font-bold text-xs shadow-xs"
+            style={{ backgroundColor: "var(--portal-sidebar-bg, #123B5A)" }}
+          >
             {userFullName
               .split(" ")
               .map((n) => n[0])
@@ -135,7 +144,7 @@ export const Header: React.FC<HeaderProps> = ({
               .toUpperCase()}
           </div>
           <div className="hidden md:block text-left">
-            <p className="text-xs font-semibold text-[#1E293B] leading-tight">
+            <p className="text-xs font-semibold leading-tight" style={{ color: "var(--portal-text-primary, #1E293B)" }}>
               {userFullName}
             </p>
             <p className="text-[11px] text-[#64748B] truncate max-w-[150px]" title={userEmail || userRole.toLowerCase()}>

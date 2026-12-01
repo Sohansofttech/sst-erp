@@ -255,40 +255,88 @@
 
 /* SST-ERP Teacher Portal Scoped Theme */
 .sst-teacher-theme {
-  --background: #EEF1F5;
-  --foreground: #202936;
-  --card: #FFFFFF;
-  --card-foreground: #202936;
-  --popover: #FFFFFF;
-  --popover-foreground: #202936;
+  --background: var(--portal-workspace-bg, #EEF1F5);
+  --foreground: var(--portal-text-primary, #202936);
+  --card: var(--portal-card-bg, #FFFFFF);
+  --card-foreground: var(--portal-text-primary, #202936);
+  --popover: var(--portal-card-bg, #FFFFFF);
+  --popover-foreground: var(--portal-text-primary, #202936);
   --border: #E5E9EF;
   --input: #E5E9EF;
-  --ring: #F5A000;
+  --ring: var(--portal-accent, #F5A000);
 
-  --primary: #F5A000;
+  --primary: var(--portal-primary-btn, #F5A000);
   --primary-foreground: #FFFFFF;
-  --secondary: #123B5A;
+  --secondary: var(--portal-sidebar-bg, #123B5A);
   --secondary-foreground: #FFFFFF;
-  --muted: #EEF1F5;
-  --muted-foreground: #788391;
-  --accent: #F5A000;
+  --muted: var(--portal-workspace-bg, #EEF1F5);
+  --muted-foreground: var(--portal-text-secondary, #788391);
+  --accent: var(--portal-accent, #F5A000);
   --accent-foreground: #FFFFFF;
 
-  --brand: #123B5A;
+  --brand: var(--portal-sidebar-bg, #123B5A);
   --brand-foreground: #FFFFFF;
 
-  --sidebar: #123B5A;
+  --sidebar: var(--portal-sidebar-bg, #123B5A);
   --sidebar-foreground: #FFFFFF;
-  --sidebar-accent: #1B4D70;
+  --sidebar-accent: var(--portal-active-nav, #1B4D70);
   --sidebar-accent-foreground: #FFFFFF;
-  --sidebar-primary: #F5A000;
+  --sidebar-primary: var(--portal-primary-btn, #F5A000);
   --sidebar-primary-foreground: #FFFFFF;
   --sidebar-border: rgba(255, 255, 255, 0.12);
-  --sidebar-ring: #F5A000;
+  --sidebar-ring: var(--portal-accent, #F5A000);
 
-  --chart-1: #16466C;
-  --chart-2: #F5A000;
-  --chart-3: #123B5A;
-  --chart-4: #10B981;
-  --chart-5: #F59E0B;
+  --chart-1: var(--portal-chart-1, #16466C);
+  --chart-2: var(--portal-chart-2, #F5A000);
+  --chart-3: var(--portal-chart-3, #123B5A);
+  --chart-4: var(--portal-chart-4, #10B981);
+  --chart-5: var(--portal-chart-5, #F59E0B);
+  --sst-navy: var(--portal-sidebar-bg, #123B5A);
+  --sst-navy-hover: var(--portal-active-nav, #1B4D70);
+  --sst-navy-light: var(--portal-sidebar-bg, #16466C);
+  --sst-orange: var(--portal-primary-btn, #F5A000);
+  --sst-canvas: var(--portal-workspace-bg, #EEF1F5);
+  --sst-card: var(--portal-card-bg, #FFFFFF);
+  --sst-text-primary: var(--portal-text-primary, #202936);
+  --sst-text-secondary: var(--portal-text-secondary, #788391);
+}
+
+.sst-institution-portal-theme [class~="bg-[#123B5A]"],
+.sst-institution-portal-theme [class~="bg-[#0D2B42]"],
+.sst-institution-portal-theme [class~="bg-[#16466C]"] {
+  background-color: var(--portal-sidebar-bg, #123B5A);
+}
+
+.sst-institution-portal-theme [class~="bg-[#F5A000]"] {
+  background-color: var(--portal-primary-btn, #F5A000);
+}
+
+.sst-institution-portal-theme [class~="bg-[#EEF1F5]"] {
+  background-color: var(--portal-workspace-bg, #EEF1F5);
+}
+
+.sst-institution-portal-theme [class~="bg-white"] {
+  background-color: var(--portal-card-bg, #FFFFFF);
+}
+
+.sst-institution-portal-theme [class~="text-[#123B5A]"] {
+  color: var(--portal-sidebar-bg, #123B5A);
+}
+
+.sst-institution-portal-theme [class~="text-[#F5A000]"] {
+  color: var(--portal-accent, #F5A000);
+}
+
+.sst-institution-portal-theme [class~="text-[#1E293B]"],
+.sst-institution-portal-theme [class~="text-[#202936]"] {
+  color: var(--portal-text-primary, #1E293B);
+}
+
+.sst-institution-portal-theme [class~="text-[#64748B]"],
+.sst-institution-portal-theme [class~="text-[#788391]"] {
+  color: var(--portal-text-secondary, #64748B);
+}
+
+.sst-institution-portal-theme [class~="hover:bg-[#16466C]"]:hover {
+  background-color: var(--portal-active-nav, #16466C);
 }

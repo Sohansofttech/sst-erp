@@ -5,6 +5,7 @@ import { Sidebar } from "./Sidebar";
 import { Header } from "./Header";
 import { MustChangePasswordBanner } from "@/components/shared/MustChangePasswordBanner";
 import { fetchClientSession } from "@/lib/auth/client-session";
+import { usePortalBranding } from "@/components/layout/PortalBrandingProvider";
 
 interface PortalLayoutProps {
   children: React.ReactNode;
@@ -23,6 +24,7 @@ export const PortalLayout: React.FC<PortalLayoutProps> = ({
 }) => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [internalChildId, setInternalChildId] = useState<string>("");
+  const branding = usePortalBranding();
   const [user, setUser] = useState<{
     fullName: string;
     role: "STUDENT" | "PARENT" | "INSTITUTION_ADMIN" | "SUPER_ADMIN" | string;
@@ -90,6 +92,16 @@ export const PortalLayout: React.FC<PortalLayoutProps> = ({
       : user?.role === "PARENT" || (!user && portalType === "PARENT")
         ? "PARENT"
         : "STUDENT";
+  const displayUser = branding
+    ? {
+        fullName: branding.fullName || user?.fullName || "Student",
+        role: branding.role === "GUARDIAN" ? "PARENT" : branding.role,
+        institutionName: branding.institutionName,
+        institutionCode: branding.institutionCode,
+        institutionLogo: branding.institutionLogo,
+        email: branding.email || user?.email,
+      }
+    : user;
   const currentChildId = selectedChildId || internalChildId;
   const handleSelect = (id: string) => {
     setInternalChildId(id);
@@ -102,7 +114,10 @@ export const PortalLayout: React.FC<PortalLayoutProps> = ({
   };
 
   return (
-    <div className="flex min-h-screen lg:h-screen lg:overflow-hidden bg-[#EEF1F5]">
+    <div
+      className="flex min-h-screen lg:h-screen lg:overflow-hidden"
+      style={{ backgroundColor: "var(--portal-workspace-bg, #EEF1F5)" }}
+    >
       {/* Shared Responsive Sidebar - Hidden in Print */}
       <div className="print:hidden">
         <Sidebar
@@ -110,11 +125,11 @@ export const PortalLayout: React.FC<PortalLayoutProps> = ({
           isOpen={sidebarOpen}
           onClose={() => setSidebarOpen(false)}
           selectedChildId={currentChildId}
-          userFullName={user?.fullName}
-          userEmail={user?.email}
-          institutionName={user?.institutionName}
-          institutionCode={user?.institutionCode}
-          institutionLogo={user?.institutionLogo}
+          userFullName={displayUser?.fullName}
+          userEmail={displayUser?.email}
+          institutionName={displayUser?.institutionName}
+          institutionCode={displayUser?.institutionCode}
+          institutionLogo={displayUser?.institutionLogo}
         />
       </div>
 
@@ -123,12 +138,12 @@ export const PortalLayout: React.FC<PortalLayoutProps> = ({
         <div className="print:hidden">
           <Header
             portalType={effectiveRole}
-            userFullName={user?.fullName || "User"}
+            userFullName={displayUser?.fullName || "User"}
             userRole={effectiveRole}
-            userEmail={user?.email}
-            institutionName={user?.institutionName || "Campus Portal"}
-            institutionCode={user?.institutionCode}
-            institutionLogo={user?.institutionLogo}
+            userEmail={displayUser?.email}
+            institutionName={displayUser?.institutionName || "Campus Portal"}
+            institutionCode={displayUser?.institutionCode}
+            institutionLogo={displayUser?.institutionLogo}
             selectedChildId={currentChildId}
             onSelectChild={handleSelect}
             onMenuToggle={() => setSidebarOpen((prev) => !prev)}
@@ -141,7 +156,7 @@ export const PortalLayout: React.FC<PortalLayoutProps> = ({
           <div className="max-w-7xl w-full mx-auto space-y-6 print:max-w-none print:space-y-4">
             {pageTitle && (
               <div className="print:hidden">
-                <h1 className="text-xl sm:text-2xl font-bold text-[#1E293B]">
+                <h1 className="text-xl sm:text-2xl font-bold" style={{ color: "var(--portal-text-primary, #1E293B)" }}>
                   {pageTitle}
                 </h1>
               </div>

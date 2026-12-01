@@ -26,6 +26,43 @@ export const DEFAULT_INSTITUTION_THEME: InstitutionThemeConfig = {
   accentColor: "#F5A000",
 };
 
+export function normalizeInstitutionThemeConfig(
+  candidate: unknown,
+  fallback: InstitutionThemeConfig = DEFAULT_INSTITUTION_THEME,
+): InstitutionThemeConfig {
+  const raw =
+    candidate && typeof candidate === "object" && !Array.isArray(candidate)
+      ? candidate as Record<string, unknown>
+      : {};
+  const color = (
+    key: keyof Omit<InstitutionThemeConfig, "chartPalette">,
+    defaultValue: string,
+  ) => {
+    const value = raw[key];
+    return typeof value === "string" && isValidHex(value)
+      ? normalizeHex(value)
+      : defaultValue;
+  };
+  const palette =
+    Array.isArray(raw.chartPalette) &&
+    raw.chartPalette.length === fallback.chartPalette.length &&
+    raw.chartPalette.every((value) => typeof value === "string" && isValidHex(value))
+      ? raw.chartPalette.map((value) => normalizeHex(value as string))
+      : fallback.chartPalette;
+
+  return {
+    sidebarBackground: color("sidebarBackground", fallback.sidebarBackground),
+    primaryButtonColor: color("primaryButtonColor", fallback.primaryButtonColor),
+    activeSidebarNav: color("activeSidebarNav", fallback.activeSidebarNav),
+    workspaceBackground: color("workspaceBackground", fallback.workspaceBackground),
+    cardBackground: color("cardBackground", fallback.cardBackground),
+    primaryTextColor: color("primaryTextColor", fallback.primaryTextColor),
+    secondaryTextColor: color("secondaryTextColor", fallback.secondaryTextColor),
+    chartPalette: [...palette],
+    accentColor: color("accentColor", fallback.accentColor),
+  };
+}
+
 export const PRESET_THEMES: Record<string, { name: string; description: string; theme: InstitutionThemeConfig }> = {
   default: {
     name: "Apex Standard (Navy & Amber)",

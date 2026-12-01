@@ -73,6 +73,11 @@ import {
 import { TEACHER_ROLE_CONFIGS } from "@/lib/auth/roles"
 import { getTeacherPortalKpis } from "@/lib/services/teacher.service"
 import { TeacherDivisionSwitcher } from "@/components/teacher/TeacherDivisionSwitcher"
+import {
+  PortalBrandingProvider,
+  usePortalBranding,
+  type PortalBrandingSnapshot,
+} from "@/components/layout/PortalBrandingProvider"
 
 const FALLBACK_ACADEMIC_YEARS = ["2026-27", "2025-26", "2024-25"]
 
@@ -275,7 +280,10 @@ function SidebarContent({
   const displayYears = academicYears && academicYears.length > 0 ? academicYears : FALLBACK_ACADEMIC_YEARS
 
   return (
-    <div className="flex h-full flex-col bg-[#123B5A] text-white select-none">
+    <div
+      className="flex h-full flex-col text-white select-none"
+      style={{ backgroundColor: "var(--portal-sidebar-bg, #123B5A)" }}
+    >
       {/* Brand header */}
       <div className="flex h-16 shrink-0 items-center justify-between border-b border-white/10 px-5">
         <div className="flex min-w-0 items-center gap-3">
@@ -398,18 +406,25 @@ function SidebarContent({
                         className={cn(
                           "group relative flex min-h-[40px] items-center gap-3 rounded-lg px-3 py-2 text-xs transition-all",
                           isActive
-                            ? "bg-[#F5A000] font-bold text-[#123B5A] shadow-xs"
+                            ? "font-bold shadow-xs"
                             : "text-white/80 font-semibold hover:bg-[#1B4D70] hover:text-white"
                         )}
+                        style={isActive
+                          ? {
+                              backgroundColor: "var(--portal-active-nav, #F5A000)",
+                              color: "var(--portal-text-primary, #123B5A)",
+                            }
+                          : undefined}
                       >
                         {item.icon && (
                           <span
                             className={cn(
                               "flex size-4 shrink-0 items-center justify-center transition-colors",
                               isActive
-                                ? "text-[#123B5A]"
+                                ? ""
                                 : "text-white/75 group-hover:text-white"
                             )}
+                            style={isActive ? { color: "var(--portal-text-primary, #123B5A)" } : undefined}
                           >
                             {item.icon}
                           </span>
@@ -469,6 +484,8 @@ function TeacherPortalShellInner({ children }: { children: React.ReactNode }) {
     user,
     signOut,
   } = useTeacherRole()
+  const branding = usePortalBranding()
+  const displayInstitutionName = branding?.institutionName || institutionName
 
   const [mobileOpen, setMobileOpen] = React.useState(false)
   const [unreadCount, setUnreadCount] = React.useState(0)
@@ -857,11 +874,17 @@ function TeacherPortalShellInner({ children }: { children: React.ReactNode }) {
   )
 
   return (
-    <div className="sst-teacher-theme min-h-screen bg-[#EEF1F5] text-[#202936]">
+    <div
+      className="sst-teacher-theme min-h-screen"
+      style={{
+        backgroundColor: "var(--portal-workspace-bg, #EEF1F5)",
+        color: "var(--portal-text-primary, #202936)",
+      }}
+    >
       {/* Desktop Fixed Left Sidebar (>=1024px) */}
       <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:w-64 lg:flex-col shadow-lg">
         <SidebarContent
-          institutionName={institutionName}
+          institutionName={displayInstitutionName}
           institutionSlug={slug}
           portalLabel={portalLabel}
           groups={navGroups}
@@ -890,11 +913,11 @@ function TeacherPortalShellInner({ children }: { children: React.ReactNode }) {
             ref={drawerRef}
             role="dialog"
             aria-modal="true"
-            aria-label={`${institutionName} Navigation`}
+            aria-label={`${displayInstitutionName} Navigation`}
             className="fixed inset-y-0 left-0 z-50 w-72 sm:w-80 shadow-2xl transition-transform duration-300 ease-out"
           >
             <SidebarContent
-              institutionName={institutionName}
+              institutionName={displayInstitutionName}
               institutionSlug={slug}
               portalLabel={portalLabel}
               groups={navGroups}
@@ -914,7 +937,10 @@ function TeacherPortalShellInner({ children }: { children: React.ReactNode }) {
       {/* Main Content Column */}
       <div className="flex min-h-screen flex-col lg:pl-64">
         {/* Responsive Header Bar */}
-        <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between border-b border-[#E2E8F0] bg-white px-3 sm:px-4 lg:px-8 shadow-xs">
+        <header
+          className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between border-b border-[#E2E8F0] px-3 sm:px-4 lg:px-8 shadow-xs"
+          style={{ backgroundColor: "var(--portal-card-bg, #FFFFFF)" }}
+        >
           {/* Left section: Hamburger + Institution Brand */}
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <Button
@@ -934,7 +960,7 @@ function TeacherPortalShellInner({ children }: { children: React.ReactNode }) {
                 <Building2 className="size-4" />
               </div>
               <span className="truncate text-[14px] sm:text-[15px] font-bold text-[#202936] max-w-[130px] xs:max-w-[170px] sm:max-w-[240px] md:max-w-xs lg:max-w-none">
-                {institutionName}
+                {displayInstitutionName}
               </span>
               <Badge
                 variant="outline"
@@ -1091,6 +1117,7 @@ export function TeacherPortalShell({
   academicYears,
   initialAcademicYear,
   user,
+  initialBranding = null,
   children,
 }: {
   slug: string
@@ -1100,19 +1127,25 @@ export function TeacherPortalShell({
   academicYears?: string[]
   initialAcademicYear?: string
   user?: TeacherRoleContextUser
+  initialBranding?: PortalBrandingSnapshot | null
   children: React.ReactNode
 }) {
   return (
-    <TeacherRoleProvider
-      slug={slug}
-      institutionName={institutionName}
-      initialRole={initialRole}
-      availableRoles={availableRoles}
-      academicYears={academicYears}
-      initialAcademicYear={initialAcademicYear}
-      user={user}
+    <PortalBrandingProvider
+      initialBranding={initialBranding}
+      sessionEndpoint={`/api/campus/${encodeURIComponent(slug)}/auth/me`}
     >
-      <TeacherPortalShellInner>{children}</TeacherPortalShellInner>
-    </TeacherRoleProvider>
+      <TeacherRoleProvider
+        slug={slug}
+        institutionName={institutionName}
+        initialRole={initialRole}
+        availableRoles={availableRoles}
+        academicYears={academicYears}
+        initialAcademicYear={initialAcademicYear}
+        user={user}
+      >
+        <TeacherPortalShellInner>{children}</TeacherPortalShellInner>
+      </TeacherRoleProvider>
+    </PortalBrandingProvider>
   )
 }

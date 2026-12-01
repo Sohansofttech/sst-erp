@@ -9,7 +9,6 @@ import { Select } from "@/components/ui/select";
 import { Alert } from "@/components/ui/alert";
 import {
   Building2,
-  Upload,
   Check,
   RotateCcw,
   Globe,
@@ -28,6 +27,7 @@ import {
 } from "lucide-react";
 import { PaymentGatewaysSettings } from "@/components/admin/PaymentGatewaysSettings";
 import { InstitutionEmailSettings } from "@/components/admin/InstitutionEmailSettings";
+import { notifyInstitutionBrandingUpdated } from "@/lib/auth/client-session";
 import {
   InstitutionThemeConfig,
   DEFAULT_INSTITUTION_THEME,
@@ -100,19 +100,6 @@ export default function InstitutionSettingsPage() {
     }));
   };
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const result = reader.result as string;
-        setLogoPreview(result);
-        setFormData((prev) => ({ ...prev, logoUrl: result }));
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
   const handleRemoveLogo = () => {
     setLogoPreview("");
     setFormData((prev) => ({ ...prev, logoUrl: "" }));
@@ -154,7 +141,8 @@ export default function InstitutionSettingsPage() {
         throw new Error(json.error || "Failed to persist institution settings.");
       }
 
-      updateProfile(formData);
+      updateProfile(json.data || formData);
+      notifyInstitutionBrandingUpdated(json.institutionId || json.data?.id || profile.id);
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 4000);
     } catch (err: any) {
@@ -185,13 +173,27 @@ export default function InstitutionSettingsPage() {
   };
 
   // Apply a preset theme
+  const persistTheme = async (candidate: InstitutionThemeConfig) => {
+    setIsSaving(true);
+    setSaveError(null);
+    setThemeSaveSuccess(false);
+    try {
+      await updateTheme(candidate);
+      setCurrentTheme(candidate);
+      setThemeSaveSuccess(true);
+      setTimeout(() => setThemeSaveSuccess(false), 4000);
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "Failed to save institution branding.");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   const applyPreset = (presetKey: string) => {
     const preset = PRESET_THEMES[presetKey];
     if (preset) {
       setCurrentTheme(preset.theme);
-      updateTheme(preset.theme);
-      setThemeSaveSuccess(true);
-      setTimeout(() => setThemeSaveSuccess(false), 3000);
+      void persistTheme(preset.theme);
     }
   };
 
@@ -235,19 +237,25 @@ export default function InstitutionSettingsPage() {
       accentColor: normalizeHex(currentTheme.accentColor),
     };
 
-    updateTheme(sanitized);
-    setCurrentTheme(sanitized);
-    setThemeSaveSuccess(true);
-    setTimeout(() => setThemeSaveSuccess(false), 4000);
+    void persistTheme(sanitized);
   };
 
   // Reset theme to defaults
   const handleResetTheme = () => {
     if (confirm("Reset theme back to official SST-ERP defaults (#123B5A Navy & #F5A000 Amber)?")) {
-      resetThemeToDefaults();
-      setCurrentTheme(DEFAULT_INSTITUTION_THEME);
-      setThemeSaveSuccess(true);
-      setTimeout(() => setThemeSaveSuccess(false), 3000);
+      setIsSaving(true);
+      setSaveError(null);
+      setThemeSaveSuccess(false);
+      void resetThemeToDefaults()
+        .then(() => {
+          setCurrentTheme(DEFAULT_INSTITUTION_THEME);
+          setThemeSaveSuccess(true);
+          setTimeout(() => setThemeSaveSuccess(false), 3000);
+        })
+        .catch((error: unknown) => {
+          setSaveError(error instanceof Error ? error.message : "Failed to reset institution branding.");
+        })
+        .finally(() => setIsSaving(false));
     }
   };
 
@@ -375,6 +383,12 @@ export default function InstitutionSettingsPage() {
               Theme settings saved and applied dynamically across the portal!
             </Alert>
           )}
+          {saveError && (
+            <Alert variant="error">
+              <AlertTriangle className="w-4 h-4 mr-2" />
+              {saveError}
+            </Alert>
+          )}
 
           {/* Preset Selector Bar */}
           <Card>
@@ -391,6 +405,7 @@ export default function InstitutionSettingsPage() {
                   variant="outline"
                   size="sm"
                   onClick={handleResetTheme}
+                  disabled={isSaving}
                   leftIcon={<RefreshCw className="w-3.5 h-3.5 text-[#64748B]" />}
                 >
                   Reset Defaults
@@ -409,6 +424,7 @@ export default function InstitutionSettingsPage() {
                       key={key}
                       type="button"
                       onClick={() => applyPreset(key)}
+                      disabled={isSaving}
                       className={`p-3 rounded-xl border text-left transition-all cursor-pointer relative ${
                         isCurrent
                           ? "border-[#F5A000] ring-2 ring-[#F5A000]/20 bg-amber-50/20"
@@ -682,6 +698,7 @@ export default function InstitutionSettingsPage() {
                     type="button"
                     variant="outline"
                     onClick={handleResetTheme}
+                    disabled={isSaving}
                     leftIcon={<RotateCcw className="w-4 h-4" />}
                   >
                     Reset Defaults
@@ -690,6 +707,7 @@ export default function InstitutionSettingsPage() {
                     type="button"
                     variant="primary"
                     onClick={handleSaveTheme}
+                    disabled={isSaving}
                     leftIcon={<Check className="w-4 h-4" />}
                   >
                     Save Theme Changes
@@ -956,30 +974,14 @@ export default function InstitutionSettingsPage() {
                           <ImageIcon className="w-6 h-6" />
                         </div>
                         <div className="text-xs text-[#1E293B] font-semibold">No logo uploaded</div>
-                        <p className="text-[10px] text-[#64748B]">PNG, JPG or SVG (Max 1MB)</p>
+                        <p className="text-[10px] text-[#64748B]">No logo configured</p>
                       </div>
                     )}
-
-                    <label className="mt-3 cursor-pointer">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        leftIcon={<Upload className="w-3.5 h-3.5" />}
-                        onClick={() => document.getElementById("logo-file-input")?.click()}
-                      >
-                        Browse Image
-                      </Button>
-                      <input
-                        id="logo-file-input"
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={handleLogoUpload}
-                      />
-                    </label>
                   </div>
 
+                  <p className="text-xs text-[#64748B]">
+                    Direct image uploads are not configured. Use a public HTTP(S) image URL.
+                  </p>
                   <Input
                     label="Or Public Image URL"
                     name="logoUrl"
