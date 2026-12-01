@@ -13,6 +13,7 @@ import {
   hashPassword,
 } from "@/lib/auth/password-security";
 import { SessionUser } from "@/types";
+import { getSecureCookieOptions } from "@/lib/auth/cookies";
 import { isInstitutionOperational } from "@/lib/services/institution-lifecycle";
 import { getRoleLandingRoute, isAdminPortalRole } from "@/lib/security/rbac";
 import { resolveUserPermissionsFromDb } from "@/lib/security/rbac-server";
@@ -421,24 +422,18 @@ export async function POST(req: NextRequest) {
       institutionName: institutionName || undefined,
     });
 
+    const sessionCookieOpts = getSecureCookieOptions(req, { maxAge: 60 * 60 * 24 });
+
     response.cookies.set({
       name: AUTH_COOKIE_NAME,
       value: sessionToken,
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      maxAge: 60 * 60 * 24, // 24 hours
+      ...sessionCookieOpts,
     });
 
     response.cookies.set({
       name: "sst_session",
       value: sessionToken,
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      maxAge: 60 * 60 * 24, // 24 hours
+      ...sessionCookieOpts,
     });
 
     return response;

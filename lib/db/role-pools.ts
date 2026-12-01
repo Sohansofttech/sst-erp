@@ -24,8 +24,8 @@ export class DatabaseConfigurationError extends Error {
 }
 
 const ROLE_ENV_CONFIG: Record<PrivilegedDbRole, { envVar: string; defaultMax: number }> = {
-  AUTH: { envVar: "AUTH_DATABASE_URL", defaultMax: 1 },
-  SUPER_ADMIN: { envVar: "SUPER_ADMIN_DATABASE_URL", defaultMax: 1 },
+  AUTH: { envVar: "AUTH_DATABASE_URL", defaultMax: 2 },
+  SUPER_ADMIN: { envVar: "SUPER_ADMIN_DATABASE_URL", defaultMax: 2 },
   WORKER: { envVar: "WORKER_DATABASE_URL", defaultMax: 1 },
 };
 
@@ -93,9 +93,9 @@ export function getRoleDb(role: PrivilegedDbRole): RolePrismaClient {
         connectionString,
         ssl: isLocalhost ? false : { rejectUnauthorized: false },
         max: defaultMax,
-        connectionTimeoutMillis: 15000,
-        query_timeout: 15000,
-        idleTimeoutMillis: 3000,
+        connectionTimeoutMillis: 20000,
+        query_timeout: 25000,
+        idleTimeoutMillis: 15000,
         allowExitOnIdle: true,
         ...(role === "SUPER_ADMIN"
           ? { onConnect: async (client: ClientBase) => {

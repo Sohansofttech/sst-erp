@@ -46,6 +46,7 @@ export async function resolveSuperAdminSupportSession(req?: NextRequest): Promis
       supportCookie = cookieStore.get(SUPPORT_ACCESS_COOKIE_NAME)?.value;
       baseToken = cookieStore.get(AUTH_COOKIE_NAME)?.value || cookieStore.get("sst_session")?.value;
     } catch {
+      // Support access is optional; outside a Next request there is no support cookie to honor.
       return null;
     }
   }
