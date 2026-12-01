@@ -721,6 +721,7 @@ export async function POST(req: NextRequest) {
       institution: institutionDetails,
     };
     delete safeUser.passwordSig;
+    delete (safeUser as any).passwordSignature;
 
     const response = NextResponse.json({
       success: true,
