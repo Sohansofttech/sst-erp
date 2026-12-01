@@ -5,6 +5,7 @@ import { useSearchParams, useRouter } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/shared/Button";
 import { Badge } from "@/components/shared/Badge";
+import { MAX_IMPORT_FILE_BYTES } from "@/lib/constants/student-import";
 import {
   Upload,
   FileSpreadsheet,
@@ -52,8 +53,8 @@ function BulkStudentImportContent() {
   const [step, setStep] = useState<"upload" | "map_preview" | "confirm" | "progress" | "complete">("upload");
   const [fileName, setFileName] = useState("");
   const [fileType, setFileType] = useState<"CSV" | "XLSX">("CSV");
+  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [headers, setHeaders] = useState<string[]>([]);
-  const [rawRows, setRawRows] = useState<Record<string, string>[]>([]);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [validationResults, setValidationResults] = useState<any[]>([]);
   const [summary, setSummary] = useState({ total: 0, valid: 0, duplicatesInFile: 0, existingStudents: 0, errors: 0 });
@@ -88,6 +89,12 @@ function BulkStudentImportContent() {
 
   const handleFileUpload = async (file: File) => {
     setErrorMsg(null);
+    if (file.size > MAX_IMPORT_FILE_BYTES) {
+      setErrorMsg(`File exceeds the ${MAX_IMPORT_FILE_BYTES / (1024 * 1024)} MB limit.`);
+      return;
+    }
+
+    setUploadedFile(file);
     setLoading(true);
     try {
       const formData = new FormData();
@@ -105,7 +112,6 @@ function BulkStudentImportContent() {
       setFileName(json.data.fileName);
       setFileType(json.data.fileType);
       setHeaders(json.data.headers || []);
-      setRawRows(json.data.rawRows || []);
       setMapping(json.data.mapping || {});
       setValidationResults(json.data.results || []);
       setSummary(json.data.summary);
@@ -121,20 +127,33 @@ function BulkStudentImportContent() {
     setMapping(nextMapping);
     setLoading(true);
     setErrorMsg(null);
+    if (!uploadedFile) {
+      setErrorMsg("Please upload the source file again before changing its column mapping.");
+      setLoading(false);
+      return;
+    }
+
     try {
+      const formData = new FormData();
+      formData.append("file", uploadedFile);
+      formData.append("mapping", JSON.stringify(nextMapping));
       const res = await fetch("/api/admin/students/import/validate", {
         method: "POST",
         credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fileName, fileType, headers, rawRows, mapping: nextMapping }),
+        body: formData,
       });
       const json = await res.json();
-      if (json.success) {
+      if (res.ok && json.success) {
+        setFileName(json.data.fileName);
+        setFileType(json.data.fileType);
+        setHeaders(json.data.headers || []);
         setValidationResults(json.data.results || []);
         setSummary(json.data.summary);
       } else {
         setErrorMsg(json.error || "Validation failed.");
       }
+    } catch (e: any) {
+      setErrorMsg(e?.message || "Validation failed.");
     } finally {
       setLoading(false);
     }
@@ -473,7 +492,7 @@ function BulkStudentImportContent() {
                         {loading ? "Parsing and validating spreadsheet..." : "Click to choose a .csv or .xlsx student file"}
                       </p>
                       <p className="text-[11px] text-[#64748B] mt-1">
-                        Max 10 MB, up to 10,000 rows. Macro-enabled workbooks (.xlsm, .xlsb) are blocked.
+                        Max {MAX_IMPORT_FILE_BYTES / (1024 * 1024)} MB, up to 10,000 rows. Macro-enabled workbooks (.xlsm, .xlsb) are blocked.
                       </p>
                       <input
                         type="file"

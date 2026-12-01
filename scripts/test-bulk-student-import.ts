@@ -5,6 +5,7 @@
  */
 
 import assert from "assert";
+import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import ExcelJS from "exceljs";
@@ -21,11 +22,14 @@ import {
   finalizeImportJob,
   formatErrorReportCsv,
   sanitizeCsvCell,
+  MAX_IMPORT_FILE_BYTES,
 } from "../lib/services/student-import.service";
 import { GET as templateGet } from "../app/api/admin/students/import/template/route";
 import { POST as validatePost } from "../app/api/admin/students/import/validate/route";
 import { POST as executePost } from "../app/api/admin/students/import/execute/route";
 import { GET as historyGet } from "../app/api/admin/students/import/history/route";
+
+process.env.JWT_SECRET = crypto.randomBytes(48).toString("base64");
 
 let passCount = 0;
 let totalCount = 0;
@@ -79,9 +83,13 @@ async function main() {
     userFindUnique: db.user.findUnique,
     queryRaw: db.$queryRaw,
     queryRawUnsafe: db.$queryRawUnsafe,
+    executeRaw: db.$executeRaw,
     executeRawUnsafe: db.$executeRawUnsafe,
     transaction: db.$transaction,
     subFindFirst: db.institutionSubscription.findFirst,
+    subFindMany: db.institutionSubscription.findMany,
+    platformUserFindMany: db.platformUser.findMany,
+    institutionMembershipFindFirst: db.institutionMembership.findFirst,
     uraFindMany: db.userRoleAssignment.findMany,
     jobCreate: db.studentImportJob.create,
     jobFindFirst: db.studentImportJob.findFirst,
@@ -124,13 +132,33 @@ async function main() {
       endsAt: subExpired ? new Date(Date.now() - 86400000) : new Date(Date.now() + 86400000),
       plan: { name: "Pro", code: "PRO", priceMonthly: 1000, currency: "INR" },
     });
+    (db.institutionSubscription as any).findMany = async () => [{
+      id: "sub_1",
+      institutionId: INST_A,
+      status: subExpired ? "EXPIRED" : "ACTIVE",
+      startsAt: new Date(Date.now() - 86400000 * 15),
+      endsAt: subExpired ? new Date(Date.now() - 86400000) : new Date(Date.now() + 86400000),
+      createdAt: new Date(Date.now() - 86400000 * 15),
+      plan: { name: "Pro", code: "PRO", priceMonthly: 1000, currency: "INR" },
+      events: [],
+    }];
 
     (db as any).$queryRaw = async (strings: TemplateStringsArray) => {
       const sql = strings.join(" ");
+      if (sql.includes('FROM "Institution" pi')) {
+        return [{
+          platformStatus: "ACTIVE",
+          archivedAt: null,
+          applicationStatus: "ACTIVE",
+          applicationActive: true,
+        }];
+      }
       if (sql.includes("InstitutionMembership")) return [{ id: "m1", status: "ACTIVE" }];
       return [];
     };
 
+    (db.platformUser as any).findMany = async () => [{ id: "platform-admin-1" }];
+    (db.institutionMembership as any).findFirst = async () => ({ id: "m1" });
     (db as any).$queryRawUnsafe = async (sql: string, ...params: any[]) => {
       if (sql.includes("FROM students")) {
         return studentsStore.filter((s) => s.institutionId === params[0]);
@@ -145,6 +173,7 @@ async function main() {
     };
 
     // Keep audit logging inside the in-memory test boundary.
+    (db as any).$executeRaw = async () => 1;
     (db as any).$executeRawUnsafe = async () => 1;
 
     (db.studentImportJob as any).create = async ({ data }: any) => {
@@ -584,15 +613,89 @@ async function main() {
           body: JSON.stringify({ action: "resume", jobId: j1.id }),
         })
       );
-      assert.strictEqual(crossRes.status, 400);
+      assert.strictEqual(crossRes.status, 403);
+    });
+
+    await check("16. Multipart validation reuses uploaded file data without returning duplicate raw rows", async () => {
+      resetMocks();
+      const formData = new FormData();
+      formData.append(
+        "file",
+        new File(
+          ["Full Name,Roll Number,Admission Number\nStudent One,R001,A001"],
+          "students.csv",
+          { type: "text/csv" }
+        )
+      );
+      formData.append(
+        "mapping",
+        JSON.stringify({
+          fullName: "Full Name",
+          rollNumber: "Roll Number",
+          admissionNumber: "Admission Number",
+        })
+      );
+
+      const response = await validatePost(
+        await makeReq("http://localhost/api/admin/students/import/validate", "POST", formData)
+      );
+      const result = await response.json();
+      assert.strictEqual(response.status, 200);
+      assert.strictEqual(result.data.summary.valid, 1);
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(result.data, "rawRows"), false);
+    });
+
+    await check("17. Rejects files above the Vercel-compatible upload limit", async () => {
+      await assert.rejects(
+        () =>
+          parseImportFileBuffer(
+            "oversized.csv",
+            "text/csv",
+            Buffer.alloc(MAX_IMPORT_FILE_BYTES + 1)
+          ),
+        /4 MB limit/
+      );
+    });
+
+    await check("18. Student and academic lookup failures are surfaced during validation", async () => {
+      for (const table of ["students", "academic_years", "courses"]) {
+        resetMocks();
+        (db as any).$queryRawUnsafe = async (sql: string) => {
+          if (sql.includes(`FROM ${table}`)) {
+            throw new Error(`${table} lookup unavailable`);
+          }
+          if (sql.includes("FROM students")) {
+            return [];
+          }
+          if (sql.includes("FROM academic_years")) {
+            return [];
+          }
+          if (sql.includes("FROM courses")) {
+            return [];
+          }
+          return [];
+        };
+
+        await assert.rejects(
+          () =>
+            validateStudentImportRows(INST_A, [
+              { rowNumber: 2, fullName: "Valid Student", rollNumber: "R100", admissionNumber: "A100" },
+            ]),
+          new RegExp(`${table} lookup unavailable`)
+        );
+      }
     });
   } finally {
     (db.user as any).findUnique = orig.userFindUnique;
     (db as any).$queryRaw = orig.queryRaw;
     (db as any).$queryRawUnsafe = orig.queryRawUnsafe;
+    (db as any).$executeRaw = orig.executeRaw;
     (db as any).$executeRawUnsafe = orig.executeRawUnsafe;
     (db as any).$transaction = orig.transaction;
     (db.institutionSubscription as any).findFirst = orig.subFindFirst;
+    (db.institutionSubscription as any).findMany = orig.subFindMany;
+    (db.platformUser as any).findMany = orig.platformUserFindMany;
+    (db.institutionMembership as any).findFirst = orig.institutionMembershipFindFirst;
     (db.userRoleAssignment as any).findMany = orig.uraFindMany;
     (db.studentImportJob as any).create = orig.jobCreate;
     (db.studentImportJob as any).findFirst = orig.jobFindFirst;

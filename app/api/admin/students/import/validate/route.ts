@@ -71,7 +71,6 @@ export async function POST(req: NextRequest) {
         fileType,
         headers,
         mapping,
-        rawRows,
         results: validation.results,
         summary: validation.summary,
       },
