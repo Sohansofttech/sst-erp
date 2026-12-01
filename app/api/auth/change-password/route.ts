@@ -4,6 +4,7 @@ import db from "@/lib/db";
 import { requireAuth, getAuthErrorStatus } from "@/lib/auth/session";
 import { signToken, AUTH_COOKIE_NAME, computePasswordSignature } from "@/lib/auth/jwt";
 import { SessionUser } from "@/types";
+import { getSecureCookieOptions } from "@/lib/auth/cookies";
 import {
   validatePasswordStrength,
   checkPwnedPassword,
@@ -146,24 +147,18 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    const sessionCookieOpts = getSecureCookieOptions(req, { maxAge: 60 * 60 * 24 });
+
     response.cookies.set({
       name: AUTH_COOKIE_NAME,
       value: newToken,
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      maxAge: 60 * 60 * 24,
+      ...sessionCookieOpts,
     });
 
     response.cookies.set({
       name: "sst_session",
       value: newToken,
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      maxAge: 60 * 60 * 24,
+      ...sessionCookieOpts,
     });
 
     return response;
