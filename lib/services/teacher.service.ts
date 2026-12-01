@@ -64,6 +64,7 @@ import {
 import { getSession } from "@/lib/auth/session"
 import type { TeacherRole } from "@/lib/auth/roles"
 import { calculateAttendance, RawAttendanceRecord } from "@/lib/services/attendance-calculator"
+import { notifyStudentAndParents } from "@/lib/services/notification.service"
 
 // ---------------------------------------------------------------------------
 // Multi-tenant Active Teacher Resolution (with strict authentication & tenant isolation)
@@ -2492,6 +2493,18 @@ export async function publishInternalAssessment(
     publishedToStudents: true,
     marks: current.marks.map((m) => ({ ...m, status: "locked" })),
   }
+
+  const assessedStudentIds = current.marks.map((m) => m.studentId).filter(Boolean)
+  if (assessedStudentIds.length > 0) {
+    await notifyStudentAndParents({
+      institutionId: activeTenantId,
+      studentIds: assessedStudentIds,
+      title: `Internal Assessment Published: ${current.title}`,
+      message: `Marks for "${current.title}" (${current.subjectName}) have been published. View your Internal Assessment section for details.`,
+      category: "ACADEMIC",
+    })
+  }
+
   return clone(updated)
 }
 
@@ -2879,14 +2892,26 @@ export async function createAssignment(
     }
   })
 
-  const rosterCount = await prisma.students.count({
+  const secStudentsForNotif = await prisma.students.findMany({
     where: {
       institutionId: activeTenantId,
       currentSemester: parseSectionId(input.sectionId).semester,
       currentSection: parseSectionId(input.sectionId).section,
       status: "ACTIVE",
     },
+    select: { id: true },
   })
+  const rosterCount = secStudentsForNotif.length
+
+  if ((input.status ?? "published") === "published" && secStudentsForNotif.length > 0) {
+    await notifyStudentAndParents({
+      institutionId: activeTenantId,
+      studentIds: secStudentsForNotif.map((s: any) => s.id),
+      title: `New Assignment: ${input.title}`,
+      message: `A new assignment for ${input.subjectName} ("${input.title}") has been posted. Due date: ${input.dueDate}.`,
+      category: "ACADEMIC",
+    })
+  }
 
   const created: Assignment = {
     id,
@@ -2985,6 +3010,15 @@ export async function gradeAssignmentSubmission(
       feedback: updatedDb.feedback ?? undefined,
       gradedAt: new Date().toISOString(),
     }
+
+    await notifyStudentAndParents({
+      institutionId: activeTenantId,
+      studentIds: [updatedDb.studentId],
+      includeParents: false,
+      title: `Assignment Graded: ${(existingSub as any).assignment?.title || "Coursework"}`,
+      message: `Your submission has been graded (${obtainedMarks} marks).${feedback ? ` Feedback: ${feedback}` : ""}`,
+      category: "ACADEMIC",
+    })
 
     return clone(updated)
   }
@@ -4260,6 +4294,17 @@ export async function publishResultEntry(
     entryStatus: entryStatus ?? current.entryStatus,
     lastUpdatedAt: new Date().toISOString(),
   }
+
+  if (publicationStatus === "published" && current.rows?.length > 0) {
+    await notifyStudentAndParents({
+      institutionId: activeTenantId,
+      studentIds: current.rows.map((r) => r.studentId),
+      title: `Exam Result Published: ${current.subjectName}`,
+      message: `Your ${current.examName} result for ${current.subjectName} has been published.`,
+      category: "EXAMINATION",
+    })
+  }
+
   return clone(updated)
 }
 
@@ -5163,6 +5208,14 @@ export async function reviewStudentLeaveRequest(
     reviewerRemarks,
     appliedAt: dbReq ? dbReq.createdAt.toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10),
   }
+
+  await notifyStudentAndParents({
+    institutionId: activeTenantId,
+    studentIds: [studentId],
+    title: `Leave Request ${decision === "approved" ? "Approved" : "Rejected"}`,
+    message: `Your ${leaveType} leave request (${fromDate} to ${toDate}) has been ${decision}.${reviewerRemarks ? ` Remarks: ${reviewerRemarks}` : ""}`,
+    category: "ACADEMIC",
+  })
 
   return clone(updated)
 }

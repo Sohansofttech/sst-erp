@@ -1,5 +1,5 @@
-import { redirect } from "next/navigation";
+import { StudentParentDashboard } from "@/components/dashboard/StudentParentDashboard";
 
-export default function StudentDashboardRedirect() {
-  redirect("/dashboard");
+export default function StudentDashboardPage() {
+  return <StudentParentDashboard />;
 }

@@ -13,6 +13,7 @@ interface NotificationItem {
   isRead: boolean;
   createdAt: string;
   actionUrl?: string | null;
+  actionLabel?: string | null;
 }
 
 interface NotificationDropdownProps {
@@ -52,8 +53,17 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
         setIsOpen(false);
       }
     };
+    const handleRefresh = () => {
+      fetchNotifications();
+    };
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    window.addEventListener("notificationsUpdated", handleRefresh);
+    window.addEventListener("activeChildChanged", handleRefresh);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      window.removeEventListener("notificationsUpdated", handleRefresh);
+      window.removeEventListener("activeChildChanged", handleRefresh);
+    };
   }, []);
 
   const handleToggle = () => {
@@ -172,9 +182,8 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
               notifications.map((item) => (
                 <div
                   key={item.id}
-                  className={`p-3.5 hover:bg-[#EEF1F5] transition-colors ${
-                    !item.isRead ? "bg-[#FFFBEB]/40" : ""
-                  }`}
+                  className={`p-3.5 hover:bg-[#EEF1F5] transition-colors ${!item.isRead ? "bg-[#FFFBEB]/40" : ""
+                    }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex-1 min-w-0">
@@ -193,7 +202,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                           href={item.actionUrl}
                           onClick={() => { void markRead(item.id); setIsOpen(false); }}
                         >
-                          Review subscription details
+                          {item.actionLabel || (item.actionUrl === "/admin/subscriptions" ? "Review subscription details" : "View Details")}
                         </Link>
                       )}
                       <span className="text-[11px] text-[#94A3B8] mt-1.5 block">

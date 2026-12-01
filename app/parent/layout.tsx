@@ -1,5 +1,6 @@
-﻿import { Suspense } from "react";
+import { Suspense } from "react";
 import { verifyPortalPageAccess } from "@/lib/security/portal-page-guard";
+import { PortalLoadingSkeleton } from "@/components/shared/PortalLoadingSkeleton";
 
 async function ParentAccessGuard({ children }: { children: React.ReactNode }) {
   await verifyPortalPageAccess("PARENT");
@@ -12,7 +13,7 @@ export default function ParentPortalLayout({
   children: React.ReactNode;
 }) {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-[#EEF1F5]" />}>
+    <Suspense fallback={<PortalLoadingSkeleton />}>
       <ParentAccessGuard>{children}</ParentAccessGuard>
     </Suspense>
   );

@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { connection } from "next/server";
 import { requireTenantPageSession } from "@/lib/security/tenant-page-guard";
+import { PortalLoadingSkeleton } from "@/components/shared/PortalLoadingSkeleton";
 
 async function DashboardRequestBoundary({ children }: { children: React.ReactNode }) {
   await connection();
@@ -10,7 +11,7 @@ async function DashboardRequestBoundary({ children }: { children: React.ReactNod
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-background" />}>
+    <Suspense fallback={<PortalLoadingSkeleton />}>
       <DashboardRequestBoundary>{children}</DashboardRequestBoundary>
     </Suspense>
   );
