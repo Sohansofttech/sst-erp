@@ -109,7 +109,7 @@ export async function resolveAdminContext(
     if (dbRole !== "SUPER_ADMIN" && dbUser.platformRole !== "SUPER_ADMIN") {
       throw new ForbiddenError("Access denied: Account is no longer authorized as Super Admin.");
     }
-  } else if (dbRole !== "ADMIN" && dbRole !== "INSTITUTION_ADMIN") {
+  } else if (!isAdminPortalRole(dbRole)) {
     throw new ForbiddenError("Access denied: Institution Admin account is no longer authorized.");
   }
 
