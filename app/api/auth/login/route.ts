@@ -45,6 +45,7 @@ import {
   MFA_CHALLENGE_COOKIE,
 } from "@/lib/security/totp-mfa";
 import { getClientIp } from "@/lib/security/client-ip";
+import { getSecureCookieOptions } from "@/lib/auth/cookies";
 
 export async function POST(req: NextRequest) {
   try {
@@ -687,11 +688,7 @@ export async function POST(req: NextRequest) {
           mfaRes.cookies.set({
             name: MFA_CHALLENGE_COOKIE,
             value: challengeToken,
-            httpOnly: true,
-            secure: process.env.NODE_ENV === "production",
-            sameSite: "lax",
-            path: "/",
-            maxAge: 300,
+            ...getSecureCookieOptions(req, { maxAge: 300 }),
           });
           return mfaRes;
         }
@@ -726,6 +723,7 @@ export async function POST(req: NextRequest) {
       institution: institutionDetails,
     };
     delete safeUser.passwordSig;
+    delete (safeUser as any).passwordSignature;
 
     const response = NextResponse.json({
       success: true,
@@ -738,46 +736,38 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    const sessionCookieOpts = getSecureCookieOptions(req, { maxAge: 60 * 60 * 24 });
+
     response.cookies.set({
       name: AUTH_COOKIE_NAME,
       value: token,
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      maxAge: 60 * 60 * 24, // 24 hours
+      ...sessionCookieOpts,
     });
 
     response.cookies.set({
       name: "sst_session",
       value: token,
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      maxAge: 60 * 60 * 24, // 24 hours
+      ...sessionCookieOpts,
     });
 
     // A normal login must never inherit a Super Admin support context.
     response.cookies.set({
       name: SUPPORT_ACCESS_COOKIE_NAME,
       value: "",
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      expires: new Date(0),
+      ...getSecureCookieOptions(req, { expires: new Date(0) }),
     });
 
     if (teacherToken) {
       response.cookies.set({
         name: TEACHER_AUTH_COOKIE,
         value: teacherToken,
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "lax",
-        path: "/",
-        maxAge: 60 * 60 * 24, // 24 hours
+        ...sessionCookieOpts,
+      });
+    } else {
+      response.cookies.set({
+        name: TEACHER_AUTH_COOKIE,
+        value: "",
+        ...getSecureCookieOptions(req, { expires: new Date(0) }),
       });
     }
 

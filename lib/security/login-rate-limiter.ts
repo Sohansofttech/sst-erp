@@ -246,7 +246,7 @@ export async function recordSuccessfulLogin(params: {
   resetMemoryBucket(accountKey);
 
   try {
-    const deletePromise = db.loginRateLimit.delete({
+    const deletePromise = db.loginRateLimit.deleteMany({
       where: { key: accountKey },
     });
     let timer: NodeJS.Timeout | undefined;
@@ -258,7 +258,7 @@ export async function recordSuccessfulLogin(params: {
       if (timer) clearTimeout(timer);
     });
   } catch {
-    // Ignore not found or DB fallback
+    // Ignore DB fallback errors
   }
 }
 

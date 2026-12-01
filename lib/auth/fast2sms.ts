@@ -25,7 +25,7 @@ export function validateIndianMobile(mobile: string): boolean {
 }
 
 function getApiKey() {
-  const apiKey = process.env.FAST2SMS_API_KEY?.trim();
+  const apiKey = (process.env.FAST2SMS_API_KEY || process.env.FAST2SMS_AUTH_KEY)?.trim();
   if (!apiKey) {
     throw new Fast2SmsError(
       "Fast2SMS API key is not configured.",
@@ -36,16 +36,42 @@ function getApiKey() {
   return apiKey;
 }
 
+export const DEFAULT_FAST2SMS_OTP_ID = "f39f43a682";
+export const DEFAULT_FAST2SMS_OTP_EXPIRY = 15;
+export const DEFAULT_FAST2SMS_OTP_LENGTH = 6;
+
 export type Fast2SmsOtpSettings = {
   otpId: string;
   otpExpiry: number;
   otpLength: number;
 };
 
+export function resolveVariablesValues(
+  otp: string,
+  otpExpiry: number,
+  explicitVariables?: string
+): string | undefined {
+  const configured = explicitVariables?.trim() ?? process.env.FAST2SMS_VARIABLES_VALUES?.trim();
+  if (configured !== undefined && configured !== "") {
+    if (configured.toLowerCase() === "omit" || configured.toLowerCase() === "none") {
+      return undefined;
+    }
+    return configured
+      .replace(/\{otp\}/gi, otp)
+      .replace(/\{expiry\}/gi, String(otpExpiry));
+  }
+  // Confirmed template mapping: include the generated OTP in variables_values without assuming unverified additional variables
+  return otp;
+}
+
 export function getFast2SmsOtpSettings(): Fast2SmsOtpSettings {
-  const otpId = process.env.FAST2SMS_OTP_ID?.trim();
-  const otpExpiry = Number(process.env.FAST2SMS_OTP_EXPIRY);
-  const otpLength = Number(process.env.FAST2SMS_OTP_LENGTH);
+  const envOtpId = process.env.FAST2SMS_OTP_ID?.trim();
+  const envOtpExpiry = process.env.FAST2SMS_OTP_EXPIRY?.trim();
+  const envOtpLength = process.env.FAST2SMS_OTP_LENGTH?.trim();
+
+  const otpId = envOtpId || DEFAULT_FAST2SMS_OTP_ID;
+  const otpExpiry = envOtpExpiry ? Number(envOtpExpiry) : DEFAULT_FAST2SMS_OTP_EXPIRY;
+  const otpLength = envOtpLength ? Number(envOtpLength) : DEFAULT_FAST2SMS_OTP_LENGTH;
 
   if (!otpId) {
     throw new Fast2SmsError(
@@ -177,7 +203,7 @@ async function requestFast2Sms(
   return data;
 }
 
-export async function sendOtp(mobile: string, otp: string) {
+export async function sendOtp(mobile: string, otp: string, variablesValues?: string) {
   const { otpId, otpExpiry, otpLength } = getFast2SmsOtpSettings();
   if (!/^\d+$/.test(otp) || otp.length !== otpLength) {
     throw new Fast2SmsError(
@@ -187,11 +213,18 @@ export async function sendOtp(mobile: string, otp: string) {
     );
   }
 
-  return requestFast2Sms({
+  const payload: Record<string, string | number> = {
     mobile,
     otp_id: otpId,
     otp_expiry: otpExpiry,
     otp_length: otpLength,
     otp,
-  });
+  };
+
+  const variables = resolveVariablesValues(otp, otpExpiry, variablesValues);
+  if (variables) {
+    payload.variables_values = variables;
+  }
+
+  return requestFast2Sms(payload);
 }

@@ -1,5 +1,6 @@
 import { Suspense } from "react"
 import { redirect } from "next/navigation"
+import { connection } from "next/server"
 import { ForbiddenError, getSession } from "@/lib/auth/session"
 import { getTeacherSession } from "@/lib/auth/teacher-session"
 import { LoadingState } from "@/components/shared/StateViews"
@@ -33,6 +34,7 @@ async function TeacherLayoutResolver({
   params: Promise<{ slug: string }>
   children: React.ReactNode
 }) {
+  await connection()
   const { slug } = await params
 
   // 1. Check if user is a student attempting to access faculty portal

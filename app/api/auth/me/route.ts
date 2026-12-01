@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSession, getAuthErrorStatus } from "@/lib/auth/session";
 import db from "@/lib/db";
-import { AUTH_COOKIE_NAME } from "@/lib/auth/jwt";
+import { AUTH_COOKIE_NAME, SUPPORT_ACCESS_COOKIE_NAME } from "@/lib/auth/jwt";
+import { TEACHER_AUTH_COOKIE } from "@/lib/auth/teacher-session";
 import { isTemporaryPasswordActive } from "@/lib/services/credential-management.service";
 import { getRoleLandingRoute, isAdminPortalRole } from "@/lib/security/rbac";
 import { resolveUserPermissionsFromDb } from "@/lib/security/rbac-server";
@@ -240,6 +241,20 @@ export async function POST() {
 
   response.cookies.set({
     name: "sst_session",
+    value: "",
+    path: "/",
+    expires: new Date(0),
+  });
+
+  response.cookies.set({
+    name: TEACHER_AUTH_COOKIE,
+    value: "",
+    path: "/",
+    expires: new Date(0),
+  });
+
+  response.cookies.set({
+    name: SUPPORT_ACCESS_COOKIE_NAME,
     value: "",
     path: "/",
     expires: new Date(0),
