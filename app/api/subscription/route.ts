@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSession } from "@/lib/auth/session";
+import { getSession, UnauthorizedError, ForbiddenError } from "@/lib/auth/session";
 import { assertSupportAccess, SUPPORT_READ } from "@/lib/security/support-access";
 import db from "@/lib/db";
+import { z } from "zod";
 import {
   getInstitutionSubscriptionStatus,
   getAvailableSubscriptionPlans,
   getSubscriptionPlanById,
 } from "@/lib/services/subscription.service";
+
+const ALLOWED_SUBSCRIPTION_ROLES = new Set(["ADMIN", "INSTITUTION_ADMIN", "SUPER_ADMIN"]);
 
 export async function GET(req: NextRequest) {
   try {
@@ -19,7 +22,7 @@ export async function GET(req: NextRequest) {
     }
 
     const roleUpper = (session.role || "").toUpperCase();
-    if (!["ADMIN", "INSTITUTION_ADMIN", "SUPER_ADMIN"].includes(roleUpper)) {
+    if (!ALLOWED_SUBSCRIPTION_ROLES.has(roleUpper)) {
       return NextResponse.json(
         { success: false, error: "Access denied: Account is not authorized to manage institutional subscriptions." },
         { status: 403 }
@@ -52,14 +55,14 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    if (!institutionId) {
+    const parsedInstitutionId = z.uuid().safeParse(institutionId);
+    if (!parsedInstitutionId.success) {
       return NextResponse.json(
-        { success: false, error: "No institutional tenant bound to authenticated session." },
+        { success: false, error: "Invalid or missing institutional tenant identifier." },
         { status: 400 }
       );
     }
-
-    const resolvedInstId: string = institutionId;
+    const resolvedInstId = parsedInstitutionId.data;
 
     // 1. Authoritative Current Subscription Status
     const currentSubscription = await getInstitutionSubscriptionStatus(resolvedInstId);
@@ -73,7 +76,9 @@ export async function GET(req: NextRequest) {
     let selectedPlanError: string | null = null;
 
     if (planIdParam) {
-      selectedPlan = await getSubscriptionPlanById(planIdParam);
+      if (z.uuid().safeParse(planIdParam).success) {
+        selectedPlan = await getSubscriptionPlanById(planIdParam);
+      }
       if (!selectedPlan) {
         selectedPlanError = "The selected subscription plan does not exist or is currently unavailable.";
       }
@@ -81,7 +86,7 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      institutionId,
+      institutionId: resolvedInstId,
       institutionName: session.institutionName || "Current Institution",
       data: {
         currentSubscription,
@@ -90,10 +95,24 @@ export async function GET(req: NextRequest) {
         selectedPlanError,
       },
     });
-  } catch (error: any) {
-    console.error("[SubscriptionPortal:GET] Error:", error?.message || error);
+  } catch (error: unknown) {
+    if (error instanceof UnauthorizedError) {
+      return NextResponse.json(
+        { success: false, error: error.message },
+        { status: 401 }
+      );
+    }
+    if (error instanceof ForbiddenError) {
+      return NextResponse.json(
+        { success: false, error: error.message },
+        { status: 403 }
+      );
+    }
+    console.error("[SubscriptionPortal:GET] Error", {
+      name: error instanceof Error ? error.name : "UnknownError",
+    });
     return NextResponse.json(
-      { success: false, error: error?.message || "Internal server error." },
+      { success: false, error: "Could not load subscription portal details." },
       { status: 500 }
     );
   }

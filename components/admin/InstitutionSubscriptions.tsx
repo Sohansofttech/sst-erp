@@ -1,9 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Script from "next/script";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import {
+  canBeginSubscriptionCheckout,
+  resolveCheckoutScriptReadyState,
+} from "@/lib/billing/subscription-checkout";
 
 type Plan = {
   id: string;
@@ -142,11 +146,36 @@ export function InstitutionSubscriptions({
   transactionPagination?: TransactionPagination;
 }) {
   const router = useRouter();
+  const submitLockRef = useRef(false);
   const [checkoutReady, setCheckoutReady] = useState(false);
   const [checkoutLoadFailed, setCheckoutLoadFailed] = useState(false);
+  const [scriptReloadKey, setScriptReloadKey] = useState(0);
   const [pendingPlanId, setPendingPlanId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.Razorpay) {
+      setCheckoutReady(true);
+      setCheckoutLoadFailed(false);
+    }
+  }, []);
+
+  const releaseCheckoutLock = () => {
+    submitLockRef.current = false;
+    setPendingPlanId(null);
+  };
+
+  const retryCheckoutScript = () => {
+    setCheckoutLoadFailed(false);
+    setErrorMessage("");
+    if (typeof window !== "undefined" && window.Razorpay) {
+      setCheckoutReady(true);
+      return;
+    }
+    setCheckoutReady(false);
+    setScriptReloadKey((attempt) => attempt + 1);
+  };
 
   const money = (amount: number, currency: string) =>
     new Intl.NumberFormat("en-IN", { style: "currency", currency }).format(amount);
@@ -163,9 +192,14 @@ export function InstitutionSubscriptions({
   };
 
   const startCheckout = async (plan: Plan, renewalSubscriptionId?: string) => {
+    if (submitLockRef.current || pendingPlanId !== null) {
+      return;
+    }
+    submitLockRef.current = true;
     setPendingPlanId(plan.id);
     setErrorMessage("");
     setSuccessMessage("");
+    let keepLockForModal = false;
     try {
       const response = await fetch("/api/admin/subscriptions/order", {
         method: "POST",
@@ -195,8 +229,9 @@ export function InstitutionSubscriptions({
         name: "SST ERP",
         description: checkoutData.description || plan.name,
         theme: { color: "#123B5A" },
-        modal: { ondismiss: () => setPendingPlanId(null) },
+        modal: { ondismiss: releaseCheckoutLock },
         handler: async (payment) => {
+          submitLockRef.current = true;
           setPendingPlanId(plan.id);
           try {
             const verifyResponse = await fetch("/api/admin/subscriptions/verify", {
@@ -217,29 +252,40 @@ export function InstitutionSubscriptions({
           } catch (error) {
             setErrorMessage(error instanceof Error ? error.message : "Could not verify the payment.");
           } finally {
-            setPendingPlanId(null);
+            releaseCheckoutLock();
           }
         },
       });
       checkout.on("payment.failed", (failure) => {
-        setPendingPlanId(null);
+        releaseCheckoutLock();
         setErrorMessage(failure.error?.description || "Payment failed. You can try again.");
       });
       checkout.open();
+      keepLockForModal = true;
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : "Could not start subscription checkout.");
     } finally {
-      setPendingPlanId(null);
+      if (!keepLockForModal) {
+        releaseCheckoutLock();
+      }
     }
   };
 
   return (
     <div className="space-y-8">
       <Script
-        src="https://checkout.razorpay.com/v1/checkout.js"
+        key={`razorpay-checkout-${scriptReloadKey}`}
+        src={`https://checkout.razorpay.com/v1/checkout.js${scriptReloadKey > 0 ? `?retry=${scriptReloadKey}` : ""}`}
         strategy="afterInteractive"
-        onReady={() => setCheckoutReady(true)}
-        onError={() => setCheckoutLoadFailed(true)}
+        onReady={() => {
+          const next = resolveCheckoutScriptReadyState(typeof window !== "undefined" && Boolean(window.Razorpay));
+          setCheckoutReady(next.checkoutReady);
+          setCheckoutLoadFailed(next.checkoutLoadFailed);
+        }}
+        onError={() => {
+          setCheckoutReady(false);
+          setCheckoutLoadFailed(true);
+        }}
       />
       <header>
         <h1 className="text-2xl font-bold text-slate-900">Subscriptions &amp; Billing</h1>
@@ -248,7 +294,18 @@ export function InstitutionSubscriptions({
 
       {errorMessage && <p className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800" role="alert">{errorMessage}</p>}
       {successMessage && <p className="rounded-md border border-green-200 bg-green-50 p-3 text-sm text-green-800" role="status">{successMessage}</p>}
-      {checkoutLoadFailed && <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" role="alert">Razorpay Checkout could not be loaded. Check your connection and reload the page.</p>}
+      {checkoutLoadFailed && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" role="alert">
+          <span>Razorpay Checkout could not be loaded. Check your connection and retry loading checkout.</span>
+          <button
+            type="button"
+            className="rounded border border-amber-400 bg-white px-3 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+            onClick={retryCheckoutScript}
+          >
+            Retry checkout script
+          </button>
+        </div>
+      )}
 
       <section aria-labelledby="student-usage" className="rounded-lg border border-slate-200 bg-white p-5">
         <h2 id="student-usage" className="text-lg font-semibold text-slate-900">Student capacity</h2>
@@ -292,7 +349,14 @@ export function InstitutionSubscriptions({
               const activeWithoutExpiry = subscriptions.some((item) =>
                 item.planId === plan.id && item.status === "ACTIVE" && item.endsAt === null
               );
-              const canCheckout = plan.currency.toUpperCase() === "INR" && (plan.price === 0 || checkoutReady);
+              const canStartCheckout = canBeginSubscriptionCheckout({
+                inFlight: false,
+                pendingPlanId,
+                planPrice: plan.price,
+                planCurrency: plan.currency,
+                checkoutReady,
+                activeWithoutExpiry,
+              });
               return (
                 <article key={plan.id} className="flex flex-col rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
                   <h3 className="text-lg font-semibold text-slate-900">{plan.name}</h3>
@@ -310,7 +374,7 @@ export function InstitutionSubscriptions({
                   <button
                     className="mt-5 rounded-md bg-[#123B5A] px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
                     type="button"
-                    disabled={pendingPlanId !== null || !canCheckout || activeWithoutExpiry}
+                    disabled={!canStartCheckout}
                     onClick={() => startCheckout(plan, active?.id)}
                   >
                     {pendingPlanId === plan.id

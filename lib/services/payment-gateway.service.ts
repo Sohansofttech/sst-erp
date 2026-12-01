@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import db from "../db";
 import {
   PaymentGatewayProvider,
@@ -24,6 +25,33 @@ const gatewayCache = new Map<string, Record<PaymentGatewayProvider, DecryptedGat
 const preferencesCache = new Map<string, PaymentPreferences>();
 const webhookTokenIndex = new Map<string, { institutionId: string; provider: PaymentGatewayProvider }>();
 const processedWebhookEvents = new Set<string>();
+
+const WEBHOOK_PROCESSING_LEASE_MS = 60 * 1000;
+
+function getWebhookEventKey(eventId: string): string {
+  return `webhook_event:${eventId}`;
+}
+
+function isProcessedWebhookValue(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const record = value as Record<string, unknown>;
+  if (record.status === "PROCESSED") return true;
+  // Backwards compatibility with legacy rows written before two-phase status tracking
+  return record.status !== "PROCESSING" && Boolean(record.processedAt);
+}
+
+export type BeginWebhookEventResult =
+  | { status: "CLAIMED"; claimToken: string }
+  | { status: "DUPLICATE" }
+  | { status: "IN_PROGRESS" };
+
+export type CompleteWebhookEventResult =
+  | { completed: true }
+  | { completed: false; reason: "CLAIM_LOST" };
+
+export type ReleaseWebhookEventResult = {
+  released: boolean;
+};
 
 function getBaseWebhookUrl(token: string): string {
   const host = process.env.NEXTAUTH_URL || process.env.APP_URL || "https://erp.sohansoft.in";
@@ -613,39 +641,246 @@ export class PaymentGatewayService {
   }
 
   /**
+   * Claims a webhook event atomically in PostgreSQL without permanently consuming its
+   * event ID until completion. Uses INSERT ... ON CONFLICT DO UPDATE with lease expiry
+   * fencing so concurrent workers and expired-lease reclaims cannot both acquire CLAIMED.
+   */
+  static async beginWebhookEvent(
+    eventId: string,
+    institutionId: string,
+    provider: string,
+    options?: { requirePersistence?: boolean; leaseMs?: number; now?: Date }
+  ): Promise<BeginWebhookEventResult> {
+    const normalizedEventId = eventId?.trim();
+    if (!normalizedEventId) {
+      throw new Error("Webhook event identifier is required for idempotency.");
+    }
+
+    if (processedWebhookEvents.has(normalizedEventId)) {
+      return { status: "DUPLICATE" };
+    }
+
+    const leaseSeconds = Math.max(1, (options?.leaseMs ?? WEBHOOK_PROCESSING_LEASE_MS) / 1000);
+    const nowIso = options?.now ? options.now.toISOString() : null;
+    const claimToken = randomUUID();
+    const key = getWebhookEventKey(normalizedEventId);
+    const description = `Processing webhook event ${normalizedEventId}`;
+
+    try {
+      const claimedRows = await db.$queryRaw<Array<{ key: string; value: unknown }>>`
+        INSERT INTO "PlatformSetting" ("key", "value", "description", "updatedAt")
+        VALUES (
+          ${key},
+          jsonb_build_object(
+            'status', 'PROCESSING',
+            'eventId', ${normalizedEventId}::text,
+            'institutionId', ${institutionId}::text,
+            'provider', ${provider}::text,
+            'claimToken', ${claimToken}::text,
+            'startedAt', to_char(COALESCE(${nowIso}::timestamptz, NOW()) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+            'leaseExpiresAt', to_char((COALESCE(${nowIso}::timestamptz, NOW()) + (${leaseSeconds}::double precision * interval '1 second')) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+          ),
+          ${description},
+          COALESCE(${nowIso}::timestamptz, NOW())
+        )
+        ON CONFLICT ("key") DO UPDATE
+        SET
+          "value" = EXCLUDED."value",
+          "description" = EXCLUDED."description",
+          "updatedAt" = EXCLUDED."updatedAt"
+        WHERE
+          COALESCE("PlatformSetting"."value"->>'status', '') = 'PROCESSING'
+          AND NULLIF("PlatformSetting"."value"->>'leaseExpiresAt', '') IS NOT NULL
+          AND ("PlatformSetting"."value"->>'leaseExpiresAt')::timestamptz <= COALESCE(${nowIso}::timestamptz, NOW())
+        RETURNING "key", "value"
+      `;
+
+      const claimedRow = Array.isArray(claimedRows) ? claimedRows[0] : undefined;
+      const persistedToken =
+        claimedRow?.value && typeof claimedRow.value === "object"
+          ? (claimedRow.value as Record<string, unknown>).claimToken
+          : undefined;
+      if (claimedRow && persistedToken === claimToken) {
+        return { status: "CLAIMED", claimToken };
+      }
+
+      const existingRows = await db.$queryRaw<Array<{ value: unknown }>>`
+        SELECT "value" FROM "PlatformSetting" WHERE "key" = ${key} LIMIT 1
+      `;
+      const existing = Array.isArray(existingRows) ? existingRows[0] : undefined;
+      if (existing && isProcessedWebhookValue(existing.value)) {
+        processedWebhookEvents.add(normalizedEventId);
+        return { status: "DUPLICATE" };
+      }
+      return { status: "IN_PROGRESS" };
+    } catch (error: any) {
+      if (options?.requirePersistence) {
+        throw error;
+      }
+      return { status: "CLAIMED", claimToken };
+    }
+  }
+
+  /**
+   * Atomically transitions an active PROCESSING claim to PROCESSED only when key,
+   * PROCESSING status, claimToken, and unexpired lease all match in PostgreSQL.
+   * Never recreates a missing/lost claim and never overwrites another worker's claim.
+   */
+  static async completeWebhookEvent(
+    eventId: string,
+    institutionId: string,
+    provider: string,
+    claimToken?: string,
+    options?: { requirePersistence?: boolean; now?: Date }
+  ): Promise<CompleteWebhookEventResult> {
+    const normalizedEventId = eventId?.trim();
+    if (!normalizedEventId) {
+      throw new Error("Webhook event identifier is required for idempotency.");
+    }
+
+    const normalizedClaimToken = claimToken?.trim();
+    if (!normalizedClaimToken) {
+      return { completed: false, reason: "CLAIM_LOST" };
+    }
+
+    const key = getWebhookEventKey(normalizedEventId);
+    const description = `Processed webhook event ${normalizedEventId}`;
+    const nowIso = options?.now ? options.now.toISOString() : null;
+
+    try {
+      const updatedRows = await db.$queryRaw<Array<{ key: string }>>`
+        UPDATE "PlatformSetting"
+        SET
+          "value" = jsonb_build_object(
+            'status', 'PROCESSED',
+            'eventId', ${normalizedEventId}::text,
+            'institutionId', ${institutionId}::text,
+            'provider', ${provider}::text,
+            'claimToken', ${normalizedClaimToken}::text,
+            'processedAt', to_char(COALESCE(${nowIso}::timestamptz, NOW()) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+          ),
+          "description" = ${description},
+          "updatedAt" = COALESCE(${nowIso}::timestamptz, NOW())
+        WHERE "key" = ${key}
+          AND COALESCE("value"->>'status', '') = 'PROCESSING'
+          AND "value"->>'claimToken' = ${normalizedClaimToken}
+          AND (
+            NULLIF("value"->>'leaseExpiresAt', '') IS NULL
+            OR ("value"->>'leaseExpiresAt')::timestamptz > COALESCE(${nowIso}::timestamptz, NOW())
+          )
+        RETURNING "key"
+      `;
+
+      if (Array.isArray(updatedRows) && updatedRows.length === 1) {
+        processedWebhookEvents.add(normalizedEventId);
+        return { completed: true };
+      }
+
+      return { completed: false, reason: "CLAIM_LOST" };
+    } catch (error: any) {
+      if (options?.requirePersistence) {
+        throw error;
+      }
+      processedWebhookEvents.add(normalizedEventId);
+      return { completed: true };
+    }
+  }
+
+  /**
+   * Atomically deletes an active PROCESSING lease only when key, PROCESSING status,
+   * claimToken, and unexpired lease all match in PostgreSQL so a stale worker never
+   * releases a newer worker's reclaimed lease.
+   */
+  static async releaseWebhookEvent(
+    eventId: string,
+    claimToken?: string,
+    options?: { now?: Date }
+  ): Promise<ReleaseWebhookEventResult> {
+    const normalizedEventId = eventId?.trim();
+    const normalizedClaimToken = claimToken?.trim();
+    if (!normalizedEventId || !normalizedClaimToken) {
+      return { released: false };
+    }
+
+    const key = getWebhookEventKey(normalizedEventId);
+    const nowIso = options?.now ? options.now.toISOString() : null;
+
+    try {
+      const deletedRows = await db.$queryRaw<Array<{ key: string }>>`
+        DELETE FROM "PlatformSetting"
+        WHERE "key" = ${key}
+          AND COALESCE("value"->>'status', '') = 'PROCESSING'
+          AND "value"->>'claimToken' = ${normalizedClaimToken}
+          AND (
+            NULLIF("value"->>'leaseExpiresAt', '') IS NULL
+            OR ("value"->>'leaseExpiresAt')::timestamptz > COALESCE(${nowIso}::timestamptz, NOW())
+          )
+        RETURNING "key"
+      `;
+
+      return { released: Array.isArray(deletedRows) && deletedRows.length === 1 };
+    } catch {
+      // Best-effort cleanup; expired leases can still be reclaimed atomically via DB NOW()
+      return { released: false };
+    }
+  }
+
+  /**
    * Enforces webhook idempotency by tracking processed event IDs.
    * Returns true if newly recorded, false if previously processed (duplicate).
+   * When requirePersistence is true, database failures throw instead of falling back to memory.
    */
-  static async recordWebhookEvent(eventId: string, institutionId: string, provider: string): Promise<boolean> {
-    if (!eventId) return true;
+  static async recordWebhookEvent(
+    eventId: string,
+    institutionId: string,
+    provider: string,
+    options?: { requirePersistence?: boolean }
+  ): Promise<boolean> {
+    const normalizedEventId = eventId?.trim();
+    if (!normalizedEventId) {
+      throw new Error("Webhook event identifier is required for idempotency.");
+    }
 
-    if (processedWebhookEvents.has(eventId)) {
+    if (processedWebhookEvents.has(normalizedEventId)) {
       return false; // Duplicate
     }
 
     try {
-      const key = `webhook_event:${eventId}`;
+      const key = getWebhookEventKey(normalizedEventId);
       const existing: any = await db.platformSetting.findUnique({
         where: { key },
       });
 
       if (existing) {
-        processedWebhookEvents.add(eventId);
+        processedWebhookEvents.add(normalizedEventId);
         return false;
       }
 
       await db.platformSetting.create({
         data: {
           key,
-          value: { eventId, institutionId, provider, processedAt: new Date().toISOString() } as any,
-          description: `Processed webhook event ${eventId}`,
+          value: {
+            status: "PROCESSED",
+            eventId: normalizedEventId,
+            institutionId,
+            provider,
+            processedAt: new Date().toISOString(),
+          } as any,
+          description: `Processed webhook event ${normalizedEventId}`,
         },
       });
 
-      processedWebhookEvents.add(eventId);
+      processedWebhookEvents.add(normalizedEventId);
       return true;
-    } catch {
-      processedWebhookEvents.add(eventId);
+    } catch (error: any) {
+      if (error?.code === "P2002") {
+        processedWebhookEvents.add(normalizedEventId);
+        return false;
+      }
+      if (options?.requirePersistence) {
+        throw error;
+      }
+      processedWebhookEvents.add(normalizedEventId);
       return true;
     }
   }

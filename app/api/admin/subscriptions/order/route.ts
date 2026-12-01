@@ -5,8 +5,13 @@ import { Prisma } from "@prisma/client";
 import db from "@/lib/db";
 import { UnauthorizedError, ForbiddenError } from "@/lib/auth/session";
 import { requireInstitutionAdminSession } from "@/lib/security/admin-auth";
-import { BillingIntegrationError, createRazorpayOrder } from "@/lib/billing/razorpay";
+import {
+  BillingIntegrationError,
+  createRazorpayOrder,
+  getRazorpayPublicKeyId,
+} from "@/lib/billing/razorpay";
 import { createAndPersistOrder } from "@/lib/billing/order-persistence";
+import { FREE_TRIAL_PLAN_CODE } from "@/lib/billing/subscription-period";
 import { applySubscriptionPurchase } from "@/lib/billing/subscription-settlement";
 import { isPlanCompatible } from "@/lib/institution-type-config";
 
@@ -63,6 +68,7 @@ export async function POST(req: NextRequest) {
       where: { id: input.data.planId, isActive: true, archivedAt: null },
       select: {
         id: true,
+        code: true,
         name: true,
         billingCycle: true,
         customCycleDays: true,
@@ -79,53 +85,12 @@ export async function POST(req: NextRequest) {
     }
 
     const renewalSubscriptionId = input.data.renewalSubscriptionId ?? null;
-    if (renewalSubscriptionId) {
-      const renewable = await db.institutionSubscription.findFirst({
-        where: {
-          id: renewalSubscriptionId,
-          institutionId: institution.id,
-          planId: plan.id,
-          status: { in: ["ACTIVE", "EXPIRED", "PAST_DUE"] },
-          endsAt: { not: null },
-        },
-        select: { id: true },
-      });
-      if (!renewable) {
-        return NextResponse.json({ success: false, error: "The selected subscription cannot be renewed." }, { status: 409 });
-      }
-    }
-
-    const now = new Date();
-    const activeSubscriptions = await db.institutionSubscription.findMany({
-      where: {
-        institutionId: institution.id,
-        status: { in: ["ACTIVE", "TRIALING"] },
-        startsAt: { lte: now },
-        OR: [{ endsAt: null }, { endsAt: { gt: now } }],
-      },
-      select: { id: true, planId: true, endsAt: true },
-    });
-    if (
-      !renewalSubscriptionId &&
-      activeSubscriptions.some((subscription) => subscription.planId === plan.id)
-    ) {
-      return NextResponse.json(
-        { success: false, error: "This plan is already active. Use its Renew action to extend the subscription." },
-        { status: 409 },
-      );
-    }
-    if (
-      !renewalSubscriptionId &&
-      activeSubscriptions.some((subscription) => subscription.endsAt === null)
-    ) {
-      return NextResponse.json(
-        { success: false, error: "An administrator must end the current no-expiry subscription before another plan can start." },
-        { status: 409 },
-      );
+    if (plan.code === FREE_TRIAL_PLAN_CODE && renewalSubscriptionId) {
+      return NextResponse.json({ success: false, error: "The free trial plan cannot be renewed." }, { status: 409 });
     }
 
     const price = Number(plan.price);
-    const currency = plan.currency.toUpperCase();
+    const currency = plan.currency.trim().toUpperCase();
     if (!Number.isFinite(price) || price < 0) {
       return NextResponse.json({ success: false, error: "This plan has an invalid price." }, { status: 409 });
     }
@@ -133,11 +98,84 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Razorpay subscription checkout currently supports INR plans only." }, { status: 400 });
     }
 
+    const now = new Date();
     const invoiceNumber = `SST-${now.toISOString().slice(0, 10).replace(/-/g, "")}-${randomUUID().slice(0, 8).toUpperCase()}`;
     const description = `${plan.name} subscription (${plan.billingCycle.toLowerCase()})`;
+    const publicKeyId = price > 0 ? getRazorpayPublicKeyId() : null;
+
+    const assertCheckoutEligible = async (tx: Prisma.TransactionClient) => {
+      const rawTx = tx as unknown as {
+        $queryRaw?: (query: Prisma.Sql) => Promise<unknown>;
+      };
+      if (typeof rawTx.$queryRaw === "function") {
+        await rawTx.$queryRaw(
+          Prisma.sql`SELECT id FROM "Institution" WHERE id = ${institution.id}::uuid FOR UPDATE`,
+        );
+      }
+
+      if (plan.code === FREE_TRIAL_PLAN_CODE) {
+        const priorTrial = await tx.institutionSubscription.findFirst({
+          where: {
+            institutionId: institution.id,
+            OR: [{ planId: plan.id }, { plan: { code: FREE_TRIAL_PLAN_CODE } }],
+          },
+          select: { id: true },
+        });
+        if (priorTrial) {
+          throw new BillingIntegrationError("This institution has already used its free trial.", 409, "FREE_TRIAL_ALREADY_USED");
+        }
+      }
+
+      if (renewalSubscriptionId) {
+        const renewable = await tx.institutionSubscription.findFirst({
+          where: {
+            id: renewalSubscriptionId,
+            institutionId: institution.id,
+            planId: plan.id,
+            status: { in: ["ACTIVE", "EXPIRED", "PAST_DUE"] },
+            endsAt: { not: null },
+          },
+          select: { id: true },
+        });
+        if (!renewable) {
+          throw new BillingIntegrationError("The selected subscription cannot be renewed.", 409, "SUBSCRIPTION_NOT_RENEWABLE");
+        }
+      }
+
+      const activeSubscriptions = await tx.institutionSubscription.findMany({
+        where: {
+          institutionId: institution.id,
+          status: { in: ["ACTIVE", "TRIALING"] },
+          startsAt: { lte: now },
+          OR: [{ endsAt: null }, { endsAt: { gt: now } }],
+        },
+        select: { id: true, planId: true, endsAt: true },
+      });
+      if (
+        !renewalSubscriptionId &&
+        activeSubscriptions.some((subscription) => subscription.planId === plan.id)
+      ) {
+        throw new BillingIntegrationError(
+          "This plan is already active. Use its Renew action to extend the subscription.",
+          409,
+          "PLAN_ALREADY_ACTIVE",
+        );
+      }
+      if (
+        !renewalSubscriptionId &&
+        activeSubscriptions.some((subscription) => subscription.endsAt === null)
+      ) {
+        throw new BillingIntegrationError(
+          "An administrator must end the current no-expiry subscription before another plan can start.",
+          409,
+          "NO_EXPIRY_SUBSCRIPTION_ACTIVE",
+        );
+      }
+    };
 
     if (price === 0) {
       const subscription = await db.$transaction(async (tx) => {
+        await assertCheckoutEligible(tx);
         const invoice = await tx.invoice.create({
           data: {
             invoiceNumber,
@@ -175,7 +213,64 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Razorpay requires a minimum subscription payment of INR 1.00." }, { status: 400 });
     }
 
-    const saved = await db.$transaction(async (tx) => {
+    const recentWindowStart = new Date(now.getTime() - 30 * 60 * 1000);
+    const preparation = await db.$transaction(async (tx) => {
+      await assertCheckoutEligible(tx);
+
+      const recentPending = await tx.payment.findMany({
+        where: {
+          provider: "RAZORPAY_TEST",
+          status: "PENDING",
+          providerOrderId: { not: null },
+          providerReference: null,
+          currency,
+          createdAt: { gte: recentWindowStart },
+          invoice: {
+            institutionId: institution.id,
+            status: "ISSUED",
+          },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 10,
+        select: {
+          id: true,
+          amount: true,
+          providerOrderId: true,
+          metadata: true,
+          invoice: {
+            select: {
+              invoiceNumber: true,
+              description: true,
+              total: true,
+            },
+          },
+        },
+      });
+
+      const reusable = recentPending.find((candidate) => {
+        if (!candidate.providerOrderId) return false;
+        if (Math.round(Number(candidate.amount) * 100) !== amount) return false;
+        if (Math.round(Number(candidate.invoice.total) * 100) !== amount) return false;
+        const meta = candidate.metadata && typeof candidate.metadata === "object" && !Array.isArray(candidate.metadata)
+          ? (candidate.metadata as Record<string, unknown>)
+          : {};
+        return (
+          meta.planId === plan.id &&
+          (typeof meta.renewalSubscriptionId === "string" ? meta.renewalSubscriptionId : null) === renewalSubscriptionId &&
+          meta.billingCycle === plan.billingCycle &&
+          (typeof meta.customCycleDays === "number" ? meta.customCycleDays : null) === plan.customCycleDays
+        );
+      });
+
+      if (reusable && reusable.providerOrderId) {
+        return {
+          reused: true as const,
+          orderId: reusable.providerOrderId,
+          invoiceNumber: reusable.invoice.invoiceNumber,
+          description: reusable.invoice.description || description,
+        };
+      }
+
       const invoice = await tx.invoice.create({
         data: {
           invoiceNumber,
@@ -207,9 +302,34 @@ export async function POST(req: NextRequest) {
         },
         select: { id: true },
       });
-      return { invoiceId: invoice.id, paymentId: payment.id };
+      return {
+        reused: false as const,
+        invoiceId: invoice.id,
+        paymentId: payment.id,
+      };
     });
-    created = { ...saved, invoiceNumber };
+
+    if (preparation.reused) {
+      return NextResponse.json({
+        success: true,
+        data: {
+          free: false,
+          reused: true,
+          keyId: publicKeyId,
+          orderId: preparation.orderId,
+          amount,
+          currency,
+          invoiceNumber: preparation.invoiceNumber,
+          description: preparation.description,
+        },
+      });
+    }
+
+    created = {
+      invoiceId: preparation.invoiceId,
+      paymentId: preparation.paymentId,
+      invoiceNumber,
+    };
 
     const order = await createAndPersistOrder({
       invoiceNumber,
@@ -217,18 +337,26 @@ export async function POST(req: NextRequest) {
         amount,
         currency,
         receipt: invoiceNumber,
-        notes: { invoice_id: saved.invoiceId, institution_id: institution.id },
+        notes: { invoice_id: preparation.invoiceId, institution_id: institution.id },
       }),
       persist: async (orderId) => (await db.payment.updateMany({
-        where: { id: saved.paymentId, provider: "RAZORPAY_TEST", status: "PENDING", providerOrderId: null },
+        where: {
+          id: preparation.paymentId,
+          provider: "RAZORPAY_TEST",
+          status: "PENDING",
+          providerOrderId: null,
+        },
         data: { providerOrderId: orderId },
       })).count,
       lookup: async () => (await db.payment.findUnique({
-        where: { id: saved.paymentId },
+        where: { id: preparation.paymentId },
         select: { providerOrderId: true },
       }))?.providerOrderId,
       onOrderReceived: (orderId) => console.info("[SubscriptionBilling] Razorpay order received", {
-        invoiceNumber, invoiceId: saved.invoiceId, paymentId: saved.paymentId, orderId,
+        invoiceNumber,
+        invoiceId: preparation.invoiceId,
+        paymentId: preparation.paymentId,
+        orderId,
       }),
     });
 
