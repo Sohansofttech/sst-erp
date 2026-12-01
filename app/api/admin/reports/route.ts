@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveDivisionContext } from "@/lib/security/division-context";
+import { isValidUuid, resolveDivisionContext } from "@/lib/security/division-context";
 import { handleAdminApiError } from "@/lib/security/admin-auth";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import {
@@ -47,6 +47,12 @@ export async function GET(req: NextRequest) {
 
     // Verify division access if targeting a specific division
     if (targetDivisionId) {
+      if (!isValidUuid(targetDivisionId)) {
+        return NextResponse.json(
+          { success: false, error: "Invalid educational division identifier." },
+          { status: 400 }
+        );
+      }
       if (!context.isInstitutionWideAdmin && !context.permittedDivisionIds.includes(targetDivisionId)) {
         return NextResponse.json(
           { success: false, error: "Security Violation: You are not authorized to view reports for this division." },

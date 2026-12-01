@@ -23,6 +23,13 @@ export interface AdminContext {
   userRole?: string;
 }
 
+/**
+ * Strict UUIDv4 / UUID format validator to prevent PostgreSQL 22P02 string mismatch errors.
+ */
+export function isUuid(val?: string | null): boolean {
+  return typeof val === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val.trim());
+}
+
 export async function recordAuditLog(
   client: any,
   data: {
@@ -65,19 +72,21 @@ export async function recordAuditLog(
       }
     }
 
-    await client.$executeRawUnsafe(
-      `INSERT INTO audit_logs (
+    await client.$executeRaw`
+      INSERT INTO audit_logs (
         "id", "institutionId", "userId", "actorUserId", "action", "entityType", "entityId", "newValuesJson", "createdAt"
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())`,
-      id,
-      data.institutionId || null,
-      effectiveUserId,
-      effectiveActorUserId,
-      data.action,
-      data.entityType || "SYSTEM",
-      data.entityId || crypto.randomUUID(),
-      data.newValuesJson || null
-    );
+      ) VALUES (
+        ${id},
+        ${data.institutionId || null},
+        ${effectiveUserId},
+        ${effectiveActorUserId},
+        ${data.action},
+        ${data.entityType || "SYSTEM"},
+        ${data.entityId || crypto.randomUUID()},
+        ${data.newValuesJson || null},
+        NOW()
+      )
+    `;
   } catch (err: any) {
     console.warn("[recordAuditLog] Warning recording audit:", err.message);
     throw err;
@@ -419,16 +428,14 @@ export async function getAdmissions(institutionId: string, status?: string) {
       try {
         const [rawPrimary, rawLegacy] = await Promise.all([
           db
-            .$queryRawUnsafe<any[]>(
-              `SELECT id, "documentsJson", "documentStatus", remarks, "guardianOccupation" FROM "AdmissionApplication" WHERE "institutionId" = $1`,
-              institutionId
-            )
+            .$queryRaw<any[]>`
+              SELECT id, "documentsJson", "documentStatus", remarks, "guardianOccupation" FROM "AdmissionApplication" WHERE "institutionId" = ${institutionId}
+            `
             .catch(() => []),
           db
-            .$queryRawUnsafe<any[]>(
-              `SELECT id, "documentsJson", "documentStatus", remarks, "guardianOccupation" FROM admission_applications WHERE "institutionId" = $1`,
-              institutionId
-            )
+            .$queryRaw<any[]>`
+              SELECT id, "documentsJson", "documentStatus", remarks, "guardianOccupation" FROM admission_applications WHERE "institutionId" = ${institutionId}
+            `
             .catch(() => []),
         ]);
 
@@ -454,17 +461,15 @@ export async function getAdmissions(institutionId: string, status?: string) {
         const studentMap = new Map<string, { id: string; rollNumber: string; status: string; hasActiveEnrollment: boolean }>();
         if (convertedIds.length > 0) {
           const studentRows = await db
-            .$queryRawUnsafe<any[]>(
-              `SELECT s.id, s."rollNumber", s.status::text as status,
+            .$queryRaw<any[]>`
+              SELECT s.id, s."rollNumber", s.status::text as status,
                       EXISTS (
                         SELECT 1 FROM enrollments e
-                        WHERE e."studentId" = s.id AND e."institutionId" = $1 AND e.status = 'ACTIVE'
+                        WHERE e."studentId" = s.id AND e."institutionId" = ${institutionId} AND e.status = 'ACTIVE'
                       ) as "hasActiveEnrollment"
                FROM students s
-               WHERE s."institutionId" = $1 AND s.id = ANY($2::text[])`,
-              institutionId,
-              convertedIds
-            )
+               WHERE s."institutionId" = ${institutionId} AND s.id = ANY(${convertedIds}::text[])
+            `
             .catch(() => []);
           for (const sr of studentRows || []) {
             studentMap.set(sr.id, {
@@ -583,36 +588,27 @@ export async function createAdmissionApplication(
 
       if (docsJson) {
         try {
-          await db.$executeRawUnsafe(
-            `UPDATE "AdmissionApplication" SET "documentsJson" = $1, "documentStatus" = $2 WHERE id = $3`,
-            docsJson,
-            docStatus,
-            created.id
-          );
+          await db.$executeRaw`
+            UPDATE "AdmissionApplication" SET "documentsJson" = ${docsJson}, "documentStatus" = ${docStatus} WHERE id = ${created.id}
+          `;
         } catch {}
         try {
-          await db.$executeRawUnsafe(
-            `UPDATE admission_applications SET "documentsJson" = $1, "documentStatus" = $2 WHERE id = $3`,
-            docsJson,
-            docStatus,
-            created.id
-          );
+          await db.$executeRaw`
+            UPDATE admission_applications SET "documentsJson" = ${docsJson}, "documentStatus" = ${docStatus} WHERE id = ${created.id}
+          `;
         } catch {}
       }
       if (data.guardianOccupation) {
+        const occ = data.guardianOccupation.trim() || null;
         try {
-          await db.$executeRawUnsafe(
-            `UPDATE "AdmissionApplication" SET "guardianOccupation" = $1 WHERE id = $2`,
-            data.guardianOccupation.trim() || null,
-            created.id
-          );
+          await db.$executeRaw`
+            UPDATE "AdmissionApplication" SET "guardianOccupation" = ${occ} WHERE id = ${created.id}
+          `;
         } catch {}
         try {
-          await db.$executeRawUnsafe(
-            `UPDATE admission_applications SET "guardianOccupation" = $1 WHERE id = $2`,
-            data.guardianOccupation.trim() || null,
-            created.id
-          );
+          await db.$executeRaw`
+            UPDATE admission_applications SET "guardianOccupation" = ${occ} WHERE id = ${created.id}
+          `;
         } catch {}
       }
     } catch {}
@@ -650,30 +646,21 @@ export async function updateAdmissionStatus(
   }
 
   try {
-    await db.$executeRawUnsafe(
-      `UPDATE "AdmissionApplication" SET "reviewedByUserId" = $1, "reviewedAt" = NOW() WHERE id = $2 AND "institutionId" = $3`,
-      actorUserId || null,
-      applicationId,
-      institutionId
-    );
+    await db.$executeRaw`
+      UPDATE "AdmissionApplication" SET "reviewedByUserId" = ${actorUserId || null}, "reviewedAt" = NOW() WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+    `;
   } catch {}
 
   if (remarks !== undefined) {
     try {
-      await db.$executeRawUnsafe(
-        `UPDATE "AdmissionApplication" SET remarks = $1 WHERE id = $2 AND "institutionId" = $3`,
-        remarks,
-        applicationId,
-        institutionId
-      );
+      await db.$executeRaw`
+        UPDATE "AdmissionApplication" SET remarks = ${remarks} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+      `;
     } catch {}
     try {
-      await db.$executeRawUnsafe(
-        `UPDATE admission_applications SET remarks = $1 WHERE id = $2 AND "institutionId" = $3`,
-        remarks,
-        applicationId,
-        institutionId
-      );
+      await db.$executeRaw`
+        UPDATE admission_applications SET remarks = ${remarks} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+      `;
     } catch {}
   }
 
@@ -704,10 +691,9 @@ export async function getAdmissionMeta(institutionId: string) {
       orderBy: { startDate: "desc" },
       select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true },
     }),
-    db.$queryRawUnsafe<any[]>(
-      `SELECT DISTINCT department as name FROM courses WHERE "institutionId" = $1 AND department IS NOT NULL AND department != '' ORDER BY department ASC`,
-      institutionId
-    ).catch(() => []),
+    db.$queryRaw<any[]>`
+      SELECT DISTINCT department as name FROM courses WHERE "institutionId" = ${institutionId} AND department IS NOT NULL AND department != '' ORDER BY department ASC
+    `.catch(() => []),
   ]);
   return {
     courses,
@@ -830,21 +816,24 @@ export async function verifyAdmissionDocuments(
   });
 
   try {
-    await db.$executeRawUnsafe(
-      `UPDATE "AdmissionApplication" SET "documentsJson" = $1, "documentStatus" = $2, "reviewedByUserId" = $3, "reviewedAt" = NOW()${remarks !== undefined ? `, remarks = $4` : ""} WHERE id = ${remarks !== undefined ? "$5" : "$4"} AND "institutionId" = ${remarks !== undefined ? "$6" : "$5"}`,
-      ...(remarks !== undefined
-        ? [docsJson, documentStatus, actorUserId || null, remarks, applicationId, institutionId]
-        : [docsJson, documentStatus, actorUserId || null, applicationId, institutionId])
-    );
+    if (remarks !== undefined) {
+      await db.$executeRaw`
+        UPDATE "AdmissionApplication"
+        SET "documentsJson" = ${docsJson}, "documentStatus" = ${documentStatus}, "reviewedByUserId" = ${actorUserId || null}, "reviewedAt" = NOW(), remarks = ${remarks}
+        WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+      `;
+    } else {
+      await db.$executeRaw`
+        UPDATE "AdmissionApplication"
+        SET "documentsJson" = ${docsJson}, "documentStatus" = ${documentStatus}, "reviewedByUserId" = ${actorUserId || null}, "reviewedAt" = NOW()
+        WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+      `;
+    }
   } catch {}
   try {
-    await db.$executeRawUnsafe(
-      `UPDATE admission_applications SET "documentsJson" = $1, "documentStatus" = $2 WHERE id = $3 AND "institutionId" = $4`,
-      docsJson,
-      documentStatus,
-      applicationId,
-      institutionId
-    );
+    await db.$executeRaw`
+      UPDATE admission_applications SET "documentsJson" = ${docsJson}, "documentStatus" = ${documentStatus} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+    `;
   } catch {}
 
   await recordAuditLog(db, {
@@ -887,22 +876,34 @@ export async function convertAdmissionApplicationToStudent(
     }
 
     // Collision-safe roll number & admission number generation (no User account or invite email created)
-    const studentCountRows = await tx.$queryRawUnsafe<{ count: number }[]>(
-      `SELECT COUNT(*)::int as count FROM students WHERE "institutionId" = $1`,
-      institutionId
-    );
-    let seq = (studentCountRows[0]?.count ?? 0) + 1;
+    let studentCount = 0;
+    try {
+      studentCount = await tx.student.count({ where: { institutionId } });
+    } catch {
+      const studentCountRows = await tx.$queryRaw<{ count: number }[]>`
+        SELECT COUNT(*)::int as count FROM students WHERE "institutionId" = ${institutionId}
+      `;
+      studentCount = studentCountRows[0]?.count ?? 0;
+    }
+    let seq = studentCount + 1;
     const year = new Date().getFullYear();
     let rollNumber = options?.rollNumber?.trim() || `ROLL-${year}-${String(seq).padStart(4, "0")}`;
 
     // Ensure rollNumber does not collide within institution
     for (let attempt = 0; attempt < 25; attempt++) {
-      const dup = await tx.$queryRawUnsafe<{ id: string }[]>(
-        `SELECT id FROM students WHERE "institutionId" = $1 AND "rollNumber" = $2 LIMIT 1`,
-        institutionId,
-        rollNumber
-      );
-      if (!dup || dup.length === 0) break;
+      let dup: { id: string } | null = null;
+      try {
+        dup = await tx.student.findFirst({
+          where: { institutionId, rollNumber },
+          select: { id: true },
+        });
+      } catch {
+        const dupRows = await tx.$queryRaw<{ id: string }[]>`
+          SELECT id FROM students WHERE "institutionId" = ${institutionId} AND "rollNumber" = ${rollNumber} LIMIT 1
+        `;
+        dup = dupRows[0] || null;
+      }
+      if (!dup) break;
       if (options?.rollNumber?.trim() && attempt === 0) {
         throw new Error(`Roll number '${rollNumber}' is already assigned to another student.`);
       }
@@ -913,54 +914,36 @@ export async function convertAdmissionApplicationToStudent(
     const admissionNumber = application.applicationNumber || `ADM-${year}-${String(seq).padStart(4, "0")}`;
     const studentId = crypto.randomUUID();
 
+    // Validate UUIDs cleanly to prevent PostgreSQL 22P02 uuid syntax errors
+    const resolvedCourseId: string | null = application.courseId && isUuid(application.courseId) ? application.courseId : null;
+    const resolvedAcademicYearId: string | null = application.academicYearId && isUuid(application.academicYearId) ? application.academicYearId : null;
+
     // Insert into students with userId = NULL (strictly no User account or invitation email)
-    await tx.$queryRawUnsafe(
-      `INSERT INTO students (
+    await tx.$executeRaw`
+      INSERT INTO students (
         "id", "institutionId", "userId", "firstName", "lastName", "fullName",
         "email", "rollNumber", "admissionNumber", "phone", "gender", "status",
         "dateOfBirth", "currentCourseId", "currentAcademicYearId",
         "addressLine", "city", "state", "postalCode", "batch",
         "currentSemester", "currentSection", "createdAt", "updatedAt"
       ) VALUES (
-        $1, $2, NULL, $3, $4, $5,
-        $6, $7, $8, $9, $10, 'ACTIVE'::"StudentStatus",
-        $11, $12::uuid, $13::uuid,
-        $14, $15, $16, $17, $18,
-        1, $19, NOW(), NOW()
-      )`,
-      studentId,
-      institutionId,
-      application.firstName,
-      application.lastName,
-      application.fullName,
-      application.email.toLowerCase().trim(),
-      rollNumber,
-      admissionNumber,
-      application.phone || null,
-      application.gender || "OTHER",
-      application.dob || new Date("2005-01-01"),
-      application.courseId,
-      application.academicYearId,
-      application.addressLine || null,
-      application.city || null,
-      application.state || null,
-      application.postalCode || null,
-      String(year),
-      options?.sectionId || "A"
-    );
+        ${studentId}::uuid, ${institutionId}::uuid, NULL, ${application.firstName}, ${application.lastName}, ${application.fullName},
+        ${application.email.toLowerCase().trim()}, ${rollNumber}, ${admissionNumber}, ${application.phone || null}, ${application.gender || "OTHER"}::"Gender", 'ACTIVE'::"StudentStatus",
+        ${application.dob || new Date("2005-01-01")}, ${resolvedCourseId}::uuid, ${resolvedAcademicYearId}::uuid,
+        ${application.addressLine || null}, ${application.city || null}, ${application.state || null}, ${application.postalCode || null}, ${String(year)},
+        1, ${options?.sectionId || "A"}, NOW(), NOW()
+      )
+    `;
 
-    await tx.$queryRawUnsafe(
-      `INSERT INTO enrollments (
+    await tx.$executeRaw`
+      INSERT INTO enrollments (
         "id", "institutionId", "studentId", "academicYearId", "courseId",
         "semester", "section", "status", "enrolledDate"
-      ) VALUES ($1, $2, $3, $4, $5, 1, $6, 'ACTIVE', NOW())`,
-      crypto.randomUUID(),
-      institutionId,
-      studentId,
-      application.academicYearId,
-      application.courseId,
-      options?.sectionId || "A"
-    );
+      ) VALUES (
+        ${crypto.randomUUID()}::uuid, ${institutionId}::uuid, ${studentId}::uuid, ${resolvedAcademicYearId}::uuid, ${resolvedCourseId}::uuid,
+        1, ${options?.sectionId || "A"}, 'ACTIVE', NOW()
+      )
+    `;
 
     await tx.admissionApplication.update({
       where: { id: applicationId },
@@ -971,12 +954,9 @@ export async function convertAdmissionApplicationToStudent(
     });
 
     try {
-      await tx.$executeRawUnsafe(
-        `UPDATE "AdmissionApplication" SET "reviewedByUserId" = $1, "reviewedAt" = NOW() WHERE id = $2 AND "institutionId" = $3`,
-        options?.actorUserId || null,
-        applicationId,
-        institutionId
-      );
+      await tx.$executeRaw`
+        UPDATE "AdmissionApplication" SET "reviewedByUserId" = ${options?.actorUserId || null}, "reviewedAt" = NOW() WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+      `;
     } catch {}
 
     await recordAuditLog(tx, {
@@ -1127,58 +1107,39 @@ export async function updateAdmissionApplication(
       computedDocStatus = docStatus;
 
       try {
-        await db.$executeRawUnsafe(
-          `UPDATE "AdmissionApplication" SET "documentsJson" = $1, "documentStatus" = $2 WHERE id = $3 AND "institutionId" = $4`,
-          docsJson,
-          docStatus,
-          applicationId,
-          institutionId
-        );
+        await db.$executeRaw`
+          UPDATE "AdmissionApplication" SET "documentsJson" = ${docsJson}, "documentStatus" = ${docStatus} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+        `;
       } catch {}
       try {
-        await db.$executeRawUnsafe(
-          `UPDATE admission_applications SET "documentsJson" = $1, "documentStatus" = $2 WHERE id = $3 AND "institutionId" = $4`,
-          docsJson,
-          docStatus,
-          applicationId,
-          institutionId
-        );
+        await db.$executeRaw`
+          UPDATE admission_applications SET "documentsJson" = ${docsJson}, "documentStatus" = ${docStatus} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+        `;
       } catch {}
     }
     if (data.remarks !== undefined) {
       try {
-        await db.$executeRawUnsafe(
-          `UPDATE "AdmissionApplication" SET remarks = $1 WHERE id = $2 AND "institutionId" = $3`,
-          data.remarks,
-          applicationId,
-          institutionId
-        );
+        await db.$executeRaw`
+          UPDATE "AdmissionApplication" SET remarks = ${data.remarks} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+        `;
       } catch {}
       try {
-        await db.$executeRawUnsafe(
-          `UPDATE admission_applications SET remarks = $1 WHERE id = $2 AND "institutionId" = $3`,
-          data.remarks,
-          applicationId,
-          institutionId
-        );
+        await db.$executeRaw`
+          UPDATE admission_applications SET remarks = ${data.remarks} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+        `;
       } catch {}
     }
     if (data.guardianOccupation !== undefined) {
+      const occ = data.guardianOccupation.trim() || null;
       try {
-        await db.$executeRawUnsafe(
-          `UPDATE "AdmissionApplication" SET "guardianOccupation" = $1 WHERE id = $2 AND "institutionId" = $3`,
-          data.guardianOccupation.trim() || null,
-          applicationId,
-          institutionId
-        );
+        await db.$executeRaw`
+          UPDATE "AdmissionApplication" SET "guardianOccupation" = ${occ} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+        `;
       } catch {}
       try {
-        await db.$executeRawUnsafe(
-          `UPDATE admission_applications SET "guardianOccupation" = $1 WHERE id = $2 AND "institutionId" = $3`,
-          data.guardianOccupation.trim() || null,
-          applicationId,
-          institutionId
-        );
+        await db.$executeRaw`
+          UPDATE admission_applications SET "guardianOccupation" = ${occ} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+        `;
       } catch {}
     }
   } catch (err: any) {
@@ -1329,9 +1290,6 @@ export async function createStudent(
     status?: string;
   }
 ) {
-  const isUuid = (val?: string | null): boolean =>
-    !!val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
-
   const email = data.email.trim().toLowerCase();
   const fullName = (data.fullName || `${data.firstName || "Student"} ${data.lastName || ""}`).trim();
   const rollNumber = data.rollNumber.trim();
@@ -1482,94 +1440,93 @@ export async function createStudent(
     const resolvedSectionId: string | null = data.sectionId && isUuid(data.sectionId) ? data.sectionId : null;
 
     // Direct SQL INSERT avoids Prisma client casting to non-existent public.Gender / public.StudentStatus PostgreSQL enums
-    const insertResult: any = await tx.$queryRawUnsafe(`
+    const insertResult: any = await tx.$queryRaw`
       INSERT INTO students (
         "id", "institutionId", "userId", "firstName", "lastName", "fullName",
         "email", "rollNumber", "admissionNumber", "phone", "gender", "status",
         "dateOfBirth", "currentCourseId", "currentAcademicYearId", "currentClassId", "currentSectionId",
         "createdAt", "updatedAt"
       ) VALUES (
-        $1, $2, $3, $4, $5, $6,
-        $7, $8, $9, $10, $11, $12,
-        $13, $14, $15, $16, $17,
+        ${studentId},
+        ${institutionId},
+        ${userRecord.id},
+        ${firstName},
+        ${lastName},
+        ${fullName},
+        ${email},
+        ${rollNumber},
+        ${admissionNumber},
+        ${data.phone?.trim() || null},
+        ${genderStr},
+        ${statusStr},
+        ${safeDob},
+        ${resolvedCourseId},
+        ${resolvedAcademicYearId},
+        ${resolvedClassId},
+        ${resolvedSectionId},
         NOW(), NOW()
       )
       RETURNING *
-    `,
-      studentId,
-      institutionId,
-      userRecord.id,
-      firstName,
-      lastName,
-      fullName,
-      email,
-      rollNumber,
-      admissionNumber,
-      data.phone?.trim() || null,
-      genderStr,
-      statusStr,
-      safeDob,
-      resolvedCourseId,
-      resolvedAcademicYearId,
-      resolvedClassId,
-      resolvedSectionId
-    );
+    `;
 
     const newStudent = insertResult[0];
 
     // 1b. Resolve academic year and course for active enrollment
     let effectiveAyId = data.academicYearId;
     if (!effectiveAyId) {
-      const existingAys: any[] = await tx.$queryRawUnsafe(`
-        SELECT id FROM academic_years WHERE "institutionId" = $1 ORDER BY "startDate" DESC LIMIT 1
-      `, institutionId);
-      effectiveAyId = existingAys[0]?.id;
+      const existingAy = await tx.academicYear.findFirst({
+        where: { institutionId },
+        orderBy: { startDate: "desc" },
+        select: { id: true },
+      });
+      effectiveAyId = existingAy?.id;
     }
     if (!effectiveAyId) {
       const newAyId = crypto.randomUUID();
-      await tx.$queryRawUnsafe(`
+      await tx.$executeRaw`
         INSERT INTO academic_years (id, "institutionId", name, "startDate", "endDate", "isCurrent", "createdAt", status)
-        VALUES ($1, $2, $3, $4, $5, true, NOW(), 'ACTIVE')
-      `, newAyId, institutionId, "2026-27", new Date("2026-06-01"), new Date("2027-05-31"));
+        VALUES (${newAyId}, ${institutionId}, '2026-27', ${new Date("2026-06-01")}, ${new Date("2027-05-31")}, true, NOW(), 'ACTIVE')
+      `;
       effectiveAyId = newAyId;
     }
 
     let effectiveCourseId = data.courseId;
     if (!effectiveCourseId) {
-      const existingCourses: any[] = await tx.$queryRawUnsafe(`
-        SELECT id FROM courses WHERE "institutionId" = $1 ORDER BY "createdAt" ASC LIMIT 1
-      `, institutionId);
-      effectiveCourseId = existingCourses[0]?.id;
+      const existingCourse = await tx.course.findFirst({
+        where: { institutionId },
+        orderBy: { createdAt: "asc" },
+        select: { id: true },
+      });
+      effectiveCourseId = existingCourse?.id;
     }
     if (!effectiveCourseId) {
       const newCourseId = crypto.randomUUID();
-      await tx.$queryRawUnsafe(`
+      await tx.$executeRaw`
         INSERT INTO courses (id, "institutionId", code, name, department, "totalSemesters", "createdAt", status)
-        VALUES ($1, $2, $3, $4, $5, 8, NOW(), 'ACTIVE')
-      `, newCourseId, institutionId, "GEN-01", "General Studies", "Academics");
+        VALUES (${newCourseId}, ${institutionId}, 'GEN-01', 'General Studies', 'Academics', 8, NOW(), 'ACTIVE')
+      `;
       effectiveCourseId = newCourseId;
     }
 
     // 1c. Provision active Enrollment in enrollments table (mandatory for AttendanceRecord foreign key)
     const enrollmentId = crypto.randomUUID();
     const sectionName = data.sectionId || "A";
-    const enrollmentResult: any = await tx.$queryRawUnsafe(`
+    const enrollmentResult: any = await tx.$queryRaw`
       INSERT INTO enrollments (
         id, "institutionId", "studentId", "academicYearId", "courseId", semester, section, status, "enrolledDate"
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, NOW()
+        ${enrollmentId},
+        ${institutionId},
+        ${newStudent.id},
+        ${effectiveAyId},
+        ${effectiveCourseId},
+        1,
+        ${sectionName},
+        'ACTIVE',
+        NOW()
       )
       RETURNING *
-    `,
-      enrollmentId,
-      institutionId,
-      newStudent.id,
-      effectiveAyId,
-      effectiveCourseId,
-      1,
-      sectionName,
-      "ACTIVE"
-    );
+    `;
     const enrollmentRecord = enrollmentResult[0];
 
     const targetClassId = resolvedClassId || data.classId;
@@ -2826,7 +2783,7 @@ export async function createAcademicYear(
 
   return await db.$transaction(async (tx) => {
     // Advisory lock serialized per institution to safely prevent concurrent duplicate inserts
-    await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext('ay_' || $1))`, institutionId);
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('ay_' || ${institutionId}))`;
 
     // Case-insensitive duplicate name check scoped strictly to the authenticated institution
     const existing = await tx.academicYear.findFirst({
@@ -2867,18 +2824,10 @@ export async function createAcademicYear(
       if (hasTermsTable) {
         for (const t of validatedTerms) {
           const termId = crypto.randomUUID();
-          await tx.$executeRawUnsafe(
-            `INSERT INTO academic_terms ("id", "institutionId", "academicYearId", "name", "startDate", "endDate", "isCurrent", "status", "createdAt", "updatedAt")
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())`,
-            termId,
-            institutionId,
-            created.id,
-            t.name,
-            t.startDate,
-            t.endDate,
-            t.isCurrent,
-            "ACTIVE"
-          );
+          await tx.$executeRaw`
+            INSERT INTO academic_terms ("id", "institutionId", "academicYearId", "name", "startDate", "endDate", "isCurrent", "status", "createdAt", "updatedAt")
+            VALUES (${termId}, ${institutionId}, ${created.id}, ${t.name}, ${t.startDate}, ${t.endDate}, ${t.isCurrent}, 'ACTIVE', NOW(), NOW())
+          `;
           persistedTerms.push({
             id: termId,
             institutionId,
@@ -3074,8 +3023,6 @@ export async function createCourse(
   }
 ) {
   adminCoursesCache.delete(institutionId);
-  const isUuid = (val?: string | null): boolean =>
-    !!val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
 
   const existing = await db.course.findFirst({
     where: { institutionId, code: data.code.toUpperCase() },
@@ -3130,30 +3077,27 @@ export async function createCourse(
       error?.message?.includes("DegreeType") ||
       error?.message?.includes('type "public.DegreeType" does not exist')
     ) {
-      const result: any = await db.$queryRawUnsafe(`
+      const result: any = await db.$queryRaw`
         INSERT INTO courses (
           "id", "institutionId", "name", "code", "departmentId", "department",
           "degreeType", "durationYears", "totalSemesters", "totalCredits",
           "description", "status", "createdAt", "updatedAt"
         ) VALUES (
-          $1, $2, $3, $4, $5, $6,
-          $7, $8, $9, $10,
-          $11, $12, NOW(), NOW()
+          ${id},
+          ${institutionId},
+          ${data.name},
+          ${data.code.toUpperCase()},
+          ${deptId},
+          ${deptName},
+          ${degreeTypeStr},
+          ${data.durationYears},
+          ${data.totalSemesters},
+          ${credits},
+          ${data.description || null},
+          ${statusStr},
+          NOW(), NOW()
         ) RETURNING *
-      `,
-        id,
-        institutionId,
-        data.name,
-        data.code.toUpperCase(),
-        deptId,
-        deptName,
-        degreeTypeStr,
-        data.durationYears,
-        data.totalSemesters,
-        credits,
-        data.description || null,
-        statusStr
-      );
+      `;
 
       return result[0];
     }
@@ -3178,8 +3122,6 @@ export async function updateCourse(
   }>
 ) {
   adminCoursesCache.delete(institutionId);
-  const isUuid = (val?: string | null): boolean =>
-    !!val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
 
   if (data.code) {
     const existing = await db.course.findFirst({
@@ -3560,38 +3502,44 @@ export async function createTimetableSlot(
     }
   }
 
-  if (!courseId) {
+  if (!courseId || !isUuid(courseId)) {
     const defaultCourse = await db.course.findFirst({
       where: { institutionId },
       select: { id: true },
     });
-    courseId = defaultCourse?.id || "default_course";
+    courseId = defaultCourse?.id || undefined;
   }
 
   const slotId = crypto.randomUUID();
-  const isValidUuid = (val?: string | null) =>
-    typeof val === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
-  const validSectionId = isValidUuid(data.sectionId) ? data.sectionId : null;
+  const validSectionId = isUuid(data.sectionId) ? data.sectionId : null;
+  const validCourseId = isUuid(courseId) ? courseId : null;
+  const validTeacherId = data.teacherId && isUuid(data.teacherId) ? data.teacherId : null;
+  const validSubjectId = isUuid(data.subjectId) ? data.subjectId : null;
 
-  await db.$executeRawUnsafe(
-    `INSERT INTO timetable_slots (
+  if (!validSubjectId) {
+    throw new Error("A valid subject ID (UUID) is required to create a timetable slot.");
+  }
+
+  await db.$executeRaw`
+    INSERT INTO timetable_slots (
       id, "institutionId", "courseId", semester, section, "sectionId", "subjectId", "teacherId", "dayOfWeek", "startTime", "endTime", "roomNumber", status, "createdAt"
     ) VALUES (
-      $1, $2, $3, $4, $5, $6, $7, $8, $9::"DayOfWeek", $10, $11, $12, 'ACTIVE', NOW()
-    )`,
-    slotId,
-    institutionId,
-    courseId,
-    semester || 1,
-    section,
-    validSectionId,
-    data.subjectId,
-    data.teacherId || null,
-    data.dayOfWeek,
-    data.startTime,
-    data.endTime,
-    data.roomNumber
-  );
+      ${slotId},
+      ${institutionId},
+      ${validCourseId},
+      ${semester || 1},
+      ${section},
+      ${validSectionId},
+      ${validSubjectId},
+      ${validTeacherId},
+      ${data.dayOfWeek}::"DayOfWeek",
+      ${data.startTime},
+      ${data.endTime},
+      ${data.roomNumber || null},
+      'ACTIVE',
+      NOW()
+    )
+  `;
 
   return await db.timetableSlot.findUnique({
     where: { id: slotId },
@@ -5292,17 +5240,19 @@ export async function vacateHostelBed(institutionId: string, id: string, adminUs
   }
   await db.hostelAllocation.delete({ where: { id } });
   try {
-    await db.$executeRawUnsafe(
-      `INSERT INTO audit_logs ("id", "institutionId", "actorUserId", "action", "entityType", "entityId", "newValuesJson", "createdAt")
-       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())`,
-      crypto.randomUUID(),
-      institutionId,
-      adminUserId || null,
-      "HOSTEL_BED_VACATED",
-      "HOSTEL",
-      id,
-      JSON.stringify({ hostelName: target.hostelName, roomNumber: target.roomNumber, bedNumber: target.bedNumber })
-    );
+    await db.$executeRaw`
+      INSERT INTO audit_logs ("id", "institutionId", "actorUserId", "action", "entityType", "entityId", "newValuesJson", "createdAt")
+      VALUES (
+        ${crypto.randomUUID()},
+        ${institutionId},
+        ${adminUserId || null},
+        'HOSTEL_BED_VACATED',
+        'HOSTEL',
+        ${id},
+        ${JSON.stringify({ hostelName: target.hostelName, roomNumber: target.roomNumber, bedNumber: target.bedNumber })},
+        NOW()
+      )
+    `;
   } catch {}
   return { success: true, message: `Bed ${target.bedNumber} in ${target.hostelName} Room ${target.roomNumber} vacated.` };
 }
@@ -6297,10 +6247,9 @@ export async function getApprovalRequests(institutionId: string, status?: string
     let extraMap = new Map<string, any>();
     if (admissions.length > 0) {
       try {
-        const extraRows: any[] = await db.$queryRawUnsafe(
-          `SELECT id, "documentsJson", remarks, "guardianOccupation" FROM admission_applications WHERE "institutionId" = $1`,
-          institutionId
-        );
+        const extraRows: any[] = await db.$queryRaw`
+          SELECT id, "documentsJson", remarks, "guardianOccupation" FROM admission_applications WHERE "institutionId" = ${institutionId}
+        `;
         for (const row of extraRows) {
           extraMap.set(row.id, row);
         }
@@ -6385,10 +6334,9 @@ export async function processApprovalRequest(
 
   if (admissionApp) {
     try {
-      const extraRows: any[] = await db.$queryRawUnsafe(
-        `SELECT "documentsJson", remarks, "guardianOccupation" FROM admission_applications WHERE id = $1`,
-        admissionApp.id
-      );
+      const extraRows: any[] = await db.$queryRaw`
+        SELECT "documentsJson", remarks, "guardianOccupation" FROM admission_applications WHERE id = ${admissionApp.id}
+      `;
       if (extraRows && extraRows.length > 0) {
         (admissionApp as any).guardianOccupation = extraRows[0].guardianOccupation;
         (admissionApp as any).remarks = extraRows[0].remarks;
@@ -6448,12 +6396,9 @@ export async function processApprovalRequest(
       });
 
       try {
-        await db.$executeRawUnsafe(
-          `UPDATE admission_applications SET remarks = $1, "reviewedByUserId" = $2, "reviewedAt" = NOW() WHERE id = $3`,
-          adminRemarks || "Application rejected by administration.",
-          reviewerUserId || null,
-          requestId
-        );
+        await db.$executeRaw`
+          UPDATE admission_applications SET remarks = ${adminRemarks || "Application rejected by administration."}, "reviewedByUserId" = ${reviewerUserId || null}, "reviewedAt" = NOW() WHERE id = ${requestId}
+        `;
       } catch {}
 
       await recordAuditLog(db, {
@@ -6797,12 +6742,9 @@ export async function processApprovalRequest(
         }
       }
 
-      await tx.$executeRawUnsafe(
-        `UPDATE admission_applications SET remarks = $1, "reviewedByUserId" = $2, "reviewedAt" = NOW() WHERE id = $3`,
-        adminRemarks || "Application approved. Student enrolled.",
-        effectiveReviewerUserId,
-        requestId
-      );
+      await tx.$executeRaw`
+        UPDATE admission_applications SET remarks = ${adminRemarks || "Application approved. Student enrolled."}, "reviewedByUserId" = ${effectiveReviewerUserId}, "reviewedAt" = NOW() WHERE id = ${requestId}
+      `;
 
       // Audit log
       await recordAuditLog(tx, {
@@ -6988,11 +6930,16 @@ export async function archiveOrDeleteStudent(
   let dependentReason = "";
 
   try {
-    const attCount: any[] = await db.$queryRawUnsafe(
-      `SELECT count(*) as count FROM attendance_records WHERE "studentId" = $1`,
-      studentId
-    );
-    if (parseInt(attCount[0]?.count || "0", 10) > 0) {
+    let count = 0;
+    try {
+      count = await db.attendanceRecord.count({ where: { studentId } });
+    } catch {
+      const attCount: any[] = await db.$queryRaw`
+        SELECT count(*) as count FROM attendance_records WHERE "studentId" = ${studentId}
+      `;
+      count = parseInt(attCount[0]?.count || "0", 10);
+    }
+    if (count > 0) {
       hasHistoricalRecords = true;
       dependentReason = "attendance records";
     }
@@ -7000,11 +6947,16 @@ export async function archiveOrDeleteStudent(
 
   if (!hasHistoricalRecords) {
     try {
-      const feeCount: any[] = await db.$queryRawUnsafe(
-        `SELECT count(*) as count FROM fee_payments WHERE "studentId" = $1`,
-        studentId
-      );
-      if (parseInt(feeCount[0]?.count || "0", 10) > 0) {
+      let count = 0;
+      try {
+        count = await db.feePayment.count({ where: { studentId } });
+      } catch {
+        const feeCount: any[] = await db.$queryRaw`
+          SELECT count(*) as count FROM fee_payments WHERE "studentId" = ${studentId}
+        `;
+        count = parseInt(feeCount[0]?.count || "0", 10);
+      }
+      if (count > 0) {
         hasHistoricalRecords = true;
         dependentReason = "fee payment records";
       }
@@ -7013,11 +6965,16 @@ export async function archiveOrDeleteStudent(
 
   if (!hasHistoricalRecords) {
     try {
-      const examCount: any[] = await db.$queryRawUnsafe(
-        `SELECT count(*) as count FROM exam_results WHERE "studentId" = $1`,
-        studentId
-      );
-      if (parseInt(examCount[0]?.count || "0", 10) > 0) {
+      let count = 0;
+      try {
+        count = await db.examResult.count({ where: { studentId } });
+      } catch {
+        const examCount: any[] = await db.$queryRaw`
+          SELECT count(*) as count FROM exam_results WHERE "studentId" = ${studentId}
+        `;
+        count = parseInt(examCount[0]?.count || "0", 10);
+      }
+      if (count > 0) {
         hasHistoricalRecords = true;
         dependentReason = "examination results";
       }

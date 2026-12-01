@@ -27,7 +27,7 @@ async function isPlatformRequest(req?: NextRequest): Promise<boolean> {
 
 export async function getSession(req?: NextRequest): Promise<SessionUser | null> {
   if (!(await isPlatformRequest(req))) {
-    const supportSession = await resolveSuperAdminSupportSession();
+    const supportSession = await resolveSuperAdminSupportSession(req);
     if (supportSession) return supportSession;
   }
 
@@ -50,7 +50,7 @@ export async function getSession(req?: NextRequest): Promise<SessionUser | null>
     }
   }
 
-  if (!token) {
+  if (!token && !req) {
     try {
       const cookieStore = await cookies();
       token = cookieStore.get(AUTH_COOKIE_NAME)?.value || cookieStore.get("sst_session")?.value;

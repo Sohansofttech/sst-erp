@@ -2,7 +2,31 @@ import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 
 // STRICT LOCAL‑TEST DATABASE SAFETY GUARD
-function abortIfNotLocalTestDb(): void {
+export function abortIfNotLocalTestDb(): void {
+  // 1. Explicit production environment guard
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("[SECURITY ALERT] Seeding is strictly forbidden when NODE_ENV is 'production'.");
+  }
+
+  // 2. Reject if any production cloud deployment environment variable is detected
+  const cloudIndicators = [
+    "VERCEL",
+    "AWS_EXECUTION_ENV",
+    "PRODUCTION_DATABASE_URL",
+    "HEROKU",
+    "FLY_APP_NAME",
+    "RENDER",
+    "KUBERNETES_SERVICE_HOST",
+  ];
+  for (const indicator of cloudIndicators) {
+    if (process.env[indicator]) {
+      throw new Error(
+        `[SECURITY ALERT] Seeding is strictly forbidden in production cloud environments (${indicator} detected).`
+      );
+    }
+  }
+
+  // 3. Database URL validation
   const raw = process.env.DATABASE_URL;
 
   if (!raw) {
@@ -22,7 +46,7 @@ function abortIfNotLocalTestDb(): void {
   }
 
   if (url.port !== "5434") {
-    throw new Error("Unexpected database port - expected 5434.");
+    throw new Error("Unexpected database port - expected 5434 for local test database.");
   }
 
   const dbName = url.pathname.replace(/^\/+/, "");
@@ -32,11 +56,11 @@ function abortIfNotLocalTestDb(): void {
   }
 }
 
-abortIfNotLocalTestDb();
-
-const prisma = new PrismaClient();
+let prisma: PrismaClient;
 
 async function main() {
+  abortIfNotLocalTestDb();
+  prisma = new PrismaClient();
   console.log("Seeding database...");
 
   // Clean existing data
@@ -1201,11 +1225,19 @@ async function main() {
   console.log("Database seeded successfully with multi-tenant data!");
 }
 
-main()
-  .catch((e) => {
-    console.error(e);
-    process.exit(1);
-  })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+const isMainScript = Boolean(
+  typeof require !== "undefined" && require.main === module
+    ? true
+    : process.argv[1]?.replace(/\\/g, "/").endsWith("prisma/seed.ts")
+);
+
+if (isMainScript) {
+  main()
+    .catch((e) => {
+      console.error(e);
+      process.exit(1);
+    })
+    .finally(async () => {
+      if (prisma) await prisma.$disconnect();
+    });
+}

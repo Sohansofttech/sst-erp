@@ -106,8 +106,16 @@ export async function checkLoginRateLimit(params: {
   if (keysToCheck.length === 0) return { allowed: true };
 
   try {
-    const records = await db.loginRateLimit.findMany({
+    const dbPromise = db.loginRateLimit.findMany({
       where: { key: { in: keysToCheck } },
+    });
+    let timer: NodeJS.Timeout | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Rate limiter DB query timed out")), 2500);
+    });
+
+    const records = await Promise.race([dbPromise, timeoutPromise]).finally(() => {
+      if (timer) clearTimeout(timer);
     });
 
     for (const record of records) {
@@ -141,16 +149,21 @@ export async function checkLoginRateLimit(params: {
       }
     }
   } catch (error: any) {
-    const failClosed = params.failClosedOnDbError ?? process.env.NODE_ENV === "production";
-    if (failClosed) {
-      console.error("[RateLimiter] Database rate limit check failed (failing closed):", error);
+    if (params.failClosedOnDbError === true) {
+      console.error("[RateLimiter] Database rate limit check failed (explicit fail-closed):", error);
       return {
         allowed: false,
         retryAfterSeconds: 60,
         reason: "DATABASE_UNAVAILABLE",
       };
     }
-    // In local non-production environments without active table, in-memory check acts as local fallback
+
+    // Graceful degradation: during database outages or connection pool exhaustion,
+    // log a warning and rely on in-memory rate limiting to prevent authentication denial-of-service
+    // while maintaining local brute-force throttling per instance.
+    console.warn(
+      `[RateLimiter] DB unavailable, falling back to local memory bucket protection: ${error?.message || error}`
+    );
   }
 
   return { allowed: true };
@@ -184,7 +197,7 @@ export async function recordFailedLogin(params: {
       const lockoutDate = new Date(now + LOCKOUT_MS);
       const randomId = crypto.randomUUID();
 
-      await db.$executeRaw`
+      const queryPromise = db.$executeRaw`
         INSERT INTO "LoginRateLimit" ("id", "key", "failureCount", "windowStart", "lockedUntil", "updatedAt")
         VALUES (${randomId}::uuid, ${item.key}, 1, ${nowDate}, NULL, ${nowDate})
         ON CONFLICT ("key") DO UPDATE SET
@@ -203,8 +216,20 @@ export async function recordFailedLogin(params: {
           END,
           "updatedAt" = ${nowDate};
       `;
-    } catch {
-      // Fallback handled by memoryBuckets
+
+      let timer: NodeJS.Timeout | undefined;
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Rate limiter DB upsert timed out")), 2000);
+      });
+
+      await Promise.race([queryPromise, timeoutPromise]).finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+    } catch (err: any) {
+      // In-memory bucket already tracks this failure; log degradation notice
+      console.warn(
+        `[RateLimiter] Failed to record login failure to DB, fallback preserved in memory: ${err?.message || err}`
+      );
     }
   }
 }
@@ -221,11 +246,19 @@ export async function recordSuccessfulLogin(params: {
   resetMemoryBucket(accountKey);
 
   try {
-    await db.loginRateLimit.delete({
+    const deletePromise = db.loginRateLimit.deleteMany({
       where: { key: accountKey },
     });
+    let timer: NodeJS.Timeout | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Rate limiter DB delete timed out")), 2000);
+    });
+
+    await Promise.race([deletePromise, timeoutPromise]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
   } catch {
-    // Ignore not found or DB fallback
+    // Ignore DB fallback errors
   }
 }
 

@@ -38,6 +38,17 @@ export async function verifyAndProcessPayment(input: VerifyPaymentInput) {
     throw new Error("Invalid payment amount.");
   }
 
+  const isProduction = process.env.NODE_ENV === "production";
+  const allowMockSignatures =
+    !isProduction && process.env.ENABLE_MOCK_PAYMENT_SIGNATURES === "true";
+  const isMockSignature =
+    Boolean(gatewaySignature?.startsWith("sig_mock_")) || gatewaySignature === "VALID_DEMO_SIG";
+
+  // In production, mock signatures are unconditionally rejected before database lookups
+  if (isProduction && isMockSignature) {
+    throw new Error("Mock payment signatures are strictly forbidden in production environments.");
+  }
+
   // 1. Fetch invoice and verify tenant & ownership
   const invoice = await db.feeInvoice.findUnique({
     where: { id: invoiceId },
@@ -80,11 +91,6 @@ export async function verifyAndProcessPayment(input: VerifyPaymentInput) {
     ? (defaultGateway.credentials as any)?.keySecret || (defaultGateway.credentials as any)?.secretKey
     : null;
 
-  const isProduction = process.env.NODE_ENV === "production";
-  const allowMockSignatures = !isProduction || process.env.ENABLE_MOCK_PAYMENT_SIGNATURES === "true";
-  const isMockSignature =
-    Boolean(gatewaySignature?.startsWith("sig_mock_")) || gatewaySignature === "VALID_DEMO_SIG";
-
   let isSignatureValid = false;
 
   if (merchantSecret && gatewaySignature && !isMockSignature) {
@@ -98,15 +104,29 @@ export async function verifyAndProcessPayment(input: VerifyPaymentInput) {
   }
 
   if (!isSignatureValid) {
-    // Fallback: system-level HMAC verification or demo mode
-    const gatewaySecret = process.env.PAYMENT_GATEWAY_SECRET || "MOCK_GATEWAY_SECRET_KEY";
-    const expectedSignature = crypto
-      .createHmac("sha256", gatewaySecret)
-      .update(`${gatewayOrderId}|${gatewayTransactionId}|${amount}`)
-      .digest("hex");
+    // Fallback: system-level HMAC verification (only when PAYMENT_GATEWAY_SECRET is explicitly configured)
+    const gatewaySecret = process.env.PAYMENT_GATEWAY_SECRET;
+    if (gatewaySecret && gatewaySignature && !isMockSignature) {
+      try {
+        const expectedSignature = crypto
+          .createHmac("sha256", gatewaySecret.trim())
+          .update(`${gatewayOrderId}|${gatewayTransactionId}|${amount}`)
+          .digest("hex");
 
-    isSignatureValid =
-      gatewaySignature === expectedSignature || (allowMockSignatures && isMockSignature);
+        const sigBuffer = Buffer.from(gatewaySignature, "hex");
+        const expectedBuffer = Buffer.from(expectedSignature, "hex");
+
+        if (sigBuffer.length > 0 && sigBuffer.length === expectedBuffer.length) {
+          isSignatureValid = crypto.timingSafeEqual(sigBuffer, expectedBuffer);
+        }
+      } catch {
+        isSignatureValid = false;
+      }
+    }
+
+    if (!isSignatureValid && allowMockSignatures && isMockSignature) {
+      isSignatureValid = true;
+    }
   }
 
   if (!isSignatureValid) {
