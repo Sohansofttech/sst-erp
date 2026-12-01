@@ -112,16 +112,18 @@ export async function POST(req: NextRequest) {
     const rateLimit = await checkLoginRateLimit({ ip: clientIp, identifier: email });
     if (!rateLimit.allowed) {
       const isDbDown = rateLimit.reason === "DATABASE_UNAVAILABLE";
+      const retryAfter = rateLimit.retryAfterSeconds ?? (isDbDown ? 60 : 900);
       return NextResponse.json(
         {
           success: false,
           error: isDbDown
             ? "Authentication service temporarily unavailable. Rate limit check failed."
             : "Too many failed login attempts. Please wait before trying again.",
+          retryAfterSeconds: retryAfter,
         },
         {
           status: isDbDown ? 503 : 429,
-          headers: { "Retry-After": String(rateLimit.retryAfterSeconds ?? (isDbDown ? 60 : 900)) },
+          headers: { "Retry-After": String(retryAfter) },
         }
       );
     }
