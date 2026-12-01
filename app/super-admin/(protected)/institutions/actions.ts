@@ -1,4 +1,4 @@
-"use server";
+﻿"use server";
 
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
@@ -317,7 +317,7 @@ export async function openInstitutionSupportPortal(formData: FormData): Promise<
               institutionId: institution.id,
               requestedById: actor.id!,
               reason: "Super Admin explicitly opened institution portal support access",
-              allowedActions: ["READ_SUPPORT_CONTEXT", "OPEN_INSTITUTION_LOGIN"],
+              allowedActions: ["READ_SUPPORT_CONTEXT", "WRITE_SUPPORT_CONTEXT", "OPEN_INSTITUTION_LOGIN"],
               status: "ACTIVE",
               startsAt: new Date(),
               expiresAt,
@@ -580,6 +580,12 @@ export async function updateInstitutionStatus(formData: FormData) {
   const actor = await requireSuperAdmin();
   const parsed = z.object({ id: z.uuid(), status: z.enum(["ACTIVE", "SUSPENDED"]) }).safeParse(Object.fromEntries(formData.entries()));
   if (!parsed.success) throw new Error("Invalid institution status request.");
+  await assertSupportAccess({
+    actorId: actor.id,
+    institutionId: parsed.data.id,
+    requiredAction: SUPPORT_WRITE,
+    developmentMode: actor.developmentMode,
+  });
   const institution = await prisma.platformInstitution.findUnique({ where: { id: parsed.data.id }, select: { id: true, status: true, archivedAt: true } });
   if (!institution || institution.archivedAt) throw new Error("Institution not found or archived.");
 

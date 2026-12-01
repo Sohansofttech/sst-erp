@@ -8,6 +8,7 @@ import { describeInstitutionType } from "@/lib/institution-type-config";
 import { prisma } from "@/lib/super-admin/prisma";
 import { activateDomain, advanceOnboarding, approveSupportAccess, archivePlan, closeSupportAccess, createAnnouncement, createDraftInvoice, createInstitutionSubscription, createPlan, editAnnouncement, updatePlan, issueInvoice, registerDomain, removeDomain, requestDeletion, requestSupportAccess, reviewDeletionRequest, saveInstitutionBranding, savePlatformSetting, setFeatureAvailability, setPlanActive, setPlanFeature, setSubscriptionStatus, renewSubscription, transitionAnnouncement, updatePlatformUser, updateTicket, verifyDomainForm as verifyDomain } from "./actions";
 import { DomainVerificationAction } from "@/components/super-admin/domain-verification-actions";
+import { redactDatabaseSecrets } from "@/lib/security/redact";
 
 type Row = Record<string, string | number | null>;
 export const instant = false;
@@ -160,7 +161,9 @@ export default async function SuperAdminModulePage({ params, searchParams }: { p
         headers = ["Status"];
         rows = [{ Status: "This module has no database records yet." }];
     }
-  } catch {
+  } catch (cause) {
+    const details = cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause);
+    console.error(`[SuperAdmin] Failed to load ${section} records:`, redactDatabaseSecrets(details));
     error = true;
   }
 

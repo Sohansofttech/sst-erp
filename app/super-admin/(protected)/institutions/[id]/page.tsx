@@ -22,6 +22,38 @@ import { DestructiveActionDialog } from "@/components/super-admin/destructive-ac
 import { connection } from "next/server";
 import { describeInstitutionType } from "@/lib/institution-type-config";
 import { assertSupportAccess, SUPPORT_READ } from "@/lib/security/support-access";
+import { z } from "zod";
+import { redactDatabaseSecrets } from "@/lib/security/redact";
+import type { Prisma } from "@prisma/client";
+
+type InstitutionDetails = Prisma.PlatformInstitutionGetPayload<{
+  include: {
+    invitations: { take: 10; orderBy: { createdAt: "desc" } };
+    memberships: {
+      take: 20;
+      orderBy: { createdAt: "desc" };
+      include: { user: { select: { id: true; name: true; email: true; status: true } } };
+    };
+    subscriptions: {
+      take: 10;
+      orderBy: { createdAt: "desc" };
+      include: { plan: { select: { name: true; code: true } } };
+    };
+    usageMetrics: { take: 10; orderBy: { measuredAt: "desc" } };
+    featureOverrides: { include: { feature: { select: { name: true; code: true } } } };
+    auditLogs: {
+      take: 10;
+      orderBy: { createdAt: "desc" };
+      select: { id: true; action: true; createdAt: true; result: true };
+    };
+    domains: {
+      where: { status: { not: "REMOVED" } };
+      orderBy: { createdAt: "desc" };
+      take: 5;
+      select: { id: true; domain: true; status: true };
+    };
+  };
+}>;
 
 export const instant = false;
 
@@ -29,17 +61,47 @@ export default async function InstitutionDetailsPage({ params }: { params: Promi
   await connection();
   const actor = await requireSuperAdmin();
   const { id } = await params;
+  if (!z.uuid().safeParse(id).success) notFound();
   // SAF-007: viewing an institution's details is institution-scoped READ.
-  await assertSupportAccess({ actorId: actor.id, institutionId: id, requiredAction: SUPPORT_READ, developmentMode: actor.developmentMode });
-  const institution = await prisma.platformInstitution.findUnique({ where: { id }, include: {
-    invitations: { take: 10, orderBy: { createdAt: "desc" } },
-    memberships: { take: 20, orderBy: { createdAt: "desc" }, include: { user: { select: { id: true, name: true, email: true, status: true } } } },
-    subscriptions: { take: 10, orderBy: { createdAt: "desc" }, include: { plan: { select: { name: true, code: true } } } },
-    usageMetrics: { take: 10, orderBy: { measuredAt: "desc" } },
-    featureOverrides: { include: { feature: { select: { name: true, code: true } } } },
-    auditLogs: { take: 10, orderBy: { createdAt: "desc" }, select: { id: true, action: true, createdAt: true, result: true } },
-    domains: { where: { status: { not: "REMOVED" } }, orderBy: { createdAt: "desc" }, take: 5, select: { id: true, domain: true, status: true } },
-  } });
+  try {
+    await assertSupportAccess({ actorId: actor.id, institutionId: id, requiredAction: SUPPORT_READ, developmentMode: actor.developmentMode });
+  } catch (error) {
+    const reason =
+      error && typeof error === "object" && "reason" in error
+        ? String((error as { reason?: unknown }).reason ?? "UNKNOWN")
+        : "UNKNOWN";
+    console.warn("[SuperAdmin:InstitutionDetails] Support access denied", redactDatabaseSecrets(reason));
+    return (
+      <div className="sa-module-page">
+        <Link href="/super-admin/institutions" className="sa-small-link">← Institution Management</Link>
+        <div className="sa-form-message sa-warning-box" role="alert">
+          <strong>Support access denied</strong>: {reason}
+        </div>
+        <p>Viewing institution details requires an authorized support access session. Open <Link href="/super-admin/support-access" className="sa-small-link">Support Access</Link> to request access.</p>
+      </div>
+    );
+  }
+  let institution: InstitutionDetails | null = null;
+  try {
+    institution = await prisma.platformInstitution.findUnique({ where: { id }, include: {
+      invitations: { take: 10, orderBy: { createdAt: "desc" } },
+      memberships: { take: 20, orderBy: { createdAt: "desc" }, include: { user: { select: { id: true, name: true, email: true, status: true } } } },
+      subscriptions: { take: 10, orderBy: { createdAt: "desc" }, include: { plan: { select: { name: true, code: true } } } },
+      usageMetrics: { take: 10, orderBy: { measuredAt: "desc" } },
+      featureOverrides: { include: { feature: { select: { name: true, code: true } } } },
+      auditLogs: { take: 10, orderBy: { createdAt: "desc" }, select: { id: true, action: true, createdAt: true, result: true } },
+      domains: { where: { status: { not: "REMOVED" } }, orderBy: { createdAt: "desc" }, take: 5, select: { id: true, domain: true, status: true } },
+    } });
+  } catch (error) {
+    const details = error instanceof Error ? `${error.name}: ${error.message}` : "Institution details query failed.";
+    console.error("[SuperAdmin:InstitutionDetails] Institution query failed:", redactDatabaseSecrets(details));
+    return (
+      <div className="sa-module-page">
+        <Link href="/super-admin/institutions" className="sa-small-link">← Institution Management</Link>
+        <div className="sa-form-message sa-form-error" role="alert">Institution details could not be loaded. Please check the database connection and try again.</div>
+      </div>
+    );
+  }
   if (!institution) notFound();
   const [featuresResult, primarySettingResult, divisionsResult] = await Promise.allSettled([
     prisma.platformFeature.findMany({ where: { isAvailable: true }, orderBy: { name: "asc" }, select: { id: true, name: true }, take: 200 }),

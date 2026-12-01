@@ -1,4 +1,4 @@
-"use server";
+﻿"use server";
 
 import { revalidatePath } from "next/cache";
 import { resolveTxt } from "node:dns/promises";
@@ -666,7 +666,6 @@ export async function requestSupportAccess(formData: FormData) {
         requestedById: actorId,
         reason: input.data.reason,
         allowedActions,
-        requestedDurationMinutes: input.data.requestedDurationMinutes,
         status: "REQUESTED",
         expiresAt: placeholderExpiry,
       },
@@ -677,52 +676,65 @@ export async function requestSupportAccess(formData: FormData) {
 }
 
 export async function approveSupportAccess(formData: FormData) {
-  const actor = await requireSuperAdmin();
-  if (!actor.id) throw new Error("Support access approval requires a real Super Admin identity to enforce second-person review.");
-  const id = z.uuid().safeParse(formData.get("id"));
-  if (!id.success) throw new Error("Invalid support access request.");
-  const session = await prisma.supportAccessSession.findUnique({
-    where: { id: id.data },
-    select: { id: true, requestedById: true, status: true, expiresAt: true, institutionId: true, requestedDurationMinutes: true, allowedActions: true, endedAt: true },
-  });
-  if (!session || session.status !== "REQUESTED" || session.requestedById === actor.id || session.endedAt) {
-    throw new Error("This request is not eligible for approval. A different Super Admin must approve it.");
-  }
-  const approverId = actor.id;
-  // Concurrency-safe: conditional update guarded on REQUESTED + not self + not ended.
-  const now = new Date();
-  const newExpiry = new Date(now.getTime() + session.requestedDurationMinutes * 60 * 1000);
-  await prisma.$transaction(async (tx) => {
-    const updated = await tx.supportAccessSession.updateMany({
-      where: { id: id.data, status: "REQUESTED", requestedById: { not: approverId }, endedAt: null },
-      data: { status: "APPROVED", approvedById: approverId, startsAt: now, expiresAt: newExpiry },
+  try {
+    const actor = await requireSuperAdmin();
+    if (!actor.id) throw new Error("Support access approval requires a real Super Admin identity to enforce second-person review.");
+    const id = z.uuid().safeParse(formData.get("id"));
+    if (!id.success) throw new Error("Invalid support access request.");
+    const session = await prisma.supportAccessSession.findUnique({
+      where: { id: id.data },
+      select: { id: true, requestedById: true, status: true, expiresAt: true, institutionId: true, allowedActions: true, endedAt: true },
     });
-    if (updated.count !== 1) throw new Error("This request was already processed or is no longer eligible for approval.");
-    await tx.platformAuditLog.create({ data: { userId: actor.id, institutionId: session.institutionId, action: "SUPPORT_ACCESS_APPROVED", entity: "SupportAccessSession", entityId: session.id, result: "SUCCESS", metadata: { startsAt: now.toISOString(), expiresAt: newExpiry.toISOString(), allowedActions: session.allowedActions } } });
-  });
-  revalidatePath("/super-admin/support-access");
+    if (!session || session.status !== "REQUESTED" || session.requestedById === actor.id || session.endedAt) {
+      throw new Error("This request is not eligible for approval. A different Super Admin must approve it.");
+    }
+    const approverId = actor.id;
+    const now = new Date();
+    const remainingMinutes = Math.ceil((session.expiresAt.getTime() - now.getTime()) / 60_000);
+    const approvalDurationMinutes = validateDurationMinutes(remainingMinutes) ? remainingMinutes : 60;
+    const newExpiry = new Date(now.getTime() + approvalDurationMinutes * 60 * 1000);
+    await prisma.$transaction(async (tx) => {
+      const updated = await tx.supportAccessSession.updateMany({
+        where: { id: id.data, status: "REQUESTED", requestedById: { not: approverId }, endedAt: null },
+        data: { status: "APPROVED", approvedById: approverId, startsAt: now, expiresAt: newExpiry },
+      });
+      if (updated.count !== 1) throw new Error("This request was already processed or is no longer eligible for approval.");
+      await tx.platformAuditLog.create({ data: { userId: actor.id, institutionId: session.institutionId, action: "SUPPORT_ACCESS_APPROVED", entity: "SupportAccessSession", entityId: session.id, result: "SUCCESS", metadata: { startsAt: now.toISOString(), expiresAt: newExpiry.toISOString(), allowedActions: session.allowedActions } } });
+    });
+    revalidatePath("/super-admin/support-access");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Support access approval failed.";
+    console.error("[SuperAdmin:SupportAccess] Approval action failed:", message);
+    throw new Error(message);
+  }
 }
 
 export async function closeSupportAccess(formData: FormData) {
-  const actor = await requireSuperAdmin();
-  if (!actor.id) throw new Error("Support access decisions require an identified Super Admin for audit attribution.");
-  const input = z.object({ id: z.uuid(), decision: z.enum(["deny", "revoke"]) }).safeParse(Object.fromEntries(formData.entries()));
-  if (!input.success) throw new Error("Invalid support access action.");
-  const now = new Date();
-  await prisma.$transaction(async (tx) => {
-    const current = await tx.supportAccessSession.findUnique({ where: { id: input.data.id }, select: { institutionId: true, status: true, expiresAt: true, endedAt: true } });
-    const eligible = input.data.decision === "deny"
-      ? current?.status === "REQUESTED"
-      : current?.status === "APPROVED" || current?.status === "ACTIVE";
-    if (!current || !eligible || current.endedAt) throw new Error("This support access request is no longer eligible for that action.");
-    const updated = await tx.supportAccessSession.updateMany({
-      where: input.data.decision === "deny"
-        ? { id: input.data.id, status: "REQUESTED", endedAt: null }
-        : { id: input.data.id, status: { in: ["APPROVED", "ACTIVE"] }, endedAt: null },
-      data: { status: input.data.decision === "deny" ? "DENIED" : "REVOKED", endedAt: now },
+  try {
+    const actor = await requireSuperAdmin();
+    if (!actor.id) throw new Error("Support access decisions require an identified Super Admin for audit attribution.");
+    const input = z.object({ id: z.uuid(), decision: z.enum(["deny", "revoke"]) }).safeParse(Object.fromEntries(formData.entries()));
+    if (!input.success) throw new Error("Invalid support access action.");
+    const now = new Date();
+    await prisma.$transaction(async (tx) => {
+      const current = await tx.supportAccessSession.findUnique({ where: { id: input.data.id }, select: { institutionId: true, status: true, expiresAt: true, endedAt: true } });
+      const eligible = input.data.decision === "deny"
+        ? current?.status === "REQUESTED"
+        : current?.status === "APPROVED" || current?.status === "ACTIVE";
+      if (!current || !eligible || current.endedAt) throw new Error("This support access request is no longer eligible for that action.");
+      const updated = await tx.supportAccessSession.updateMany({
+        where: input.data.decision === "deny"
+          ? { id: input.data.id, status: "REQUESTED", endedAt: null }
+          : { id: input.data.id, status: { in: ["APPROVED", "ACTIVE"] }, endedAt: null },
+        data: { status: input.data.decision === "deny" ? "DENIED" : "REVOKED", endedAt: now },
+      });
+      if (updated.count !== 1) throw new Error("This support access request was already processed.");
+      await tx.platformAuditLog.create({ data: { userId: actor.id, institutionId: current.institutionId, action: input.data.decision === "deny" ? "SUPPORT_ACCESS_DENIED" : "SUPPORT_ACCESS_REVOKED", entity: "SupportAccessSession", entityId: input.data.id, result: "SUCCESS" } });
     });
-    if (updated.count !== 1) throw new Error("This support access request was already processed.");
-    await tx.platformAuditLog.create({ data: { userId: actor.id, institutionId: current.institutionId, action: input.data.decision === "deny" ? "SUPPORT_ACCESS_DENIED" : "SUPPORT_ACCESS_REVOKED", entity: "SupportAccessSession", entityId: input.data.id, result: "SUCCESS" } });
-  });
-  revalidatePath("/super-admin/support-access");
+    revalidatePath("/super-admin/support-access");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Support access action failed.";
+    console.error("[SuperAdmin:SupportAccess] Close action failed:", message);
+    throw new Error(message);
+  }
 }
