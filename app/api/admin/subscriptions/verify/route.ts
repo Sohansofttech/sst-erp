@@ -8,7 +8,10 @@ import {
   fetchRazorpayPayment,
   verifyCheckoutSignature,
 } from "@/lib/billing/razorpay";
-import { settleCapturedSubscriptionPayment } from "@/lib/billing/subscription-settlement";
+import {
+  markSubscriptionPaymentFailed,
+  settleCapturedSubscriptionPayment,
+} from "@/lib/billing/subscription-settlement";
 
 const requestSchema = z.object({
   orderId: z.string().regex(/^order_[A-Za-z0-9]+$/),
@@ -64,14 +67,37 @@ export async function POST(req: NextRequest) {
 
     const providerPayment = await fetchRazorpayPayment(input.data.paymentId);
     const amount = Math.round(Number(payment.amount) * 100);
+    const providerCurrency = String(providerPayment.currency || "").trim().toUpperCase();
+    const notes = providerPayment.notes && typeof providerPayment.notes === "object" && !Array.isArray(providerPayment.notes)
+      ? (providerPayment.notes as Record<string, unknown>)
+      : null;
+    const noteInstitutionId = typeof notes?.institution_id === "string" ? notes.institution_id.trim() : null;
+    const noteInvoiceId = typeof notes?.invoice_id === "string" ? notes.invoice_id.trim() : null;
+
     if (
       providerPayment.id !== input.data.paymentId ||
       providerPayment.order_id !== input.data.orderId ||
       Number(providerPayment.amount) !== amount ||
-      providerPayment.currency !== payment.currency ||
-      payment.currency !== payment.invoice.currency
+      providerCurrency !== payment.currency.toUpperCase() ||
+      payment.currency.toUpperCase() !== payment.invoice.currency.toUpperCase() ||
+      (noteInstitutionId && noteInstitutionId !== institutionId.data) ||
+      (noteInvoiceId && noteInvoiceId !== payment.invoiceId)
     ) {
       return NextResponse.json({ success: false, error: "The payment details do not match this invoice." }, { status: 409 });
+    }
+    if (providerPayment.status === "failed") {
+      await markSubscriptionPaymentFailed(
+        input.data.orderId,
+        typeof providerPayment.error_description === "string" ? providerPayment.error_description : null,
+        {
+          failedPaymentId: input.data.paymentId,
+          expectedInstitutionId: institutionId.data,
+        },
+      );
+      return NextResponse.json(
+        { success: false, error: "This payment attempt failed. Please retry checkout with another payment method." },
+        { status: 409 },
+      );
     }
     if (providerPayment.status !== "captured" || providerPayment.captured !== true) {
       return NextResponse.json(
@@ -84,7 +110,10 @@ export async function POST(req: NextRequest) {
       orderId: input.data.orderId,
       paymentId: input.data.paymentId,
       amount: Number(providerPayment.amount),
-      currency: String(providerPayment.currency),
+      currency: providerCurrency,
+      expectedInstitutionId: institutionId.data,
+      expectedInvoiceId: payment.invoiceId,
+      allowFailedOrderRetry: true,
     });
     return NextResponse.json({ success: true, data: result });
   } catch (error) {

@@ -232,7 +232,7 @@ function makeSettlementTransaction(paymentStatus: "PENDING" | "SUCCEEDED" = "PEN
     provider: "RAZORPAY_TEST",
     providerReference: paymentStatus === "SUCCEEDED" ? "pay_test456" : null,
     metadata: { planId: "plan-1", renewalSubscriptionId: null },
-    invoice: { id: "invoice-1", institutionId: "institution-1", total: 125, currency: "INR" },
+    invoice: { id: "invoice-1", institutionId: "institution-1", status: "ISSUED", total: 125, currency: "INR" },
   };
   const writes = { payment: 0, subscription: 0, event: 0, invoice: 0 };
 

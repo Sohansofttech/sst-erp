@@ -1,32 +1,70 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createHash } from "node:crypto";
 import { z } from "zod";
-import { BillingIntegrationError, verifyWebhookSignature } from "@/lib/billing/razorpay";
+import db from "@/lib/db";
+import {
+  BillingIntegrationError,
+  fetchRazorpayPayment,
+  verifyWebhookSignature,
+} from "@/lib/billing/razorpay";
+import { PaymentGatewayService } from "@/lib/services/payment-gateway.service";
 import {
   markSubscriptionPaymentFailed,
   settleCapturedSubscriptionPayment,
 } from "@/lib/billing/subscription-settlement";
-import { fetchRazorpayPayment } from "@/lib/billing/razorpay";
-import db from "@/lib/db";
 import { markFeePaymentFailed, settleCapturedFeePayment } from "@/lib/services/fee-payment.service";
+
+const SUBSCRIPTION_WEBHOOK_PROVIDER = "RAZORPAY_SUBSCRIPTION";
 
 const paymentEntitySchema = z.object({
   id: z.string().regex(/^pay_[A-Za-z0-9]+$/),
   order_id: z.string().regex(/^order_[A-Za-z0-9]+$/),
   amount: z.number().int().positive(),
   currency: z.string().length(3),
+  status: z.string().optional(),
+  captured: z.boolean().optional(),
   error_description: z.string().nullish(),
+  notes: z.record(z.string(), z.unknown()).optional(),
 });
 
-const webhookHeaderSchema = z.object({ event: z.string(), payload: z.unknown() });
+const webhookHeaderSchema = z.object({
+  event: z.string(),
+  event_id: z.string().optional(),
+  payload: z.unknown(),
+});
 const paymentPayloadSchema = z.object({
   payment: z.object({ entity: paymentEntitySchema }),
 });
 
+function buildDeterministicEventId(
+  req: NextRequest,
+  event: string,
+  payloadEventId: string | undefined,
+  paymentId: string,
+  rawBody: string,
+) {
+  const headerEventId = req.headers.get("x-razorpay-event-id")?.trim();
+  if (headerEventId) {
+    return `sub_razorpay:${headerEventId}`;
+  }
+  const normalizedPayloadEventId = payloadEventId?.trim();
+  if (normalizedPayloadEventId) {
+    return `sub_razorpay:${normalizedPayloadEventId}`;
+  }
+  if (paymentId) {
+    return `sub_razorpay:${event}:${paymentId}`;
+  }
+  return `sub_razorpay:sha256:${createHash("sha256").update(rawBody).digest("hex")}`;
+}
+
 export async function POST(req: NextRequest) {
   const rawBody = await req.text();
+  let claimedEventId: string | null = null;
+  let claimedToken: string | null = null;
+
   try {
     if (!verifyWebhookSignature(rawBody, req.headers.get("x-razorpay-signature"))) {
-      return NextResponse.json({ success: false, error: "Invalid webhook signature." }, { status: 400 });
+      return NextResponse.json({ success: false, error: "Invalid webhook signature." }, { status: 401 });
     }
     let decoded: unknown;
     try {
@@ -49,8 +87,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Invalid payment webhook payload." }, { status: 400 });
     }
     const payment = parsed.data.payment.entity;
+    const isCaptureEvent = header.data.event === "payment.captured";
+    if (isCaptureEvent && (payment.status !== "captured" || payment.captured !== true)) {
+      return NextResponse.json({ success: false, error: "Payment is not captured." }, { status: 409 });
+    }
 
-    if (header.data.event === "payment.captured") {
+    if (isCaptureEvent) {
       const feePayment = await db.feePayment.findFirst({
         where: { gatewayOrderId: payment.order_id },
         include: { invoice: true },
@@ -79,12 +121,6 @@ export async function POST(req: NextRequest) {
         });
         return NextResponse.json({ success: true, alreadyProcessed: feePayment.status === "SUCCESS" });
       }
-      await settleCapturedSubscriptionPayment({
-        orderId: payment.order_id,
-        paymentId: payment.id,
-        amount: payment.amount,
-        currency: payment.currency,
-      });
     } else {
       const feePayment = await db.feePayment.findFirst({
         where: { gatewayOrderId: payment.order_id },
@@ -94,10 +130,102 @@ export async function POST(req: NextRequest) {
         await markFeePaymentFailed(payment.order_id);
         return NextResponse.json({ success: true });
       }
-      await markSubscriptionPaymentFailed(payment.order_id, payment.error_description ?? null);
     }
+
+    const orderPayment = await db.payment.findUnique({
+      where: { providerOrderId: payment.order_id },
+      include: { invoice: { select: { id: true, institutionId: true } } },
+    });
+    if (!orderPayment || orderPayment.provider !== "RAZORPAY_TEST") {
+      return NextResponse.json({ success: false, error: "The payment order was not found." }, { status: 404 });
+    }
+
+    const institutionId = orderPayment.invoice.institutionId;
+    const notes = payment.notes;
+    const noteInstitutionId = typeof notes?.institution_id === "string" && notes.institution_id.trim()
+      ? notes.institution_id.trim()
+      : null;
+    const noteInvoiceId = typeof notes?.invoice_id === "string" && notes.invoice_id.trim()
+      ? notes.invoice_id.trim()
+      : null;
+
+    if (
+      (noteInstitutionId && noteInstitutionId !== institutionId) ||
+      (noteInvoiceId && noteInvoiceId !== orderPayment.invoice.id)
+    ) {
+      return NextResponse.json({ success: false, error: "Webhook payment notes do not match this order." }, { status: 409 });
+    }
+
+    const eventId = buildDeterministicEventId(
+      req,
+      header.data.event,
+      header.data.event_id,
+      payment.id,
+      rawBody,
+    );
+    const claim = await PaymentGatewayService.beginWebhookEvent(
+      eventId,
+      institutionId,
+      SUBSCRIPTION_WEBHOOK_PROVIDER,
+      { requirePersistence: true },
+    );
+
+    if (claim.status === "DUPLICATE") {
+      return NextResponse.json({ success: true, duplicate: true });
+    }
+    if (claim.status === "IN_PROGRESS") {
+      return NextResponse.json(
+        { success: false, retryable: true, error: "Webhook event is currently being processed." },
+        { status: 409 },
+      );
+    }
+
+    claimedEventId = eventId;
+    claimedToken = claim.claimToken;
+
+    if (isCaptureEvent) {
+      await settleCapturedSubscriptionPayment({
+        orderId: payment.order_id,
+        paymentId: payment.id,
+        amount: payment.amount,
+        currency: payment.currency,
+        expectedInstitutionId: noteInstitutionId,
+        expectedInvoiceId: noteInvoiceId,
+        allowFailedOrderRetry: true,
+      });
+    } else {
+      await markSubscriptionPaymentFailed(payment.order_id, payment.error_description ?? null, {
+        failedPaymentId: payment.id,
+        expectedInstitutionId: noteInstitutionId,
+      });
+    }
+
+    const completion = await PaymentGatewayService.completeWebhookEvent(
+      eventId,
+      institutionId,
+      SUBSCRIPTION_WEBHOOK_PROVIDER,
+      claim.claimToken,
+      { requirePersistence: true },
+    );
+    claimedEventId = null;
+    claimedToken = null;
+
+    if (!completion.completed) {
+      console.warn("[RazorpayWebhook] Event claim lost before completion", {
+        event: header.data.event,
+      });
+    }
+
     return NextResponse.json({ success: true });
   } catch (error) {
+    if (claimedEventId && claimedToken) {
+      const release = await PaymentGatewayService.releaseWebhookEvent(claimedEventId, claimedToken);
+      if (!release.released) {
+        console.warn("[RazorpayWebhook] Processing claim could not be released after failure", {
+          eventId: claimedEventId,
+        });
+      }
+    }
     if (error instanceof BillingIntegrationError) {
       return NextResponse.json({ success: false, error: error.message }, { status: error.statusCode });
     }

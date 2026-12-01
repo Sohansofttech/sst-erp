@@ -44,11 +44,15 @@ export async function applySubscriptionPurchase(
     eventAction: string;
   } | null = null;
   if (input.renewalSubscriptionId) {
+    if (plan.code === FREE_TRIAL_PLAN_CODE) {
+      throw new BillingIntegrationError("The free trial plan cannot be renewed.", 409, "FREE_TRIAL_NOT_RENEWABLE");
+    }
     const existing = await tx.institutionSubscription.findFirst({
       where: {
         id: input.renewalSubscriptionId,
         institutionId: input.institutionId,
         planId: input.planId,
+        status: { in: ["ACTIVE", "EXPIRED", "PAST_DUE"] },
       },
       select: { id: true, startsAt: true, endsAt: true },
     });
@@ -184,37 +188,132 @@ export async function applySubscriptionPurchase(
   return { subscriptionId, startsAt, endsAt };
 }
 
-export async function settleCapturedSubscriptionPaymentInTransaction(
-  tx: Prisma.TransactionClient,
-  input: {
+export type SettleCapturedSubscriptionPaymentInput = {
   orderId: string;
   paymentId: string;
   amount: number;
   currency: string;
-}) {
-  const payment = await tx.payment.findUnique({
+  expectedInstitutionId?: string | null;
+  expectedInvoiceId?: string | null;
+  allowFailedOrderRetry?: boolean;
+};
+
+function readMetadataObject(metadata: unknown): Prisma.JsonObject {
+  return metadata && typeof metadata === "object" && !Array.isArray(metadata)
+    ? (metadata as Prisma.JsonObject)
+    : {};
+}
+
+function getRecordedFailedPaymentIds(metadata: Prisma.JsonObject): Set<string> {
+  const ids = new Set<string>();
+  if (typeof metadata.lastFailedPaymentId === "string" && metadata.lastFailedPaymentId) {
+    ids.add(metadata.lastFailedPaymentId);
+  }
+  if (Array.isArray(metadata.failedPaymentIds)) {
+    for (const item of metadata.failedPaymentIds) {
+      if (typeof item === "string" && item) {
+        ids.add(item);
+      }
+    }
+  }
+  return ids;
+}
+
+export async function settleCapturedSubscriptionPaymentInTransaction(
+  tx: Prisma.TransactionClient,
+  input: SettleCapturedSubscriptionPaymentInput,
+) {
+  const initialPayment = await tx.payment.findUnique({
     where: { providerOrderId: input.orderId },
     include: { invoice: true },
   });
+  if (!initialPayment || initialPayment.provider !== "RAZORPAY_TEST") {
+    throw new BillingIntegrationError("The payment order was not found.", 404, "PAYMENT_ORDER_NOT_FOUND");
+  }
+  if (input.expectedInstitutionId && initialPayment.invoice.institutionId !== input.expectedInstitutionId) {
+    throw new BillingIntegrationError("Payment institution metadata does not match the invoice.", 409, "PAYMENT_TENANT_MISMATCH");
+  }
+  if (input.expectedInvoiceId && initialPayment.invoiceId !== input.expectedInvoiceId) {
+    throw new BillingIntegrationError("Payment invoice metadata does not match the order.", 409, "PAYMENT_INVOICE_MISMATCH");
+  }
+
+  const rawTx = tx as unknown as {
+    $queryRaw?: (query: Prisma.Sql) => Promise<unknown>;
+  };
+  if (typeof rawTx.$queryRaw === "function") {
+    await rawTx.$queryRaw(
+      Prisma.sql`SELECT id FROM "Institution" WHERE id = ${initialPayment.invoice.institutionId}::uuid FOR UPDATE`,
+    );
+    await rawTx.$queryRaw(
+      Prisma.sql`SELECT id FROM "Invoice" WHERE id = ${initialPayment.invoiceId}::uuid FOR UPDATE`,
+    );
+  }
+
+  const payment = typeof rawTx.$queryRaw === "function"
+    ? await tx.payment.findUnique({
+        where: { providerOrderId: input.orderId },
+        include: { invoice: true },
+      })
+    : initialPayment;
   if (!payment || payment.provider !== "RAZORPAY_TEST") {
     throw new BillingIntegrationError("The payment order was not found.", 404, "PAYMENT_ORDER_NOT_FOUND");
   }
+  if (input.expectedInstitutionId && payment.invoice.institutionId !== input.expectedInstitutionId) {
+    throw new BillingIntegrationError("Payment institution metadata does not match the invoice.", 409, "PAYMENT_TENANT_MISMATCH");
+  }
+  if (input.expectedInvoiceId && payment.invoiceId !== input.expectedInvoiceId) {
+    throw new BillingIntegrationError("Payment invoice metadata does not match the order.", 409, "PAYMENT_INVOICE_MISMATCH");
+  }
+
   if (payment.status === "SUCCEEDED") {
     if (payment.providerReference === input.paymentId) return { alreadyProcessed: true };
     throw new BillingIntegrationError("This order has already been settled with another payment.", 409, "ORDER_ALREADY_SETTLED");
   }
+  if (payment.status === "REFUNDED") {
+    throw new BillingIntegrationError("This payment has already been refunded and cannot be settled.", 409, "PAYMENT_ALREADY_REFUNDED");
+  }
+  if (payment.invoice.status === "PAID") {
+    throw new BillingIntegrationError("This invoice has already been paid.", 409, "INVOICE_ALREADY_PAID");
+  }
+  if (payment.invoice.status !== "ISSUED") {
+    throw new BillingIntegrationError("This invoice is no longer open for payment.", 409, "INVOICE_NOT_SETTLEABLE");
+  }
+
+  const metadata = readMetadataObject(payment.metadata);
+  const failedPaymentIds = getRecordedFailedPaymentIds(metadata);
+  if (failedPaymentIds.has(input.paymentId)) {
+    throw new BillingIntegrationError("This failed payment cannot be replayed as a captured payment.", 409, "PAYMENT_FAILED_REPLAY");
+  }
+  if (payment.status === "FAILED") {
+    if (input.allowFailedOrderRetry !== true) {
+      throw new BillingIntegrationError(
+        "This order was marked failed and cannot be settled without retry verification.",
+        409,
+        "PAYMENT_NOT_RETRYABLE",
+      );
+    }
+    if (payment.providerReference !== null && payment.providerReference !== input.paymentId) {
+      throw new BillingIntegrationError("This order has already been settled with another payment.", 409, "ORDER_ALREADY_SETTLED");
+    }
+  } else if (payment.status !== "PENDING") {
+    throw new BillingIntegrationError("This payment cannot be settled from its current state.", 409, "PAYMENT_NOT_SETTLEABLE");
+  }
+
+  const inputCurrency = input.currency.trim().toUpperCase();
+  const paymentCurrency = payment.currency.trim().toUpperCase();
+  const invoiceCurrency = payment.invoice.currency.trim().toUpperCase();
   if (
+    !Number.isInteger(input.amount) ||
+    input.amount <= 0 ||
+    inputCurrency !== "INR" ||
+    paymentCurrency !== inputCurrency ||
+    invoiceCurrency !== inputCurrency ||
     Math.round(Number(payment.amount) * 100) !== input.amount ||
-    payment.currency !== input.currency ||
-    payment.invoice.currency !== input.currency ||
     Math.round(Number(payment.invoice.total) * 100) !== input.amount
   ) {
     throw new BillingIntegrationError("The payment amount or currency does not match the invoice.", 409, "PAYMENT_AMOUNT_MISMATCH");
   }
 
-  const metadata = payment.metadata && typeof payment.metadata === "object" && !Array.isArray(payment.metadata)
-    ? payment.metadata as Prisma.JsonObject
-    : {};
   const planId = typeof metadata.planId === "string" ? metadata.planId : "";
   const billingCycle = (["MONTHLY", "QUARTERLY", "YEARLY", "CUSTOM"] as const).find(
     (cycle) => cycle === metadata.billingCycle,
@@ -230,13 +329,25 @@ export async function settleCapturedSubscriptionPaymentInTransaction(
   }
 
   const paidAt = new Date();
+  const allowedStatuses: ("PENDING" | "FAILED")[] = input.allowFailedOrderRetry
+    ? ["PENDING", "FAILED"]
+    : ["PENDING"];
+  const updatedMetadata: Prisma.InputJsonObject | undefined = payment.status === "FAILED"
+    ? {
+        ...metadata,
+        recoveredFromFailedAttempt: true,
+        recoveredPaymentId: input.paymentId,
+        recoveredAt: paidAt.toISOString(),
+      }
+    : undefined;
   const updated = await tx.payment.updateMany({
-    where: { id: payment.id, status: { not: "SUCCEEDED" }, providerReference: null },
+    where: { id: payment.id, status: { in: allowedStatuses }, providerReference: null },
     data: {
       status: "SUCCEEDED",
       providerReference: input.paymentId,
       failureReason: null,
       paidAt,
+      ...(updatedMetadata ? { metadata: updatedMetadata } : {}),
     },
   });
   if (updated.count !== 1) {
@@ -259,12 +370,7 @@ export async function settleCapturedSubscriptionPaymentInTransaction(
   return { alreadyProcessed: false, ...purchase };
 }
 
-export async function settleCapturedSubscriptionPayment(input: {
-  orderId: string;
-  paymentId: string;
-  amount: number;
-  currency: string;
-}) {
+export async function settleCapturedSubscriptionPayment(input: SettleCapturedSubscriptionPaymentInput) {
   return db.$transaction((tx) => settleCapturedSubscriptionPaymentInTransaction(tx, input));
 }
 
@@ -272,19 +378,115 @@ export async function markSubscriptionPaymentFailedInTransaction(
   tx: Prisma.TransactionClient,
   orderId: string,
   reason: string | null,
+  failedPaymentId?: string | null,
+  expectedInstitutionId?: string | null,
 ) {
+  const sanitizedReason = (reason || "Payment failed").slice(0, 300);
+  const rawTx = tx as unknown as {
+    $queryRaw?: (query: Prisma.Sql) => Promise<unknown>;
+  };
+  const canInspectPayment = typeof (tx.payment as unknown as { findUnique?: unknown })?.findUnique === "function";
+
+  if (!failedPaymentId && !expectedInstitutionId && typeof rawTx.$queryRaw !== "function" && !canInspectPayment) {
+    const result = await tx.payment.updateMany({
+      where: { providerOrderId: orderId, provider: "RAZORPAY_TEST", status: "PENDING", providerReference: null },
+      data: {
+        status: "FAILED",
+        failureReason: sanitizedReason,
+      },
+    });
+    return result.count;
+  }
+
+  const initial = canInspectPayment
+    ? await tx.payment.findUnique({
+        where: { providerOrderId: orderId },
+        include: { invoice: { select: { id: true, institutionId: true, status: true } } },
+      })
+    : null;
+  if (canInspectPayment) {
+    if (!initial || initial.provider !== "RAZORPAY_TEST") return 0;
+    if (expectedInstitutionId && initial.invoice.institutionId !== expectedInstitutionId) {
+      throw new BillingIntegrationError("Payment institution metadata does not match the invoice.", 409, "PAYMENT_TENANT_MISMATCH");
+    }
+    if (typeof rawTx.$queryRaw === "function") {
+      await rawTx.$queryRaw(
+        Prisma.sql`SELECT id FROM "Invoice" WHERE id = ${initial.invoice.id}::uuid FOR UPDATE`,
+      );
+    }
+  }
+
+  const locked = typeof rawTx.$queryRaw === "function" && canInspectPayment
+    ? await tx.payment.findUnique({
+        where: { providerOrderId: orderId },
+        include: { invoice: { select: { id: true, institutionId: true, status: true } } },
+      })
+    : initial;
+
+  if (canInspectPayment) {
+    if (!locked || locked.provider !== "RAZORPAY_TEST") return 0;
+    if (
+      locked.status === "SUCCEEDED" ||
+      locked.status === "REFUNDED" ||
+      locked.providerReference !== null ||
+      locked.invoice.status === "PAID"
+    ) {
+      return 0;
+    }
+    const metadata = readMetadataObject(locked.metadata);
+    let updatedMetadata: Prisma.InputJsonObject | undefined;
+    if (failedPaymentId) {
+      const ids = Array.from(getRecordedFailedPaymentIds(metadata));
+      if (!ids.includes(failedPaymentId)) {
+        ids.push(failedPaymentId);
+      }
+      updatedMetadata = {
+        ...metadata,
+        lastFailedPaymentId: failedPaymentId,
+        failedPaymentIds: ids.slice(-20),
+      };
+    }
+    const allowedStatuses: ("PENDING" | "FAILED")[] = failedPaymentId
+      ? ["PENDING", "FAILED"]
+      : ["PENDING"];
+    const result = await tx.payment.updateMany({
+      where: {
+        id: locked.id,
+        provider: "RAZORPAY_TEST",
+        status: { in: allowedStatuses },
+        providerReference: null,
+      },
+      data: {
+        status: "FAILED",
+        failureReason: sanitizedReason,
+        ...(updatedMetadata ? { metadata: updatedMetadata } : {}),
+      },
+    });
+    return result.count;
+  }
+
   const result = await tx.payment.updateMany({
     where: { providerOrderId: orderId, provider: "RAZORPAY_TEST", status: "PENDING", providerReference: null },
     data: {
       status: "FAILED",
-      failureReason: (reason || "Payment failed").slice(0, 300),
+      failureReason: sanitizedReason,
     },
   });
   return result.count;
 }
 
-export async function markSubscriptionPaymentFailed(orderId: string, reason: string | null) {
+export async function markSubscriptionPaymentFailed(
+  orderId: string,
+  reason: string | null,
+  options?: { failedPaymentId?: string | null; expectedInstitutionId?: string | null },
+) {
   return db.$transaction((tx) =>
-    markSubscriptionPaymentFailedInTransaction(tx, orderId, reason),
+    markSubscriptionPaymentFailedInTransaction(
+      tx,
+      orderId,
+      reason,
+      options?.failedPaymentId ?? null,
+      options?.expectedInstitutionId ?? null,
+    ),
   );
 }

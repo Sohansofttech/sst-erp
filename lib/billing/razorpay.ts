@@ -48,6 +48,10 @@ function getCredentials(): RazorpayCredentials {
   return { keyId, keySecret };
 }
 
+export function getRazorpayPublicKeyId() {
+  return getCredentials().keyId;
+}
+
 function authorizationHeader(credentials: RazorpayCredentials) {
   return `Basic ${Buffer.from(`${credentials.keyId}:${credentials.keySecret}`).toString("base64")}`;
 }
@@ -149,6 +153,8 @@ export async function fetchRazorpayPayment(paymentId: string) {
     status?: unknown;
     captured?: unknown;
     method?: unknown;
+    error_description?: unknown;
+    notes?: unknown;
   }>(response);
 }
 
