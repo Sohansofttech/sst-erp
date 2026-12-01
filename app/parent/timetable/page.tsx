@@ -103,10 +103,10 @@ export default function ParentTimetablePage() {
             <button
               key={d}
               onClick={() => setSelectedDay(d)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border cursor-pointer ${
                 selectedDay === d
-                  ? "bg-[#0F2942] text-white border-[#0F2942]"
-                  : "bg-white text-[#64748B] border-[#E2E8F0] hover:bg-slate-50"
+                  ? "bg-[#123B5A] text-white border-[#123B5A]"
+                  : "bg-white text-[#64748B] border-[#E2E8F0] hover:bg-[#F5A000] hover:text-white hover:border-[#F5A000]"
               }`}
             >
               {d}

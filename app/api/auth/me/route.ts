@@ -47,13 +47,81 @@ export async function GET(req: NextRequest) {
 
     let additionalInfo: any = {};
 
-    // Verify account active status (Safeguard: invalidates disabled sessions immediately)
-    if (session.userId) {
-      const userRecord = await db.user.findUnique({
-        where: { id: session.userId },
-        select: { id: true, isActive: true, status: true, role: true, institutionId: true },
-      });
+    // Verify account active status and load role/institution data concurrently
+    const isUuid = (val?: string | null): boolean =>
+      Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
 
+    const [userRecord, mustChangePwd, studentProfile, guardianProfile, instRecord, brandingRecord] =
+      await Promise.all([
+        session.userId
+          ? db.user.findUnique({
+              where: { id: session.userId },
+              select: { id: true, isActive: true, status: true, role: true, institutionId: true },
+            })
+          : Promise.resolve(null),
+        session.userId ? isTemporaryPasswordActive(session.userId) : Promise.resolve(false),
+        session.role === "STUDENT" && session.studentId
+          ? db.student.findUnique({
+              where: { id: session.studentId },
+              include: {
+                enrollments: {
+                  where: { status: "ACTIVE" },
+                  include: { course: true, academicYear: true },
+                },
+              },
+            })
+          : Promise.resolve(null),
+        session.role === "PARENT" && session.guardianId
+          ? db.guardianAccount.findUnique({
+              where: { id: session.guardianId },
+              include: {
+                guardianLinks: {
+                  where: { isVerified: true, canAccessPortal: true },
+                  include: {
+                    student: {
+                      include: {
+                        enrollments: {
+                          where: { status: "ACTIVE" },
+                          include: { course: true },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            })
+          : Promise.resolve(null),
+        session.institutionId
+          ? db.institution
+              .findUnique({
+                where: { id: session.institutionId },
+                select: {
+                  id: true,
+                  name: true,
+                  code: true,
+                  slug: true,
+                  address: true,
+                  phone: true,
+                  email: true,
+                  website: true,
+                  city: true,
+                  state: true,
+                  country: true,
+                },
+              })
+              .catch(() => null)
+          : Promise.resolve(null),
+        session.institutionId && isUuid(session.institutionId)
+          ? db.institutionBranding
+              .findUnique({
+                where: { institutionId: session.institutionId },
+                select: { logoUrl: true },
+              })
+              .catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+    if (session.userId) {
       if (!userRecord || !userRecord.isActive || userRecord.status !== "ACTIVE") {
         return NextResponse.json(
           { success: false, error: "Account has been deactivated or locked." },
@@ -75,39 +143,13 @@ export async function GET(req: NextRequest) {
         additionalInfo.landingRoute = getRoleLandingRoute(session.role);
       }
 
-      session.mustChangePassword = await isTemporaryPasswordActive(session.userId);
+      session.mustChangePassword = mustChangePwd;
     }
 
-    // Retrieve fresh details
-    if (session.role === "STUDENT" && session.studentId) {
-      additionalInfo.student = await db.student.findUnique({
-        where: { id: session.studentId },
-        include: {
-          enrollments: {
-            where: { status: "ACTIVE" },
-            include: { course: true, academicYear: true },
-          },
-        },
-      });
-    } else if (session.role === "PARENT" && session.guardianId) {
-      additionalInfo.guardian = await db.guardianAccount.findUnique({
-        where: { id: session.guardianId },
-        include: {
-          guardianLinks: {
-            where: { isVerified: true, canAccessPortal: true },
-            include: {
-              student: {
-                include: {
-                  enrollments: {
-                    where: { status: "ACTIVE" },
-                    include: { course: true },
-                  },
-                },
-              },
-            },
-          },
-        },
-      });
+    if (studentProfile) {
+      additionalInfo.student = studentProfile;
+    } else if (guardianProfile) {
+      additionalInfo.guardian = guardianProfile;
     }
 
     // Retrieve live institution details from DB so any updates made by Admin/Super Admin immediately reflect in the portal
@@ -115,22 +157,25 @@ export async function GET(req: NextRequest) {
     let institutionDetails: any = null;
     if (targetInstitutionId) {
       try {
-        let inst: any = await db.institution.findUnique({
-          where: { id: targetInstitutionId },
-          select: {
-            id: true,
-            name: true,
-            code: true,
-            slug: true,
-            address: true,
-            phone: true,
-            email: true,
-            website: true,
-            city: true,
-            state: true,
-            country: true,
-          },
-        });
+        let inst: any =
+          targetInstitutionId === session.institutionId
+            ? instRecord
+            : await db.institution.findUnique({
+                where: { id: targetInstitutionId },
+                select: {
+                  id: true,
+                  name: true,
+                  code: true,
+                  slug: true,
+                  address: true,
+                  phone: true,
+                  email: true,
+                  website: true,
+                  city: true,
+                  state: true,
+                  country: true,
+                },
+              });
         if (!inst) {
           try {
             const platInst = await db.platformInstitution.findUnique({
@@ -154,11 +199,10 @@ export async function GET(req: NextRequest) {
           } catch {}
         }
         if (inst) {
-          let logoUrl: string | null = null;
-          const isUuid = (val?: string | null): boolean =>
-            Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
+          let logoUrl: string | null =
+            inst.id === session.institutionId ? (brandingRecord?.logoUrl ?? null) : null;
 
-          if (isUuid(inst.id)) {
+          if (!logoUrl && inst.id !== session.institutionId && isUuid(inst.id)) {
             try {
               const branding = await db.institutionBranding.findUnique({
                 where: { institutionId: inst.id },

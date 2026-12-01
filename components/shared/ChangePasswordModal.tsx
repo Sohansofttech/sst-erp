@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { Lock, Eye, EyeOff, ShieldCheck, AlertCircle, CheckCircle2, X } from "lucide-react";
 import { Button } from "@/components/shared/Button";
+import { clearClientSessionCache } from "@/lib/auth/client-session";
 
 interface ChangePasswordModalProps {
   isOpen: boolean;
@@ -89,6 +90,7 @@ export function ChangePasswordModal({
         return;
       }
 
+      clearClientSessionCache();
       setSuccessMessage(data.message || "Password updated successfully!");
       setTimeout(() => {
         onClose();

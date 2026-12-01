@@ -1,6 +1,6 @@
 import db from "../db";
 import { recordAudit } from "./audit.service";
-import { sendNotification } from "./notification.service";
+import { notifyStudentAndParents } from "./notification.service";
 import crypto from "crypto";
 import { PaymentGatewayService } from "./payment-gateway.service";
 import { RazorpayAdapter } from "./payments/razorpay.adapter";
@@ -198,13 +198,13 @@ export async function verifyAndProcessPayment(input: VerifyPaymentInput) {
     },
   });
 
-  // 5. Send notification to student and parents
-  await sendNotification({
+  // 5. Send notification to student and linked parents
+  await notifyStudentAndParents({
     institutionId,
+    studentIds: [studentId],
     title: `Fee Payment Confirmed: ${receiptNumber}`,
-    message: `Payment of ₹${amount.toLocaleString()} for ${invoice.title} was successfully verified. Receipt ${receiptNumber} generated.`,
+    message: `Payment of ₹${amount.toLocaleString("en-IN")} for ${invoice.title} was successfully verified. Receipt ${receiptNumber} generated.`,
     category: "FEE",
-    recipientUserIds: invoice.student.userId ? [invoice.student.userId] : [],
   });
 
   return result;

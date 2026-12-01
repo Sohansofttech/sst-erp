@@ -81,6 +81,9 @@ export default function StudentFeesPage() {
       `Payment successfully verified by backend! Receipt ${receipt.receiptNumber} generated.`
     );
     fetchFees();
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("notificationsUpdated"));
+    }
   };
 
   const openReceipt = async (paymentId: string) => {

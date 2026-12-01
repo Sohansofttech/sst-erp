@@ -40,6 +40,11 @@ export async function GET(req: NextRequest) {
   }
 }
 
+const ALLOWED_STUDENT_RESOURCE_TYPES = new Set([
+  "LAB_WORKSTATION",
+  "LIBRARY_STUDY_ROOM",
+]);
+
 export async function POST(req: NextRequest) {
   try {
     const session = await requireAuth(req);
@@ -51,6 +56,16 @@ export async function POST(req: NextRequest) {
 
     if (!resourceType || !resourceName || !bookingDate || !timeSlot || !purpose) {
       return NextResponse.json({ success: false, error: "All fields are required" }, { status: 400 });
+    }
+
+    if (!ALLOWED_STUDENT_RESOURCE_TYPES.has(String(resourceType).toUpperCase())) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Students may only request Computing Lab Workstations or Library Discussion Rooms.",
+        },
+        { status: 400 }
+      );
     }
 
     const booking = await db.resourceBooking.create({

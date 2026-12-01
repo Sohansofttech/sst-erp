@@ -2,6 +2,73 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, UnauthorizedError, ForbiddenError } from "@/lib/auth/session";
 import { getUserNotifications, markNotificationAsRead } from "@/lib/services/notification.service";
 
+function resolveNotificationAction(
+  role: string,
+  category?: string | null,
+  title?: string | null
+): { actionUrl: string | null; actionLabel: string | null } {
+  const normRole = (role || "").toUpperCase();
+  const normCategory = (category || "").toUpperCase();
+  const normTitle = (title || "").toLowerCase();
+
+  if (normCategory === "SYSTEM" && title === "New Subscription Plan Assigned") {
+    return { actionUrl: "/admin/subscriptions", actionLabel: "Review subscription details" };
+  }
+
+  if (normRole === "STUDENT") {
+    switch (normCategory) {
+      case "FEE":
+        return { actionUrl: "/student/fees", actionLabel: "View Fee Account" };
+      case "EXAMINATION":
+        return { actionUrl: "/student/examinations", actionLabel: "View Examinations" };
+      case "EVENT":
+        return { actionUrl: "/student/campus-services", actionLabel: "View Campus Events" };
+      case "ACADEMIC":
+        if (normTitle.includes("assignment") || normTitle.includes("quiz")) {
+          return { actionUrl: "/student/lms", actionLabel: "Open LMS Portal" };
+        }
+        if (normTitle.includes("assessment")) {
+          return { actionUrl: "/student/assessments", actionLabel: "View Assessments" };
+        }
+        if (normTitle.includes("leave") || normTitle.includes("attendance")) {
+          return { actionUrl: "/student/attendance", actionLabel: "View Attendance" };
+        }
+        return { actionUrl: "/student/dashboard", actionLabel: "View Dashboard" };
+      case "SYSTEM":
+        if (normTitle.includes("booking") || normTitle.includes("elective")) {
+          return { actionUrl: "/student/campus-services", actionLabel: "View Campus Services" };
+        }
+        if (normTitle.includes("feedback") || normTitle.includes("inquiry")) {
+          return { actionUrl: "/student/feedback", actionLabel: "View Feedback" };
+        }
+        if (normTitle.includes("profile")) {
+          return { actionUrl: "/student/profile", actionLabel: "View Profile" };
+        }
+        return { actionUrl: null, actionLabel: null };
+      default:
+        return { actionUrl: null, actionLabel: null };
+    }
+  }
+
+  if (normRole === "PARENT" || normRole === "GUARDIAN") {
+    switch (normCategory) {
+      case "FEE":
+        return { actionUrl: "/parent/fees", actionLabel: "View Fee Invoices" };
+      case "EXAMINATION":
+        return { actionUrl: "/parent/results", actionLabel: "View Results" };
+      case "ACADEMIC":
+        if (normTitle.includes("leave") || normTitle.includes("attendance")) {
+          return { actionUrl: "/parent/attendance", actionLabel: "View Child Attendance" };
+        }
+        return { actionUrl: "/parent/dashboard", actionLabel: "View Dashboard" };
+      default:
+        return { actionUrl: null, actionLabel: null };
+    }
+  }
+
+  return { actionUrl: null, actionLabel: null };
+}
+
 export async function GET(req: NextRequest) {
   try {
     const session = await requireAuth(req);
@@ -12,17 +79,23 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      data: (notifications || []).map((n) => ({
-        id: n.id,
-        title: n.notification?.title || "",
-        message: n.notification?.message || "",
-        category: n.notification?.category || "SYSTEM",
-        actionUrl: n.notification?.category === "SYSTEM" && n.notification?.title === "New Subscription Plan Assigned"
-          ? "/admin/subscriptions"
-          : null,
-        isRead: n.isRead,
-        createdAt: n.notification?.createdAt,
-      })),
+      data: (notifications || []).map((n) => {
+        const action = resolveNotificationAction(
+          session.role,
+          n.notification?.category,
+          n.notification?.title
+        );
+        return {
+          id: n.id,
+          title: n.notification?.title || "",
+          message: n.notification?.message || "",
+          category: n.notification?.category || "SYSTEM",
+          actionUrl: action.actionUrl,
+          actionLabel: action.actionLabel,
+          isRead: n.isRead,
+          createdAt: n.notification?.createdAt,
+        };
+      }),
     });
   } catch (err: any) {
     if (err instanceof UnauthorizedError || err?.name === "UnauthorizedError" || err?.status === 401) {

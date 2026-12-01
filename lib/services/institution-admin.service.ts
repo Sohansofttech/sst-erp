@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import db from "@/lib/db";
 import { sendAnnouncementNotification, sendPasswordSetupInvitation, sendRoleCredentialInvitation, getAppBaseUrl, getRolePortalLoginUrl } from "./email.service";
+import { sendNotification, notifyStudentAndParents } from "./notification.service";
 import { signPasswordSetupToken } from "@/lib/auth/jwt";
 import { isValidUuid } from "@/lib/utils/credential-helpers";
 import { assertStudentRegistrationCapacity } from "@/lib/billing/student-capacity";
@@ -3935,10 +3936,36 @@ export async function updateExaminationStatus(
     newValuesJson: JSON.stringify({ isPublished, status }),
   });
 
-  return await db.examSchedule.findFirst({
+  const schedule = await db.examSchedule.findFirst({
     where: { id: scheduleId, institutionId },
     include: { slots: true },
   });
+
+  if (isPublished && schedule) {
+    try {
+      const targetStudents = await db.student.findMany({
+        where: {
+          institutionId,
+          currentSemester: schedule.semester,
+          status: "ACTIVE",
+        },
+        select: { id: true },
+      });
+      if (targetStudents.length > 0) {
+        await notifyStudentAndParents({
+          institutionId,
+          studentIds: targetStudents.map((s) => s.id),
+          title: `Exam Schedule Published: ${schedule.title}`,
+          message: `The ${schedule.examType} schedule for "${schedule.title}" (${schedule.slots.length} paper${schedule.slots.length === 1 ? "" : "s"}) has been published. Check your Examinations portal for dates and hall tickets.`,
+          category: "EXAMINATION",
+        });
+      }
+    } catch (notifErr: any) {
+      console.warn("[updateExaminationStatus] Notification warning:", notifErr?.message || notifErr);
+    }
+  }
+
+  return schedule;
 }
 
 export async function getExamHalls(institutionId: string) {
@@ -4477,6 +4504,34 @@ export async function publishResultBatch(institutionId: string, batchId: string)
     });
   });
 
+  try {
+    const resultStudents = await db.examResult.findMany({
+      where: { examScheduleId: batchId, institutionId },
+      select: { studentId: true },
+    });
+    const studentIds =
+      resultStudents.length > 0
+        ? Array.from(new Set(resultStudents.map((r) => r.studentId)))
+        : (
+            await db.student.findMany({
+              where: { institutionId, currentSemester: schedule.semester, status: "ACTIVE" },
+              select: { id: true },
+            })
+          ).map((s) => s.id);
+
+    if (studentIds.length > 0) {
+      await notifyStudentAndParents({
+        institutionId,
+        studentIds,
+        title: `Exam Results Published: ${schedule.title}`,
+        message: `Your examination results for "${schedule.title}" have been published. Visit Examinations & Results to view your grades.`,
+        category: "EXAMINATION",
+      });
+    }
+  } catch (notifErr: any) {
+    console.warn("[publishResultBatch] Notification warning:", notifErr?.message || notifErr);
+  }
+
   return {
     id: batchId,
     institutionId,
@@ -4713,7 +4768,7 @@ export async function createFeeInvoice(
   const count = await db.feeInvoice.count({ where: { institutionId } });
   const invoiceNumber = `INV-${new Date().getFullYear()}-${String(count + 1).padStart(5, "0")}`;
 
-  return await db.feeInvoice.create({
+  const invoice = await db.feeInvoice.create({
     data: {
       institutionId,
       studentId: data.studentId,
@@ -4732,6 +4787,16 @@ export async function createFeeInvoice(
     },
     include: { items: true },
   });
+
+  await notifyStudentAndParents({
+    institutionId,
+    studentIds: [data.studentId],
+    title: `New Fee Invoice Raised: ${invoice.invoiceNumber}`,
+    message: `A fee invoice for "${data.title}" of ₹${Number(data.totalAmount).toLocaleString("en-IN")} has been raised. Due date: ${new Date(data.dueDate).toLocaleDateString("en-IN")}.`,
+    category: "FEE",
+  });
+
+  return invoice;
 }
 
 export async function recordFeePayment(
@@ -4820,7 +4885,16 @@ export async function recordFeePayment(
       },
     });
 
-    return { payment, receipt };
+    return { payment, receipt, studentId: data.studentId || invoice.studentId, invoiceTitle: invoice.title };
+  }).then(async (result) => {
+    await notifyStudentAndParents({
+      institutionId,
+      studentIds: [result.studentId],
+      title: `Fee Payment Confirmed: ${result.receipt.receiptNumber}`,
+      message: `Payment of ₹${Number(data.amount).toLocaleString("en-IN")} for ${result.invoiceTitle} (${data.paymentMethod}) has been recorded. Receipt ${result.receipt.receiptNumber} generated.`,
+      category: "FEE",
+    });
+    return { payment: result.payment, receipt: result.receipt };
   });
 }
 
@@ -4934,6 +5008,14 @@ export async function assignFeeStructure(
     }),
   });
 
+  await notifyStudentAndParents({
+    institutionId,
+    studentIds: targetStudents.map((s) => s.id),
+    title: `New Fee Invoice Raised: ${data.title}`,
+    message: `A fee invoice for "${data.title}" of ₹${Number(data.totalAmount).toLocaleString("en-IN")} has been generated for your account. Due date: ${dueDate.toLocaleDateString("en-IN")}.`,
+    category: "FEE",
+  });
+
   return {
     success: true,
     assignedCount: createdInvoices.length,
@@ -5006,6 +5088,15 @@ export async function applyFeeConcession(
       }),
     });
 
+    return updated;
+  }).then(async (updated) => {
+    await notifyStudentAndParents({
+      institutionId,
+      studentIds: [updated.studentId],
+      title: `Fee Concession Applied: ${updated.invoiceNumber}`,
+      message: `A concession of ₹${Number(data.concessionAmount).toLocaleString("en-IN")} was applied to "${updated.title}". Updated balance due: ₹${Number(updated.outstandingAmount).toLocaleString("en-IN")}.`,
+      category: "FEE",
+    });
     return updated;
   });
 }
@@ -5422,6 +5513,15 @@ export async function processFeeRefund(
       newValuesJson: JSON.stringify(refundRecord),
     });
 
+    return refundRecord;
+  }).then(async (refundRecord) => {
+    await notifyStudentAndParents({
+      institutionId,
+      studentIds: [refundRecord.studentId],
+      title: `Fee Refund Processed: ${refundRecord.invoiceNumber}`,
+      message: `A fee refund of ₹${Number(refundRecord.amount).toLocaleString("en-IN")} for invoice ${refundRecord.invoiceNumber} has been processed (${refundRecord.reason}).`,
+      category: "FEE",
+    });
     return refundRecord;
   });
 }
@@ -5841,7 +5941,7 @@ export async function createEvent(
     organizer: string;
   }
 ) {
-  return await db.event.create({
+  const event = await db.event.create({
     data: {
       institutionId,
       title: data.title,
@@ -5852,6 +5952,20 @@ export async function createEvent(
       organizer: data.organizer,
     },
   });
+
+  try {
+    await sendNotification({
+      institutionId,
+      title: `New Campus Event: ${event.title}`,
+      message: `${event.title} is scheduled on ${new Date(event.eventDate).toLocaleDateString("en-IN")} at ${event.venue}. Organized by ${event.organizer}.`,
+      category: "EVENT",
+      audienceRole: "STUDENT",
+    });
+  } catch (notifErr: any) {
+    console.warn("[createEvent] Notification warning:", notifErr?.message || notifErr);
+  }
+
+  return event;
 }
 
 export async function getResourceBookings(institutionId: string) {
@@ -5880,9 +5994,22 @@ export async function updateResourceBookingStatus(
   if (result.count === 0) {
     throw new Error("Resource booking not found or access denied.");
   }
-  return await db.resourceBooking.findFirst({
+  const updated = await db.resourceBooking.findFirst({
     where: { id: bookingId, institutionId },
   });
+
+  if (updated && (status === "APPROVED" || status === "REJECTED")) {
+    await notifyStudentAndParents({
+      institutionId,
+      studentIds: [updated.studentId],
+      includeParents: false,
+      title: `Resource Booking ${status}: ${updated.resourceName}`,
+      message: `Your reservation request for ${updated.resourceName} (${updated.timeSlot}) has been ${status.toLowerCase()}.`,
+      category: "SYSTEM",
+    });
+  }
+
+  return updated;
 }
 
 // ----------------------------------------------------------------------------
@@ -5949,18 +6076,44 @@ export async function broadcastNotification(
         title: data.title,
         message: data.message,
         category: data.category,
+        audienceRole: (data.targetRole || "ALL") as any,
       },
     });
 
-    const users = await tx.user.findMany({
-      where: {
-        institutionId,
-        ...(data.targetRole && data.targetRole !== "ALL"
-          ? { role: data.targetRole as any }
-          : {}),
-      },
-      select: { id: true, email: true, name: true },
-    });
+    let scopedUserIds: string[] | undefined = undefined;
+    if (
+      (data.targetRole === "STUDENT" || data.targetRole === "ALL" || !data.targetRole) &&
+      (data.targetCourseId || data.targetSemester !== undefined || data.targetSectionId)
+    ) {
+      const enrollments = await tx.enrollment.findMany({
+        where: {
+          institutionId,
+          status: "ACTIVE",
+          ...(data.targetCourseId ? { courseId: data.targetCourseId } : {}),
+          ...(data.targetSemester !== undefined ? { semester: data.targetSemester } : {}),
+          ...(data.targetSectionId ? { sectionId: data.targetSectionId } : {}),
+        },
+        select: { student: { select: { userId: true } } },
+      });
+      scopedUserIds = Array.from(
+        new Set(enrollments.map((e) => e.student?.userId).filter((id): id is string => Boolean(id)))
+      );
+    }
+
+    const users =
+      scopedUserIds !== undefined && scopedUserIds.length === 0
+        ? []
+        : await tx.user.findMany({
+            where: {
+              institutionId,
+              isActive: true,
+              ...(scopedUserIds ? { id: { in: scopedUserIds } } : {}),
+              ...(data.targetRole && data.targetRole !== "ALL"
+                ? { role: data.targetRole as any }
+                : {}),
+            },
+            select: { id: true, email: true, name: true },
+          });
 
     if (users.length > 0) {
       emailRecipients = users
@@ -6662,6 +6815,22 @@ export async function processApprovalRequest(
       }
     }
 
+    // In-App Welcome Notification for newly admitted student
+    if (result.user?.id && !result.isExisting) {
+      try {
+        await sendNotification({
+          institutionId,
+          title: "Welcome to SST-ERP Student Portal",
+          message: `Welcome, ${result.student?.fullName || "Student"}! Your admission has been approved and your student portal account is ready.`,
+          category: "ACADEMIC",
+          audienceRole: "STUDENT",
+          recipientUserIds: [result.user.id],
+        });
+      } catch (notifErr: any) {
+        console.warn("[processApprovalRequest] Welcome notification warning:", notifErr?.message || notifErr);
+      }
+    }
+
     return {
       ...result.application,
       requestType: "STUDENT_ADMISSION",
@@ -6698,6 +6867,37 @@ export async function processApprovalRequest(
           });
         }
       } catch {}
+    }
+    if (updatedReq && status === "APPROVED" && updatedReq.requestType === "PROFILE_CORRECTION") {
+      try {
+        const payload = JSON.parse(updatedReq.requestedDataJson || "{}");
+        const updateData: any = {};
+        if (payload.proposedEmergencyContact) updateData.emergencyContact = payload.proposedEmergencyContact;
+        if (payload.proposedAddressLine) updateData.addressLine = payload.proposedAddressLine;
+        if (payload.proposedCity) updateData.city = payload.proposedCity;
+        if (payload.proposedState) updateData.state = payload.proposedState;
+        if (payload.proposedPincode) updateData.pincode = payload.proposedPincode;
+        if (Object.keys(updateData).length > 0) {
+          await db.student.updateMany({
+            where: { userId: updatedReq.userId, institutionId },
+            data: updateData,
+          });
+        }
+      } catch {}
+    }
+    if (updatedReq?.userId) {
+      try {
+        await sendNotification({
+          institutionId,
+          title: `Request ${status}: ${updatedReq.title}`,
+          message: `Your request (${updatedReq.title}) has been ${status.toLowerCase()} by administration.${adminRemarks ? ` Remarks: ${adminRemarks}` : ""}`,
+          category: "SYSTEM",
+          audienceRole: "STUDENT",
+          recipientUserIds: [updatedReq.userId],
+        });
+      } catch (notifErr: any) {
+        console.warn("[processApprovalRequest] Decision notification warning:", notifErr?.message || notifErr);
+      }
     }
     return updatedReq;
   }
@@ -7923,6 +8123,17 @@ export async function updateStudentFeedback(
     updatedList.unshift(updatedRecord);
   }
   globalFeedbacksRegistry.set(institutionId, updatedList);
+
+  if (updatedRecord?.studentId) {
+    await notifyStudentAndParents({
+      institutionId,
+      studentIds: [updatedRecord.studentId],
+      includeParents: false,
+      title: `Feedback Update: ${updatedRecord.subject || "Student Inquiry"}`,
+      message: `Your feedback/inquiry status is now ${updatedStatus}.${updatedResponse ? ` Response: ${updatedResponse}` : ""}`,
+      category: "SYSTEM",
+    });
+  }
 
   return updatedRecord;
 }
