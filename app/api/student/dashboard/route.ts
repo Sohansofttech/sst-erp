@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth/session";
+import { getAuthErrorStatus, requireAuth } from "@/lib/auth/session";
 import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
 import db from "@/lib/db";
 import {
@@ -7,6 +7,7 @@ import {
   calculateSubjectWiseAttendance,
   RawAttendanceRecord,
 } from "@/lib/services/attendance-calculator";
+import { buildStudentProfileProjection } from "@/lib/utils/student-portal";
 
 export async function GET(req: NextRequest) {
   try {
@@ -36,8 +37,8 @@ export async function GET(req: NextRequest) {
     const { studentId } = await authorizeStudentOrParentAccess(session, requestedStudentId);
 
     // 1. Student details and enrollment
-    const student = await db.student.findUnique({
-      where: { id: studentId },
+    const student = await db.student.findFirst({
+      where: { id: studentId, institutionId: session.institutionId },
       include: {
         institution: {
           select: {
@@ -52,6 +53,18 @@ export async function GET(req: NextRequest) {
             city: true,
             state: true,
             country: true,
+          },
+        },
+        user: { select: { email: true, phone: true, avatarUrl: true, fullName: true } },
+        currentCourse: true,
+        currentAcademicYear: true,
+        currentClass: true,
+        currentDivision: { select: { id: true, name: true, code: true, type: true } },
+        guardianLinks: {
+          include: {
+            guardianAccount: {
+              select: { fullName: true, relationship: true },
+            },
           },
         },
         enrollments: {
@@ -103,6 +116,7 @@ export async function GET(req: NextRequest) {
       activeAssignments,
       notifications,
       allResults,
+      profileMetaSetting,
     ] = await Promise.all([
       // 2. Attendance summary
       db.attendanceRecord.findMany({
@@ -198,6 +212,9 @@ export async function GET(req: NextRequest) {
         },
         orderBy: { publishedAt: "desc" },
       }),
+      (db as any).platformSetting
+        ?.findUnique({ where: { key: `student_profile_meta:${studentId}` } })
+        .catch(() => null),
     ]);
 
     const attendanceItems: RawAttendanceRecord[] = allAttendance.map((a) => ({
@@ -224,6 +241,15 @@ export async function GET(req: NextRequest) {
     const dynamicCgpa = totalCredits > 0 ? parseFloat((totalWeightedPoints / totalCredits).toFixed(2)) : 0.0;
 
     const recentResults = allResults.slice(0, 4);
+    const enrichedStudent =
+      (profileMetaSetting?.value as any)?.fatherName !== undefined
+        ? { ...student, fatherName: (profileMetaSetting.value as any).fatherName }
+        : student;
+    const profileProjection = buildStudentProfileProjection(
+      enrichedStudent,
+      student.institution,
+      requestedDivisionId
+    );
 
     const isParent = session.role === "PARENT";
 
@@ -235,17 +261,21 @@ export async function GET(req: NextRequest) {
           id: student.id,
           firstName: student.firstName,
           lastName: student.lastName,
-          fullName: `${student.firstName} ${student.lastName || ""}`.trim() || student.fullName,
-          rollNumber: student.rollNumber,
-          admissionNumber: student.admissionNumber,
-          currentSemester: student.currentSemester,
-          currentSection: student.currentSection,
-          course: courseName,
-          academicYear: academicYearName,
+          fullName: profileProjection.fullName || student.fullName,
+          photoUrl: profileProjection.photoUrl,
+          fatherName: profileProjection.fatherName,
+          phone: profileProjection.phone,
+          rollNumber: profileProjection.rollNumber || student.rollNumber,
+          admissionNumber: profileProjection.admissionNumber || student.admissionNumber,
+          currentSemester: profileProjection.semester ?? student.currentSemester,
+          currentSection: profileProjection.section || student.currentSection,
+          course: profileProjection.enrolledCourse || courseName,
+          courseCode: profileProjection.courseCode,
+          academicYear: profileProjection.academicYear || academicYearName,
           institutionId: student.institutionId,
           currentDivisionId: activeEnrollment?.divisionId || student.currentDivisionId,
           activeDivision: activeEnrollment?.division || null,
-          className: activeEnrollment?.class?.name || null,
+          className: profileProjection.className || activeEnrollment?.class?.name || null,
         },
         institution: student.institution,
         attendanceSummary: {
@@ -324,12 +354,7 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (err: any) {
-    const status =
-      err.name === "UnauthorizedError"
-        ? 401
-        : err.name === "ForbiddenError"
-        ? 403
-        : 500;
+    const status = getAuthErrorStatus(err) ?? 500;
     return NextResponse.json(
       { success: false, error: err.message || "Failed to load dashboard" },
       { status }

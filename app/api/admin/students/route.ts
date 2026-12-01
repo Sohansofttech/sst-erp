@@ -72,6 +72,8 @@ export async function POST(req: NextRequest) {
       classId: body.classId,
       sectionId: body.sectionId,
       departmentId: body.departmentId,
+      semester: body.semester !== undefined ? Number(body.semester) : undefined,
+      section: body.section,
       bloodGroup: body.bloodGroup,
       category: body.category,
       addressLine: body.addressLine,
@@ -81,6 +83,10 @@ export async function POST(req: NextRequest) {
       admissionDate: body.admissionDate ? new Date(body.admissionDate) : undefined,
       batch: body.batch,
       status: body.status,
+      photoUrl: body.photoUrl || body.avatarUrl,
+      fatherName: body.fatherName,
+      emergencyPhone: body.emergencyPhone,
+      emergencyContact: body.emergencyContact,
     });
 
     return NextResponse.json({

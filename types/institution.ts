@@ -278,6 +278,9 @@ export interface StudentItem {
   institutionalEmail: string;
   phone: string;
   emergencyPhone?: string;
+  fatherName?: string;
+  photoUrl?: string;
+  semester?: number;
   addressLine: string;
   city: string;
   state: string;

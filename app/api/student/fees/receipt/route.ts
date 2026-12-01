@@ -2,30 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthErrorStatus, requireAuth } from "@/lib/auth/session";
 import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
 import db from "@/lib/db";
+import { amountInWordsINR } from "@/lib/utils/student-portal";
+
 function financialYear(date: Date) {
   const y = date.getFullYear();
   const start = date.getMonth() >= 3 ? y : y - 1;
   return `${start}-${String(start + 1).slice(-2)}`;
-}
-
-function amountInWords(amount: number) {
-  const ones = ["", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen"];
-  const tens = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"];
-  const twoDigits = (n: number) => n < 20 ? ones[n] : `${tens[Math.floor(n / 10)]}${n % 10 ? ` ${ones[n % 10]}` : ""}`;
-  const threeDigits = (n: number) => n >= 100 ? `${ones[Math.floor(n / 100)]} Hundred${n % 100 ? " " : ""}${twoDigits(n % 100)}` : twoDigits(n);
-  const whole = Math.floor(amount);
-  const paise = Math.round((amount - whole) * 100);
-  if (whole === 0) return "Zero Rupees";
-  let result = "";
-  const crore = Math.floor(whole / 10000000);
-  const lakh = Math.floor((whole % 10000000) / 100000);
-  const thousand = Math.floor((whole % 100000) / 1000);
-  const remainder = whole % 1000;
-  if (crore) result += `${threeDigits(crore)} Crore `;
-  if (lakh) result += `${threeDigits(lakh)} Lakh `;
-  if (thousand) result += `${threeDigits(thousand)} Thousand `;
-  if (remainder) result += threeDigits(remainder);
-  return `Rupees ${result.trim()}${paise ? ` and ${twoDigits(paise)} Paise` : ""} Only`;
 }
 
 function escapeHtml(value: unknown) {
@@ -54,7 +36,18 @@ export async function GET(req: NextRequest) {
     const receiptNumber = url.searchParams.get("receiptNumber");
     const paymentId = url.searchParams.get("paymentId");
     const format = url.searchParams.get("format") || "json";
-    const requestedStudentId = url.searchParams.get("studentId") || session.studentId || session.activeChildId;
+    let requestedStudentId = url.searchParams.get("studentId") || session.studentId || session.activeChildId;
+
+    if (!requestedStudentId && session.role === "STUDENT") {
+      const studentRec = await db.student.findFirst({
+        where: { userId: session.userId, institutionId: session.institutionId },
+        select: { id: true },
+      });
+      if (studentRec) {
+        requestedStudentId = studentRec.id;
+        session.studentId = studentRec.id;
+      }
+    }
 
     if (!requestedStudentId) {
       return NextResponse.json({ success: false, error: "Missing student ID" }, { status: 400 });
@@ -213,7 +206,7 @@ export async function GET(req: NextRequest) {
       feeItems: invoice.items.map((item) => ({ description: item.description, amount: item.amount })),
       totalAmount: invoice.totalAmount,
       remainingBalance: Math.max(0, invoice.outstandingAmount),
-      amountInWords: amountInWords(receipt.amountPaid),
+      amountInWords: amountInWordsINR(receipt.amountPaid),
       student: {
         fullName: student.fullName || "Student",
         rollNumber: student.rollNumber,

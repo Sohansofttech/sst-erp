@@ -10,6 +10,7 @@ import { Modal } from "@/components/shared/Modal";
 import { FormInput } from "@/components/shared/FormInput";
 import { Table } from "@/components/shared/Table";
 import { ChangePasswordModal } from "@/components/shared/ChangePasswordModal";
+import { cleanPortalText, formatPortalValue } from "@/lib/utils/student-portal";
 import {
   User,
   Phone,
@@ -29,10 +30,12 @@ export default function StudentProfilePage() {
   const [student, setStudent] = useState<any>(null);
   const [requests, setRequests] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [photoFailed, setPhotoFailed] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Correction form state
   const [proposedPhone, setProposedPhone] = useState("");
@@ -42,15 +45,22 @@ export default function StudentProfilePage() {
   const fetchData = async () => {
     try {
       setLoading(true);
+      setLoadError(null);
       const [profileRes, requestsRes] = await Promise.all([
         fetch("/api/student/profile", { credentials: "include" }).then((r) => r.json()),
         fetch("/api/student/profile/requests", { credentials: "include" }).then((r) => r.json()),
       ]);
 
-      if (profileRes.success) setStudent(profileRes.data);
+      if (profileRes.success) {
+        setStudent(profileRes.data);
+        setPhotoFailed(false);
+      } else {
+        setLoadError(profileRes.error || "Unable to load student profile.");
+      }
       if (requestsRes.success) setRequests(requestsRes.data);
     } catch (err) {
       console.error(err);
+      setLoadError("Network error while loading student profile.");
     } finally {
       setLoading(false);
     }
@@ -132,10 +142,62 @@ export default function StudentProfilePage() {
     );
   }
 
-  const enrollment = student?.enrollments?.[0];
+  const profile = student?.profile;
+  const enrollment = student?.activeEnrollment || student?.enrollments?.[0];
+  const displayName =
+    profile?.fullName ||
+    cleanPortalText(student?.fullName) ||
+    cleanPortalText(`${student?.firstName || ""} ${student?.lastName || ""}`) ||
+    "Student";
+  const displayInitials =
+    displayName
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part: string) => part[0]?.toUpperCase() || "")
+      .join("") || "S";
+  const photoUrl = !photoFailed ? (profile?.photoUrl || cleanPortalText(student?.user?.avatarUrl)) : null;
+  const displayCourse =
+    profile?.courseName ||
+    cleanPortalText(enrollment?.course?.name) ||
+    cleanPortalText(student?.currentCourse?.name);
+  const displayCourseCode =
+    profile?.courseCode ||
+    cleanPortalText(enrollment?.course?.code) ||
+    cleanPortalText(student?.currentCourse?.code);
+  const displayAcademicYear =
+    profile?.academicYear ||
+    cleanPortalText(enrollment?.academicYear?.name) ||
+    cleanPortalText(student?.currentAcademicYear?.name);
+  const displayClass =
+    profile?.className ||
+    cleanPortalText(enrollment?.class?.name) ||
+    cleanPortalText(student?.currentClass?.name);
+  const displaySemester =
+    profile?.semester ?? enrollment?.semester ?? student?.currentSemester ?? null;
+  const displaySection =
+    profile?.section ||
+    cleanPortalText(enrollment?.section) ||
+    cleanPortalText(student?.currentSection);
+  const displayDob = profile?.dateOfBirth || student?.dateOfBirth || student?.dob;
+  const displayMobile =
+    profile?.phone || cleanPortalText(student?.phone) || cleanPortalText(student?.user?.phone);
+  const displayEmail =
+    profile?.email || cleanPortalText(student?.email) || cleanPortalText(student?.user?.email);
 
   return (
     <PortalLayout portalType="STUDENT" pageTitle="Student Profile & Identification">
+      {loadError && (
+        <div className="mb-6 p-4 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="w-5 h-5 text-rose-600 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <Button variant="outline" size="sm" onClick={fetchData}>
+            Retry
+          </Button>
+        </div>
+      )}
       {message && (
         <div className="mb-6 p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-center gap-2">
           <CheckCircle2 className="w-5 h-5 text-[#16A34A] shrink-0" />
@@ -146,25 +208,41 @@ export default function StudentProfilePage() {
       {/* Profile Header Bar */}
       <div className="bg-white rounded-xl border border-[#E2E8F0] p-6 shadow-xs mb-6 flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="flex items-center gap-4">
-          <div className="w-16 h-16 rounded-xl bg-[#123B5A] text-white flex items-center justify-center font-bold text-xl shadow-xs">
-            {student?.fullName?.[0] || student?.firstName?.[0] || "S"}
-            {student?.lastName?.[0] || ""}
-          </div>
+          {photoUrl ? (
+            <img
+              src={photoUrl}
+              alt={`${displayName} photograph`}
+              onError={() => setPhotoFailed(true)}
+              className="w-16 h-16 rounded-xl object-cover border border-[#E2E8F0] shadow-xs shrink-0"
+            />
+          ) : (
+            <div className="w-16 h-16 rounded-xl bg-[#123B5A] text-white flex items-center justify-center font-bold text-xl shadow-xs shrink-0">
+              {displayInitials}
+            </div>
+          )}
           <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-xl font-bold text-[#1E293B]">
-                {student?.fullName || `${student?.firstName || ""} ${student?.lastName || ""}`.trim()}
-              </h2>
-              <Badge variant="success" size="sm">
-                {student?.status}
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-xl font-bold text-[#1E293B]">{displayName}</h2>
+              <Badge variant={profile?.status === "INACTIVE" ? "neutral" : "success"} size="sm">
+                {formatPortalValue(profile?.status || student?.status, "ACTIVE")}
               </Badge>
             </div>
             <p className="text-xs text-[#64748B] mt-0.5">
-              Roll No: <span className="font-semibold text-[#1E293B]">{student?.rollNumber}</span> • Admission:{" "}
-              <span className="font-semibold text-[#1E293B]">{student?.admissionNumber}</span>
+              Admission / SATS No:{" "}
+              <span className="font-semibold text-[#1E293B]">
+                {formatPortalValue(profile?.admissionNumber ?? student?.admissionNumber)}
+              </span>{" "}
+              • Roll No:{" "}
+              <span className="font-semibold text-[#1E293B]">
+                {formatPortalValue(profile?.rollNumber ?? student?.rollNumber)}
+              </span>
             </p>
-            <p className="text-xs text-[#F5A000] font-medium mt-0.5">
-              {enrollment?.course?.name} ({enrollment?.course?.code})
+            <p className="text-xs text-[#123B5A] font-medium mt-0.5">
+              {displayCourse
+                ? `${displayCourse}${displayCourseCode ? ` (${displayCourseCode})` : ""}`
+                : "Course not assigned"}{" "}
+              • {formatPortalValue(displayAcademicYear, "Academic year not assigned")} •{" "}
+              {formatPortalValue(profile?.institutionName || student?.institution?.name, "Campus Institution")}
             </p>
           </div>
         </div>
@@ -188,32 +266,62 @@ export default function StudentProfilePage() {
           <Card title="Personal Information">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               <div>
-                <p className="text-[#64748B] font-medium">Full Name</p>
+                <p className="text-[#64748B] font-medium">Student Name</p>
+                <p className="font-semibold text-[#1E293B] text-sm mt-0.5">{displayName}</p>
+              </div>
+              <div>
+                <p className="text-[#64748B] font-medium">Father&apos;s Name</p>
                 <p className="font-semibold text-[#1E293B] text-sm mt-0.5">
-                  {student?.fullName || `${student?.firstName || ""} ${student?.lastName || ""}`.trim()}
+                  {formatPortalValue(profile?.fatherName)}
+                </p>
+              </div>
+              <div>
+                <p className="text-[#64748B] font-medium">Registered Mobile Number</p>
+                <p className="font-semibold text-[#1E293B] text-sm mt-0.5">
+                  {formatPortalValue(displayMobile)}
                 </p>
               </div>
               <div>
                 <p className="text-[#64748B] font-medium">Date of Birth</p>
                 <p className="font-semibold text-[#1E293B] text-sm mt-0.5">
-                  {student?.dateOfBirth ? new Date(student.dateOfBirth).toLocaleDateString() : "N/A"}
+                  {displayDob ? new Date(displayDob).toLocaleDateString("en-IN") : "Not updated"}
                 </p>
               </div>
               <div>
                 <p className="text-[#64748B] font-medium">Gender</p>
-                <p className="font-semibold text-[#1E293B] text-sm mt-0.5">{student?.gender}</p>
+                <p className="font-semibold text-[#1E293B] text-sm mt-0.5">
+                  {formatPortalValue(profile?.gender ?? student?.gender)}
+                </p>
               </div>
               <div>
                 <p className="text-[#64748B] font-medium">Blood Group</p>
-                <p className="font-semibold text-[#1E293B] text-sm mt-0.5">{student?.bloodGroup || "O+"}</p>
+                <p className="font-semibold text-[#1E293B] text-sm mt-0.5">
+                  {formatPortalValue(profile?.bloodGroup ?? student?.bloodGroup)}
+                </p>
               </div>
               <div>
-                <p className="text-[#64748B] font-medium">Institutional Email</p>
-                <p className="font-semibold text-[#1E293B] text-sm mt-0.5">{student?.user?.email}</p>
+                <p className="text-[#64748B] font-medium">Category / Quota</p>
+                <p className="font-semibold text-[#1E293B] text-sm mt-0.5">
+                  {formatPortalValue(profile?.category ?? student?.category)}
+                </p>
               </div>
               <div>
-                <p className="text-[#64748B] font-medium">Emergency Phone</p>
-                <p className="font-semibold text-[#1E293B] text-sm mt-0.5">{student?.emergencyContact || "N/A"}</p>
+                <p className="text-[#64748B] font-medium">Email Address</p>
+                <p className="font-semibold text-[#1E293B] text-sm mt-0.5">
+                  {formatPortalValue(displayEmail)}
+                </p>
+              </div>
+              <div>
+                <p className="text-[#64748B] font-medium">Emergency Phone / Contact</p>
+                <p className="font-semibold text-[#1E293B] text-sm mt-0.5">
+                  {formatPortalValue(profile?.emergencyPhone ?? profile?.emergencyContact ?? student?.emergencyPhone ?? student?.emergencyContact)}
+                </p>
+              </div>
+              <div>
+                <p className="text-[#64748B] font-medium">Admission / SATS Number</p>
+                <p className="font-semibold text-[#1E293B] text-sm mt-0.5">
+                  {formatPortalValue(profile?.admissionNumber ?? student?.admissionNumber)}
+                </p>
               </div>
             </div>
           </Card>
@@ -223,20 +331,28 @@ export default function StudentProfilePage() {
             <div className="space-y-3 text-xs">
               <div>
                 <p className="text-[#64748B] font-medium">Address Line</p>
-                <p className="font-semibold text-[#1E293B] text-sm mt-0.5">{student?.addressLine || "N/A"}</p>
+                <p className="font-semibold text-[#1E293B] text-sm mt-0.5">
+                  {formatPortalValue(profile?.addressLine ?? student?.addressLine)}
+                </p>
               </div>
               <div className="grid grid-cols-3 gap-4">
                 <div>
                   <p className="text-[#64748B] font-medium">City</p>
-                  <p className="font-semibold text-[#1E293B] text-sm mt-0.5">{student?.city || "N/A"}</p>
+                  <p className="font-semibold text-[#1E293B] text-sm mt-0.5">
+                    {formatPortalValue(profile?.city ?? student?.city)}
+                  </p>
                 </div>
                 <div>
                   <p className="text-[#64748B] font-medium">State</p>
-                  <p className="font-semibold text-[#1E293B] text-sm mt-0.5">{student?.state || "N/A"}</p>
+                  <p className="font-semibold text-[#1E293B] text-sm mt-0.5">
+                    {formatPortalValue(profile?.state ?? student?.state)}
+                  </p>
                 </div>
                 <div>
                   <p className="text-[#64748B] font-medium">Postal Pincode</p>
-                  <p className="font-semibold text-[#1E293B] text-sm mt-0.5">{student?.pincode || "N/A"}</p>
+                  <p className="font-semibold text-[#1E293B] text-sm mt-0.5">
+                    {formatPortalValue(profile?.postalCode ?? student?.postalCode ?? student?.pincode)}
+                  </p>
                 </div>
               </div>
             </div>
@@ -248,25 +364,31 @@ export default function StudentProfilePage() {
               <div>
                 <p className="text-[#64748B] font-medium">Institution Name</p>
                 <p className="font-semibold text-[#1E293B] text-sm mt-0.5">
-                  {student?.institution?.name || "Campus Institution"}
+                  {formatPortalValue(profile?.institutionName || student?.institution?.name, "Not available")}
                 </p>
               </div>
               <div>
-                <p className="text-[#64748B] font-medium">College Code</p>
+                <p className="text-[#64748B] font-medium">College / Institution Code</p>
                 <p className="font-semibold text-[#1E293B] text-sm mt-0.5">
-                  {student?.institution?.code || "N/A"}
+                  {formatPortalValue(profile?.institutionCode || student?.institution?.code, "Not available")}
                 </p>
               </div>
               <div>
                 <p className="text-[#64748B] font-medium">Campus Address</p>
                 <p className="font-semibold text-[#1E293B] text-sm mt-0.5">
-                  {student?.institution?.address || (student?.institution?.city ? `${student.institution.city}, ${student.institution.state || ""}` : "Campus Main")}
+                  {cleanPortalText(student?.institution?.address) ||
+                    (cleanPortalText(student?.institution?.city)
+                      ? `${student.institution.city}${student.institution.state ? `, ${student.institution.state}` : ""}`
+                      : "Not available")}
                 </p>
               </div>
               <div>
                 <p className="text-[#64748B] font-medium">Official Contact</p>
                 <p className="font-semibold text-[#1E293B] text-sm mt-0.5">
-                  {student?.institution?.email || student?.institution?.phone || student?.institution?.website || "Campus Administration"}
+                  {cleanPortalText(student?.institution?.email) ||
+                    cleanPortalText(student?.institution?.phone) ||
+                    cleanPortalText(student?.institution?.website) ||
+                    "Not available"}
                 </p>
               </div>
             </div>
@@ -334,29 +456,46 @@ export default function StudentProfilePage() {
               <div className="p-3 bg-[#EEF1F5]/50 rounded-lg border border-[#E2E8F0]">
                 <p className="text-[#64748B]">Current Academic Year</p>
                 <p className="font-bold text-[#123B5A] text-sm">
-                  {enrollment?.academicYear?.name || "N/A"}
+                  {formatPortalValue(displayAcademicYear)}
                 </p>
               </div>
               <div className="p-3 bg-[#EEF1F5]/50 rounded-lg border border-[#E2E8F0]">
-                <p className="text-[#64748B]">Department & Course</p>
+                <p className="text-[#64748B]">Enrolled Course &amp; Department</p>
                 <p className="font-bold text-[#1E293B] text-xs">
-                  {enrollment?.course?.department}
+                  {displayCourse
+                    ? `${displayCourse}${displayCourseCode ? ` (${displayCourseCode})` : ""}`
+                    : "Not updated"}
                 </p>
                 <p className="text-[11px] text-[#64748B] mt-0.5">
-                  {enrollment?.course?.name}
+                  {formatPortalValue(
+                    profile?.departmentName ||
+                      cleanPortalText(enrollment?.course?.department) ||
+                      cleanPortalText(student?.currentCourse?.department)
+                  )}
                 </p>
               </div>
+              {displayClass && (
+                <div className="p-3 bg-[#EEF1F5]/50 rounded-lg border border-[#E2E8F0]">
+                  <p className="text-[#64748B]">Class / Division</p>
+                  <p className="font-bold text-[#1E293B] text-sm">
+                    {displayClass}
+                    {profile?.divisionName ? ` • ${profile.divisionName}` : ""}
+                  </p>
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-2">
                 <div className="p-3 bg-[#EEF1F5]/50 rounded-lg border border-[#E2E8F0]">
                   <p className="text-[#64748B]">Semester</p>
                   <p className="font-bold text-[#1E293B] text-sm">
-                    Sem {student?.currentSemester}
+                    {displaySemester !== null && displaySemester !== undefined
+                      ? `Sem ${displaySemester}`
+                      : "Not updated"}
                   </p>
                 </div>
                 <div className="p-3 bg-[#EEF1F5]/50 rounded-lg border border-[#E2E8F0]">
                   <p className="text-[#64748B]">Section</p>
                   <p className="font-bold text-[#1E293B] text-sm">
-                    Section {student?.currentSection}
+                    {displaySection ? `Section ${displaySection}` : "Not updated"}
                   </p>
                 </div>
               </div>
@@ -400,19 +539,19 @@ export default function StudentProfilePage() {
                       <div>
                         <span className="text-[#64748B] block">Contact Number:</span>
                         <span className="font-medium text-[#1E293B]">
-                          {link.guardianAccount.phone}
+                          {formatPortalValue(link.guardianAccount.phone || link.guardianAccount.user?.phone)}
                         </span>
                       </div>
                       <div>
                         <span className="text-[#64748B] block">Email Address:</span>
                         <span className="font-medium text-[#1E293B]">
-                          {link.guardianAccount.user?.email || "N/A"}
+                          {formatPortalValue(link.guardianAccount.user?.email)}
                         </span>
                       </div>
                       <div>
                         <span className="text-[#64748B] block">Occupation:</span>
                         <span className="font-medium text-[#1E293B]">
-                          {link.guardianAccount.occupation || "Professional"}
+                          {formatPortalValue(link.guardianAccount.occupation)}
                         </span>
                       </div>
                       <div>

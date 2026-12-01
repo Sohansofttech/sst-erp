@@ -693,6 +693,13 @@ function mapDbStudentToItem(s: any): StudentItem {
     institutionalEmail: s.email || s.user?.email || "",
     phone: s.phone || "",
     emergencyPhone: s.emergencyPhone || "",
+    fatherName:
+      s.fatherName ||
+      (Array.isArray(s.guardianLinks)
+        ? s.guardianLinks.find((g: any) => String(g.relationship || g.guardianAccount?.relationship || "").toUpperCase() === "FATHER")?.guardianAccount?.fullName || ""
+        : ""),
+    photoUrl: s.user?.avatarUrl || s.photoUrl || "",
+    semester: typeof s.currentSemester === "number" ? s.currentSemester : 1,
     addressLine: s.addressLine || "",
     city: s.city || "",
     state: s.state || "",
@@ -705,8 +712,8 @@ function mapDbStudentToItem(s: any): StudentItem {
     courseName: s.currentCourse?.name || s.courseName || "Course",
     classId: s.currentClassId || s.classId || "",
     className: s.currentClass?.name || s.className || "Class",
-    sectionId: s.sectionId || "",
-    sectionName: s.sectionName || "",
+    sectionId: s.sectionId || s.currentSectionId || "",
+    sectionName: s.sectionName || s.currentSection || "",
     batch: s.batch || "2026-2030",
     admissionDate: s.admissionDate ? String(s.admissionDate).split("T")[0] : (s.createdAt ? String(s.createdAt).split("T")[0] : "2026-01-01"),
     status: (s.isArchived ? "Archived" : s.status === "ACTIVE" ? "Active" : s.status === "INACTIVE" ? "Inactive" : s.status === "SUSPENDED" ? "Suspended" : s.status === "ALUMNI" ? "Alumni" : "Active") as StudentStatus,

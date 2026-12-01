@@ -91,6 +91,8 @@ export default function StudentsPage() {
   // Form State
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
+  const [fatherName, setFatherName] = useState("");
+  const [photoUrl, setPhotoUrl] = useState("");
   const [dob, setDob] = useState("2006-05-10");
   const [gender, setGender] = useState<"Male" | "Female" | "Other">("Male");
   const [bloodGroup, setBloodGroup] = useState("O+");
@@ -107,6 +109,7 @@ export default function StudentsPage() {
   const [selectedCourseId, setSelectedCourseId] = useState(courses[0]?.id || "");
   const [selectedClassId, setSelectedClassId] = useState(classes[0]?.id || "");
   const [selectedSectionId, setSelectedSectionId] = useState(sections[0]?.id || "");
+  const [semester, setSemester] = useState("1");
   const [batch, setBatch] = useState("2026-2030");
   const [rollNumber, setRollNumber] = useState("");
   const [admissionNumber, setAdmissionNumber] = useState("");
@@ -170,6 +173,8 @@ export default function StudentsPage() {
     setEditingStudent(null);
     setFirstName("");
     setLastName("");
+    setFatherName("");
+    setPhotoUrl("");
     setDob("2006-05-10");
     setGender("Male");
     setBloodGroup("O+");
@@ -192,6 +197,7 @@ export default function StudentsPage() {
     setSelectedClassId(firstClass?.id || "");
     const matchingSections = sections.filter((s) => s.classId === firstClass?.id);
     setSelectedSectionId(matchingSections[0]?.id || "");
+    setSemester("1");
 
     setBatch("2026-2030");
     setRollNumber("");
@@ -207,6 +213,8 @@ export default function StudentsPage() {
     setEditingStudent(stu);
     setFirstName(stu.firstName);
     setLastName(stu.lastName);
+    setFatherName(stu.fatherName || "");
+    setPhotoUrl(stu.photoUrl || "");
     setDob(stu.dob);
     setGender(stu.gender);
     setBloodGroup(stu.bloodGroup || "O+");
@@ -223,6 +231,7 @@ export default function StudentsPage() {
     setSelectedCourseId(stu.courseId);
     setSelectedClassId(stu.classId);
     setSelectedSectionId(stu.sectionId || "");
+    setSemester(String(stu.semester || 1));
     setBatch(stu.batch);
     setRollNumber(stu.rollNumber);
     setAdmissionNumber(stu.admissionNumber);
@@ -268,21 +277,43 @@ export default function StudentsPage() {
       const ayObj = academicYears.find((ay) => ay.id === selectedAYId);
 
       if (editingStudent) {
-        try {
-          await fetch("/api/admin/students", {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              id: editingStudent.id,
-              fullName: `${firstName.trim()} ${lastName.trim()}`,
-              email: email.trim(),
-              phone: phone.trim(),
-              gender,
-              status,
-            }),
-          });
-        } catch (apiErr) {
-          console.warn("PUT /api/admin/students fallback:", apiErr);
+        const res = await fetch("/api/admin/students", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: editingStudent.id,
+            firstName: firstName.trim(),
+            lastName: lastName.trim(),
+            fullName: `${firstName.trim()} ${lastName.trim()}`,
+            fatherName: fatherName.trim(),
+            photoUrl: photoUrl.trim() || null,
+            email: email.trim(),
+            phone: phone.trim(),
+            gender,
+            status,
+            dateOfBirth: dob || undefined,
+            bloodGroup: bloodGroup || undefined,
+            category: category || undefined,
+            addressLine: addressLine.trim() || undefined,
+            city: city.trim() || undefined,
+            state: state.trim() || undefined,
+            postalCode: postalCode.trim() || undefined,
+            academicYearId: selectedAYId || undefined,
+            departmentId: selectedDeptId || undefined,
+            courseId: selectedCourseId || undefined,
+            classId: selectedClassId || undefined,
+            sectionId: selectedSectionId || undefined,
+            semester: semester ? Number(semester) : undefined,
+            section: secObj?.name || undefined,
+            batch: batch || undefined,
+            rollNumber: rollNumber.trim() || undefined,
+            admissionNumber: admissionNumber.trim() || undefined,
+            admissionDate: admissionDate || undefined,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          throw new Error(json.error || "Failed to update student on server.");
         }
 
         updateStudent(editingStudent.id, {
@@ -292,6 +323,9 @@ export default function StudentsPage() {
           gender,
           bloodGroup,
           category,
+          fatherName: fatherName.trim(),
+          photoUrl: photoUrl.trim(),
+          semester: semester ? Number(semester) : 1,
           email: email.trim(),
           phone: phone.trim(),
           addressLine: addressLine.trim(),
@@ -314,6 +348,7 @@ export default function StudentsPage() {
           admissionDate,
           status,
         });
+        loadStudentsFromApi();
       } else {
         const nextIdx = students.length + 1;
         const deptPrefix = deptObj?.name ? deptObj.name.substring(0, 3).toUpperCase() : "GEN";
@@ -327,6 +362,8 @@ export default function StudentsPage() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               fullName: `${firstName.trim()} ${lastName.trim()}`,
+              fatherName: fatherName.trim() || undefined,
+              photoUrl: photoUrl.trim() || undefined,
               email: email.trim(),
               rollNumber: genRoll,
               admissionNumber: genAdm,
@@ -337,6 +374,8 @@ export default function StudentsPage() {
               academicYearId: selectedAYId || undefined,
               classId: selectedClassId || undefined,
               sectionId: selectedSectionId || undefined,
+              semester: semester ? Number(semester) : 1,
+              section: secObj?.name || undefined,
               departmentId: selectedDeptId || undefined,
               bloodGroup,
               category,
@@ -373,6 +412,9 @@ export default function StudentsPage() {
           gender,
           bloodGroup,
           category,
+          fatherName: fatherName.trim(),
+          photoUrl: photoUrl.trim(),
+          semester: semester ? Number(semester) : 1,
           email: email.trim(),
           institutionalEmail: `${firstName.toLowerCase()}.${genRoll.toLowerCase()}@sst.edu.in`,
           phone: phone.trim(),
@@ -1422,6 +1464,18 @@ export default function StudentsPage() {
                 placeholder="e.g. Sharma"
               />
               <Input
+                label="Father's Name"
+                value={fatherName}
+                onChange={(e) => setFatherName(e.target.value)}
+                placeholder="e.g. Rajesh Sharma"
+              />
+              <Input
+                label="Profile Photo URL"
+                value={photoUrl}
+                onChange={(e) => setPhotoUrl(e.target.value)}
+                placeholder="https://... or /images/student.jpg"
+              />
+              <Input
                 label="Date of Birth *"
                 type="date"
                 value={dob}
@@ -1593,6 +1647,13 @@ export default function StudentsPage() {
                 </select>
               </div>
 
+              <Input
+                label="Semester"
+                type="number"
+                value={semester}
+                onChange={(e) => setSemester(e.target.value)}
+                placeholder="1"
+              />
               <Input
                 label="Batch Window *"
                 value={batch}

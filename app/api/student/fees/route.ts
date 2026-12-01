@@ -2,12 +2,28 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthErrorStatus, requireAuth } from "@/lib/auth/session";
 import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
 import db from "@/lib/db";
+import {
+  buildStudentFeeProjection,
+  parseConcessionsFromAuditLogs,
+} from "@/lib/utils/student-portal";
 
 export async function GET(req: NextRequest) {
   try {
     const session = await requireAuth(req);
     const url = new URL(req.url);
-    const requestedStudentId = url.searchParams.get("studentId") || session.studentId || session.activeChildId;
+    let requestedStudentId =
+      url.searchParams.get("studentId") || session.studentId || session.activeChildId;
+
+    if (!requestedStudentId && session.role === "STUDENT") {
+      const studentRec = await db.student.findFirst({
+        where: { userId: session.userId, institutionId: session.institutionId },
+        select: { id: true },
+      });
+      if (studentRec) {
+        requestedStudentId = studentRec.id;
+        session.studentId = studentRec.id;
+      }
+    }
 
     if (!requestedStudentId) {
       return NextResponse.json({ success: false, error: "Missing student ID" }, { status: 400 });
@@ -15,8 +31,29 @@ export async function GET(req: NextRequest) {
 
     const { studentId } = await authorizeStudentOrParentAccess(session, requestedStudentId);
 
-    // Fetch invoices and payments concurrently to optimize response time
-    const [invoices, payments, student, structureSetting] = await Promise.all([
+    const [student, invoices, payments, structureSetting] = await Promise.all([
+      db.student.findFirst({
+        where: {
+          id: studentId,
+          institutionId: session.institutionId,
+        },
+        include: {
+          institution: { select: { id: true, name: true, code: true } },
+          user: { select: { fullName: true, email: true, phone: true, avatarUrl: true } },
+          currentCourse: true,
+          currentAcademicYear: true,
+          currentClass: true,
+          enrollments: {
+            include: {
+              course: true,
+              academicYear: true,
+              class: true,
+              division: { select: { id: true, name: true, code: true, type: true } },
+            },
+            orderBy: { semester: "desc" },
+          },
+        },
+      }),
       db.feeInvoice.findMany({
         where: {
           studentId,
@@ -45,25 +82,19 @@ export async function GET(req: NextRequest) {
         },
         orderBy: { createdAt: "desc" },
       }),
-      db.student.findUnique({
-        where: { id: studentId },
-        select: {
-          currentCourseId: true,
-          currentAcademicYearId: true,
-          currentSemester: true,
-          currentCourse: { select: { name: true } },
-          currentAcademicYear: { select: { name: true } },
-        },
-      }),
       db.platformSetting.findUnique({
         where: { key: `fee_structures:${session.institutionId}` },
       }).catch(() => null),
     ]);
 
-    const totalFees = invoices.reduce((sum, inv) => sum + inv.totalAmount, 0);
-    const verifiedPayments = payments.filter((payment) => payment.status === "SUCCESS" && payment.backendVerified);
-    const totalPaid = verifiedPayments.reduce((sum, payment) => sum + payment.amount, 0);
-    const totalOutstanding = invoices.reduce((sum, inv) => sum + inv.outstandingAmount, 0);
+    if (!student) {
+      return NextResponse.json({ success: false, error: "Student not found" }, { status: 404 });
+    }
+
+    const verifiedPayments = payments.filter(
+      (payment) => payment.status === "SUCCESS" && payment.backendVerified
+    );
+    const totalPaid = verifiedPayments.reduce((sum, payment) => sum + Number(payment.amount), 0);
     const storedStructures = Array.isArray(structureSetting?.value)
       ? structureSetting.value as Array<{
           id: string;
@@ -81,60 +112,76 @@ export async function GET(req: NextRequest) {
       (structure.semester == null || structure.semester === student?.currentSemester)
     );
 
-    return NextResponse.json({
-      success: true,
-      data: {
-        institutionName: session.institutionName,
-        summary: {
-          totalFees,
-          totalPaid,
-          totalOutstanding,
-        },
-        feeStructures: feeStructures.map((structure) => ({
-          id: structure.id,
-          name: structure.name,
-          amount: Number(structure.amount),
-          academicYear: student?.currentAcademicYear?.name || null,
-          course: student?.currentCourse?.name || null,
-          semester: structure.semester ?? student?.currentSemester ?? null,
-          items: Array.isArray(structure.items) ? structure.items : [],
-        })),
-        invoices: invoices.map((inv) => ({
-          id: inv.id,
-          invoiceNumber: inv.invoiceNumber,
-          title: inv.title,
-          totalAmount: inv.totalAmount,
-          paidAmount: inv.paidAmount,
-          outstandingAmount: inv.outstandingAmount,
-          dueDate: inv.dueDate,
-          status: inv.status,
-          academicYear: inv.enrollment?.academicYear?.name || null,
-          course: inv.enrollment?.course?.name || null,
-          semester: inv.enrollment?.semester ?? null,
-          items: inv.items,
-        })),
-        payments: payments.map((p) => ({
-          id: p.id,
-          invoiceNumber: p.invoice.invoiceNumber,
-          invoiceTitle: p.invoice.title,
-          amount: p.amount,
-          paymentMethod: p.paymentMethod,
-          transactionRef: p.transactionRef,
-          status: p.status,
-          backendVerified: p.backendVerified,
-          paidAt: p.verifiedAt || p.createdAt,
-          receiptNumber: p.receipt?.receiptNumber,
-          receiptPdfUrl: p.receipt?.pdfUrl,
-        })),
-      },
-    }, {
-      headers: {
-        "Cache-Control": "private, no-cache, no-store, must-revalidate",
-      },
+    const invoiceIds = invoices.map((inv) => inv.id);
+    const concessionLogs =
+      invoiceIds.length > 0
+        ? await db.auditLog.findMany({
+            where: {
+              institutionId: session.institutionId,
+              action: "FEE_CONCESSION_APPLIED",
+              entityType: "FEE_INVOICE",
+              entityId: { in: invoiceIds },
+            },
+            select: {
+              id: true,
+              entityId: true,
+              newValuesJson: true,
+              createdAt: true,
+            },
+            orderBy: { createdAt: "desc" },
+          })
+        : [];
+
+    const concessions = parseConcessionsFromAuditLogs(concessionLogs, invoices);
+    const data = buildStudentFeeProjection({
+      institutionName: session.institutionName,
+      institution: student.institution,
+      student,
+      invoices,
+      payments,
+      concessions,
     });
+
+    const feeStructuresData = feeStructures.map((structure) => ({
+      id: structure.id,
+      name: structure.name,
+      amount: Number(structure.amount),
+      academicYear: student.currentAcademicYear?.name || null,
+      course: student.currentCourse?.name || null,
+      semester: structure.semester ?? student.currentSemester ?? null,
+      items: Array.isArray(structure.items) ? structure.items : [],
+    }));
+
+    const invoiceProjection = new Map(data.invoices.map((invoice) => [invoice.id, invoice]));
+    const invoicesWithEnrollment = invoices.map((invoice) => ({
+      ...invoiceProjection.get(invoice.id),
+      academicYear: invoice.enrollment?.academicYear?.name || null,
+      course: invoice.enrollment?.course?.name || null,
+      semester: invoice.enrollment?.semester ?? null,
+    }));
+
+    return NextResponse.json(
+      {
+        success: true,
+        data: {
+          ...data,
+          summary: { ...data.summary, totalPaid },
+          feeStructures: feeStructuresData,
+          invoices: invoicesWithEnrollment,
+        },
+      },
+      {
+        headers: {
+          "Cache-Control": "private, no-cache, no-store, must-revalidate",
+        },
+      }
+    );
   } catch (err: unknown) {
     return NextResponse.json(
-      { success: false, error: err instanceof Error ? err.message : "Failed to fetch fee details" },
+      {
+        success: false,
+        error: err instanceof Error ? err.message : "Failed to fetch fee details",
+      },
       { status: getAuthErrorStatus(err) ?? 500 }
     );
   }

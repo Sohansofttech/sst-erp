@@ -29,11 +29,13 @@ export default function StudentFeesPage() {
   const [isPayModalOpen, setIsPayModalOpen] = useState(false);
   const [activeReceipt, setActiveReceipt] = useState<any>(null);
   const [successToast, setSuccessToast] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [institutionName, setInstitutionName] = useState<string>("");
 
   const fetchFees = async () => {
     try {
       setLoading(true);
+      setLoadError(null);
       const res = await fetch("/api/student/fees", { credentials: "include" });
       const json = await res.json();
       if (json.success) {
@@ -41,9 +43,12 @@ export default function StudentFeesPage() {
         if (json.data?.institutionName) {
           setInstitutionName(json.data.institutionName);
         }
+      } else {
+        setLoadError(json.error || "Unable to load fee account details.");
       }
     } catch (e) {
       console.error(e);
+      setLoadError("Network error while loading fee ledger.");
     } finally {
       setLoading(false);
     }
@@ -127,10 +132,26 @@ export default function StudentFeesPage() {
     );
   }
 
-  const { summary, invoices, payments, feeStructures } = data || {};
+  const { summary, studentContext, concessions, invoices, payments, feeStructures } = data || {};
+  const nextDueLabel = summary?.nextDueDate
+    ? `Due on ${new Date(summary.nextDueDate).toLocaleDateString("en-IN")}`
+    : summary?.totalOutstanding > 0
+    ? "Payment pending"
+    : "No dues remaining";
 
   return (
     <PortalLayout portalType="STUDENT" pageTitle="Tuition & Institutional Fee Management">
+      {loadError && (
+        <div className="mb-6 p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
+            <span className="font-medium">{loadError}</span>
+          </div>
+          <Button variant="outline" size="sm" onClick={fetchFees}>
+            Retry
+          </Button>
+        </div>
+      )}
       {successToast && (
         <div className="mb-6 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -146,16 +167,30 @@ export default function StudentFeesPage() {
         </div>
       )}
 
-      {/* Institutional Finance Security Notice */}
-      <div className="p-4 rounded-xl border border-[#E2E8F0] bg-white shadow-xs flex items-start gap-3.5">
-        <div className="w-9 h-9 rounded-lg bg-[#123B5A]/10 flex items-center justify-center shrink-0">
-          <ShieldCheck className="w-5 h-5 text-[#123B5A]" />
-        </div>
-        <div className="text-xs">
-          <p className="font-semibold text-[#123B5A]">Direct Financial Settlement & Receipting</p>
-          <p className="mt-0.5 text-[#64748B] leading-relaxed">
-            All tuition and incidental fee payments are processed securely through certified payment gateways and recorded in your permanent institutional ledger with digitally verified receipts.
-          </p>
+      {/* Institutional Finance & Student Context Notice */}
+      <div className="p-4 rounded-xl border border-[#E2E8F0] bg-white shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+        <div className="flex items-start gap-3.5">
+          <div className="w-9 h-9 rounded-lg bg-[#123B5A]/10 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-5 h-5 text-[#123B5A]" />
+          </div>
+          <div className="text-xs">
+            <p className="font-semibold text-[#123B5A]">
+              Direct Financial Settlement &amp; Receipting
+            </p>
+            <p className="mt-0.5 text-[#64748B] leading-relaxed">
+              {studentContext?.fullName ? (
+                <>
+                  Account for <strong className="text-[#1E293B]">{studentContext.fullName}</strong>
+                  {studentContext.admissionNumber ? ` • Admission: ${studentContext.admissionNumber}` : ""}
+                  {studentContext.enrolledCourse ? ` • ${studentContext.enrolledCourse}` : ""}
+                  {studentContext.academicYear ? ` • ${studentContext.academicYear}` : ""}
+                  {institutionName ? ` • ${institutionName}` : ""}
+                </>
+              ) : (
+                "All tuition and incidental fee payments are recorded in your permanent institutional ledger with digitally verified receipts."
+              )}
+            </p>
+          </div>
         </div>
       </div>
 
@@ -176,26 +211,30 @@ export default function StudentFeesPage() {
       </div>
 
       {/* Fee Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
+      <div className={`grid grid-cols-1 sm:grid-cols-2 ${summary?.totalConcessions > 0 ? "xl:grid-cols-5" : "xl:grid-cols-4"} gap-4 mb-6`}>
         <StatCard
-          title="Total Institutional Fee"
-          value={`₹${summary?.totalFees?.toLocaleString() ?? 0}`}
-          subtitle="Annual academic charges"
+          title="Total Academic Fee"
+          value={`₹${(summary?.totalFees ?? 0).toLocaleString("en-IN")}`}
+          subtitle={
+            summary?.totalConcessions > 0
+              ? `Gross ₹${(summary?.grossFees ?? summary?.totalFees ?? 0).toLocaleString("en-IN")} before concession`
+              : "Annual & semester academic charges"
+          }
           variant="dark"
           icon={<Building className="w-5 h-5 text-white" />}
         />
         <StatCard
-          title="Total Settled"
-          value={`₹${summary?.totalPaid?.toLocaleString() ?? 0}`}
+          title="Total Fee Paid"
+          value={`₹${(summary?.totalPaid ?? 0).toLocaleString("en-IN")}`}
           subtitle="Verified payments"
           badgeText="Verified"
           badgeVariant="success"
           icon={<CheckCircle2 className="w-5 h-5 text-[#16A34A]" />}
         />
         <StatCard
-          title="Outstanding Balance"
-          value={`₹${summary?.totalOutstanding?.toLocaleString() ?? 0}`}
-          subtitle={summary?.totalOutstanding > 0 ? "Due on Dec 15, 2025" : "No dues remaining"}
+          title="Remaining Balance"
+          value={`₹${(summary?.totalOutstanding ?? 0).toLocaleString("en-IN")}`}
+          subtitle={nextDueLabel}
           badgeText={summary?.totalOutstanding > 0 ? "Action Required" : "Cleared"}
           badgeVariant={summary?.totalOutstanding > 0 ? "warning" : "success"}
           icon={<AlertTriangle className="w-5 h-5 text-[#F5A000]" />}
@@ -208,9 +247,46 @@ export default function StudentFeesPage() {
           badgeVariant={summary?.totalOutstanding > 0 ? "warning" : "success"}
           icon={<CreditCard className="w-5 h-5 text-[#123B5A]" />}
         />
+        {summary?.totalConcessions > 0 && (
+          <StatCard
+            title="Fee Concessions"
+            value={`₹${summary.totalConcessions.toLocaleString("en-IN")}`}
+            subtitle="Institutional fee waiver applied"
+            badgeText="Applied"
+            badgeVariant="info"
+            icon={<FileText className="w-5 h-5 text-[#123B5A]" />}
+          />
+        )}
       </div>
 
       <div className="space-y-6">
+        {Array.isArray(concessions) && concessions.length > 0 && (
+          <Card title="Applicable Fee Concessions & Waivers">
+            <div className="space-y-2.5 text-xs">
+              {concessions.map((c: any) => (
+                <div
+                  key={c.id}
+                  className="p-3 rounded-lg border border-[#E2E8F0] bg-[#EEF1F5]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                >
+                  <div>
+                    <span className="font-bold text-[#123B5A]">{c.invoiceNumber}</span>
+                    <span className="text-[#64748B] ml-2">({c.invoiceTitle})</span>
+                    <p className="text-[#1E293B] mt-0.5">Reason: {c.reason}</p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span className="font-bold text-[#16A34A] text-sm">
+                      - ₹{Number(c.amount || 0).toLocaleString("en-IN")}
+                    </span>
+                    <p className="text-[11px] text-[#64748B]">
+                      Applied {new Date(c.appliedAt).toLocaleDateString("en-IN")}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Card>
+        )}
+
         {/* Invoices List with Itemized Breakdown */}
         <Card title="Institutional Invoices & Fee Structure">
           <div className="space-y-4">
@@ -281,21 +357,36 @@ export default function StudentFeesPage() {
                       </p>
                     )}
                     <p className="text-xs text-[#64748B]">
-                      Due Date: {new Date(inv.dueDate).toLocaleDateString()}
+                      Due Date: {new Date(inv.dueDate).toLocaleDateString("en-IN")}
+                      {inv.concessionAmount > 0 && (
+                        <span className="ml-2 text-[#16A34A] font-medium">
+                          • Concession: ₹{inv.concessionAmount.toLocaleString("en-IN")}
+                        </span>
+                      )}
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-4">
+                  <div className="flex flex-wrap items-center gap-3">
                     <div className="text-right">
                       <span className="text-xs text-[#64748B] block">Amount Paid / Outstanding</span>
                       <span className="text-sm font-bold text-[#16A34A]">
-                        ₹{inv.paidAmount.toLocaleString()}
+                        ₹{Number(inv.paidAmount || 0).toLocaleString("en-IN")}
                       </span>
                       <span className="text-xs text-[#64748B]"> / </span>
                       <span className="text-sm font-bold text-[#DC2626]">
-                        ₹{inv.outstandingAmount.toLocaleString()}
+                        ₹{inv.outstandingAmount.toLocaleString("en-IN")}
                       </span>
                     </div>
+
+                    <a
+                      href={inv.invoiceDownloadUrl || `/api/student/fees/invoice?invoiceId=${encodeURIComponent(inv.id)}&format=pdf`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E2E8F0] bg-white text-xs font-semibold text-[#123B5A] hover:bg-[#EEF1F5] transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download Invoice
+                    </a>
 
                     {inv.outstandingAmount > 0 && (
                       <Button
@@ -341,11 +432,18 @@ export default function StudentFeesPage() {
             columns={[
               {
                 header: "Transaction Date",
-                cell: (p: any) => new Date(p.paidAt).toLocaleDateString(),
+                cell: (p: any) => new Date(p.paidAt).toLocaleDateString("en-IN"),
               },
               {
                 header: "Invoice Reference",
-                accessorKey: "invoiceNumber",
+                cell: (p: any) => (
+                  <div>
+                    <div className="font-semibold text-[#123B5A]">{p.invoiceNumber}</div>
+                    {p.invoiceTitle && (
+                      <div className="text-[11px] text-[#64748B]">{p.invoiceTitle}</div>
+                    )}
+                  </div>
+                ),
               },
               {
                 header: "Gateway Transaction ID",
@@ -360,14 +458,26 @@ export default function StudentFeesPage() {
               {
                 header: "Amount Paid",
                 cell: (p: any) => (
-                  <span className="font-bold text-[#1E293B]">₹{p.amount.toLocaleString()}</span>
+                  <div>
+                    <div className="font-bold text-[#1E293B]">
+                      ₹{Number(p.amount || 0).toLocaleString("en-IN")}
+                    </div>
+                    {p.amountInWords && (
+                      <div className="text-[10px] text-[#64748B] max-w-[200px] truncate" title={p.amountInWords}>
+                        {p.amountInWords}
+                      </div>
+                    )}
+                  </div>
                 ),
               },
               {
-                header: "Backend Verification",
+                header: "Status",
                 cell: (p: any) => (
-                  <Badge variant={p.backendVerified ? "success" : "warning"} size="sm">
-                    {p.backendVerified ? "Verified (Rule 5)" : "Pending"}
+                  <Badge
+                    variant={p.status === "SUCCESS" && p.backendVerified ? "success" : "warning"}
+                    size="sm"
+                  >
+                    {p.status === "SUCCESS" && p.backendVerified ? "Verified" : p.status || "Pending"}
                   </Badge>
                 ),
               },
@@ -375,14 +485,27 @@ export default function StudentFeesPage() {
                 header: "Receipt Action",
                 cell: (p: any) =>
                   p.receiptNumber && p.backendVerified && p.status === "SUCCESS" ? (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => openReceipt(p.id)}
-                      icon={<Receipt className="w-3.5 h-3.5 text-[#F5A000]" />}
-                    >
-                      {p.receiptNumber}
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => openReceipt(p.id)}
+                        icon={<Receipt className="w-3.5 h-3.5 text-[#F5A000]" />}
+                      >
+                        {p.receiptNumber}
+                      </Button>
+                      <a
+                        href={
+                          p.receiptPdfUrl || `/api/student/fees/receipt?paymentId=${encodeURIComponent(p.id)}&format=pdf`
+                        }
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white text-[11px] font-semibold text-[#123B5A] hover:bg-[#EEF1F5]"
+                      >
+                        <Download className="w-3 h-3" />
+                        PDF
+                      </a>
+                    </div>
                   ) : (
                     <span className="text-xs text-[#64748B]">Processing</span>
                   ),
@@ -469,6 +592,11 @@ export default function StudentFeesPage() {
                 <span>Total Amount Paid:</span>
                 <span>₹{activeReceipt.amountPaid.toLocaleString()}</span>
               </div>
+              {activeReceipt.amountInWords && (
+                <div className="text-[11px] text-[#475569] bg-slate-50 p-2 rounded border border-[#E2E8F0]">
+                  <span className="font-semibold">Amount in Words:</span> {activeReceipt.amountInWords}
+                </div>
+              )}
             </div>
             <iframe
               title="Fee receipt preview"

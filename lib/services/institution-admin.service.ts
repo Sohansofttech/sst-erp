@@ -6,6 +6,7 @@ import { signPasswordSetupToken } from "@/lib/auth/jwt";
 import { isValidUuid } from "@/lib/utils/credential-helpers";
 import { assertStudentRegistrationCapacity } from "@/lib/billing/student-capacity";
 import { assertUserRegistrationCapacity } from "@/lib/billing/user-capacity";
+import { cleanPortalText, isValidImageUrl } from "@/lib/utils/student-portal";
 import {
   loadAllPersistedFeedbacks,
   addOrUpdatePersistedFeedback,
@@ -1158,6 +1159,52 @@ export async function updateAdmissionApplication(
 // ----------------------------------------------------------------------------
 // 2. STUDENTS & ENROLLMENT
 // ----------------------------------------------------------------------------
+async function upsertStudentProfileMeta(
+  tx: any,
+  institutionId: string,
+  studentId: string,
+  meta: { fatherName?: string | null }
+) {
+  if (meta.fatherName === undefined) return;
+  const cleanedFather = cleanPortalText(meta.fatherName);
+  await tx.platformSetting
+    .upsert({
+      where: { key: `student_profile_meta:${studentId}` },
+      create: {
+        key: `student_profile_meta:${studentId}`,
+        value: { institutionId, fatherName: cleanedFather },
+        description: "Supplemental student profile metadata managed by Institution Admin",
+      },
+      update: {
+        value: { institutionId, fatherName: cleanedFather },
+      },
+    });
+}
+
+async function attachStudentProfileMetaList<T extends { id: string }>(rows: T[]): Promise<T[]> {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return rows;
+  }
+  try {
+    const keys = rows.map((r) => `student_profile_meta:${r.id}`);
+    const settings = await db.platformSetting.findMany({
+      where: { key: { in: keys } },
+      select: { key: true, value: true },
+    });
+    const metaMap = new Map<string, any>();
+    for (const s of settings) {
+      metaMap.set(s.key.replace("student_profile_meta:", ""), s.value);
+    }
+    return rows.map((r: any) => {
+      const meta = metaMap.get(r.id);
+      return meta?.fatherName !== undefined ? { ...r, fatherName: meta.fatherName } : r;
+    });
+  } catch (error) {
+    console.warn("[getStudents] Failed to load student profile metadata:", error);
+    return rows;
+  }
+}
+
 export async function getStudents(institutionId: string, options?: { search?: string; status?: string; take?: number }) {
   const archivedSettingPromise = db.platformSetting
     .findUnique({ where: { key: `archived_students:${institutionId}` } })
@@ -1199,7 +1246,7 @@ export async function getStudents(institutionId: string, options?: { search?: st
         ORDER BY s."createdAt" DESC
         LIMIT ${options?.take || 100};
       `;
-      return await attachArchiveFlags(rows);
+      return await attachArchiveFlags(await attachStudentProfileMetaList(rows));
     }
 
     const students = await db.student.findMany({
@@ -1226,7 +1273,7 @@ export async function getStudents(institutionId: string, options?: { search?: st
       orderBy: { createdAt: "desc" },
       take: options?.take || 100,
     });
-    return await attachArchiveFlags(students);
+    return await attachArchiveFlags(await attachStudentProfileMetaList(students));
   } catch (err: any) {
     console.warn("getStudents query fallback to raw SQL:", err.message);
     try {
@@ -1242,7 +1289,7 @@ export async function getStudents(institutionId: string, options?: { search?: st
         ORDER BY s."createdAt" DESC
         LIMIT ${options?.take || 100};
       `;
-      return await attachArchiveFlags(fallbackRows);
+      return await attachArchiveFlags(await attachStudentProfileMetaList(fallbackRows));
     } catch {
       return [];
     }
@@ -1310,12 +1357,18 @@ export async function createStudent(
     admissionDate?: Date | string;
     batch?: string;
     status?: string;
+    photoUrl?: string;
+    avatarUrl?: string;
+    fatherName?: string;
+    emergencyPhone?: string;
+    emergencyContact?: string;
   }
 ) {
   const email = data.email.trim().toLowerCase();
   const fullName = (data.fullName || `${data.firstName || "Student"} ${data.lastName || ""}`).trim();
   const rollNumber = data.rollNumber.trim();
   const admissionNumber = data.admissionNumber?.trim() || rollNumber;
+  const cleanAvatarUrl = (data.avatarUrl || data.photoUrl)?.trim() || undefined;
 
   // 1. Database Transaction: Atomic Student, User & Active Enrollment Provisioning
   const { student, user, enrollment } = await db.$transaction(async (tx) => {
@@ -1351,6 +1404,7 @@ export async function createStudent(
           institutionId,
           fullName,
           phone: data.phone?.trim() || userRecord.phone || undefined,
+          avatarUrl: cleanAvatarUrl || userRecord.avatarUrl || undefined,
           role: "STUDENT",
         },
         include: { studentProfile: true },
@@ -1362,6 +1416,7 @@ export async function createStudent(
           email,
           fullName,
           phone: data.phone?.trim(),
+          avatarUrl: cleanAvatarUrl || null,
           role: "STUDENT",
           isActive: false, // Dormant until credentials or setup link accepted
           status: "INACTIVE",
@@ -1460,41 +1515,10 @@ export async function createStudent(
     // Class and Section tables do not exist in live DB schema; preserve UUID if supplied without issuing invalid queries inside the transaction
     const resolvedClassId: string | null = data.classId && isUuid(data.classId) ? data.classId : null;
     const resolvedSectionId: string | null = data.sectionId && isUuid(data.sectionId) ? data.sectionId : null;
+    const resolvedDepartmentId: string | null = data.departmentId && isUuid(data.departmentId) ? data.departmentId : null;
 
-    // Direct SQL INSERT avoids Prisma client casting to non-existent public.Gender / public.StudentStatus PostgreSQL enums
-    const insertResult: any = await tx.$queryRaw`
-      INSERT INTO students (
-        "id", "institutionId", "userId", "firstName", "lastName", "fullName",
-        "email", "rollNumber", "admissionNumber", "phone", "gender", "status",
-        "dateOfBirth", "currentCourseId", "currentAcademicYearId", "currentClassId", "currentSectionId",
-        "createdAt", "updatedAt"
-      ) VALUES (
-        ${studentId},
-        ${institutionId},
-        ${userRecord.id},
-        ${firstName},
-        ${lastName},
-        ${fullName},
-        ${email},
-        ${rollNumber},
-        ${admissionNumber},
-        ${data.phone?.trim() || null},
-        ${genderStr},
-        ${statusStr},
-        ${safeDob},
-        ${resolvedCourseId},
-        ${resolvedAcademicYearId},
-        ${resolvedClassId},
-        ${resolvedSectionId},
-        NOW(), NOW()
-      )
-      RETURNING *
-    `;
-
-    const newStudent = insertResult[0];
-
-    // 1b. Resolve academic year and course for active enrollment
-    let effectiveAyId = data.academicYearId;
+    // Resolve academic year and course BEFORE inserting so Student and Enrollment share consistent IDs
+    let effectiveAyId: string | undefined = resolvedAcademicYearId || (data.academicYearId && isUuid(data.academicYearId) ? data.academicYearId : undefined);
     if (!effectiveAyId) {
       const existingAy = await tx.academicYear.findFirst({
         where: { institutionId },
@@ -1512,7 +1536,7 @@ export async function createStudent(
       effectiveAyId = newAyId;
     }
 
-    let effectiveCourseId = data.courseId;
+    let effectiveCourseId: string | undefined = resolvedCourseId || (data.courseId && isUuid(data.courseId) ? data.courseId : undefined);
     if (!effectiveCourseId) {
       const existingCourse = await tx.course.findFirst({
         where: { institutionId },
@@ -1530,9 +1554,70 @@ export async function createStudent(
       effectiveCourseId = newCourseId;
     }
 
+    const semesterNum =
+      typeof data.semester === "number" && Number.isFinite(data.semester) && data.semester > 0
+        ? Math.floor(data.semester)
+        : 1;
+    const sectionName =
+      cleanPortalText(data.section) ||
+      (data.sectionId && !isUuid(data.sectionId) ? cleanPortalText(data.sectionId) : null) ||
+      "A";
+    const parsedAdmissionDate =
+      data.admissionDate && !isNaN(new Date(data.admissionDate).getTime())
+        ? new Date(data.admissionDate)
+        : new Date();
+
+    // Direct SQL INSERT avoids Prisma client casting to non-existent public.Gender / public.StudentStatus PostgreSQL enums
+    const insertResult: any = await tx.$queryRaw`
+      INSERT INTO students (
+        "id", "institutionId", "userId", "firstName", "lastName", "fullName",
+        "email", "rollNumber", "admissionNumber", "phone", "gender", "status",
+        "dateOfBirth", "dob", "bloodGroup", "category", "emergencyPhone", "emergencyContact",
+        "addressLine", "city", "state", "postalCode", "batch", "admissionDate",
+        "currentCourseId", "currentAcademicYearId", "currentDepartmentId", "currentClassId", "currentSectionId",
+        "currentSemester", "currentSection",
+        "createdAt", "updatedAt"
+      ) VALUES (
+        ${studentId},
+        ${institutionId},
+        ${userRecord.id},
+        ${firstName},
+        ${lastName},
+        ${fullName},
+        ${email},
+        ${rollNumber},
+        ${admissionNumber},
+        ${data.phone?.trim() || null},
+        ${genderStr},
+        ${statusStr},
+        ${safeDob},
+        ${data.dateOfBirth ? safeDob : null},
+        ${data.bloodGroup?.trim() || null},
+        ${data.category?.trim() || null},
+        ${data.emergencyPhone?.trim() || null},
+        ${data.emergencyContact?.trim() || null},
+        ${data.addressLine?.trim() || null},
+        ${data.city?.trim() || null},
+        ${data.state?.trim() || null},
+        ${data.postalCode?.trim() || null},
+        ${data.batch?.trim() || null},
+        ${parsedAdmissionDate},
+        ${effectiveCourseId || null},
+        ${effectiveAyId || null},
+        ${resolvedDepartmentId},
+        ${resolvedClassId},
+        ${resolvedSectionId},
+        ${semesterNum},
+        ${sectionName},
+        NOW(), NOW()
+      )
+      RETURNING *
+    `;
+
+    const newStudent = insertResult[0];
+
     // 1c. Provision active Enrollment in enrollments table (mandatory for AttendanceRecord foreign key)
     const enrollmentId = crypto.randomUUID();
-    const sectionName = data.sectionId || "A";
     const enrollmentResult: any = await tx.$queryRaw`
       INSERT INTO enrollments (
         id, "institutionId", "studentId", "academicYearId", "courseId", semester, section, status, "enrolledDate"
@@ -1542,7 +1627,7 @@ export async function createStudent(
         ${newStudent.id},
         ${effectiveAyId},
         ${effectiveCourseId},
-        1,
+        ${semesterNum},
         ${sectionName},
         'ACTIVE',
         NOW()
@@ -1572,7 +1657,13 @@ export async function createStudent(
       }
     }
 
-    // Write audit log inside transaction
+    // Write audit log & optional profile metadata inside transaction
+    if (data.fatherName !== undefined) {
+      await upsertStudentProfileMeta(tx, institutionId, newStudent.id, {
+        fatherName: data.fatherName,
+      });
+    }
+
     await recordAuditLog(tx, {
       institutionId,
       userId: userRecord.id,
@@ -1680,21 +1771,315 @@ export async function updateStudent(
   studentId: string,
   data: Partial<{
     fullName: string;
+    firstName: string;
+    lastName: string;
     email: string;
-    phone: string;
+    phone: string | null;
     gender: any;
     status: any;
+    dob: Date | string | null;
+    dateOfBirth: Date | string | null;
+    rollNumber: string;
+    admissionNumber: string | null;
+    admissionDate: Date | string | null;
+    batch: string | null;
+    bloodGroup: string | null;
+    category: string | null;
+    emergencyPhone: string | null;
+    emergencyContact: string | null;
+    addressLine: string | null;
+    city: string | null;
+    state: string | null;
+    postalCode: string | null;
+    courseId: string | null;
+    currentCourseId: string | null;
+    academicYearId: string | null;
+    currentAcademicYearId: string | null;
+    classId: string | null;
+    currentClassId: string | null;
+    sectionId: string | null;
+    currentSectionId: string | null;
+    departmentId: string | null;
+    currentDepartmentId: string | null;
+    semester: number | string | null;
+    currentSemester: number | string | null;
+    section: string | null;
+    currentSection: string | null;
+    photoUrl: string | null;
+    avatarUrl: string | null;
+    fatherName: string | null;
   }>
 ) {
-  const result = await db.student.updateMany({
-    where: { id: studentId, institutionId },
-    data,
-  });
-  if (result.count === 0) {
-    throw new Error("Student not found or access denied.");
-  }
-  return await db.student.findFirst({
-    where: { id: studentId, institutionId },
+  return await db.$transaction(async (tx) => {
+    const existing = await tx.student.findFirst({
+      where: { id: studentId, institutionId },
+      include: { user: { select: { id: true, email: true, fullName: true, phone: true, avatarUrl: true } } },
+    });
+
+    if (!existing) {
+      throw new Error("Student not found or access denied.");
+    }
+
+    const studentUpdateData: Record<string, any> = {};
+    const userUpdateData: Record<string, any> = {};
+    const enrollmentUpdateData: Record<string, any> = {};
+
+    // Name fields
+    if (data.fullName !== undefined || data.firstName !== undefined || data.lastName !== undefined) {
+      const nextFirst = data.firstName !== undefined ? data.firstName.trim() : undefined;
+      const nextLast = data.lastName !== undefined ? data.lastName.trim() : undefined;
+      const rawFull =
+        data.fullName !== undefined
+          ? data.fullName.trim()
+          : `${nextFirst ?? existing.firstName} ${nextLast ?? existing.lastName}`.trim();
+
+      if (rawFull) {
+        const parts = rawFull.split(/\s+/);
+        studentUpdateData.fullName = rawFull;
+        studentUpdateData.firstName = nextFirst || parts[0] || existing.firstName;
+        studentUpdateData.lastName = nextLast ?? (parts.slice(1).join(" ") || existing.lastName);
+        userUpdateData.fullName = rawFull;
+      }
+    }
+
+    // Contact fields
+    if (data.email !== undefined && data.email !== null && data.email.trim()) {
+      const normalizedEmail = data.email.trim().toLowerCase();
+      studentUpdateData.email = normalizedEmail;
+      if (existing.userId && normalizedEmail !== existing.user?.email) {
+        const conflictUser = await tx.user.findFirst({
+          where: { email: normalizedEmail, NOT: { id: existing.userId } },
+          select: { id: true },
+        });
+        if (conflictUser) {
+          throw new Error("Email is already associated with another user account.");
+        }
+        userUpdateData.email = normalizedEmail;
+      }
+    }
+
+    if (data.phone !== undefined) {
+      const cleanedPhone = cleanPortalText(data.phone);
+      studentUpdateData.phone = cleanedPhone;
+      userUpdateData.phone = cleanedPhone;
+    }
+
+    if (data.avatarUrl !== undefined || data.photoUrl !== undefined) {
+      const rawUrl = data.avatarUrl !== undefined ? data.avatarUrl : data.photoUrl;
+      userUpdateData.avatarUrl = rawUrl === null || rawUrl === "" ? null : isValidImageUrl(rawUrl);
+    }
+
+    // Demographics & status
+    if (data.gender !== undefined && data.gender !== null) {
+      const g = String(data.gender).trim().toUpperCase();
+      if (["MALE", "FEMALE", "OTHER"].includes(g)) {
+        studentUpdateData.gender = g;
+      }
+    }
+
+    if (data.status !== undefined && data.status !== null) {
+      const s = String(data.status).trim().toUpperCase();
+      if (["ACTIVE", "INACTIVE", "SUSPENDED", "ALUMNI", "ARCHIVED"].includes(s)) {
+        studentUpdateData.status = s;
+      }
+    }
+
+    const rawDob = data.dateOfBirth !== undefined ? data.dateOfBirth : data.dob;
+    if (rawDob !== undefined) {
+      if (rawDob === null || rawDob === "") {
+        studentUpdateData.dob = null;
+      } else {
+        const parsedDob = new Date(rawDob);
+        if (!Number.isNaN(parsedDob.getTime())) {
+          studentUpdateData.dateOfBirth = parsedDob;
+          studentUpdateData.dob = parsedDob;
+        }
+      }
+    }
+
+    if (data.admissionDate !== undefined) {
+      if (data.admissionDate === null || data.admissionDate === "") {
+        studentUpdateData.admissionDate = null;
+      } else {
+        const parsedAdm = new Date(data.admissionDate);
+        if (!Number.isNaN(parsedAdm.getTime())) {
+          studentUpdateData.admissionDate = parsedAdm;
+        }
+      }
+    }
+
+    if (data.rollNumber !== undefined && data.rollNumber !== null && data.rollNumber.trim()) {
+      const nextRoll = data.rollNumber.trim();
+      if (nextRoll !== existing.rollNumber) {
+        const existingRoll = await tx.student.findFirst({
+          where: { institutionId, rollNumber: nextRoll, NOT: { id: studentId } },
+          select: { id: true },
+        });
+        if (existingRoll) {
+          throw new Error(`Student with roll number '${nextRoll}' already exists in this institution.`);
+        }
+      }
+      studentUpdateData.rollNumber = nextRoll;
+    }
+
+    const optionalStringFields = [
+      "admissionNumber",
+      "batch",
+      "bloodGroup",
+      "category",
+      "emergencyPhone",
+      "emergencyContact",
+      "addressLine",
+      "city",
+      "state",
+      "postalCode",
+    ] as const;
+
+    for (const field of optionalStringFields) {
+      if (data[field] !== undefined) {
+        studentUpdateData[field] = cleanPortalText(data[field]);
+      }
+    }
+
+    // Academic relations & placement
+    const rawCourseId = data.currentCourseId !== undefined ? data.currentCourseId : data.courseId;
+    if (rawCourseId !== undefined) {
+      if (rawCourseId === null || rawCourseId === "") {
+        studentUpdateData.currentCourseId = null;
+      } else if (isUuid(rawCourseId)) {
+        const course = await tx.course.findFirst({
+          where: { id: rawCourseId, institutionId },
+          select: { id: true },
+        });
+        if (course) {
+          studentUpdateData.currentCourseId = course.id;
+          enrollmentUpdateData.courseId = course.id;
+        }
+      }
+    }
+
+    const rawAyId =
+      data.currentAcademicYearId !== undefined ? data.currentAcademicYearId : data.academicYearId;
+    if (rawAyId !== undefined) {
+      if (rawAyId === null || rawAyId === "") {
+        studentUpdateData.currentAcademicYearId = null;
+      } else if (isUuid(rawAyId)) {
+        const ay = await tx.academicYear.findFirst({
+          where: { id: rawAyId, institutionId },
+          select: { id: true },
+        });
+        if (ay) {
+          studentUpdateData.currentAcademicYearId = ay.id;
+          enrollmentUpdateData.academicYearId = ay.id;
+        }
+      }
+    }
+
+    const rawDeptId =
+      data.currentDepartmentId !== undefined ? data.currentDepartmentId : data.departmentId;
+    if (rawDeptId !== undefined) {
+      studentUpdateData.currentDepartmentId =
+        rawDeptId && isUuid(rawDeptId) ? rawDeptId : null;
+    }
+
+    const rawClassId = data.currentClassId !== undefined ? data.currentClassId : data.classId;
+    if (rawClassId !== undefined) {
+      if (rawClassId === null || rawClassId === "") {
+        studentUpdateData.currentClassId = null;
+      } else if (isUuid(rawClassId)) {
+        studentUpdateData.currentClassId = rawClassId;
+        enrollmentUpdateData.classId = rawClassId;
+      }
+    }
+
+    const rawSectionId = data.currentSectionId !== undefined ? data.currentSectionId : data.sectionId;
+    if (rawSectionId !== undefined) {
+      studentUpdateData.currentSectionId =
+        rawSectionId && isUuid(rawSectionId) ? rawSectionId : null;
+    }
+
+    const rawSemester =
+      data.currentSemester !== undefined ? data.currentSemester : data.semester;
+    if (rawSemester !== undefined && rawSemester !== null && rawSemester !== "") {
+      const semNum = Number(rawSemester);
+      if (Number.isInteger(semNum) && semNum > 0) {
+        studentUpdateData.currentSemester = semNum;
+        enrollmentUpdateData.semester = semNum;
+      }
+    }
+
+    const rawSection = data.currentSection !== undefined ? data.currentSection : data.section;
+    if (rawSection !== undefined) {
+      const cleanedSection = cleanPortalText(rawSection);
+      if (cleanedSection) {
+        studentUpdateData.currentSection = cleanedSection;
+        enrollmentUpdateData.section = cleanedSection;
+      }
+    }
+
+    if (Object.keys(studentUpdateData).length > 0) {
+      await tx.student.update({
+        where: { id: studentId },
+        data: studentUpdateData,
+      });
+    }
+
+    if (existing.userId && Object.keys(userUpdateData).length > 0) {
+      await tx.user.update({
+        where: { id: existing.userId },
+        data: userUpdateData,
+      });
+    }
+
+    if (Object.keys(enrollmentUpdateData).length > 0) {
+      const activeEnrollment = await tx.enrollment.findFirst({
+        where: { studentId, institutionId, status: "ACTIVE" },
+        orderBy: [{ isPrimary: "desc" }, { enrolledDate: "desc" }],
+        select: { id: true },
+      });
+      if (activeEnrollment) {
+        await tx.enrollment.update({
+          where: { id: activeEnrollment.id },
+          data: enrollmentUpdateData,
+        });
+      }
+    }
+
+    if (data.fatherName !== undefined) {
+      await upsertStudentProfileMeta(tx, institutionId, studentId, {
+        fatherName: data.fatherName,
+      });
+    }
+
+    await recordAuditLog(tx, {
+      institutionId,
+      userId: existing.userId || null,
+      action: "STUDENT_UPDATED",
+      entityType: "STUDENT",
+      entityId: studentId,
+      newValuesJson: JSON.stringify({
+        updatedFields: [
+          ...Object.keys({ ...studentUpdateData, ...userUpdateData }),
+          ...(data.fatherName !== undefined ? ["fatherName"] : []),
+        ],
+      }),
+    });
+
+    const refreshed = await tx.student.findFirst({
+      where: { id: studentId, institutionId },
+      include: {
+        user: { select: { id: true, email: true, phone: true, avatarUrl: true, fullName: true } },
+        currentCourse: true,
+        currentAcademicYear: true,
+        currentClass: true,
+      },
+    });
+    if (!refreshed) return null;
+    if (data.fatherName !== undefined) {
+      return { ...refreshed, fatherName: cleanPortalText(data.fatherName) };
+    }
+    const [withMeta] = await attachStudentProfileMetaList([refreshed]);
+    return withMeta;
   });
 }
 
@@ -8320,4 +8705,3 @@ export async function getAdminAssignments(institutionId: string) {
     return [];
   }
 }
-

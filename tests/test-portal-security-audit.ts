@@ -1,14 +1,36 @@
+import Module from "node:module";
+
+// Stub server-only and next/headers for standalone test execution outside Next.js request context
+const origLoad = (Module as any)._load;
+(Module as any)._load = function (request: string, parent: any, isMain: boolean) {
+  if (request === "server-only") return {};
+  if (request === "next/headers") {
+    return {
+      cookies: async () => ({
+        get: () => undefined,
+        getAll: () => [],
+        has: () => false,
+        set: () => {},
+        delete: () => {},
+      }),
+      headers: async () => new Headers(),
+    };
+  }
+  return origLoad.call(this, request, parent, isMain);
+};
+
 import "dotenv/config";
-import { authorizeStudentOrParentAccess } from "../lib/security/authorize";
-import { ForbiddenError } from "../lib/auth/session";
-import { SessionUser } from "../types";
-import db from "../lib/db";
-import { GET as getFeedbackHandler } from "../app/api/student/feedback/route";
-import { GET as getParentChildrenHandler } from "../app/api/parent/children/route";
-import { GET as getLibraryHandler } from "../app/api/student/library/route";
 import { NextRequest } from "next/server";
-import { signToken, computePasswordSignature } from "../lib/auth/jwt";
-import bcrypt from "bcryptjs";
+import type { SessionUser } from "../types";
+
+const { authorizeStudentOrParentAccess } = require("../lib/security/authorize");
+const { ForbiddenError } = require("../lib/auth/session");
+const db = require("../lib/db").default || require("../lib/db");
+const { GET: getFeedbackHandler } = require("../app/api/student/feedback/route");
+const { GET: getParentChildrenHandler } = require("../app/api/parent/children/route");
+const { GET: getLibraryHandler } = require("../app/api/student/library/route");
+const { signToken, computePasswordSignature } = require("../lib/auth/jwt");
+const bcrypt = require("bcryptjs");
 
 let passed = 0;
 let failed = 0;
