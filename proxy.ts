@@ -5,6 +5,7 @@ import { AUTH_COOKIE_NAME, verifyToken } from "@/lib/auth/jwt"
 import { isAdminPortalRole } from "@/lib/security/rbac"
 import { getAuthJwtKey } from "@/lib/auth/jwt-secret"
 import { getRequestHostname, isMainErpHostname } from "@/lib/tenant-hostname"
+import { validateMutationOrigin } from "@/lib/security/csrf"
 
 const TEACHER_AUTH_COOKIE = "sst_teacher_session"
 
@@ -19,6 +20,24 @@ interface DecodedTeacherToken {
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
+
+  // ---------------------------------------------------------------------------
+  // 0. CSRF Protection for State-Changing API Mutations (POST, PUT, PATCH, DELETE)
+  // ---------------------------------------------------------------------------
+  if (pathname.startsWith("/api/")) {
+    const csrfCheck = validateMutationOrigin(request)
+    if (!csrfCheck.valid) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Cross-site request forgery protection: Untrusted origin.",
+          details: process.env.NODE_ENV !== "production" ? csrfCheck.reason : undefined,
+        },
+        { status: 403 }
+      )
+    }
+  }
+
   const hostname = getRequestHostname(request.headers)
   const isInstitutionHost = !!hostname && !isMainErpHostname(hostname)
 
@@ -287,9 +306,8 @@ export const config = {
     "/campus/:slug/teacher/:path*",
     "/campus/:slug/class-teacher/:path*",
     "/campus/:slug/hod/:path*",
-    "/api/campus/:slug/:path*",
+    "/api/:path*",
     "/admin/:path*",
     "/super-admin/:path*",
-    "/api/super-admin/:path*",
   ],
 }

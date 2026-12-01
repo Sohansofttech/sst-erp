@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/session";
 import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
+import { apiErrorResponse } from "@/lib/api/response";
 import db from "@/lib/db";
 import {
   calculateAttendance,
@@ -154,10 +155,7 @@ export async function GET(req: NextRequest) {
         "Cache-Control": "private, no-cache, no-store, must-revalidate",
       },
     });
-  } catch (err: any) {
-    return NextResponse.json(
-      { success: false, error: err.message || "Failed to fetch attendance" },
-      { status: err.name === "ForbiddenError" ? 403 : 500 }
-    );
+  } catch (err: unknown) {
+    return apiErrorResponse(err, "Failed to fetch attendance records. Please try again later.");
   }
 }

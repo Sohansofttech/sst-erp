@@ -9,6 +9,7 @@ import { assertActiveSubscription, SubscriptionExpiredError } from "./subscripti
 import { hasPermission, isAdminPortalRole, isFullAdminRole } from "./rbac";
 import { resolveUserPermissionsFromDb } from "./rbac-server";
 import { isTemporaryPasswordActive } from "@/lib/services/credential-management.service";
+import { isInternalDatabaseError } from "@/lib/api/response";
 
 export interface ResolvedAdminContext {
   institutionId: string;
@@ -109,7 +110,7 @@ export async function resolveAdminContext(
     if (dbRole !== "SUPER_ADMIN" && dbUser.platformRole !== "SUPER_ADMIN") {
       throw new ForbiddenError("Access denied: Account is no longer authorized as Super Admin.");
     }
-  } else if (dbRole !== "ADMIN" && dbRole !== "INSTITUTION_ADMIN") {
+  } else if (!isAdminPortalRole(dbRole)) {
     throw new ForbiddenError("Access denied: Institution Admin account is no longer authorized.");
   }
 
@@ -326,11 +327,16 @@ export function handleAdminApiError(error: any) {
     }
   }
 
+  const isServerError = status >= 500 || isInternalDatabaseError(error);
+  const clientErrorMsg = isServerError
+    ? "An unexpected error occurred in Institution Admin portal."
+    : (msg || "An unexpected error occurred in Institution Admin portal.");
+
   return NextResponse.json(
     {
       success: false,
-      error: msg || "An unexpected error occurred in Institution Admin portal.",
+      error: clientErrorMsg,
     },
-    { status }
+    { status: isServerError ? 500 : status }
   );
 }

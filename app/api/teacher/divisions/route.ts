@@ -4,7 +4,7 @@ import db from "@/lib/db";
 
 export async function GET(req: NextRequest) {
   try {
-    const session = await getSession();
+    const session = await getSession(req);
     if (!session || !session.institutionId) {
       return NextResponse.json({ success: false, error: "Unauthorized session" }, { status: 401 });
     }
@@ -14,25 +14,39 @@ export async function GET(req: NextRequest) {
 
     const teacherId = (session as any).teacherId;
 
-    // 1. Fetch explicit staff division assignments
-    const assignments = await db.staffDivisionAssignment.findMany({
-      where: {
-        institutionId,
-        staff: {
-          OR: [
-            { userId },
-            ...(teacherId ? [{ id: teacherId }] : []),
-          ],
+    // 1. Fetch explicit staff division assignments (gracefully handle missing Staff table until migration is applied)
+    let assignments: Array<{
+      isPrimary: boolean;
+      designation: string;
+      division: { id: string; name: string; code: string; type: string; status: string } | null;
+    }> = [];
+    try {
+      assignments = await db.staffDivisionAssignment.findMany({
+        where: {
+          institutionId,
+          staff: {
+            OR: [
+              { userId },
+              ...(teacherId ? [{ id: teacherId }] : []),
+            ],
+          },
+          status: "ACTIVE",
         },
-        status: "ACTIVE",
-      },
-      include: {
-        division: {
-          select: { id: true, name: true, code: true, type: true, status: true },
+        include: {
+          division: {
+            select: { id: true, name: true, code: true, type: true, status: true },
+          },
         },
-      },
-      orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
-    });
+        orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+      });
+    } catch (err: any) {
+      const msg = String(err?.message || "");
+      if (err?.code === "P2021" || msg.includes("does not exist")) {
+        console.warn("[teacher/divisions] Staff table unavailable; falling back to division memberships.");
+      } else {
+        throw err;
+      }
+    }
 
     // 2. Fetch division memberships (e.g. Division Admin roles)
     const memberships = await db.divisionMembership.findMany({

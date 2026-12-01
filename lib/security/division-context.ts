@@ -77,6 +77,21 @@ export function extractRequestedDivisionId(req: NextRequest): string | undefined
   return undefined;
 }
 
+export const ALL_DIVISIONS_SENTINEL = "__ALL__";
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isValidUuid(value: string): boolean {
+  return UUID_REGEX.test(value);
+}
+
+export function normalizeDivisionSelection(raw?: string | null): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed || trimmed === ALL_DIVISIONS_SENTINEL) {
+    return undefined;
+  }
+  return trimmed;
+}
+
 /**
  * Resolves the authenticated admin division context with cryptographic session and DB verification.
  */
@@ -90,8 +105,13 @@ export async function resolveDivisionContext(
   const userId = adminContext.userId!;
   const institutionId = adminContext.institutionId;
 
-  // Determine requested division ID
-  const targetDivisionId = (requestedDivisionId || extractRequestedDivisionId(req))?.trim();
+  // Determine requested division ID, treating "__ALL__" as unscoped sentinel
+  const rawDivisionId = (requestedDivisionId || extractRequestedDivisionId(req))?.trim();
+  const targetDivisionId = normalizeDivisionSelection(rawDivisionId);
+
+  if (targetDivisionId && !isValidUuid(targetDivisionId)) {
+    throw new ForbiddenError("Invalid educational division identifier.");
+  }
 
   // 2. Check if user is Institution Owner or Global Admin
   const roleUpper = (adminContext.userRole || "").toUpperCase();
@@ -233,6 +253,11 @@ export async function resolveSessionDivisionContext(
   isInstitutionWideAdmin: boolean;
   permittedDivisionIds: string[];
 }> {
+  const normalizedDivisionId = normalizeDivisionSelection(requestedDivisionId);
+  if (normalizedDivisionId && !isValidUuid(normalizedDivisionId)) {
+    throw new ForbiddenError("Invalid educational division identifier.");
+  }
+
   const roleUpper = (session.role || "").toUpperCase();
   const isGlobalAdmin = ["ADMIN", "INSTITUTION_ADMIN", "SUPER_ADMIN", "OWNER"].includes(roleUpper);
 
@@ -242,7 +267,7 @@ export async function resolveSessionDivisionContext(
       select: { id: true, type: true, isDefault: true },
     });
     const permittedIds = allDivisions.map((d) => d.id);
-    const matched = allDivisions.find((d) => d.id === requestedDivisionId) || allDivisions.find((d) => d.isDefault) || allDivisions[0];
+    const matched = allDivisions.find((d) => d.id === normalizedDivisionId) || allDivisions.find((d) => d.isDefault) || allDivisions[0];
 
     return {
       activeDivisionId: matched?.id,

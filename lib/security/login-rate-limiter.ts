@@ -221,11 +221,11 @@ export async function recordSuccessfulLogin(params: {
   resetMemoryBucket(accountKey);
 
   try {
-    await db.loginRateLimit.delete({
+    await db.loginRateLimit.deleteMany({
       where: { key: accountKey },
     });
   } catch {
-    // Ignore not found or DB fallback
+    // Ignore DB fallback errors
   }
 }
 
