@@ -12,6 +12,8 @@ The portal uses:
 
 Configure `/admin/auth/callback` as an allowed redirect URL in Supabase Auth. Configure Supabase password sign-in and email delivery before expecting reset emails. SMTP/email delivery has not been verified by this code change.
 
+Institution administrator invitations also require a public HTTPS application URL in production (`NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_SITE_URL`, or `APP_BASE_URL`, in that order). Configure either `RESEND_API_KEY` with a verified sender in `EMAIL_FROM` or `INSTITUTION_INVITATION_FROM_EMAIL`, or the SMTP host and credentials. Provider acceptance does not guarantee inbox delivery. If invitation delivery fails after creation, use the existing institution's administrator provisioning action to retry rather than creating the institution again.
+
 ## Provision the First Super Admin
 
 1. A trusted project administrator creates or invites the person's account in the existing Supabase Auth project and verifies the email address.

@@ -494,8 +494,10 @@ export default function HomePage() {
                   {
                     "@type": "ContactPoint",
                     contactType: "customer support",
-                    email: "info@sohansoft.uk",
-                    telephone: "+44 7716 310909",
+                    email: "info@sohansoft.in",
+                    telephone: "+91 08047289513",
+                    areaServed: "IN",
+                    availableLanguage: ["English"],
                   },
                 ],
               },
@@ -947,16 +949,14 @@ export default function HomePage() {
                 <div className={styles.contactActions}>
                   <a
                     className={styles.buttonPrimary}
-                    href="https://sohansoft.in/contact"
-                    target="_blank"
-                    rel="noreferrer"
+                    href="/contact"
                   >
                     Request a Demo{" "}
                     <ArrowUpRight size={16} aria-hidden="true" />
                   </a>
                   <a
                     className={styles.buttonDarkOutline}
-                    href="mailto:info@sohansoft.uk"
+                    href="mailto:info@sohansoft.in"
                   >
                     Talk to Our Team{" "}
                     <ArrowRight size={16} aria-hidden="true" />
@@ -967,20 +967,20 @@ export default function HomePage() {
                     <span className={styles.contactRegion}>
                       INDIA ENQUIRIES
                     </span>
-                    <strong>Start with your requirement.</strong>
+                    <strong>SOHANSOFT TECHNOLOGIES PRIVATE LIMITED</strong>
                     <a
-                      href="https://sohansoft.in/contact"
-                      target="_blank"
-                      rel="noreferrer"
+                      href="/contact"
                     >
-                      Open India contact page{" "}
+                      Open contact page{" "}
                       <ArrowUpRight size={14} aria-hidden="true" />
                     </a>
+                    <a href="tel:+918047289513">08047289513</a>
+                    <span>Monday to Saturday, 10:00 AM to 7:00 PM</span>
                   </div>
                   <div className={styles.contactDetail}>
-                    <span className={styles.contactRegion}>UNITED KINGDOM</span>
-                    <a href="mailto:info@sohansoft.uk">info@sohansoft.uk</a>
-                    <a href="tel:+447716310909">+44 7716 310909</a>
+                    <span className={styles.contactRegion}>SUPPORT EMAIL</span>
+                    <a href="mailto:info@sohansoft.in">info@sohansoft.in</a>
+                    <span>Koramangala, Bangalore, Karnataka, India</span>
                   </div>
                 </div>
               </div>
@@ -1146,18 +1146,15 @@ export default function HomePage() {
             </div>
           </div>
           <div className={styles.footerBottom}>
-            <span>&copy; 2026 Sohan Soft Tech</span>
+            <span>&copy; 2026 SOHANSOFT TECHNOLOGIES PRIVATE LIMITED</span>
             <div>
               <Link href="#about">About</Link>
               <Link href="#services">Services</Link>
               <Link href="#work">Our Work</Link>
-              <a
-                href="https://sohansoft.in/contact"
-                target="_blank"
-                rel="noreferrer"
-              >
-                Contact
-              </a>
+              <Link href="/privacy-policy">Privacy Policy</Link>
+              <Link href="/terms-and-conditions">Terms &amp; Conditions</Link>
+              <Link href="/refund-cancellation">Refund &amp; Cancellation</Link>
+              <Link href="/contact">Contact Us</Link>
             </div>
             <span>Software &middot; Systems &middot; Digital products</span>
           </div>

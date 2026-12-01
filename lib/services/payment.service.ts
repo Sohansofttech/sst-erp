@@ -134,7 +134,7 @@ export async function verifyAndProcessPayment(input: VerifyPaymentInput) {
   }
 
   // 3. Process payment and generate receipt in a database transaction
-  const receiptNumber = `REC-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
+  const receiptNumber = `REC-${new Date().getFullYear()}-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
 
   const result = await db.$transaction(async (tx) => {
     // Record payment

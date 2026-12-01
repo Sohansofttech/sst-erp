@@ -4881,8 +4881,7 @@ export async function recordFeePayment(
       },
     });
 
-    const receiptCount = await tx.feeReceipt.count({ where: { institutionId } });
-    const receiptNumber = `REC-${new Date().getFullYear()}-${String(receiptCount + 1).padStart(5, "0")}`;
+    const receiptNumber = `REC-${new Date().getFullYear()}-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
 
     const receipt = await tx.feeReceipt.create({
       data: {

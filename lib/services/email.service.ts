@@ -73,6 +73,11 @@ export interface EmailServiceStatus {
   verifiedDomainRequired?: boolean;
 }
 
+function emailErrorDetail(purpose: EmailPurpose | undefined, error: unknown, fallback: string): string {
+  if (purpose === "INVITATION") return fallback;
+  return error instanceof Error ? error.message : String(error || fallback);
+}
+
 /**
  * Resolves the specific portal login URL for a given user role and institution.
  * Ensures Parent Portal uses /parent/dashboard, Teacher uses /campus/[slug]/teacher,
@@ -134,7 +139,7 @@ let cachedTransportMode: "smtp" | "ethereal" | "simulated" = "simulated";
  * Resolve or initialize the active Nodemailer transporter.
  * Prioritizes SMTP env vars. Falls back to Ethereal, then simulated JSON transport.
  */
-async function getTransporter(): Promise<{ transporter: Transporter; mode: "smtp" | "ethereal" | "simulated" }> {
+async function getTransporter(purpose?: EmailPurpose): Promise<{ transporter: Transporter; mode: "smtp" | "ethereal" | "simulated" }> {
   if (cachedTransporter) {
     return { transporter: cachedTransporter, mode: cachedTransportMode };
   }
@@ -164,7 +169,8 @@ async function getTransporter(): Promise<{ transporter: Transporter; mode: "smtp
       console.log(`[EmailService] Configured SMTP transporter: ${smtpHost}:${smtpPort}`);
       return { transporter, mode: "smtp" };
     } catch (err: any) {
-      console.warn(`[EmailService] Failed to initialize SMTP transporter (${err.message}). Falling back to test transporter.`);
+      if (purpose === "INVITATION") throw err;
+      console.warn(`[EmailService] Failed to initialize SMTP transporter (${emailErrorDetail(purpose, err, "Invitation transport error")}). Falling back to test transporter.`);
     }
   }
 
@@ -263,15 +269,16 @@ async function sendViaResend(
     response = await makeRequest();
   } catch (netErr: any) {
     // Transient network failure on first attempt - retry once with identical idempotency key
-    console.warn(`[EmailService/Resend] Transient network issue (${netErr.message}). Retrying once with Idempotency-Key...`);
+    console.warn(`[EmailService/Resend] Transient network issue (${emailErrorDetail(options.purpose, netErr, "Invitation transport error")}). Retrying once with Idempotency-Key...`);
     try {
       response = await makeRequest();
     } catch (retryErr: any) {
-      console.error(`[EmailService/Resend] Resend retry failed: ${retryErr.message}`);
+      const detail = emailErrorDetail(options.purpose, retryErr, "Invitation transport error");
+      console.error(`[EmailService/Resend] Resend retry failed: ${detail}`);
       return {
         success: false,
         status: "DELIVERY_FAILED",
-        error: `Resend transport network failure: ${retryErr.message}`,
+        error: `Resend transport network failure: ${detail}`,
         recipientCount: toList.length,
       };
     }
@@ -286,7 +293,7 @@ async function sendViaResend(
       return {
         success: false,
         status: "DELIVERY_FAILED",
-        error: `Resend server error (${response.status}) and retry failure: ${retryErr.message}`,
+        error: `Resend server error (${response.status}) and retry failure: ${emailErrorDetail(options.purpose, retryErr, "Invitation transport error")}`,
         recipientCount: toList.length,
       };
     }
@@ -300,13 +307,15 @@ async function sendViaResend(
   }
 
   if (!response.ok) {
-    const errorDetail = body?.message || body?.error || `HTTP ${response.status} ${response.statusText}`;
+    const errorDetail = options.purpose === "INVITATION"
+      ? `HTTP ${response.status}`
+      : body?.message || body?.error || `HTTP ${response.status} ${response.statusText}`;
     console.error(`[EmailService/Resend] Resend API Error (${response.status}):`, errorDetail);
     return {
       success: false,
       status: "DELIVERY_FAILED",
       provider: "resend",
-      code: body?.name || `HTTP_${response.status}`,
+      code: options.purpose === "INVITATION" ? `HTTP_${response.status}` : body?.name || `HTTP_${response.status}`,
       error: `Resend API Error: ${errorDetail}`,
       recipientCount: toList.length,
       details: body || undefined,
@@ -478,8 +487,9 @@ export async function sendEmail(options: SendEmailOptions): Promise<EmailSendRes
               };
             } catch (smtpErr: any) {
               institutionFailed = true;
-              institutionFailureReason = `Institution SMTP failed: ${smtpErr.message}`;
-              console.warn(`[EmailService] Institution SMTP dispatch failed: ${smtpErr.message}. Triggering central fallback...`);
+              const detail = emailErrorDetail(purpose, smtpErr, "Invitation transport error");
+              institutionFailureReason = `Institution SMTP failed: ${detail}`;
+              console.warn(`[EmailService] Institution SMTP dispatch failed: ${detail}. Triggering central fallback...`);
             }
           }
         } else if (instConfig.provider === "RESEND") {
@@ -521,7 +531,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<EmailSendRes
         }
       }
     } catch (configErr: any) {
-      console.warn(`[EmailService] Failed resolving institution email config:`, configErr);
+      console.warn(`[EmailService] Failed resolving institution email config:`, emailErrorDetail(purpose, configErr, "Invitation email configuration error"));
     }
   }
 
@@ -626,7 +636,8 @@ export async function sendEmail(options: SendEmailOptions): Promise<EmailSendRes
   const smtpHost = process.env.SMTP_HOST;
   if (smtpHost) {
     try {
-      const { transporter } = await getTransporter();
+      const { transporter, mode } = await getTransporter(purpose);
+      if (mode !== "smtp") throw new Error("SMTP transporter could not be initialized.");
       const mailOptions: any = {
         from: centralFrom,
         to: toList.join(", "),
@@ -645,7 +656,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<EmailSendRes
         info = await transporter.sendMail(mailOptions);
       } catch (sendErr: any) {
         if (/timeout|connection|handshake|econnreset|etimedout/i.test(sendErr.message || "")) {
-          console.warn(`[EmailService] Retrying sendMail once after transient connection error: ${sendErr.message}`);
+          console.warn(`[EmailService] Retrying sendMail once after transient connection error: ${emailErrorDetail(purpose, sendErr, "Invitation transport error")}`);
           info = await transporter.sendMail(mailOptions);
         } else {
           throw sendErr;
@@ -676,7 +687,8 @@ export async function sendEmail(options: SendEmailOptions): Promise<EmailSendRes
         recipientCount: toList.length,
       };
     } catch (smtpErr: any) {
-      console.error(`[EmailService] Central SMTP delivery failure for "${options.subject}":`, smtpErr.message);
+      const detail = emailErrorDetail(purpose, smtpErr, "Invitation transport error");
+      console.error(`[EmailService] Central SMTP delivery failure for "${options.subject}":`, detail);
       await recordEmailDeliveryLog({
         institutionId: options.institutionId,
         recipientEmail: primaryRecipient,
@@ -687,7 +699,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<EmailSendRes
         provider: "central-smtp",
         fallbackUsed: Boolean(institutionAttempted && institutionFailed),
         deliveryStatus: "FAILED",
-        failureReason: smtpErr.message,
+        failureReason: detail,
         retryCount: 0,
       });
 
@@ -695,7 +707,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<EmailSendRes
         success: false,
         status: "DELIVERY_FAILED",
         provider: "smtp",
-        error: smtpErr.message || "SMTP transport failure",
+        error: detail,
         recipientCount: toList.length,
       };
     }
@@ -705,7 +717,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<EmailSendRes
   const isEtherealAllowed = process.env.ALLOW_ETHEREAL_FALLBACK === "true" || process.env.EMAIL_PROVIDER === "ethereal";
   if (isEtherealAllowed) {
     try {
-      const { transporter, mode } = await getTransporter();
+      const { transporter, mode } = await getTransporter(purpose);
       const mailOptions: any = {
         from: centralFrom,
         to: toList.join(", "),
@@ -752,7 +764,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<EmailSendRes
         success: false,
         status: "DELIVERY_FAILED",
         provider: "ethereal",
-        error: testErr.message || "Test transport failure",
+        error: emailErrorDetail(purpose, testErr, "Test transport failure"),
         recipientCount: toList.length,
       };
     }

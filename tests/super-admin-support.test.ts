@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { getSupportDashboard, ticketCategory } from "../lib/super-admin/support";
+import { serializeTicketDescription } from "../lib/services/support-ticket.service";
+
+test("support dashboard filters categories before pagination and keeps global counts", async () => {
+  const previousClients = globalThis.rolePrismaClients;
+  const previousUrl = process.env.SUPER_ADMIN_DATABASE_URL;
+  const tickets = Array.from({ length: 550 }, (_, index) => ({
+    id: `ticket-${index}`,
+    ticketNumber: `TKT-${index}`,
+    subject: `Subject ${index}`,
+    description: index === 549 ? "Legacy request" : serializeTicketDescription("Request", { category: index % 2 ? "Timetable" : "Attendance" }),
+    status: index % 2 ? "OPEN" : "RESOLVED",
+    priority: index % 2 ? "URGENT" : "NORMAL",
+    institution: { name: index % 2 ? "North College" : "South College" },
+    assignedTo: null,
+    createdAt: new Date(2026, 0, 1),
+  }));
+  type Where = {
+    status?: string;
+    priority?: string | { in: string[] };
+    id?: { in: string[] };
+    OR?: unknown;
+  };
+  type FindArgs = { where: Where; take?: number; skip?: number; cursor?: { id: string }; select: { description?: boolean; ticketNumber?: boolean } };
+  const matches = (ticket: typeof tickets[number], where?: Where) => {
+    if (!where) return true;
+    if (where.status && ticket.status !== where.status) return false;
+    if (typeof where.priority === "string" && ticket.priority !== where.priority) return false;
+    if (typeof where.priority === "object" && !where.priority.in.includes(ticket.priority)) return false;
+    if (where.id && !where.id.in.includes(ticket.id)) return false;
+    return true;
+  };
+  let listWhere: Where | undefined;
+  let batches = 0;
+  let fail = false;
+  const client = {
+    supportTicket: {
+      count: async (args?: { where: Where }) => {
+        if (fail) throw new Error("database unavailable");
+        return tickets.filter((ticket) => matches(ticket, args?.where)).length;
+      },
+      findMany: async (args: FindArgs) => {
+        listWhere = args.where;
+        const filtered = tickets.filter((ticket) => matches(ticket, args.where));
+        if (!args.select.ticketNumber) {
+          batches++;
+          const start = args.cursor ? filtered.findIndex((ticket) => ticket.id === args.cursor?.id) + 1 : 0;
+          return filtered.slice(start, start + (args.take ?? 500));
+        }
+        return filtered.slice(args.skip ?? 0, (args.skip ?? 0) + (args.take ?? filtered.length));
+      },
+    },
+  };
+  Object.defineProperty(globalThis, "rolePrismaClients", { configurable: true, writable: true, value: { SUPER_ADMIN: client } });
+  process.env.SUPER_ADMIN_DATABASE_URL = "postgresql://localhost/test";
+  try {
+    const result = await getSupportDashboard({ search: "", category: "Timetable", page: 2 });
+    assert.equal(result.total, 274);
+    assert.equal(result.tickets.length, 20);
+    assert.equal(result.tickets[0].id, "ticket-41");
+    assert.ok(result.tickets.every((ticket) => ticketCategory(ticket.description) === "Timetable"));
+    assert.equal(batches, 2, "category filtering must cover all batches, not only the first page");
+    assert.deepEqual(result.counts, { all: 550, open: 275, inProgress: 0, resolved: 275, highPriority: 275 });
+    const legacy = await getSupportDashboard({ search: "", category: "Other", page: 1 });
+    assert.equal(legacy.total, 1);
+    assert.equal(legacy.tickets[0].id, "ticket-549");
+    const empty = await getSupportDashboard({ search: "", category: "Timetable", page: 100 });
+    assert.equal(empty.total, 274);
+    assert.equal(empty.tickets.length, 0);
+    await getSupportDashboard({ search: "North", status: "OPEN", priority: "URGENT", page: 1 });
+    assert.deepEqual(listWhere, {
+      status: "OPEN", priority: "URGENT",
+      OR: [
+        { ticketNumber: { contains: "North", mode: "insensitive" } },
+        { subject: { contains: "North", mode: "insensitive" } },
+        { institution: { name: { contains: "North", mode: "insensitive" } } },
+      ],
+    });
+    fail = true;
+    await assert.rejects(getSupportDashboard({ search: "", page: 1 }), /database unavailable/);
+  } finally {
+    globalThis.rolePrismaClients = previousClients;
+    if (previousUrl === undefined) delete process.env.SUPER_ADMIN_DATABASE_URL;
+    else process.env.SUPER_ADMIN_DATABASE_URL = previousUrl;
+  }
+});

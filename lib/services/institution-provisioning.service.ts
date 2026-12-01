@@ -48,6 +48,7 @@ export async function provisionInstitutionAdmin(
 ): Promise<ProvisionAdminResult> {
   const { prisma, syncInstitutionToAppDb, sendInstitutionInvitationEmail, invitationBaseUrl } = dependencies;
   let invitationId = "";
+  let stage = "loading the institution";
   try {
     const institution = await prisma.platformInstitution.findUnique({
       where: { id: input.institutionId },
@@ -64,6 +65,7 @@ export async function provisionInstitutionAdmin(
     if (!adminEmail) return { success: false, error: "A primary administrator email is required." };
     const adminName = (input.adminName || `${institution.name} Administrator`).trim();
     const adminPhone = input.adminPhone?.trim() || null;
+    stage = "synchronizing the institution";
     if (!await syncInstitutionToAppDb(institution.id)) {
       throw new Error("Institution could not be synchronized into the application database.");
     }
@@ -74,6 +76,7 @@ export async function provisionInstitutionAdmin(
     const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
     let platformUserId = "";
 
+    stage = "creating the administrator account";
     await prisma.$transaction(async (tx) => {
       await tx.platformInstitution.update({
         where: { id: institution.id },
@@ -101,6 +104,7 @@ export async function provisionInstitutionAdmin(
         });
       }
 
+      stage = "assigning administrator permissions";
       let role = await tx.role.findUnique({
         where: { institutionId_code: { institutionId: institution.id, code: "INSTITUTION_ADMIN" } },
       });
@@ -129,6 +133,7 @@ export async function provisionInstitutionAdmin(
         update: { institutionId: institution.id },
       });
 
+      stage = "creating the application administrator account";
       const existingAppUser = await tx.user.findFirst({
         where: { email: { equals: adminEmail, mode: "insensitive" } },
       });
@@ -170,6 +175,7 @@ export async function provisionInstitutionAdmin(
         });
       }
 
+      stage = "creating the activation invitation";
       await tx.institutionAdminInvitation.updateMany({
         where: { institutionId: institution.id, status: { in: ["PENDING", "SENT"] } },
         data: { status: "REVOKED", revokedAt: new Date(), failedReason: "Superseded by direct provisioning." },
@@ -209,10 +215,11 @@ export async function provisionInstitutionAdmin(
       }
     }, { maxWait: 15000, timeout: 20000 });
 
-    const activationUrl = `${invitationBaseUrl()}/institution/activate?token=${encodeURIComponent(rawToken)}`;
+    stage = "sending the activation email";
     let emailSent = false;
     let emailReason: string | null = null;
     try {
+      const activationUrl = `${invitationBaseUrl()}/institution/activate?token=${encodeURIComponent(rawToken)}`;
       const emailResult = await sendInstitutionInvitationEmail({
         to: adminEmail,
         institutionId: institution.id,
@@ -224,11 +231,14 @@ export async function provisionInstitutionAdmin(
       });
       emailSent = emailResult.sent;
       emailReason = emailResult.sent ? null : emailResult.reason;
-    } catch (err: any) {
-      console.warn("[InstitutionProvisioning] Invitation email error:", err?.message || err);
-      emailReason = err?.message || "Email dispatch failed";
+    } catch {
+      emailReason = "Invitation delivery could not be completed. Check the application URL and email provider configuration.";
+    }
+    if (!emailSent) {
+      console.error("[InstitutionProvisioning] Invitation delivery failed:", emailReason);
     }
 
+    stage = "recording invitation delivery";
     await prisma.$transaction(async (tx) => {
       await tx.institutionAdminInvitation.update({
         where: { id: invitationId },
@@ -255,7 +265,9 @@ export async function provisionInstitutionAdmin(
             metadata: emailSent ? { email: adminEmail } : { email: adminEmail, reason: emailReason },
           },
         });
-      } catch {}
+      } catch {
+        console.error("[InstitutionProvisioning] Could not record invitation audit event.");
+      }
     }
 
     return {
@@ -280,22 +292,39 @@ export async function provisionInstitutionAdmin(
       ...(!emailSent ? { error: `Administrator account created, but invitation delivery failed: ${emailReason || "Email dispatch failed."}` } : {}),
     };
   } catch (error) {
-    console.error("[InstitutionProvisioning] Failed:", error);
+    const code = error instanceof Error && "code" in error && typeof error.code === "string" && /^P\d{4}$/.test(error.code)
+      ? error.code
+      : undefined;
+    console.error("[InstitutionProvisioning] Failed:", { stage, code });
     if (invitationId) {
       try {
         await prisma.institutionAdminInvitation.updateMany({
           where: { id: invitationId, status: "PENDING" },
           data: { status: "FAILED", failedReason: "Provisioning did not complete; delivery status could not be confirmed." },
         });
-      } catch {}
+      } catch {
+        console.error("[InstitutionProvisioning] Could not record invitation failure.");
+      }
     }
     try {
       await prisma.platformInstitution.update({
         where: { id: input.institutionId },
         data: { provisioningStatus: "FAILED" },
       });
-    } catch {}
-    return { success: false, error: error instanceof Error ? error.message : "Failed to provision institution administrator." };
+    } catch {
+      console.error("[InstitutionProvisioning] Could not record provisioning failure.");
+    }
+    const knownErrors = [
+      "Institution could not be synchronized into the application database.",
+      "This administrator email is already associated with another institution.",
+      "The administrator's platform and application accounts do not match.",
+    ];
+    return {
+      success: false,
+      error: error instanceof Error && knownErrors.includes(error.message)
+        ? error.message
+        : `Failed while ${stage}. Check the server logs.`,
+    };
   }
 }
 

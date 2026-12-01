@@ -6,7 +6,7 @@ import { usePathname } from "next/navigation";
 import Image from "next/image";
 import {
   Activity, Bell, Building2, ChevronDown, CircleHelp, CreditCard, LayoutDashboard,
-  Menu, Palette, Puzzle, Settings2, ShieldCheck, Users, X, ClipboardList, Globe2, KeyRound, Megaphone, Archive,
+  Menu, Palette, Settings2, ShieldCheck, Users, X, ClipboardList, Globe2, KeyRound, Megaphone, Archive,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { superAdminNavigation } from "@/components/super-admin/navigation-items";
@@ -16,10 +16,10 @@ const navigationIcons: Record<string, LucideIcon> = {
   "/super-admin": LayoutDashboard, "/super-admin/institutions": Building2, "/super-admin/onboarding": ClipboardList,
   "/subscriptions": CreditCard,
   "/super-admin/subscription-plans": CreditCard, "/super-admin/billing": CreditCard, "/super-admin/branding": Palette,
-  "/super-admin/domains": Globe2, "/super-admin/modules": Puzzle, "/super-admin/usage": Activity,
+  "/super-admin/domains": Globe2, "/super-admin/usage": Activity,
   "/super-admin/users": Users, "/super-admin/support": CircleHelp, "/super-admin/support-access": KeyRound,
   "/super-admin/notifications": Megaphone, "/super-admin/audit-logs": ShieldCheck,
-  "/super-admin/deletion": Archive, "/super-admin/settings": Settings2,
+  "/super-admin/deletion": Archive,
 };
 
 const subscriptionNavigation: { label: string; href: string; icon: LucideIcon }[] = [
@@ -50,7 +50,7 @@ export function SuperAdminShell({ children, userEmail, developmentMode = false }
         </div>
         <nav className="sa-nav">
           <div className="sa-nav-label">Platform</div>
-          {superAdminNavigation.map(({ label, href }) => {
+          {superAdminNavigation.filter((item) => item.section !== "support-access" && item.section !== "modules" && item.section !== "settings").map(({ label, href }) => {
             const Icon = navigationIcons[href] ?? LayoutDashboard;
             const isActive = activeItem.href === href;
             return (
