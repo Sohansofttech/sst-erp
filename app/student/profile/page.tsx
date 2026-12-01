@@ -22,6 +22,7 @@ import {
   CheckCircle2,
   Clock,
   ShieldAlert,
+  KeyRound,
 } from "lucide-react";
 
 export default function StudentProfilePage() {
@@ -107,8 +108,26 @@ export default function StudentProfilePage() {
 
   if (loading) {
     return (
-      <PortalLayout portalType="STUDENT" pageTitle="Student Profile">
-        <div className="py-20 text-center text-sm text-[#64748B]">Loading profile...</div>
+      <PortalLayout portalType="STUDENT" pageTitle="Student Profile & Identification">
+        <div className="space-y-6">
+          <div className="h-24 rounded-xl border border-[#E2E8F0] bg-white p-6 flex items-center gap-4">
+            <div className="w-16 h-16 rounded-xl bg-slate-200 animate-pulse shrink-0" />
+            <div className="space-y-2 flex-1">
+              <div className="h-5 w-48 rounded bg-slate-200 animate-pulse" />
+              <div className="h-3 w-64 rounded bg-slate-100 animate-pulse" />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="lg:col-span-2 space-y-6">
+              <div className="h-44 rounded-xl border border-[#E2E8F0] bg-white animate-pulse" />
+              <div className="h-36 rounded-xl border border-[#E2E8F0] bg-white animate-pulse" />
+            </div>
+            <div className="space-y-6">
+              <div className="h-44 rounded-xl border border-[#E2E8F0] bg-white animate-pulse" />
+              <div className="h-36 rounded-xl border border-[#E2E8F0] bg-white animate-pulse" />
+            </div>
+          </div>
+        </div>
       </PortalLayout>
     );
   }
@@ -279,8 +298,8 @@ export default function StudentProfilePage() {
                           item.status === "APPROVED"
                             ? "success"
                             : item.status === "REJECTED"
-                            ? "error"
-                            : "warning"
+                              ? "error"
+                              : "warning"
                         }
                         size="sm"
                       >
@@ -444,8 +463,10 @@ export default function StudentProfilePage() {
                 </div>
               </div>
               <Button
-                variant="outline"
+                variant="primary"
                 size="sm"
+                className="bg-[#F5A000] hover:bg-[#E09200] text-white shadow-xs shrink-0 whitespace-nowrap"
+                icon={<KeyRound className="w-4 h-4" />}
                 onClick={() => setIsPasswordModalOpen(true)}
               >
                 Change Password

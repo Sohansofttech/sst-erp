@@ -6,6 +6,8 @@
 import type { InstitutionThemeConfig } from "@/lib/theme-utils";
 
 const cachedMePromises = new Map<string, Promise<ClientSessionResponse>>();
+const cachedMeResponses = new Map<string, { data: ClientSessionResponse; cachedAt: number; generation: number }>();
+const CLIENT_SESSION_RESPONSE_TTL_MS = 15_000;
 let clientSessionCacheGeneration = 0;
 
 export const CLIENT_SESSION_INVALIDATED_EVENT = "sst:client-session-invalidated";
@@ -184,9 +186,19 @@ export async function fetchClientSession(
   expectedSessionIdentity?: string | null
 ): Promise<ClientSessionResponse> {
   const cacheKey = JSON.stringify([expectedSessionIdentity ?? "__default__", token ?? null]);
+  const cachedResponse = cachedMeResponses.get(cacheKey);
+  if (
+    cachedResponse &&
+    cachedResponse.generation === clientSessionCacheGeneration &&
+    Date.now() - cachedResponse.cachedAt < CLIENT_SESSION_RESPONSE_TTL_MS
+  ) {
+    return cachedResponse.data;
+  }
+
   const cached = cachedMePromises.get(cacheKey);
   if (cached) return cached;
 
+  const requestGeneration = clientSessionCacheGeneration;
   const headers: Record<string, string> = {};
   if (token) {
     headers["Authorization"] = `Bearer ${token}`;
@@ -199,6 +211,17 @@ export async function fetchClientSession(
   })
     .then(async (res) => {
       const data = (await res.json()) as ClientSessionResponse;
+      if (
+        res.ok &&
+        data?.success &&
+        requestGeneration === clientSessionCacheGeneration
+      ) {
+        cachedMeResponses.set(cacheKey, {
+          data,
+          cachedAt: Date.now(),
+          generation: requestGeneration,
+        });
+      }
       return data;
     });
 
@@ -217,6 +240,7 @@ export async function fetchClientSession(
 export function clearClientSessionCache(): void {
   clientSessionCacheGeneration += 1;
   cachedMePromises.clear();
+  cachedMeResponses.clear();
   if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && typeof Event === "function") {
     try {
       window.dispatchEvent(new Event(CLIENT_SESSION_INVALIDATED_EVENT));

@@ -107,7 +107,17 @@ export async function GET(req: NextRequest) {
       // 2. Attendance summary
       db.attendanceRecord.findMany({
         where: { studentId, institutionId: session.institutionId },
-        include: { subject: true },
+        select: {
+          id: true,
+          studentId: true,
+          institutionId: true,
+          subjectId: true,
+          date: true,
+          status: true,
+          remarks: true,
+          recordedAt: true,
+          subject: { select: { code: true, name: true } },
+        },
       }),
       // 3. Timetable for current day
       db.timetableSlot.findMany({
@@ -117,15 +127,20 @@ export async function GET(req: NextRequest) {
           section: student.currentSection,
           dayOfWeek: (currentDay === "SUNDAY" ? "MONDAY" : currentDay) as any,
         },
-        include: {
-          subject: true,
-          teacher: { include: { user: true } },
+        select: {
+          id: true,
+          startTime: true,
+          endTime: true,
+          roomNumber: true,
+          subject: { select: { code: true, name: true } },
+          teacher: { select: { user: { select: { fullName: true } } } },
         },
         orderBy: { startTime: "asc" },
       }),
       // 4. Fees summary
       db.feeInvoice.findMany({
         where: { studentId, institutionId: session.institutionId },
+        select: { outstandingAmount: true, paidAmount: true },
       }),
       // 5. Upcoming Examinations
       db.examSchedule.findMany({
@@ -135,8 +150,8 @@ export async function GET(req: NextRequest) {
           isPublished: true,
         },
         include: {
-          slots: { orderBy: { examDate: "asc" } },
-          admitCards: { where: { studentId } },
+          slots: { orderBy: { examDate: "asc" }, select: { id: true } },
+          admitCards: { where: { studentId }, select: { id: true } },
         },
         take: 2,
       }),
@@ -146,18 +161,24 @@ export async function GET(req: NextRequest) {
           institutionId: session.institutionId,
           subject: { semester: student.currentSemester },
         },
-        include: {
-          subject: true,
-          submissions: { where: { studentId } },
+        select: {
+          id: true,
+          title: true,
+          dueDate: true,
+          subject: { select: { name: true } },
+          submissions: { where: { studentId }, select: { status: true } },
         },
         orderBy: { dueDate: "asc" },
         take: 5,
       }),
-      // 7. Recent notifications
+      // 7. Recent notifications (tenant-scoped)
       db.notificationRecipient.findMany({
         where: {
           userId: session.userId,
           isRead: false,
+          notification: {
+            institutionId: session.institutionId,
+          },
         },
         include: { notification: true },
         orderBy: { notification: { createdAt: "desc" } },
@@ -166,7 +187,15 @@ export async function GET(req: NextRequest) {
       // 8. Exam Results & Dynamic CGPA Calculation (STU-FE-02)
       db.examResult.findMany({
         where: { studentId, institutionId: session.institutionId },
-        include: { subject: true },
+        select: {
+          id: true,
+          grade: true,
+          gradePoint: true,
+          credits: true,
+          totalMarks: true,
+          isPassed: true,
+          subject: { select: { code: true, name: true } },
+        },
         orderBy: { publishedAt: "desc" },
       }),
     ]);

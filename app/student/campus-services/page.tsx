@@ -382,11 +382,10 @@ export default function CampusServicesPage() {
             <select
               value={resourceType}
               onChange={(e) => setResourceType(e.target.value)}
-              className="w-full px-3.5 py-2 text-xs border border-[#E2E8F0] rounded-lg bg-white"
+              className="w-full px-3.5 py-2 text-xs border border-[#E2E8F0] rounded-lg bg-white focus:border-[#F5A000] focus:outline-none focus:ring-2 focus:ring-[#F5A000]/20"
             >
               <option value="LAB_WORKSTATION">High-Performance Computing / Lab Workstation</option>
               <option value="LIBRARY_STUDY_ROOM">Library Discussion Room</option>
-              <option value="AUDITORIUM">Auditorium / Seminar Hall</option>
             </select>
           </div>
 

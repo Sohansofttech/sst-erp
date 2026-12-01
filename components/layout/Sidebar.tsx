@@ -105,7 +105,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   // Role-Aware Navigation: Separated Parent-Specific vs Student-Specific routes
   const studentNavItems = [
-    { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
+    { label: "Dashboard", href: "/student/dashboard", icon: LayoutDashboard },
     { label: "Student Profile", href: "/student/profile", icon: User },
     { label: "Academic History", href: "/student/academic-history", icon: GraduationCap },
     { label: "Timetable", href: "/student/timetable", icon: Calendar },
@@ -120,7 +120,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   const parentNavItems = [
-    { label: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
+    { label: "Dashboard", href: "/parent/dashboard", icon: LayoutDashboard },
     { label: "Child Attendance", href: "/parent/attendance", icon: CheckCircle2 },
     { label: "Timetable & Schedule", href: "/parent/timetable", icon: Calendar },
     { label: "Exam Results", href: "/parent/results", icon: Award },
@@ -194,7 +194,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       >
         {/* Brand / Logo Area (Fixed Top, h-16 px-5) */}
         <div className="flex items-center justify-between h-16 px-5 border-b border-[#16466C] bg-[#0D2B42] shrink-0">
-          <Link href={isParent ? "/parent/dashboard" : "/dashboard"} className="flex items-center gap-2.5 min-w-0">
+          <Link href={isParent ? "/parent/dashboard" : "/student/dashboard"} className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-[#F5A000] flex items-center justify-center font-black text-white text-base shadow-xs shrink-0 overflow-hidden">
               {institutionLogo ? (
                 <img src={institutionLogo} alt={institutionName} className="w-full h-full object-contain p-1" />
@@ -256,9 +256,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           {displayNavItems.map((item) => {
             const Icon = item.icon;
+            const isDashboardAlias =
+              (item.href === "/student/dashboard" || item.href === "/parent/dashboard") &&
+              (pathname === "/dashboard" || pathname === "/");
             const isActive =
               pathname === item.href ||
-              (item.href === "/dashboard" && pathname === "/") ||
+              isDashboardAlias ||
               pathname.startsWith(item.href + "/");
 
             return (

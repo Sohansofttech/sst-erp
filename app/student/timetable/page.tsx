@@ -66,21 +66,19 @@ export default function TimetablePage() {
         <div className="flex items-center bg-white border border-[#E2E8F0] rounded-xl p-1 shadow-sm">
           <button
             onClick={() => setViewMode("DAILY")}
-            className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              viewMode === "DAILY"
-                ? "bg-[#123B5A] text-white shadow-sm"
-                : "text-[#64748B] hover:text-[#1E293B]"
-            }`}
+            className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${viewMode === "DAILY"
+              ? "bg-[#123B5A] text-white shadow-sm"
+              : "text-[#64748B] hover:bg-[#F5A000]/10 hover:text-[#123B5A]"
+              }`}
           >
             Daily Timetable
           </button>
           <button
             onClick={() => setViewMode("WEEKLY")}
-            className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              viewMode === "WEEKLY"
-                ? "bg-[#123B5A] text-white shadow-sm"
-                : "text-[#64748B] hover:text-[#1E293B]"
-            }`}
+            className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${viewMode === "WEEKLY"
+              ? "bg-[#123B5A] text-white shadow-sm"
+              : "text-[#64748B] hover:bg-[#F5A000]/10 hover:text-[#123B5A]"
+              }`}
           >
             Weekly Schedule
           </button>
@@ -95,11 +93,10 @@ export default function TimetablePage() {
               <button
                 key={d}
                 onClick={() => setSelectedDay(d)}
-                className={`px-4 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border ${
-                  selectedDay === d
-                    ? "bg-[#123B5A] text-white border-[#123B5A] shadow-sm"
-                    : "bg-white text-[#64748B] border-[#E2E8F0] hover:bg-[#EEF1F5]"
-                }`}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border cursor-pointer ${selectedDay === d
+                  ? "bg-[#123B5A] text-white border-[#123B5A] shadow-sm"
+                  : "bg-white text-[#64748B] border-[#E2E8F0] hover:bg-[#F5A000] hover:text-white hover:border-[#F5A000]"
+                  }`}
               >
                 {d}
               </button>

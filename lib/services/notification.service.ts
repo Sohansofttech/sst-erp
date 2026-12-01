@@ -5,7 +5,7 @@ export interface CreateNotificationParams {
   institutionId: string;
   title: string;
   message: string;
-  category: "ACADEMIC" | "EXAMINATION" | "FEE" | "ANNOUNCEMENT" | "SYSTEM";
+  category: "ACADEMIC" | "EXAMINATION" | "FEE" | "ANNOUNCEMENT" | "SYSTEM" | "EVENT" | "GENERAL";
   audienceRole?: "ALL" | "STUDENT" | "PARENT" | "TEACHER";
   recipientUserIds?: string[];
 }
@@ -15,6 +15,41 @@ export interface CreateNotificationParams {
  * Section 25: Implement notifications for academic information, examinations, fees, and institution announcements.
  */
 export async function sendNotification(params: CreateNotificationParams) {
+  let userIds = params.recipientUserIds;
+  let targetUsers: Array<{ id: string; email: string | null; name: string | null }> = [];
+
+  if (userIds === undefined) {
+    // When no explicit recipients are passed, broadcast to relevant roles in this institution
+    targetUsers = await db.user.findMany({
+      where: {
+        institutionId: params.institutionId,
+        isActive: true,
+        ...(params.audienceRole && params.audienceRole !== "ALL"
+          ? { role: params.audienceRole }
+          : {}),
+      },
+      select: { id: true, email: true, name: true },
+    });
+    userIds = targetUsers.map((u) => u.id);
+  } else {
+    const uniqueIds = Array.from(new Set(userIds.filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      // Explicit empty recipient list must never fall back to an institution-wide broadcast
+      return null;
+    }
+    targetUsers = await db.user.findMany({
+      where: {
+        id: { in: uniqueIds },
+        institutionId: params.institutionId,
+      },
+      select: { id: true, email: true, name: true },
+    });
+    userIds = targetUsers.map((u) => u.id);
+    if (userIds.length === 0) {
+      return null;
+    }
+  }
+
   const notif = await db.notification.create({
     data: {
       institutionId: params.institutionId,
@@ -24,31 +59,6 @@ export async function sendNotification(params: CreateNotificationParams) {
       audienceRole: params.audienceRole || "ALL",
     },
   });
-
-  let userIds = params.recipientUserIds;
-  let targetUsers: Array<{ id: string; email: string | null; name: string | null }> = [];
-
-  if (!userIds || userIds.length === 0) {
-    // If not specified, broadcast to relevant roles in this institution
-    targetUsers = await db.user.findMany({
-      where: {
-        institutionId: params.institutionId,
-        ...(params.audienceRole && params.audienceRole !== "ALL"
-          ? { role: params.audienceRole }
-          : {}),
-      },
-      select: { id: true, email: true, name: true },
-    });
-    userIds = targetUsers.map((u) => u.id);
-  } else {
-    targetUsers = await db.user.findMany({
-      where: {
-        id: { in: userIds },
-        institutionId: params.institutionId,
-      },
-      select: { id: true, email: true, name: true },
-    });
-  }
 
   if (userIds.length > 0) {
     await db.notificationRecipient.createMany({
@@ -62,7 +72,7 @@ export async function sendNotification(params: CreateNotificationParams) {
 
     // Trigger non-blocking background email notification
     const emailRecipients = targetUsers
-      .filter((u) => Boolean(u.email))
+      .filter((u) => Boolean(u.email) && !u.email!.endsWith(".internal"))
       .map((u) => ({ email: u.email!, name: u.name || undefined }));
 
     if (emailRecipients.length > 0) {
@@ -77,6 +87,7 @@ export async function sendNotification(params: CreateNotificationParams) {
             message: params.message,
             category: params.category,
             institutionName: inst?.name || "Campus Administration",
+            institutionId: params.institutionId,
           }).catch((err) => {
             console.warn("[sendNotification] Background email warning:", err.message);
           });
@@ -86,6 +97,72 @@ export async function sendNotification(params: CreateNotificationParams) {
   }
 
   return notif;
+}
+
+/**
+ * Non-blocking helper to notify one or more students and (optionally) their
+ * verified, portal-enabled parents/guardians within the same institution.
+ */
+export async function notifyStudentAndParents(params: {
+  institutionId: string;
+  studentIds: string[];
+  title: string;
+  message: string;
+  category: CreateNotificationParams["category"];
+  includeParents?: boolean;
+}) {
+  const uniqueStudentIds = Array.from(new Set(params.studentIds.filter(Boolean)));
+  if (uniqueStudentIds.length === 0) return null;
+
+  try {
+    const students = await db.student.findMany({
+      where: {
+        id: { in: uniqueStudentIds },
+        institutionId: params.institutionId,
+      },
+      select: {
+        userId: true,
+        ...(params.includeParents !== false
+          ? {
+              guardianLinks: {
+                where: { isVerified: true, canAccessPortal: true },
+                select: {
+                  guardianAccount: {
+                    select: { userId: true },
+                  },
+                },
+              },
+            }
+          : {}),
+      },
+    });
+
+    const recipientUserIds = new Set<string>();
+    for (const st of students as any[]) {
+      if (st.userId) recipientUserIds.add(st.userId);
+      if (params.includeParents !== false && Array.isArray(st.guardianLinks)) {
+        for (const link of st.guardianLinks) {
+          if (link?.guardianAccount?.userId) {
+            recipientUserIds.add(link.guardianAccount.userId);
+          }
+        }
+      }
+    }
+
+    if (recipientUserIds.size === 0) return null;
+
+    return await sendNotification({
+      institutionId: params.institutionId,
+      title: params.title,
+      message: params.message,
+      category: params.category,
+      audienceRole: "STUDENT",
+      recipientUserIds: Array.from(recipientUserIds),
+    });
+  } catch (err: any) {
+    console.warn("[notifyStudentAndParents] Non-blocking notification error:", err?.message || err);
+    return null;
+  }
 }
 
 export async function getUserNotifications(
