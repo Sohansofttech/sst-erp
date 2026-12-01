@@ -30,7 +30,14 @@ function getCredentials(): RazorpayCredentials {
       "RAZORPAY_NOT_CONFIGURED",
     );
   }
-  if (!keyId.startsWith("rzp_test_")) {
+  if (process.env.NODE_ENV === "production" && !keyId.startsWith("rzp_live_") && !keyId.startsWith("rzp_test_")) {
+    throw new BillingIntegrationError(
+      "Razorpay key ID format is invalid.",
+      503,
+      "RAZORPAY_KEY_FORMAT_INVALID",
+    );
+  }
+  if (process.env.NODE_ENV !== "production" && !keyId.startsWith("rzp_test_")) {
     throw new BillingIntegrationError(
       "Subscription payments are restricted to Razorpay test mode.",
       503,
@@ -141,6 +148,7 @@ export async function fetchRazorpayPayment(paymentId: string) {
     currency?: unknown;
     status?: unknown;
     captured?: unknown;
+    method?: unknown;
   }>(response);
 }
 

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import { PortalLayout } from "@/components/layout/PortalLayout";
 import { Card } from "@/components/shared/Card";
 import { StatCard } from "@/components/shared/StatCard";
@@ -18,6 +19,7 @@ import {
   Download,
   ShieldCheck,
   Building,
+  Printer,
 } from "lucide-react";
 
 export default function StudentFeesPage() {
@@ -81,6 +83,39 @@ export default function StudentFeesPage() {
     fetchFees();
   };
 
+  const openReceipt = async (paymentId: string) => {
+    try {
+      const res = await fetch(`/api/student/fees/receipt?paymentId=${encodeURIComponent(paymentId)}&format=json`, {
+        credentials: "include",
+        cache: "no-store",
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.error || "Failed to load receipt.");
+      setActiveReceipt(json.data);
+    } catch (error: any) {
+      setSuccessToast(error.message || "Failed to load receipt.");
+    }
+  };
+
+  const printReceipt = () => {
+    if (!activeReceipt) return;
+    window.open(
+      `/api/student/fees/receipt?paymentId=${encodeURIComponent(activeReceipt.paymentId)}&format=html&print=1`,
+      "_blank",
+      "noopener,noreferrer"
+    );
+  };
+
+  const downloadReceipt = () => {
+    if (!activeReceipt) return;
+    const link = document.createElement("a");
+    link.href = `/api/student/fees/receipt?paymentId=${encodeURIComponent(activeReceipt.paymentId)}&format=pdf`;
+    link.download = `${activeReceipt.receiptNumber}.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+
   if (loading) {
     return (
       <PortalLayout portalType="STUDENT" pageTitle="Fee Accounts & Receipts">
@@ -89,7 +124,7 @@ export default function StudentFeesPage() {
     );
   }
 
-  const { summary, invoices, payments } = data || {};
+  const { summary, invoices, payments, feeStructures } = data || {};
 
   return (
     <PortalLayout portalType="STUDENT" pageTitle="Tuition & Institutional Fee Management">
@@ -121,8 +156,24 @@ export default function StudentFeesPage() {
         </div>
       </div>
 
-      {/* 3 Metric Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-[#E2E8F0] bg-white px-4 py-3 text-xs text-[#64748B]">
+        <span className="font-semibold text-[#123B5A]">Payment policies &amp; support:</span>
+        <Link className="text-[#123B5A] underline underline-offset-2" href="/privacy-policy" target="_blank" rel="noreferrer">
+          Privacy Policy
+        </Link>
+        <Link className="text-[#123B5A] underline underline-offset-2" href="/terms-and-conditions" target="_blank" rel="noreferrer">
+          Terms &amp; Conditions
+        </Link>
+        <Link className="text-[#123B5A] underline underline-offset-2" href="/refund-cancellation" target="_blank" rel="noreferrer">
+          Refund &amp; Cancellation
+        </Link>
+        <Link className="text-[#123B5A] underline underline-offset-2" href="/contact" target="_blank" rel="noreferrer">
+          Contact Us
+        </Link>
+      </div>
+
+      {/* Fee Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
         <StatCard
           title="Total Institutional Fee"
           value={`₹${summary?.totalFees?.toLocaleString() ?? 0}`}
@@ -146,12 +197,57 @@ export default function StudentFeesPage() {
           badgeVariant={summary?.totalOutstanding > 0 ? "warning" : "success"}
           icon={<AlertTriangle className="w-5 h-5 text-[#F5A000]" />}
         />
+        <StatCard
+          title="Payment Status"
+          value={summary?.totalOutstanding > 0 ? "Payment Due" : "Fully Paid"}
+          subtitle={summary?.totalOutstanding > 0 ? "One or more invoices outstanding" : "No outstanding balance"}
+          badgeText={summary?.totalOutstanding > 0 ? "Due" : "Clear"}
+          badgeVariant={summary?.totalOutstanding > 0 ? "warning" : "success"}
+          icon={<CreditCard className="w-5 h-5 text-[#123B5A]" />}
+        />
       </div>
 
       <div className="space-y-6">
         {/* Invoices List with Itemized Breakdown */}
         <Card title="Institutional Invoices & Fee Structure">
           <div className="space-y-4">
+            {!invoices?.length && !feeStructures?.length && (
+              <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-6 text-center">
+                <p className="text-sm font-semibold text-[#475569]">
+                  Fee structure has not been configured for your institution yet.
+                </p>
+              </div>
+            )}
+            {!invoices?.length && feeStructures?.map((structure: any) => (
+              <div key={structure.id} className="p-5 rounded-xl border border-[#E2E8F0] bg-[#EEF1F5]/50">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-bold text-[#1E293B]">{structure.name}</h3>
+                    <p className="text-xs text-[#64748B]">
+                      {[structure.academicYear, structure.course, structure.semester ? `Semester ${structure.semester}` : null]
+                        .filter(Boolean)
+                        .join(" • ") || "Current academic fee structure"}
+                    </p>
+                  </div>
+                  <span className="text-lg font-bold text-[#123B5A]">
+                    ₹{structure.amount.toLocaleString()}
+                  </span>
+                </div>
+                {structure.items?.length > 0 && (
+                  <div className="mt-3 space-y-1.5 rounded-lg border border-[#E2E8F0] bg-white p-3 text-xs">
+                    {structure.items.map((item: any, index: number) => (
+                      <div key={`${structure.id}-${index}`} className="flex justify-between">
+                        <span>{item.description}</span>
+                        <span className="font-semibold">₹{Number(item.amount).toLocaleString()}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <p className="mt-3 text-xs text-[#64748B]">
+                  No payable invoice has been assigned to this fee structure yet.
+                </p>
+              </div>
+            ))}
             {invoices?.map((inv: any) => (
               <div
                 key={inv.id}
@@ -174,6 +270,13 @@ export default function StudentFeesPage() {
                       </Badge>
                     </div>
                     <h3 className="text-base font-bold text-[#1E293B] mt-1">{inv.title}</h3>
+                    {(inv.academicYear || inv.course || inv.semester) && (
+                      <p className="text-xs text-[#64748B]">
+                        {[inv.academicYear, inv.course, inv.semester ? `Semester ${inv.semester}` : null]
+                          .filter(Boolean)
+                          .join(" • ")}
+                      </p>
+                    )}
                     <p className="text-xs text-[#64748B]">
                       Due Date: {new Date(inv.dueDate).toLocaleDateString()}
                     </p>
@@ -181,8 +284,12 @@ export default function StudentFeesPage() {
 
                   <div className="flex items-center gap-4">
                     <div className="text-right">
-                      <span className="text-xs text-[#64748B] block">Outstanding Balance</span>
-                      <span className="text-lg font-bold text-[#DC2626]">
+                      <span className="text-xs text-[#64748B] block">Amount Paid / Outstanding</span>
+                      <span className="text-sm font-bold text-[#16A34A]">
+                        ₹{inv.paidAmount.toLocaleString()}
+                      </span>
+                      <span className="text-xs text-[#64748B]"> / </span>
+                      <span className="text-sm font-bold text-[#DC2626]">
                         ₹{inv.outstandingAmount.toLocaleString()}
                       </span>
                     </div>
@@ -194,7 +301,7 @@ export default function StudentFeesPage() {
                         onClick={() => handlePayClick(inv)}
                         icon={<CreditCard className="w-4 h-4" />}
                       >
-                        Pay Online
+                        Pay Now • ₹{inv.outstandingAmount.toLocaleString()}
                       </Button>
                     )}
                   </div>
@@ -264,20 +371,11 @@ export default function StudentFeesPage() {
               {
                 header: "Receipt Action",
                 cell: (p: any) =>
-                  p.receiptNumber ? (
+                  p.receiptNumber && p.backendVerified && p.status === "SUCCESS" ? (
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() =>
-                        setActiveReceipt({
-                          receiptNumber: p.receiptNumber,
-                          date: p.paidAt,
-                          amount: p.amount,
-                          method: p.paymentMethod,
-                          transactionRef: p.transactionRef,
-                          invoiceTitle: p.invoiceTitle,
-                        })
-                      }
+                      onClick={() => openReceipt(p.id)}
                       icon={<Receipt className="w-3.5 h-3.5 text-[#F5A000]" />}
                     >
                       {p.receiptNumber}
@@ -310,20 +408,30 @@ export default function StudentFeesPage() {
           subtitle={`Finance & Accounts Division • ${institutionName || "Campus Finance Division"}`}
           maxWidth="md"
           footer={
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => window.print()}
-              icon={<Download className="w-4 h-4" />}
-            >
-              Print Receipt
-            </Button>
+            <div className="flex gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={downloadReceipt}
+                icon={<Download className="w-4 h-4" />}
+              >
+                Download Receipt
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={printReceipt}
+                icon={<Printer className="w-4 h-4" />}
+              >
+                Print Receipt
+              </Button>
+            </div>
           }
         >
           <div className="border border-[#123B5A] rounded-xl p-5 bg-white space-y-4 text-xs">
             <div className="text-center border-b border-[#E2E8F0] pb-3">
-              <h3 className="text-base font-bold text-[#123B5A] uppercase">{institutionName || "Campus Fee & Accounts"}</h3>
-              <p className="text-[11px] text-[#64748B]">Finance Office • Tax Invoice & Fee Acknowledgment</p>
+              <h3 className="text-base font-bold text-[#123B5A] uppercase">{activeReceipt.institution?.name || institutionName}</h3>
+              <p className="text-[11px] text-[#64748B]">{activeReceipt.institution?.address || "Institution Finance Office"}</p>
               <Badge variant="success" size="sm" className="mt-1">
                 Receipt Number: {activeReceipt.receiptNumber}
               </Badge>
@@ -332,7 +440,7 @@ export default function StudentFeesPage() {
             <div className="space-y-2 py-2">
               <div className="flex justify-between">
                 <span className="text-[#64748B]">Payment Date:</span>
-                <span className="font-semibold">{new Date(activeReceipt.date).toLocaleString()}</span>
+                <span className="font-semibold">{new Date(activeReceipt.verifiedAt).toLocaleString()}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-[#64748B]">Description:</span>
@@ -340,17 +448,30 @@ export default function StudentFeesPage() {
               </div>
               <div className="flex justify-between">
                 <span className="text-[#64748B]">Payment Mode:</span>
-                <span className="font-semibold">{activeReceipt.method}</span>
+                <span className="font-semibold">{activeReceipt.paymentMode}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-[#64748B]">Gateway Reference:</span>
                 <span className="font-mono text-[11px]">{activeReceipt.transactionRef}</span>
               </div>
+              <div className="flex justify-between">
+                <span className="text-[#64748B]">Invoice Number:</span>
+                <span className="font-semibold">{activeReceipt.invoiceNumber}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#64748B]">Financial Year:</span>
+                <span className="font-semibold">{activeReceipt.financialYear}</span>
+              </div>
               <div className="flex justify-between border-t border-[#E2E8F0] pt-2 text-sm font-bold text-[#123B5A]">
                 <span>Total Amount Paid:</span>
-                <span>₹{activeReceipt.amount.toLocaleString()}</span>
+                <span>₹{activeReceipt.amountPaid.toLocaleString()}</span>
               </div>
             </div>
+            <iframe
+              title="Fee receipt preview"
+              src={`/api/student/fees/receipt?paymentId=${encodeURIComponent(activeReceipt.paymentId)}&format=html`}
+              className="w-full h-[520px] border border-[#CBD5E1] rounded bg-white"
+            />
 
             <div className="p-2.5 bg-slate-50 border border-[#E2E8F0] rounded text-[10px] text-[#64748B] text-center">
               This is a computer-generated institutional fee receipt verified by the backend finance ledger. No signature required.

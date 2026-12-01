@@ -3,7 +3,6 @@
 import React, { useState } from "react";
 import { Modal } from "./Modal";
 import { Button } from "./Button";
-import { FormInput } from "./FormInput";
 import { ShieldCheck, CreditCard, Smartphone, Building, CheckCircle2, AlertCircle } from "lucide-react";
 
 interface FeePaymentModalProps {
@@ -16,7 +15,29 @@ interface FeePaymentModalProps {
     outstandingAmount: number;
   } | null;
   studentId?: string;
-  onPaymentSuccess: (receipt: any) => void;
+  onPaymentSuccess: (receipt: {
+    receiptNumber?: string;
+    amountPaid: number;
+    receiptPdfUrl?: string | null;
+    updatedOutstanding: number;
+    invoiceStatus: string;
+  }) => void;
+}
+
+interface RazorpayCheckoutOptions {
+  key: string;
+  amount: number;
+  currency: string;
+  name: string;
+  description: string;
+  order_id: string;
+  handler: (response: {
+    razorpay_order_id: string;
+    razorpay_payment_id: string;
+    razorpay_signature: string;
+  }) => void;
+  modal?: { ondismiss?: () => void };
+  theme?: { color: string };
 }
 
 export const FeePaymentModal: React.FC<FeePaymentModalProps> = ({
@@ -26,16 +47,12 @@ export const FeePaymentModal: React.FC<FeePaymentModalProps> = ({
   studentId,
   onPaymentSuccess,
 }) => {
-  const [amount, setAmount] = useState<number>(invoice?.outstandingAmount || 0);
   const [method, setMethod] = useState<"UPI" | "NET_BANKING" | "CREDIT_CARD">("UPI");
-  const [upiId, setUpiId] = useState("john.doe@okhdfcbank");
-  const [cardNumber, setCardNumber] = useState("4532 •••• •••• 8821");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   React.useEffect(() => {
     if (invoice) {
-      setAmount(invoice.outstandingAmount);
       setError(null);
     }
   }, [invoice]);
@@ -48,14 +65,13 @@ export const FeePaymentModal: React.FC<FeePaymentModalProps> = ({
     setLoading(true);
 
     try {
-      // Step 1: Create order with institution's merchant payment gateway
+      // Step 1: Create a server-owned Razorpay order
       const orderRes = await fetch("/api/student/fees/create-order", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           studentId,
           invoiceId: invoice.id,
-          amount: Number(amount),
         }),
       });
 
@@ -65,35 +81,63 @@ export const FeePaymentModal: React.FC<FeePaymentModalProps> = ({
       }
 
       const orderData = orderJson.data;
-      const gatewayOrderId = orderData.orderId || `ORD-${Date.now()}`;
-      const txnRef = `TXN-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
-      const signature = "sig_mock_auto_verified";
-
-      // Step 2: Verify and process payment with backend
-      const res = await fetch("/api/student/fees/pay", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          studentId,
-          invoiceId: invoice.id,
-          amount: Number(amount),
-          paymentMethod: method,
-          gatewayOrderId,
-          gatewayTransactionId: txnRef,
-          gatewaySignature: signature,
-        }),
-      });
-
-      const json = await res.json();
-
-      if (!json.success) {
-        throw new Error(json.error || "Backend payment verification failed.");
+      if (!window.Razorpay) {
+        await new Promise<void>((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src = "https://checkout.razorpay.com/v1/checkout.js";
+          script.onload = () => resolve();
+          script.onerror = () => reject(new Error("Unable to load Razorpay Checkout."));
+          document.body.appendChild(script);
+        });
       }
 
-      onPaymentSuccess(json.data);
-      onClose();
-    } catch (err: any) {
-      setError(err.message || "An unexpected error occurred during payment.");
+      const checkout = new window.Razorpay!({
+        key: orderData.publicKey,
+        amount: orderData.amount,
+        currency: orderData.currency,
+        name: orderData.institutionName || "SST-ERP",
+        description: invoice.title,
+        order_id: orderData.orderId,
+        handler: async (payment) => {
+          try {
+            const res = await fetch("/api/student/fees/pay", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                studentId,
+                invoiceId: invoice.id,
+                paymentMethod: method,
+                gatewayOrderId: payment.razorpay_order_id,
+                gatewayTransactionId: payment.razorpay_payment_id,
+                gatewaySignature: payment.razorpay_signature,
+              }),
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) throw new Error(json.error || "Backend payment verification failed.");
+            onPaymentSuccess(json.data);
+            onClose();
+          } catch (paymentError: unknown) {
+            setError(paymentError instanceof Error ? paymentError.message : "Payment verification failed.");
+          } finally {
+            setLoading(false);
+          }
+        },
+        modal: {
+          ondismiss: () => {
+            setLoading(false);
+            setError("Payment was cancelled. No amount was settled.");
+          },
+        },
+        theme: { color: "#123B5A" },
+      });
+      checkout.on("payment.failed", (response: unknown) => {
+        const failed = response as { error?: { description?: string } };
+        setLoading(false);
+        setError(failed.error?.description || "Razorpay payment failed.");
+      });
+      checkout.open();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "An unexpected error occurred during payment.");
     } finally {
       setLoading(false);
     }
@@ -122,17 +166,9 @@ export const FeePaymentModal: React.FC<FeePaymentModalProps> = ({
               ₹{invoice.outstandingAmount.toLocaleString()}
             </span>
           </div>
-          <div className="mt-2">
-            <FormInput
-              label="Payment Amount (₹)"
-              type="number"
-              min={1}
-              max={invoice.outstandingAmount}
-              value={amount}
-              onChange={(e) => setAmount(Number(e.target.value))}
-              required
-            />
-          </div>
+          <p className="mt-2 text-[11px] text-[#64748B]">
+            The payable amount is verified from the server and cannot be changed here.
+          </p>
         </div>
 
         <div>
@@ -179,26 +215,6 @@ export const FeePaymentModal: React.FC<FeePaymentModalProps> = ({
           </div>
         </div>
 
-        {method === "UPI" && (
-          <FormInput
-            label="Virtual Payment Address (VPA / UPI ID)"
-            value={upiId}
-            onChange={(e) => setUpiId(e.target.value)}
-            placeholder="e.g. mobile@upi"
-            required
-          />
-        )}
-
-        {method === "CREDIT_CARD" && (
-          <FormInput
-            label="Card Number"
-            value={cardNumber}
-            onChange={(e) => setCardNumber(e.target.value)}
-            placeholder="4532 0000 0000 0000"
-            required
-          />
-        )}
-
         <div className="p-3 bg-emerald-50 rounded-lg border border-emerald-200 text-[11px] text-emerald-800 flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-[#16A34A] shrink-0" />
           <span>
@@ -211,7 +227,7 @@ export const FeePaymentModal: React.FC<FeePaymentModalProps> = ({
             Cancel
           </Button>
           <Button type="submit" variant="primary" isLoading={loading}>
-            Pay ₹{amount.toLocaleString()}
+            Pay ₹{invoice.outstandingAmount.toLocaleString()}
           </Button>
         </div>
       </form>
