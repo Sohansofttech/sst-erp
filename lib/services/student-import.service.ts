@@ -1,10 +1,10 @@
 import crypto from "crypto";
 import ExcelJS from "exceljs";
 import db from "@/lib/db";
+import { MAX_IMPORT_FILE_BYTES, MAX_IMPORT_ROWS } from "@/lib/constants/student-import";
 import { recordAuditLog } from "./institution-admin.service";
 
-export const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024; // 10 MB
-export const MAX_IMPORT_ROWS = 10000;
+export { MAX_IMPORT_FILE_BYTES, MAX_IMPORT_ROWS } from "@/lib/constants/student-import";
 export const IMPORT_BATCH_SIZE = 75;
 
 export const ALLOWED_IMPORT_EXTENSIONS = [".csv", ".xlsx"] as const;
@@ -238,7 +238,7 @@ export async function parseImportFileBuffer(
     throw createImportValidationError("Uploaded file is empty.");
   }
   if (buffer.byteLength > MAX_IMPORT_FILE_BYTES) {
-    throw createImportValidationError("File size exceeds the 10 MB limit.");
+    throw createImportValidationError(`File size exceeds the ${MAX_IMPORT_FILE_BYTES / (1024 * 1024)} MB limit.`);
   }
 
   const allowedMimes = new Set([
@@ -365,15 +365,15 @@ export async function validateStudentImportRows(
     db.$queryRawUnsafe<Array<{ rollNumber: string; admissionNumber: string }>>(
       `SELECT "rollNumber", "admissionNumber" FROM students WHERE "institutionId" = $1`,
       institutionId
-    ).catch(() => []),
+    ),
     db.$queryRawUnsafe<Array<{ id: string; name: string; isCurrent: boolean }>>(
       `SELECT id, name, "isCurrent" FROM academic_years WHERE "institutionId" = $1`,
       institutionId
-    ).catch(() => []),
+    ),
     db.$queryRawUnsafe<Array<{ id: string; code: string; name: string }>>(
       `SELECT id, code, name FROM courses WHERE "institutionId" = $1`,
       institutionId
-    ).catch(() => []),
+    ),
   ]);
 
   const existingRollSet = new Set(existingStudents.map((s) => (s.rollNumber || "").trim().toLowerCase()).filter(Boolean));
