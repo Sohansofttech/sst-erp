@@ -24,8 +24,9 @@ export class RazorpayAdapter {
       };
     }
 
+    const isProduction = process.env.NODE_ENV === "production";
     // In non-live test environments with demo/mock keys, provide instant deterministic validation
-    if (keyId.startsWith("rzp_test_mock") || keySecret.startsWith("mock_secret")) {
+    if (!isProduction && (keyId.startsWith("rzp_test_mock") || keySecret.startsWith("mock_secret"))) {
       return {
         success: true,
         message: "Test credentials verified successfully (Sandbox Simulation Mode).",
@@ -101,8 +102,13 @@ export class RazorpayAdapter {
     const currency = params.currency || "INR";
     const amountInPaise = Math.round(params.amount * 100);
 
-    // Mock fallback when keys are mock / sandbox offline
-    if (keyId.startsWith("rzp_test_mock") || process.env.ENABLE_MOCK_PAYMENT_SIGNATURES === "true") {
+    const isProduction = process.env.NODE_ENV === "production";
+    const allowMockOrders =
+      !isProduction &&
+      (keyId.startsWith("rzp_test_mock") || process.env.ENABLE_MOCK_PAYMENT_SIGNATURES === "true");
+
+    // Mock fallback when keys are mock / sandbox offline (strictly non-production only)
+    if (allowMockOrders) {
       const orderId = `order_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
       return {
         orderId,
@@ -155,23 +161,43 @@ export class RazorpayAdapter {
   ): boolean {
     if (!orderId || !paymentId || !signature || !keySecret) return false;
 
-    // Allow mock signature in development/testing if enabled
+    const isProduction = process.env.NODE_ENV === "production";
+    const isMockSignature =
+      signature === "sig_mock_auto_verified" ||
+      signature === "VALID_DEMO_SIG" ||
+      signature.startsWith("sig_mock_");
+
+    // In production, mock signatures are strictly forbidden under all circumstances
+    if (isProduction && isMockSignature) {
+      return false;
+    }
+
+    // Allow mock signature only in non-production when explicitly enabled
     if (
-      (process.env.NODE_ENV !== "production" || process.env.ENABLE_MOCK_PAYMENT_SIGNATURES === "true") &&
-      (signature === "sig_mock_auto_verified" || signature === "VALID_DEMO_SIG")
+      !isProduction &&
+      process.env.ENABLE_MOCK_PAYMENT_SIGNATURES === "true" &&
+      isMockSignature
     ) {
       return true;
     }
 
-    const expectedSignature = crypto
-      .createHmac("sha256", keySecret.trim())
-      .update(`${orderId}|${paymentId}`)
-      .digest("hex");
+    try {
+      const expectedSignature = crypto
+        .createHmac("sha256", keySecret.trim())
+        .update(`${orderId}|${paymentId}`)
+        .digest("hex");
 
-    return crypto.timingSafeEqual(
-      Buffer.from(signature, "hex"),
-      Buffer.from(expectedSignature, "hex")
-    );
+      const sigBuffer = Buffer.from(signature, "hex");
+      const expectedBuffer = Buffer.from(expectedSignature, "hex");
+
+      if (sigBuffer.length === 0 || sigBuffer.length !== expectedBuffer.length) {
+        return false;
+      }
+
+      return crypto.timingSafeEqual(sigBuffer, expectedBuffer);
+    } catch {
+      return false;
+    }
   }
 
   /**

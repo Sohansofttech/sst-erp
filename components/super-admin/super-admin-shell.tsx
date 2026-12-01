@@ -46,7 +46,7 @@ export function SuperAdminShell({ children, userEmail, developmentMode = false }
       <aside className={`sa-sidebar ${menuOpen ? "sa-sidebar-open" : ""}`} aria-label="Super Admin navigation">
         <div className="sa-brand">
           <div className="sa-brand-mark"><Image src="/sohan_logo.png" alt="Sohan Soft Tech logo" width={38} height={38} priority /></div>
-          <div><div className="sa-brand-title">SST-ERP</div><div className="sa-brand-caption">Platform Console</div></div>
+          <div><div className="sa-brand-title">Sohan Soft Tech</div><div className="sa-brand-caption">SST-ERP Platform Console</div></div>
         </div>
         <nav className="sa-nav">
           <div className="sa-nav-label">Platform</div>
@@ -83,7 +83,7 @@ export function SuperAdminShell({ children, userEmail, developmentMode = false }
             </>
           )}
         </nav>
-        <div className="sa-sidebar-footer"><span>SST-ERP Platform · {developmentMode ? "Development" : "Production"}</span><button type="button" className="sa-collapse-button" onClick={() => setSidebarCollapsed((collapsed) => !collapsed)} aria-label={sidebarCollapsed ? "Expand navigation" : "Collapse navigation"} title={sidebarCollapsed ? "Expand navigation" : "Collapse navigation"}>{sidebarCollapsed ? "»" : "«"}</button></div>
+        <div className="sa-sidebar-footer"><span>Sohan Soft Tech · SST-ERP Platform · {developmentMode ? "Development" : "Production"}</span><button type="button" className="sa-collapse-button" onClick={() => setSidebarCollapsed((collapsed) => !collapsed)} aria-label={sidebarCollapsed ? "Expand navigation" : "Collapse navigation"} title={sidebarCollapsed ? "Expand navigation" : "Collapse navigation"}>{sidebarCollapsed ? "»" : "«"}</button></div>
       </aside>
       <div className="sa-main">
         <header className="sa-header">

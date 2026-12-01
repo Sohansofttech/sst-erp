@@ -98,6 +98,13 @@ export function isAdminPortalRole(role?: string | null): boolean {
 export function getRoleLandingRoute(role?: string | null): string {
   const upper = (role || "").toUpperCase();
   switch (upper) {
+    case "STUDENT":
+      return "/student/dashboard";
+    case "PARENT":
+    case "GUARDIAN":
+      return "/parent";
+    case "TEACHER":
+      return "/teacher";
     case "ADMISSIONS_OFFICER":
       return "/admin/admissions";
     case "ACCOUNTANT":

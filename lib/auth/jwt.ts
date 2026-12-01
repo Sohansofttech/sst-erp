@@ -55,11 +55,35 @@ export function computePasswordSignature(passwordHash: string): string {
   return crypto.createHash("sha256").update(passwordHash).digest("hex");
 }
 
-export async function signToken(payload: SessionUser): Promise<string> {
-  return await new SignJWT({ ...payload })
+export async function signToken(
+  payload: SessionUser & { passwordHash?: string | null; passwordSignature?: string },
+  options?: { expiresIn?: string | number }
+): Promise<string> {
+  const tokenPayload: Record<string, unknown> = { ...payload };
+
+  // If passwordSig is missing but passwordSignature or raw passwordHash was provided, compute and attach signature
+  if (!tokenPayload.passwordSig) {
+    if (typeof payload.passwordSignature === "string" && payload.passwordSignature) {
+      tokenPayload.passwordSig = payload.passwordSignature;
+    } else if (typeof payload.passwordHash === "string" && payload.passwordHash) {
+      tokenPayload.passwordSig = computePasswordSignature(payload.passwordHash);
+    }
+  }
+
+  // Ensure passwordSignature alias exists if passwordSig is present
+  if (tokenPayload.passwordSig && !tokenPayload.passwordSignature) {
+    tokenPayload.passwordSignature = tokenPayload.passwordSig;
+  }
+
+  // Strictly strip raw passwordHash to never expose bcrypt hash in JWT payload
+  delete tokenPayload.passwordHash;
+
+  const duration = options?.expiresIn ?? "24h";
+
+  return await new SignJWT(tokenPayload)
     .setProtectedHeader({ alg: "HS256" })
     .setIssuedAt()
-    .setExpirationTime("24h")
+    .setExpirationTime(duration)
     .sign(getAuthJwtKey());
 }
 
@@ -68,9 +92,21 @@ export async function verifyToken(token: string): Promise<SessionUser | null> {
     const { payload } = await jwtVerify(token, getAuthJwtKey(), {
       algorithms: ["HS256"],
     });
+    // Reject tokens that have a special purpose (e.g., password_reset, otp_login, super_admin_support, etc.)
     if (payload.purpose !== undefined) {
       return null;
     }
+    // Session token must have a valid non-empty userId
+    if (!payload.userId || typeof payload.userId !== "string") {
+      return null;
+    }
+    // Harmonize passwordSig and passwordSignature aliases
+    if (payload.passwordSig && !payload.passwordSignature) {
+      (payload as Record<string, unknown>).passwordSignature = payload.passwordSig;
+    } else if (payload.passwordSignature && !payload.passwordSig) {
+      (payload as Record<string, unknown>).passwordSig = payload.passwordSignature;
+    }
+
     return payload as unknown as SessionUser;
   } catch {
     return null;
@@ -113,13 +149,20 @@ export async function verifyPasswordSetupToken(token: string): Promise<{
     const { payload } = await jwtVerify(token, getAuthJwtKey(), {
       algorithms: ["HS256"],
     });
-    if (payload.purpose !== "password_setup") return null;
+    if (
+      payload.purpose !== "password_setup" ||
+      typeof payload.userId !== "string" ||
+      typeof payload.email !== "string" ||
+      typeof payload.sig !== "string"
+    ) {
+      return null;
+    }
     return {
-      userId: payload.userId as string,
-      email: payload.email as string,
+      userId: payload.userId,
+      email: payload.email,
       institutionId: payload.institutionId as string | undefined,
-      sig: payload.sig as string,
-      exp: payload.exp as number | undefined,
+      sig: payload.sig,
+      exp: payload.exp,
     };
   } catch {
     return null;

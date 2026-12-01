@@ -22,6 +22,13 @@ export interface AdminContext {
   userRole?: string;
 }
 
+/**
+ * Strict UUIDv4 / UUID format validator to prevent PostgreSQL 22P02 string mismatch errors.
+ */
+export function isUuid(val?: string | null): boolean {
+  return typeof val === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val.trim());
+}
+
 export async function recordAuditLog(
   client: any,
   data: {
@@ -906,6 +913,10 @@ export async function convertAdmissionApplicationToStudent(
     const admissionNumber = application.applicationNumber || `ADM-${year}-${String(seq).padStart(4, "0")}`;
     const studentId = crypto.randomUUID();
 
+    // Validate UUIDs cleanly to prevent PostgreSQL 22P02 uuid syntax errors
+    const resolvedCourseId: string | null = application.courseId && isUuid(application.courseId) ? application.courseId : null;
+    const resolvedAcademicYearId: string | null = application.academicYearId && isUuid(application.academicYearId) ? application.academicYearId : null;
+
     // Insert into students with userId = NULL (strictly no User account or invitation email)
     await tx.$executeRaw`
       INSERT INTO students (
@@ -917,7 +928,7 @@ export async function convertAdmissionApplicationToStudent(
       ) VALUES (
         ${studentId}::uuid, ${institutionId}::uuid, NULL, ${application.firstName}, ${application.lastName}, ${application.fullName},
         ${application.email.toLowerCase().trim()}, ${rollNumber}, ${admissionNumber}, ${application.phone || null}, ${application.gender || "OTHER"}::"Gender", 'ACTIVE'::"StudentStatus",
-        ${application.dob || new Date("2005-01-01")}, ${application.courseId}::uuid, ${application.academicYearId}::uuid,
+        ${application.dob || new Date("2005-01-01")}, ${resolvedCourseId}::uuid, ${resolvedAcademicYearId}::uuid,
         ${application.addressLine || null}, ${application.city || null}, ${application.state || null}, ${application.postalCode || null}, ${String(year)},
         1, ${options?.sectionId || "A"}, NOW(), NOW()
       )
@@ -928,7 +939,7 @@ export async function convertAdmissionApplicationToStudent(
         "id", "institutionId", "studentId", "academicYearId", "courseId",
         "semester", "section", "status", "enrolledDate"
       ) VALUES (
-        ${crypto.randomUUID()}::uuid, ${institutionId}::uuid, ${studentId}::uuid, ${application.academicYearId}::uuid, ${application.courseId}::uuid,
+        ${crypto.randomUUID()}::uuid, ${institutionId}::uuid, ${studentId}::uuid, ${resolvedAcademicYearId}::uuid, ${resolvedCourseId}::uuid,
         1, ${options?.sectionId || "A"}, 'ACTIVE', NOW()
       )
     `;
@@ -1278,9 +1289,6 @@ export async function createStudent(
     status?: string;
   }
 ) {
-  const isUuid = (val?: string | null): boolean =>
-    !!val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
-
   const email = data.email.trim().toLowerCase();
   const fullName = (data.fullName || `${data.firstName || "Student"} ${data.lastName || ""}`).trim();
   const rollNumber = data.rollNumber.trim();
@@ -3014,8 +3022,6 @@ export async function createCourse(
   }
 ) {
   adminCoursesCache.delete(institutionId);
-  const isUuid = (val?: string | null): boolean =>
-    !!val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
 
   const existing = await db.course.findFirst({
     where: { institutionId, code: data.code.toUpperCase() },
@@ -3115,8 +3121,6 @@ export async function updateCourse(
   }>
 ) {
   adminCoursesCache.delete(institutionId);
-  const isUuid = (val?: string | null): boolean =>
-    !!val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
 
   if (data.code) {
     const existing = await db.course.findFirst({
@@ -3497,18 +3501,23 @@ export async function createTimetableSlot(
     }
   }
 
-  if (!courseId) {
+  if (!courseId || !isUuid(courseId)) {
     const defaultCourse = await db.course.findFirst({
       where: { institutionId },
       select: { id: true },
     });
-    courseId = defaultCourse?.id || "default_course";
+    courseId = defaultCourse?.id || undefined;
   }
 
   const slotId = crypto.randomUUID();
-  const isValidUuid = (val?: string | null) =>
-    typeof val === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
-  const validSectionId = isValidUuid(data.sectionId) ? data.sectionId : null;
+  const validSectionId = isUuid(data.sectionId) ? data.sectionId : null;
+  const validCourseId = isUuid(courseId) ? courseId : null;
+  const validTeacherId = data.teacherId && isUuid(data.teacherId) ? data.teacherId : null;
+  const validSubjectId = isUuid(data.subjectId) ? data.subjectId : null;
+
+  if (!validSubjectId) {
+    throw new Error("A valid subject ID (UUID) is required to create a timetable slot.");
+  }
 
   await db.$executeRaw`
     INSERT INTO timetable_slots (
@@ -3516,12 +3525,12 @@ export async function createTimetableSlot(
     ) VALUES (
       ${slotId},
       ${institutionId},
-      ${courseId},
+      ${validCourseId},
       ${semester || 1},
       ${section},
       ${validSectionId},
-      ${data.subjectId},
-      ${data.teacherId || null},
+      ${validSubjectId},
+      ${validTeacherId},
       ${data.dayOfWeek}::"DayOfWeek",
       ${data.startTime},
       ${data.endTime},

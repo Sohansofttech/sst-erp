@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { apiErrorResponse } from "@/lib/api/response";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
 import {
   getStaff,
@@ -48,7 +49,7 @@ export async function GET(req: NextRequest) {
       data: staff,
     });
   } catch (error) {
-    return handleAdminApiError(error);
+    return apiErrorResponse(error, "Failed to process staff request.");
   }
 }
 
@@ -131,7 +132,7 @@ export async function POST(req: NextRequest) {
       previewUrl: (staffMember as any).previewUrl,
     });
   } catch (error) {
-    return handleAdminApiError(error);
+    return apiErrorResponse(error, "Failed to process staff request.");
   }
 }
 
@@ -334,7 +335,7 @@ export async function PUT(req: NextRequest) {
       data: updated,
     });
   } catch (error) {
-    return handleAdminApiError(error);
+    return apiErrorResponse(error, "Failed to process staff request.");
   }
 }
 
@@ -388,7 +389,7 @@ export async function DELETE(req: NextRequest) {
         { status: 409 }
       );
     }
-    return handleAdminApiError(error);
+    return apiErrorResponse(error, "Failed to process staff request.");
   }
 }
 
@@ -422,6 +423,6 @@ export async function PATCH(req: NextRequest) {
       { status: 400 }
     );
   } catch (error) {
-    return handleAdminApiError(error);
+    return apiErrorResponse(error, "Failed to process staff request.");
   }
 }
