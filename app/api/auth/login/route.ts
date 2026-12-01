@@ -45,10 +45,34 @@ import {
   MFA_CHALLENGE_COOKIE,
 } from "@/lib/security/totp-mfa";
 import { getClientIp } from "@/lib/security/client-ip";
+import { LoginSchema } from "@/lib/validation/auth.schema";
 import { getSecureCookieOptions } from "@/lib/auth/cookies";
 
 export async function POST(req: NextRequest) {
   try {
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
+      return NextResponse.json(
+        { success: false, error: "Invalid JSON request body." },
+        { status: 400 }
+      );
+    }
+
+    const validationResult = LoginSchema.safeParse(rawBody);
+    if (!validationResult.success) {
+      const firstError = validationResult.error.issues[0]?.message || "Validation failed.";
+      return NextResponse.json(
+        {
+          success: false,
+          error: firstError,
+          details: validationResult.error.issues,
+        },
+        { status: 400 }
+      );
+    }
+
     const {
       email: requestEmail,
       password,
@@ -57,9 +81,9 @@ export async function POST(req: NextRequest) {
       portalRole: requestedPortalRole,
       otpProof,
       googleProof,
-    } = await req.json();
+    } = validationResult.data;
     let institutionCode: unknown = requestedInstitutionCode;
-    let email = requestEmail;
+    let email = requestEmail || "";
     let verifiedOtpProof: Awaited<ReturnType<typeof verifyOtpLoginProof>> = null;
     let verifiedGoogleProof: Awaited<ReturnType<typeof verifyGoogleLoginProof>> = null;
 
@@ -81,18 +105,6 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, error: "OTP login proof is invalid or expired." }, { status: 401 });
       }
       email = verifiedOtpProof.email;
-    } else if (!password) {
-      return NextResponse.json(
-        { success: false, error: "Password is required." },
-        { status: 400 }
-      );
-    }
-
-    if (!email) {
-      return NextResponse.json(
-        { success: false, error: "Email or identifier is required." },
-        { status: 400 }
-      );
     }
 
     const clientIp = getClientIp(req);
@@ -334,6 +346,12 @@ export async function POST(req: NextRequest) {
 
     // Check password if standard login
     if (loginType !== "OTP" && loginType !== "GOOGLE") {
+      if (!password) {
+        return NextResponse.json(
+          { success: false, error: "Password is required." },
+          { status: 400 }
+        );
+      }
       const isPwValid = user.passwordHash ? await bcrypt.compare(password, user.passwordHash) : false;
       if (!isPwValid) {
         await recordFailedLogin({ ip: clientIp, identifier: email });

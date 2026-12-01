@@ -4,13 +4,33 @@ import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
 import { PaymentGatewayService } from "@/lib/services/payment-gateway.service";
 import { RazorpayAdapter } from "@/lib/services/payments/razorpay.adapter";
 import { CashfreeAdapter } from "@/lib/services/payments/cashfree.adapter";
+import { PaymentOrderSchema } from "@/lib/validation/payment.schema";
 import db from "@/lib/db";
 
 export async function POST(req: NextRequest) {
   try {
     const session = await requireAuth(req);
-    const body = await req.json();
-    const { studentId: reqStudentId, invoiceId, amount: requestedAmount } = body;
+    let rawBody: unknown;
+    try {
+      rawBody = await req.json();
+    } catch {
+      return NextResponse.json({ success: false, error: "Invalid JSON request body." }, { status: 400 });
+    }
+
+    const parseResult = PaymentOrderSchema.safeParse(rawBody);
+    if (!parseResult.success) {
+      const firstError = parseResult.error.issues[0]?.message || "Invalid payment order data.";
+      return NextResponse.json(
+        {
+          success: false,
+          error: firstError,
+          details: parseResult.error.issues,
+        },
+        { status: 400 }
+      );
+    }
+
+    const { studentId: reqStudentId, invoiceId, amount: requestedAmount } = parseResult.data;
 
     const targetStudentId = reqStudentId || session.studentId || session.activeChildId;
     if (!targetStudentId) {
