@@ -373,13 +373,11 @@ export default function TeacherDashboardPage() {
         aria-label="Key Metrics"
         className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4"
       >
-        {/* Dark Highlight KPI Card */}
         <StatCard
           label="Today's Classes"
           value={todaySlots.length}
           icon={<BookOpen />}
-          variant="dark"
-          tone="darkNavy"
+          tone="neutral"
           description={`${todaySlots.length - pendingAttendanceCount} attendance done`}
         />
         <StatCard
@@ -567,7 +565,7 @@ export default function TeacherDashboardPage() {
 
         {/* Action Required / Pending Approvals Card */}
         <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-          <CardHeader className="border-b border-[#E5E9EF] pb-4">
+          <CardHeader className="flex-col items-stretch gap-1 border-b border-[#E5E9EF] pb-4">
             <CardTitle className="text-[#202936]">Action Required</CardTitle>
             <CardDescription className="text-[#788391]">
               Pending approvals, IA corrections, and log book reviews.

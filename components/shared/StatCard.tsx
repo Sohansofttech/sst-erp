@@ -6,6 +6,7 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Badge as SharedBadge } from "./Badge"
 
 export type StatCardTone =
+  | "neutral"
   | "primary"
   | "brand"
   | "teal"
@@ -15,15 +16,22 @@ export type StatCardTone =
   | "navy"
   | "darkNavy"
 
+const NEUTRAL_CHIP_CLASS =
+  "border-border bg-muted/70 text-foreground/80 dark:bg-muted/50 dark:text-foreground"
+
 const TONE_CLASSES: Record<StatCardTone, string> = {
-  primary: "bg-amber-50 text-[#F5A000]",
-  brand: "bg-[#123B5A]/10 text-[#123B5A]",
-  teal: "bg-emerald-50 text-emerald-600",
-  success: "bg-emerald-50 text-emerald-600",
-  warning: "bg-amber-50 text-amber-600",
-  error: "bg-rose-50 text-rose-600",
-  navy: "bg-[#123B5A]/10 text-[#123B5A]",
-  darkNavy: "bg-white/15 text-[#F5A000]",
+  neutral: NEUTRAL_CHIP_CLASS,
+  primary: NEUTRAL_CHIP_CLASS,
+  brand: NEUTRAL_CHIP_CLASS,
+  teal: NEUTRAL_CHIP_CLASS,
+  navy: NEUTRAL_CHIP_CLASS,
+  darkNavy: NEUTRAL_CHIP_CLASS,
+  success:
+    "border-emerald-200/80 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300",
+  warning:
+    "border-amber-200/80 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300",
+  error:
+    "border-rose-200/80 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300",
 }
 
 export interface StatCardTrend {
@@ -41,6 +49,7 @@ export interface StatCardProps {
   helperText?: string
   icon?: React.ReactNode
   tone?: StatCardTone
+  /** Kept for API compatibility; all stat cards use a consistent neutral surface. */
   variant?: "default" | "dark"
   trend?: StatCardTrend
   badgeText?: string
@@ -57,8 +66,8 @@ export function StatCard({
   description,
   helperText,
   icon,
-  tone = "primary",
-  variant = "default",
+  tone = "neutral",
+  variant: _variant,
   trend,
   badgeText,
   badgeVariant = "info",
@@ -68,38 +77,27 @@ export function StatCard({
   const displayTitle = title ?? label ?? ""
   const displaySubtitle = subtitle ?? description ?? helperText
   const direction = trend?.direction ?? "neutral"
-  const isDark = variant === "dark" || tone === "darkNavy"
 
   return (
     <Card
       onClick={onClick}
       className={cn(
-        "gap-0 rounded-xl py-5 shadow-xs transition-all hover:shadow-md",
-        isDark
-          ? "border-0 bg-[#123B5A] text-white hover:bg-[#16466C]"
-          : "border-[#E2E8F0] bg-white text-[#1E293B]",
-        onClick && (isDark ? "cursor-pointer hover:ring-2 hover:ring-[#F5A000]" : "cursor-pointer hover:border-[#F5A000]"),
+        "gap-0 rounded-2xl border border-border bg-card py-5 text-card-foreground shadow-xs transition-all hover:shadow-sm",
+        onClick &&
+          "cursor-pointer hover:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         className
       )}
     >
-      <CardContent className="flex items-start justify-between gap-4 px-5">
+      <CardContent className="flex items-start justify-between gap-4 px-5 py-0">
         <div className="min-w-0 space-y-1.5">
           <p
-            className={cn(
-              "truncate text-[13px] font-semibold tracking-normal",
-              isDark ? "text-white/80" : "text-[#64748B]"
-            )}
+            className="truncate text-[13px] font-semibold tracking-normal text-muted-foreground"
             title={displayTitle}
           >
             {displayTitle}
           </p>
-          <div className="flex items-baseline gap-2">
-            <p
-              className={cn(
-                "text-2xl font-bold tracking-tight sm:text-[28px]",
-                isDark ? "text-white" : "text-[#1E293B]"
-              )}
-            >
+          <div className="flex flex-wrap items-baseline gap-2">
+            <p className="text-2xl font-bold tracking-tight text-foreground sm:text-[28px]">
               {value}
             </p>
             {badgeText && (
@@ -115,17 +113,11 @@ export function StatCard({
                 <span
                   className={cn(
                     "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold",
-                    isDark
-                      ? direction === "up"
-                        ? "bg-emerald-500/20 text-emerald-300"
-                        : direction === "down"
-                          ? "bg-rose-500/20 text-rose-300"
-                          : "bg-white/10 text-white/80"
-                      : direction === "up"
-                        ? "bg-emerald-50 text-emerald-700"
-                        : direction === "down"
-                          ? "bg-rose-50 text-rose-700"
-                          : "bg-[#EEF1F5] text-[#64748B]"
+                    direction === "up"
+                      ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
+                      : direction === "down"
+                        ? "bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300"
+                        : "bg-muted text-muted-foreground"
                   )}
                 >
                   {direction === "up" ? (
@@ -135,24 +127,14 @@ export function StatCard({
                   ) : null}
                   {trend.value}
                   {trend.label && (
-                    <span
-                      className={cn(
-                        "font-normal",
-                        isDark ? "text-white/70" : "text-[#64748B]"
-                      )}
-                    >
+                    <span className="font-normal text-muted-foreground">
                       {trend.label}
                     </span>
                   )}
                 </span>
               )}
               {displaySubtitle && (
-                <span
-                  className={cn(
-                    "text-xs truncate",
-                    isDark ? "text-white/70" : "text-[#64748B]"
-                  )}
-                >
+                <span className="truncate text-xs text-muted-foreground">
                   {displaySubtitle}
                 </span>
               )}
@@ -163,12 +145,8 @@ export function StatCard({
         {icon && (
           <div
             className={cn(
-              "flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border",
-              isDark
-                ? tone === "darkNavy"
-                  ? "border-white/15 bg-white/15 text-[#F5A000]"
-                  : "border-white/15 bg-white/10 text-white"
-                : cn("border-[#E2E8F0]", TONE_CLASSES[tone])
+              "flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border [&_svg]:size-5",
+              TONE_CLASSES[tone]
             )}
           >
             {icon}

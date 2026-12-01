@@ -157,8 +157,7 @@ export default function SectionRecommendationsPage() {
           label="Total Strength"
           value={students.length}
           icon={<Users />}
-          tone="darkNavy"
-          variant="dark"
+          tone="neutral"
           description={`${homeroomName} (Homeroom)`}
         />
         <StatCard
@@ -185,7 +184,7 @@ export default function SectionRecommendationsPage() {
       </div>
 
       <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-        <CardHeader className="border-b border-[#E5E9EF] pb-4">
+        <CardHeader className="flex-col items-stretch gap-1 border-b border-[#E5E9EF] pb-4">
           <CardTitle className="text-lg font-bold text-[#202936]">
             Student Recommendation Roster ({students.length})
           </CardTitle>

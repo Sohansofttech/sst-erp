@@ -10,6 +10,7 @@ import {
   FileCheck2,
   ListChecks,
   Plus,
+  RotateCcw,
   Send,
   Trash2,
 } from "lucide-react"
@@ -18,9 +19,14 @@ import { toast } from "sonner"
 import {
   EmptyState,
   ErrorState,
+  FormField,
   LoadingState,
   PageHeader,
   StatusBadge,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
 } from "@/components/shared"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -57,7 +63,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import {
   createQuiz,
@@ -449,35 +454,42 @@ export default function TeacherQuizzesPage() {
       />
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <div className="overflow-x-auto pb-1">
-          <TabsList className="inline-flex w-auto min-w-full sm:grid sm:max-w-lg sm:grid-cols-3">
-            <TabsTrigger value="list" className="shrink-0">All Quizzes ({quizzes.length})</TabsTrigger>
-            <TabsTrigger value="create" className="shrink-0">Create Quiz Wizard</TabsTrigger>
-            <TabsTrigger value="results" className="shrink-0">Quiz Results</TabsTrigger>
-          </TabsList>
-        </div>
+        <TabsList>
+          <TabsTrigger value="list" icon={<ListChecks />} count={quizzes.length}>
+            All Quizzes
+          </TabsTrigger>
+          <TabsTrigger value="create" icon={<Plus />}>
+            Create Quiz Wizard
+          </TabsTrigger>
+          <TabsTrigger value="results" icon={<FileCheck2 />}>
+            Quiz Results
+          </TabsTrigger>
+        </TabsList>
 
         {/* Tab 1: Quizzes List */}
         <TabsContent value="list" className="mt-4">
           {quizzes.length === 0 ? (
             <EmptyState
+              icon={<ListChecks />}
               title="No quizzes created yet"
               description="Use the Create Quiz Wizard to build your first quiz."
+              actionLabel="Create Quiz"
+              onAction={() => setActiveTab("create")}
             />
           ) : (
             <div className="grid gap-4 md:grid-cols-2">
               {quizzes.map((quiz) => (
-                <Card key={quiz.id} className="flex flex-col justify-between rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-                  <CardHeader>
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="space-y-1">
+                <Card key={quiz.id} className="flex min-w-0 flex-col justify-between py-0 gap-0">
+                  <CardHeader className="flex-col items-stretch gap-2">
+                    <div className="flex w-full items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <Badge variant="brand" className="rounded-full bg-[#123B5A]/10 text-[#123B5A] border-[#123B5A]/20 font-bold">
+                          <Badge variant="brand">
                             {quiz.className}-{quiz.section}
                           </Badge>
-                          <Badge variant="secondary" className="rounded-full bg-[#EEF1F5] text-[#202936] font-semibold">{quiz.subjectName}</Badge>
+                          <Badge variant="neutral">{quiz.subjectName}</Badge>
                         </div>
-                        <CardTitle className="pt-1 text-[#202936]">{quiz.title}</CardTitle>
+                        <CardTitle className="pt-1 break-words">{quiz.title}</CardTitle>
                       </div>
                       <StatusBadge
                         status={
@@ -490,51 +502,51 @@ export default function TeacherQuizzesPage() {
                       />
                     </div>
                     {quiz.description && (
-                      <CardDescription className="text-[#788391]">{quiz.description}</CardDescription>
+                      <CardDescription className="break-words">{quiz.description}</CardDescription>
                     )}
                   </CardHeader>
 
-                  <CardContent className="space-y-3 text-[13px] text-[#788391]">
-                    <div className="grid grid-cols-3 gap-2 rounded-xl bg-[#EEF1F5] p-2.5 text-center">
+                  <CardContent className="space-y-3 text-[13px] text-muted-foreground">
+                    <div className="grid grid-cols-3 gap-2 rounded-xl bg-muted/60 p-3 text-center">
                       <div>
-                        <p className="text-[11.5px] font-medium text-[#788391]">Duration</p>
-                        <p className="font-extrabold text-[#202936]">
+                        <p className="text-[11.5px] font-medium text-muted-foreground">Duration</p>
+                        <p className="font-bold text-foreground">
                           {quiz.durationMinutes} min
                         </p>
                       </div>
                       <div>
-                        <p className="text-[11.5px] font-medium text-[#788391]">Total Marks</p>
-                        <p className="font-extrabold text-[#202936]">
+                        <p className="text-[11.5px] font-medium text-muted-foreground">Total Marks</p>
+                        <p className="font-bold text-foreground">
                           {quiz.totalMarks}
                         </p>
                       </div>
                       <div>
-                        <p className="text-[11.5px] font-medium text-[#788391]">Attempts</p>
-                        <p className="font-extrabold text-[#F5A000]">
+                        <p className="text-[11.5px] font-medium text-muted-foreground">Attempts</p>
+                        <p className="font-bold text-primary">
                           {quiz.attemptCount}/{quiz.totalStudents}
                         </p>
                       </div>
                     </div>
 
-                    <p className="flex items-center gap-1.5 text-[12.5px] text-[#788391]">
-                      <Clock className="size-3.5 text-[#F5A000]" />
+                    <p className="flex items-center gap-1.5 text-[12.5px] text-muted-foreground">
+                      <Clock className="size-3.5 text-primary" />
                       Window: {quiz.scheduledAt.slice(0, 16).replace("T", " ")}{" "}
                       → {quiz.closesAt.slice(0, 16).replace("T", " ")}
                     </p>
                   </CardContent>
 
-                  <CardFooter className="flex-col sm:flex-row gap-2 border-t border-[#E5E9EF] pt-4">
+                  <CardFooter className="flex-col sm:flex-row gap-2">
                     <Button
                       type="button"
                       variant="outline"
-                      className="w-full sm:flex-1 rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]"
+                      className="w-full sm:flex-1"
                       onClick={() => void handleToggleStatus(quiz)}
                     >
                       {quiz.status === "published" ? "Close Quiz" : "Publish"}
                     </Button>
                     <Button
                       type="button"
-                      className="w-full sm:flex-1 rounded-xl bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]"
+                      className="w-full sm:flex-1"
                       onClick={() => void handleSelectResultQuiz(quiz.id)}
                     >
                       <ListChecks className="size-4" />
@@ -549,17 +561,23 @@ export default function TeacherQuizzesPage() {
 
         {/* Tab 2: Create Quiz Wizard */}
         <TabsContent value="create" className="mt-4">
-          <form onSubmit={handleSubmit(onCreateQuiz)} className="space-y-6">
-            <Card>
+          <form onSubmit={handleSubmit(onCreateQuiz)} className="space-y-6" noValidate>
+            <Card className="py-0 gap-0">
               <CardHeader>
-                <CardTitle>Step 1: Quiz Metadata & Schedule</CardTitle>
-                <CardDescription>
-                  Configure target class, timing window, and duration.
-                </CardDescription>
+                <div>
+                  <CardTitle>Step 1: Quiz Metadata &amp; Schedule</CardTitle>
+                  <CardDescription>
+                    Configure target class, timing window, and duration.
+                  </CardDescription>
+                </div>
               </CardHeader>
               <CardContent className="grid gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="qz-alloc">Class & Subject</Label>
+                <FormField
+                  label="Class & Subject"
+                  htmlFor="qz-alloc"
+                  required
+                  error={formErrors.subjectAllocationId?.message}
+                >
                   <Select
                     value={selectedAllocId}
                     onValueChange={(val) =>
@@ -568,7 +586,7 @@ export default function TeacherQuizzesPage() {
                       })
                     }
                   >
-                    <SelectTrigger id="qz-alloc" className="w-full">
+                    <SelectTrigger id="qz-alloc">
                       <SelectValue placeholder="Select class & subject" />
                     </SelectTrigger>
                     <SelectContent>
@@ -580,81 +598,79 @@ export default function TeacherQuizzesPage() {
                       ))}
                     </SelectContent>
                   </Select>
-                  {formErrors.subjectAllocationId && (
-                    <p className="text-xs font-medium text-error">
-                      {formErrors.subjectAllocationId.message}
-                    </p>
-                  )}
-                </div>
+                </FormField>
 
-                <div className="space-y-1.5">
-                  <Label htmlFor="qz-title">Quiz Title</Label>
+                <FormField
+                  label="Quiz Title"
+                  htmlFor="qz-title"
+                  required
+                  error={formErrors.title?.message}
+                >
                   <Input
                     id="qz-title"
                     placeholder="e.g., Arithmetic Progressions Quick Check"
+                    aria-invalid={Boolean(formErrors.title)}
                     {...register("title")}
                   />
-                  {formErrors.title && (
-                    <p className="text-xs font-medium text-error">
-                      {formErrors.title.message}
-                    </p>
-                  )}
-                </div>
+                </FormField>
 
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label htmlFor="qz-desc">Instructions (Optional)</Label>
+                <FormField
+                  label="Instructions (Optional)"
+                  htmlFor="qz-desc"
+                  className="sm:col-span-2"
+                >
                   <Input
                     id="qz-desc"
                     placeholder="Single attempt only; calculators not permitted."
                     {...register("description")}
                   />
-                </div>
+                </FormField>
 
-                <div className="space-y-1.5">
-                  <Label htmlFor="qz-start">Start Date & Time</Label>
+                <FormField
+                  label="Start Date & Time"
+                  htmlFor="qz-start"
+                  required
+                  error={formErrors.scheduledAt?.message}
+                >
                   <Input
                     id="qz-start"
                     type="datetime-local"
+                    aria-invalid={Boolean(formErrors.scheduledAt)}
                     {...register("scheduledAt")}
                   />
-                  {formErrors.scheduledAt && (
-                    <p className="text-xs font-medium text-error">
-                      {formErrors.scheduledAt.message}
-                    </p>
-                  )}
-                </div>
+                </FormField>
 
-                <div className="space-y-1.5">
-                  <Label htmlFor="qz-end">End Date & Time</Label>
+                <FormField
+                  label="End Date & Time"
+                  htmlFor="qz-end"
+                  required
+                  error={formErrors.closesAt?.message}
+                >
                   <Input
                     id="qz-end"
                     type="datetime-local"
+                    aria-invalid={Boolean(formErrors.closesAt)}
                     {...register("closesAt")}
                   />
-                  {formErrors.closesAt && (
-                    <p className="text-xs font-medium text-error">
-                      {formErrors.closesAt.message}
-                    </p>
-                  )}
-                </div>
+                </FormField>
 
-                <div className="space-y-1.5">
-                  <Label htmlFor="qz-dur">Duration (Minutes)</Label>
+                <FormField
+                  label="Duration (Minutes)"
+                  htmlFor="qz-dur"
+                  required
+                  error={formErrors.durationMinutes?.message}
+                >
                   <Input
                     id="qz-dur"
                     type="number"
+                    aria-invalid={Boolean(formErrors.durationMinutes)}
                     {...register("durationMinutes", { valueAsNumber: true })}
                   />
-                  {formErrors.durationMinutes && (
-                    <p className="text-xs font-medium text-error">
-                      {formErrors.durationMinutes.message}
-                    </p>
-                  )}
-                </div>
+                </FormField>
 
                 <div className="space-y-1.5">
                   <Label>Total Marks (Auto-calculated)</Label>
-                  <div className="flex h-9 items-center justify-between rounded-md border bg-muted/50 px-3 text-sm font-semibold text-foreground">
+                  <div className="flex h-10 items-center justify-between rounded-xl border border-border bg-muted/50 px-3.5 text-sm font-semibold text-foreground">
                     <span>{fields.length} Question(s)</span>
                     <span className="text-primary">
                       {computedTotalMarks} Marks
@@ -848,7 +864,7 @@ export default function TeacherQuizzesPage() {
                 })}
               </CardContent>
 
-              <CardFooter className="flex-col-reverse sm:flex-row justify-end gap-2 border-t pt-4">
+              <CardFooter className="flex-col-reverse sm:flex-row justify-between gap-2">
                 <Button
                   type="button"
                   variant="outline"
@@ -857,10 +873,22 @@ export default function TeacherQuizzesPage() {
                 >
                   Cancel
                 </Button>
-                <Button type="submit" disabled={isSubmitting} className="w-full sm:w-auto">
-                  <Send className="size-4" />
-                  {isSubmitting ? "Publishing..." : "Publish Quiz"}
-                </Button>
+                <div className="flex flex-col-reverse sm:flex-row gap-2 w-full sm:w-auto">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full sm:w-auto"
+                    disabled={isSubmitting}
+                    onClick={() => reset()}
+                  >
+                    <RotateCcw className="size-4" />
+                    Reset
+                  </Button>
+                  <Button type="submit" disabled={isSubmitting} className="w-full sm:w-auto">
+                    <Send className="size-4" />
+                    {isSubmitting ? "Publishing..." : "Publish Quiz"}
+                  </Button>
+                </div>
               </CardFooter>
             </Card>
           </form>
@@ -898,7 +926,7 @@ export default function TeacherQuizzesPage() {
           </Card>
 
           <Card>
-            <CardHeader>
+            <CardHeader className="flex-col items-stretch gap-1">
               <CardTitle className="flex items-center gap-2">
                 <FileCheck2 className="size-4 text-primary" />
                 Student Quiz Attempts & Scores

@@ -3,8 +3,11 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { FormField, PageHeader, Skeleton, StatCard } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableEmpty } from "@/components/ui/table";
 import { Modal } from "@/components/ui/modal";
@@ -73,98 +76,70 @@ export default function CommunicationPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight">
-            Communication
-          </h1>
-          <p className="text-sm text-[#64748B] mt-1">
-            Publish circulars, send emergency alerts, and broadcast announcements across portals.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <Link href="/admin/feedback">
+      <PageHeader
+        title="Communication"
+        subtitle="Publish circulars, send emergency alerts, and broadcast announcements across portals."
+        action={
+          <>
+            <Link href="/admin/feedback">
+              <Button
+                variant="outline"
+                size="sm"
+                leftIcon={<HeartHandshake className="w-4 h-4 text-primary" />}
+              >
+                Student Grievances &amp; Feedback
+              </Button>
+            </Link>
             <Button
               variant="outline"
               size="sm"
-              leftIcon={<HeartHandshake className="w-4 h-4 text-[#F5A000]" />}
+              leftIcon={<Mail className="w-4 h-4 text-foreground" />}
+              onClick={() => setIsEmailModalOpen(true)}
             >
-              Student Grievances & Feedback
+              Direct Email &amp; Invites
             </Button>
-          </Link>
-          <Button
-            variant="outline"
-            size="sm"
-            leftIcon={<Mail className="w-4 h-4 text-[#123B5A]" />}
-            onClick={() => setIsEmailModalOpen(true)}
-          >
-            Direct Email & Invites
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            leftIcon={<Send className="w-4 h-4" />}
-            onClick={() => setIsModalOpen(true)}
-          >
-            Dispatch Broadcast Notice
-          </Button>
-        </div>
-      </div>
+            <Button
+              variant="primary"
+              size="sm"
+              leftIcon={<Send className="w-4 h-4" />}
+              onClick={() => setIsModalOpen(true)}
+            >
+              Dispatch Broadcast Notice
+            </Button>
+          </>
+        }
+      />
 
       {/* Communication KPI Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Active Circulars</p>
-              <h3 className="text-2xl font-bold text-[#1E293B] mt-1">{notifications.length} Published</h3>
-              <p className="text-[11px] text-[#64748B] mt-0.5">Campus Announcements</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#F5A000]/10 flex items-center justify-center text-[#F5A000]">
-              <Bell className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Multi-Channel</p>
-              <h3 className="text-2xl font-bold text-[#123B5A] mt-1">3 Channels</h3>
-              <p className="text-[11px] text-[#16A34A] mt-0.5 font-medium">In-App • SMS • Email</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#123B5A]/10 flex items-center justify-center text-[#123B5A]">
-              <MessageSquare className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Targeted Audiences</p>
-              <h3 className="text-2xl font-bold text-[#F5A000] mt-1">4 Cohorts</h3>
-              <p className="text-[11px] text-[#64748B] mt-0.5">Students, Faculty, Parents, Staff</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#FEF3C7] flex items-center justify-center text-[#F5A000]">
-              <Users className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Delivery Reliability</p>
-              <h3 className="text-2xl font-bold text-[#16A34A] mt-1">99.8%</h3>
-              <p className="text-[11px] text-[#16A34A] mt-0.5 font-medium">Dispatched & Acknowledged</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#16A34A]/10 flex items-center justify-center text-[#16A34A]">
-              <CheckCircle2 className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
+        <StatCard
+          label="Active Circulars"
+          value={`${notifications.length} Published`}
+          description="Campus Announcements"
+          tone="neutral"
+          icon={<Bell />}
+        />
+        <StatCard
+          label="Multi-Channel"
+          value="3 Channels"
+          description="In-App • SMS • Email"
+          tone="neutral"
+          icon={<MessageSquare />}
+        />
+        <StatCard
+          label="Targeted Audiences"
+          value="4 Cohorts"
+          description="Students, Faculty, Parents, Staff"
+          tone="neutral"
+          icon={<Users />}
+        />
+        <StatCard
+          label="Delivery Reliability"
+          value="99.8%"
+          description="Dispatched & Acknowledged"
+          tone="success"
+          icon={<CheckCircle2 />}
+        />
       </div>
 
       {/* Filters & Search */}
@@ -217,11 +192,13 @@ export default function CommunicationPage() {
             </TableHeader>
             <TableBody>
               {loading ? (
-                <TableRow>
-                  <TableCell colSpan={4} className="text-center py-8 text-sm text-[#64748B]">
-                    Loading circulars...
-                  </TableCell>
-                </TableRow>
+                Array.from({ length: 3 }).map((_, idx) => (
+                  <TableRow key={idx}>
+                    <TableCell colSpan={4}>
+                      <Skeleton className="h-10 w-full" />
+                    </TableCell>
+                  </TableRow>
+                ))
               ) : notifications.filter(
                   (n) =>
                     (categoryFilter === "ALL" || n.category === categoryFilter) &&
@@ -273,59 +250,95 @@ export default function CommunicationPage() {
       {/* Broadcast Modal */}
       <Modal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} title="Dispatch Circular Notice">
         <form onSubmit={handleBroadcast} className="space-y-4">
-          <div>
-            <label className="text-xs font-semibold text-[#1E293B] block mb-1">Circular Title *</label>
-            <Input value={title} onChange={(e) => setTitle(e.target.value)} required />
-          </div>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <FormField
+              label="Circular Title"
+              htmlFor="admin-comm-title"
+              required
+              className="md:col-span-2"
+            >
+              <Input
+                id="admin-comm-title"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                required
+              />
+            </FormField>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="text-xs font-semibold text-[#1E293B] block mb-1">Category</label>
-              <select
+            <FormField
+              label="Category"
+              htmlFor="admin-comm-category"
+              required
+            >
+              <NativeSelect
+                id="admin-comm-category"
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                className="w-full text-xs p-2 border border-[#CBD5E1] rounded-lg bg-white"
-              >
-                <option value="ACADEMIC">Academic Announcement</option>
-                <option value="ADMINISTRATIVE">Administrative Circular</option>
-                <option value="EXAMINATION">Examination Notice</option>
-                <option value="FEE_REMINDER">Fee & Finance Reminder</option>
-                <option value="EMERGENCY">Urgent / Emergency Alert</option>
-              </select>
-            </div>
-            <div>
-              <label className="text-xs font-semibold text-[#1E293B] block mb-1">Target Audience</label>
-              <select
+                options={[
+                  { value: "ACADEMIC", label: "Academic Announcement" },
+                  { value: "ADMINISTRATIVE", label: "Administrative Circular" },
+                  { value: "EXAMINATION", label: "Examination Notice" },
+                  { value: "FEE_REMINDER", label: "Fee & Finance Reminder" },
+                  { value: "EMERGENCY", label: "Urgent / Emergency Alert" },
+                ]}
+              />
+            </FormField>
+
+            <FormField
+              label="Target Audience"
+              htmlFor="admin-comm-audience"
+              required
+            >
+              <NativeSelect
+                id="admin-comm-audience"
                 value={targetRole}
                 onChange={(e) => setTargetRole(e.target.value)}
-                className="w-full text-xs p-2 border border-[#CBD5E1] rounded-lg bg-white"
-              >
-                <option value="ALL">Entire Campus (Students, Parents, Faculty)</option>
-                <option value="STUDENT">Students</option>
-                <option value="PARENT">Parents / Guardians</option>
-                <option value="TEACHER">Faculty Members</option>
-              </select>
-            </div>
-          </div>
+                options={[
+                  { value: "ALL", label: "Entire Campus (Students, Parents, Faculty)" },
+                  { value: "STUDENT", label: "Students" },
+                  { value: "PARENT", label: "Parents / Guardians" },
+                  { value: "TEACHER", label: "Faculty Members" },
+                ]}
+              />
+            </FormField>
 
-          <div>
-            <label className="text-xs font-semibold text-[#1E293B] block mb-1">Notice Body / Message *</label>
-            <textarea
-              value={message}
-              onChange={(e) => setMessage(e.target.value)}
-              rows={4}
+            <FormField
+              label="Notice Body / Message"
+              htmlFor="admin-comm-message"
               required
-              className="w-full text-xs p-2 border border-[#CBD5E1] rounded-lg focus:outline-hidden"
-            />
+              className="md:col-span-2"
+            >
+              <Textarea
+                id="admin-comm-message"
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+                rows={4}
+                required
+              />
+            </FormField>
           </div>
 
-          <div className="flex justify-end gap-2 pt-3">
-            <Button variant="outline" type="button" onClick={() => setIsModalOpen(false)}>
-              Cancel
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-between gap-2 border-t border-border pt-4">
+            <Button
+              variant="outline"
+              type="button"
+              onClick={() => {
+                setTitle("");
+                setMessage("");
+                setCategory("ACADEMIC");
+                setTargetRole("ALL");
+              }}
+            >
+              Reset
             </Button>
-            <Button variant="primary" type="submit">
-              Broadcast Immediately
-            </Button>
+            <div className="flex flex-col-reverse sm:flex-row gap-2">
+              <Button variant="outline" type="button" onClick={() => setIsModalOpen(false)}>
+                Cancel
+              </Button>
+              <Button variant="primary" type="submit">
+                Broadcast Immediately
+              </Button>
+            </div>
           </div>
         </form>
       </Modal>

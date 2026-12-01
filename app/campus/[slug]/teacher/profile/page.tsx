@@ -291,7 +291,7 @@ export default function TeacherProfilePage() {
         {/* Editable Personal Contact Info */}
         <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
           <form onSubmit={(e) => void handleSave(e)}>
-            <CardHeader>
+            <CardHeader className="flex-col items-stretch gap-1">
               <CardTitle className="text-lg font-bold text-[#202936]">Personal Contact & Teaching Bio</CardTitle>
               <CardDescription className="text-sm text-[#788391]">
                 You can update your contact phone, staff room desk, and faculty bio directly.
@@ -363,7 +363,7 @@ export default function TeacherProfilePage() {
 
         {/* Locked Official Institutional Fields */}
         <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-          <CardHeader>
+          <CardHeader className="flex-col items-stretch gap-1">
             <CardTitle className="flex items-center gap-2 text-lg font-bold text-[#202936]">
               <Lock className="size-4 text-[#123B5A]" />
               Official Institutional Record
@@ -464,7 +464,7 @@ export default function TeacherProfilePage() {
 
       {/* Verified Documents */}
       <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-        <CardHeader>
+        <CardHeader className="flex-col items-stretch gap-1">
           <CardTitle className="flex items-center gap-2 text-lg font-bold text-[#202936]">
             <Award className="size-4 text-[#F5A000]" />
             Credentials & Institutional Documents

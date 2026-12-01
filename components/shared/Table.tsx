@@ -21,10 +21,10 @@ export function Table<T extends Record<string, any>>({
   className = "",
 }: TableProps<T>) {
   return (
-    <div className={`w-full overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white ${className}`}>
+    <div className={`w-full overflow-x-auto rounded-2xl border border-border bg-card shadow-xs ${className}`}>
       <table className="w-full text-left border-collapse text-[13px] md:text-[14px]">
         <thead>
-          <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[#64748B] text-[12px] font-semibold uppercase tracking-wider">
+          <tr className="bg-muted/60 border-b border-border text-muted-foreground text-[12px] font-semibold uppercase tracking-wider">
             {columns.map((col, idx) => (
               <th key={idx} className={`px-4 py-3 font-semibold ${col.className || ""}`}>
                 {col.header}
@@ -32,12 +32,12 @@ export function Table<T extends Record<string, any>>({
             ))}
           </tr>
         </thead>
-        <tbody className="divide-y divide-[#E2E8F0] bg-white text-[#1E293B]">
+        <tbody className="divide-y divide-border/70 bg-card text-foreground">
           {data.length === 0 ? (
             <tr>
               <td
                 colSpan={columns.length}
-                className="px-4 py-8 text-center text-sm text-[#64748B]"
+                className="px-4 py-10 text-center text-sm text-muted-foreground"
               >
                 {emptyMessage}
               </td>
@@ -46,7 +46,7 @@ export function Table<T extends Record<string, any>>({
             data.map((row, rIdx) => (
               <tr
                 key={rIdx}
-                className="hover:bg-[#F8FAFC]/80 transition-colors"
+                className="hover:bg-muted/40 transition-colors"
               >
                 {columns.map((col, cIdx) => (
                   <td key={cIdx} className={`px-4 py-3.5 align-middle ${col.className || ""}`}>

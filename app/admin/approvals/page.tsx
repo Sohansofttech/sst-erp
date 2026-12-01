@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { PageHeader, Tabs, TabsList, TabsTrigger } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableEmpty } from "@/components/ui/table";
@@ -238,53 +239,36 @@ export default function ApprovalsPage() {
 
   return (
     <div className="space-y-6">
-      {/* Top Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight">
-            Approvals & Campus Queries
-          </h1>
-          <p className="text-sm text-[#64748B] mt-1">
-            Resolve student, faculty, and parent inquiries, assign departmental staff, and adjudicate official campus leave requests.
-          </p>
-        </div>
+      <PageHeader
+        title="Approvals & Campus Queries"
+        subtitle="Resolve student, faculty, and parent inquiries, assign departmental staff, and adjudicate official campus leave requests."
+      />
 
-        {/* Section Navigation Tabs */}
-        <div className="flex items-center gap-1.5 p-1 bg-[#F1F5F9] rounded-xl border border-[#E2E8F0]">
-          <button
-            onClick={() => setActiveTab("QUERIES")}
-            className={`flex items-center gap-2 px-3.5 py-2 text-xs font-bold rounded-lg transition cursor-pointer ${
-              activeTab === "QUERIES"
-                ? "bg-[#123B5A] text-white shadow-xs"
-                : "text-[#64748B] hover:text-[#0F172A]"
-            }`}
+      {/* Section Navigation Tabs */}
+      <Tabs
+        value={activeTab}
+        onValueChange={(val) => setActiveTab(val as "QUERIES" | "APPROVALS")}
+        className="w-full"
+      >
+        <TabsList>
+          <TabsTrigger
+            value="QUERIES"
+            icon={<MessageSquare />}
+            count={pendingQueryCount > 0 ? pendingQueryCount : undefined}
+            countLabel={pendingQueryCount > 0 ? "pending" : undefined}
           >
-            <MessageSquare className="w-3.5 h-3.5" />
-            Campus Queries & Inquiries
-            {pendingQueryCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[#F5A000] text-white font-mono">
-                {pendingQueryCount}
-              </span>
-            )}
-          </button>
-          <button
-            onClick={() => setActiveTab("APPROVALS")}
-            className={`flex items-center gap-2 px-3.5 py-2 text-xs font-bold rounded-lg transition cursor-pointer ${
-              activeTab === "APPROVALS"
-                ? "bg-[#123B5A] text-white shadow-xs"
-                : "text-[#64748B] hover:text-[#0F172A]"
-            }`}
+            Campus Queries &amp; Inquiries
+          </TabsTrigger>
+          <TabsTrigger
+            value="APPROVALS"
+            icon={<ShieldCheck />}
+            count={pendingApprovalCount > 0 ? pendingApprovalCount : undefined}
+            countLabel={pendingApprovalCount > 0 ? "pending" : undefined}
           >
-            <ShieldCheck className="w-3.5 h-3.5" />
             Administrative Approvals
-            {pendingApprovalCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-[#F5A000] text-white font-mono">
-                {pendingApprovalCount}
-              </span>
-            )}
-          </button>
-        </div>
-      </div>
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
 
       {/* =========================================================================
           TAB 1: CAMPUS QUERIES & INQUIRIES (STUDENT / FACULTY / PARENT)

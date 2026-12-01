@@ -167,7 +167,6 @@ export default function AttendanceDefaultersPage() {
           value={criticalDefaulters.length}
           icon={<AlertTriangle />}
           tone="error"
-          variant="dark"
           description="Examination eligibility risk"
         />
         <StatCard
@@ -187,7 +186,7 @@ export default function AttendanceDefaultersPage() {
       </div>
 
       <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-        <CardHeader className="border-b border-[#E5E9EF] pb-4">
+        <CardHeader className="flex-col items-stretch gap-1 border-b border-[#E5E9EF] pb-4">
           <CardTitle className="text-lg font-bold text-[#202936]">
             Shortage Roster ({criticalDefaulters.length + borderlineStudents.length} Students)
           </CardTitle>

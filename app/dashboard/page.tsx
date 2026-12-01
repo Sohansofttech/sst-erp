@@ -6,6 +6,7 @@ import { PortalLayout } from "@/components/layout/PortalLayout";
 import { Card } from "@/components/shared/Card";
 import { Badge } from "@/components/shared/Badge";
 import { Button } from "@/components/shared/Button";
+import { Tabs, TabsList, TabsTrigger } from "@/components/shared";
 import { fetchClientSession } from "@/lib/auth/client-session";
 import { getRoleLandingRoute, isAdminPortalRole } from "@/lib/security/rbac";
 import {
@@ -608,36 +609,19 @@ export default function DashboardPage() {
               </div>
 
               {/* Interactive Tab Switcher */}
-              <div
-                role="tablist"
-                aria-label="Course and Academic Information"
-                className="flex items-center gap-1.5 overflow-x-auto pb-1 lg:pb-0"
+              <Tabs
+                value={activeTab}
+                onValueChange={(val) => setActiveTab(val as any)}
+                className="w-full lg:w-auto"
               >
-                {[
-                  { id: "overview", label: "Overview" },
-                  { id: "attendance", label: "Attendance Health" },
-                  { id: "coursework", label: "Coursework & Labs" },
-                  { id: "marks", label: "Internal Marks" },
-                  { id: "credits", label: "Credit Distribution" },
-                ].map((tab) => (
-                  <button
-                    key={tab.id}
-                    id={`tab-${tab.id}`}
-                    role="tab"
-                    aria-selected={activeTab === tab.id}
-                    aria-controls={`tabpanel-${tab.id}`}
-                    tabIndex={activeTab === tab.id ? 0 : -1}
-                    onClick={() => setActiveTab(tab.id as any)}
-                    className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-all shrink-0 cursor-pointer ${
-                      activeTab === tab.id
-                        ? "bg-[#F5A000] text-white shadow-xs"
-                        : "text-[#64748B] hover:text-[#1E293B] hover:bg-[#EEF1F5]"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
+                <TabsList aria-label="Course and Academic Information">
+                  <TabsTrigger value="overview">Overview</TabsTrigger>
+                  <TabsTrigger value="attendance">Attendance Health</TabsTrigger>
+                  <TabsTrigger value="coursework">Coursework &amp; Labs</TabsTrigger>
+                  <TabsTrigger value="marks">Internal Marks</TabsTrigger>
+                  <TabsTrigger value="credits">Credit Distribution</TabsTrigger>
+                </TabsList>
+              </Tabs>
             </div>
 
             {/* Tab Contents: Course Progress Grid (p-6) */}

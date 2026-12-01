@@ -425,8 +425,7 @@ export default function TeacherResultsPage() {
           label="Permitted Registers"
           value={entries.length}
           icon={<ClipboardList />}
-          variant="dark"
-          tone="darkNavy"
+          tone="neutral"
           description="Assigned final subjects"
         />
         <StatCard

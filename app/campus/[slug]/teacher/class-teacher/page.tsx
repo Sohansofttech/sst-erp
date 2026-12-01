@@ -152,8 +152,7 @@ export default function ClassTeacherDashboardPage() {
           label="Section Strength"
           value={students.length}
           icon={<Users />}
-          variant="dark"
-          tone="darkNavy"
+          tone="neutral"
           description={`${homeroomName} (Homeroom)`}
         />
         <StatCard

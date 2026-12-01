@@ -5,6 +5,7 @@ import Link from "next/link"
 import {
   ArrowLeft,
   Megaphone,
+  RotateCcw,
   Send,
   History,
   ShieldCheck,
@@ -13,8 +14,9 @@ import { toast } from "sonner"
 import { cn } from "@/lib/utils"
 
 import {
+  EmptyState,
+  FormField,
   PageHeader,
-  StatCard,
 } from "@/components/shared"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -22,11 +24,11 @@ import {
   Card,
   CardContent,
   CardDescription,
+  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
 import {
   Select,
   SelectContent,
@@ -166,128 +168,164 @@ export default function ParentNoticesPage() {
         }
       />
 
-      <div className="grid gap-6 lg:grid-cols-5">
+      <div className="grid gap-6 lg:grid-cols-12 items-start">
         {/* Broadcast Form */}
-        <div className="lg:col-span-3">
-          <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-            <CardHeader className="border-b border-[#E5E9EF] pb-4">
-              <CardTitle className="text-lg font-bold text-[#202936]">
-                Compose Parent Notice
-              </CardTitle>
-              <CardDescription className="text-xs text-[#788391]">
-                Target audience: {recipientCount !== null ? `${recipientCount} registered student parents` : "Registered student parents"} of {homeroomName} (Homeroom).
-              </CardDescription>
+        <div className="lg:col-span-6">
+          <Card className="py-0 gap-0">
+            <CardHeader>
+              <div>
+                <CardTitle>Compose Parent Notice</CardTitle>
+                <CardDescription>
+                  Target audience: {recipientCount !== null ? `${recipientCount} registered student parents` : "Registered student parents"} of {homeroomName} (Homeroom).
+                </CardDescription>
+              </div>
             </CardHeader>
-            <CardContent className="pt-5">
-              <form onSubmit={handleBroadcast} className="space-y-4">
-                <div>
-                  <Label className="text-xs font-bold text-[#202936]">Subject Line</Label>
-                  <Input
-                    placeholder="e.g., Attendance Shortage Notice / Pre-Board Parent Meeting"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
+            <form onSubmit={handleBroadcast}>
+              <CardContent className="space-y-4">
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <FormField
+                    label="Subject Line"
+                    htmlFor="ct-notice-title"
                     required
-                    className="mt-1 rounded-xl border-[#E5E9EF] text-base sm:text-xs"
-                  />
-                </div>
-
-                <div>
-                  <Label className="text-xs font-bold text-[#202936]">Priority</Label>
-                  <Select
-                    value={priority}
-                    onValueChange={(val: any) => setPriority(val)}
                   >
-                    <SelectTrigger className="mt-1 rounded-xl border-[#E5E9EF] text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent className="bg-white border-[#E5E9EF]">
-                      <SelectItem value="normal">Normal Information</SelectItem>
-                      <SelectItem value="important">Important Advisory</SelectItem>
-                      <SelectItem value="urgent">Urgent Action Required</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
+                    <Input
+                      id="ct-notice-title"
+                      placeholder="e.g., Attendance Shortage Notice"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      required
+                    />
+                  </FormField>
 
-                <div>
-                  <Label className="text-xs font-bold text-[#202936]">Notice Content</Label>
-                  <Textarea
-                    rows={5}
-                    placeholder="Enter the official notification message for parents..."
-                    value={content}
-                    onChange={(e) => setContent(e.target.value)}
+                  <FormField
+                    label="Priority"
+                    htmlFor="ct-notice-priority"
                     required
-                    className="mt-1 rounded-xl border-[#E5E9EF] text-base sm:text-xs"
-                  />
+                  >
+                    <Select
+                      value={priority}
+                      onValueChange={(val: any) => setPriority(val)}
+                    >
+                      <SelectTrigger id="ct-notice-priority">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="normal">Normal Information</SelectItem>
+                        <SelectItem value="important">Important Advisory</SelectItem>
+                        <SelectItem value="urgent">Urgent Action Required</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </FormField>
+
+                  <FormField
+                    label="Notice Content"
+                    htmlFor="ct-notice-content"
+                    required
+                    helperText="Parent phone numbers and personal emails remain protected."
+                    className="md:col-span-2"
+                  >
+                    <Textarea
+                      id="ct-notice-content"
+                      rows={5}
+                      placeholder="Enter the official notification message for parents..."
+                      value={content}
+                      onChange={(e) => setContent(e.target.value)}
+                      required
+                    />
+                  </FormField>
                 </div>
 
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2 border-t border-[#E5E9EF]">
-                  <div className="flex items-center gap-1.5 text-xs text-[#788391]">
-                    <ShieldCheck className="size-4 text-emerald-600 shrink-0" />
-                    <span>Parent phone numbers protected</span>
-                  </div>
-                  <Button
-                    type="submit"
-                    disabled={isSending}
-                    className="w-full sm:w-auto rounded-xl bg-[#F5A000] font-bold text-[#123B5A] hover:bg-[#E09200]"
-                  >
-                    <Send className="mr-1.5 size-4" />
-                    {isSending
-                      ? "Broadcasting..."
-                      : `Broadcast to ${recipientCount !== null ? `${recipientCount} Parents` : "Parents"}`}
-                  </Button>
+                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <ShieldCheck className="size-4 text-emerald-600 shrink-0" />
+                  <span>Parent phone numbers protected by ERP notification gateway</span>
                 </div>
-              </form>
-            </CardContent>
+              </CardContent>
+
+              <CardFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-between">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isSending}
+                  className="w-full sm:w-auto"
+                  onClick={() => {
+                    setTitle("")
+                    setContent("")
+                    setPriority("important")
+                  }}
+                >
+                  <RotateCcw className="size-4" />
+                  Reset
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={isSending}
+                  className="w-full sm:w-auto"
+                >
+                  <Send className="size-4" />
+                  {isSending
+                    ? "Broadcasting..."
+                    : `Broadcast to ${recipientCount !== null ? `${recipientCount} Parents` : "Parents"}`}
+                </Button>
+              </CardFooter>
+            </form>
           </Card>
         </div>
 
         {/* Sent History */}
-        <div className="lg:col-span-2">
-          <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-            <CardHeader className="border-b border-[#E5E9EF] pb-4">
-              <div className="flex items-center gap-2">
-                <History className="size-4 text-[#123B5A]" />
-                <CardTitle className="text-base font-bold text-[#202936]">
-                  Sent Notices Log
-                </CardTitle>
-              </div>
-              <CardDescription className="text-xs text-[#788391]">
-                Recent broadcasts sent to {homeroomName}.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="pt-4 space-y-3">
-              {sentHistory.map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-xl border border-[#E5E9EF] bg-[#EEF1F5]/40 p-3 space-y-1"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="text-xs font-bold text-[#202936] line-clamp-1">
-                      {item.title}
-                    </p>
-                    <Badge
-                      variant="outline"
-                      className={cn(
-                        "rounded-full text-[10px] font-bold shrink-0",
-                        item.priority === "urgent"
-                          ? "border-rose-300 bg-rose-50 text-rose-700"
-                          : item.priority === "important"
-                            ? "border-amber-300 bg-amber-50 text-amber-700"
-                            : "border-slate-300 bg-slate-50 text-slate-700"
-                      )}
-                    >
-                      {item.priority}
-                    </Badge>
-                  </div>
-                  <p className="text-[11px] text-[#788391] line-clamp-2">
-                    {item.content}
-                  </p>
-                  <div className="flex items-center justify-between pt-1 text-[10px] text-[#788391]">
-                    <span>{item.sentAt}</span>
-                    <span className="font-semibold text-[#123B5A]">{item.recipientCount} Parents</span>
-                  </div>
+        <div className="lg:col-span-6">
+          <Card className="py-0 gap-0">
+            <CardHeader>
+              <div>
+                <div className="flex items-center gap-2">
+                  <History className="size-4 text-foreground" />
+                  <CardTitle>Sent Notices Log</CardTitle>
                 </div>
-              ))}
+                <CardDescription>
+                  Recent broadcasts sent to {homeroomName}.
+                </CardDescription>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {sentHistory.length === 0 ? (
+                <EmptyState
+                  compact
+                  icon={<Megaphone />}
+                  title="No parent notices sent yet"
+                  description="Broadcasted circulars to homeroom parents will appear here."
+                />
+              ) : (
+                sentHistory.map((item) => (
+                  <div
+                    key={item.id}
+                    className="rounded-xl border border-border bg-muted/30 p-3.5 space-y-1.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="text-xs font-bold text-foreground line-clamp-1">
+                        {item.title}
+                      </p>
+                      <Badge
+                        variant={
+                          item.priority === "urgent"
+                            ? "error"
+                            : item.priority === "important"
+                              ? "warning"
+                              : "neutral"
+                        }
+                        size="sm"
+                      >
+                        {item.priority}
+                      </Badge>
+                    </div>
+                    <p className="text-xs text-muted-foreground line-clamp-2">
+                      {item.content}
+                    </p>
+                    <div className="flex items-center justify-between pt-1 text-[11px] text-muted-foreground">
+                      <span>{item.sentAt}</span>
+                      <span className="font-semibold text-foreground">{item.recipientCount} Parents</span>
+                    </div>
+                  </div>
+                ))
+              )}
             </CardContent>
           </Card>
         </div>

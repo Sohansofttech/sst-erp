@@ -180,8 +180,7 @@ export default function SectionStudentsPage() {
           label="Total Students"
           value={students.length}
           icon={<Users />}
-          variant="dark"
-          tone="darkNavy"
+          tone="neutral"
           description={`${homeroomName} (Homeroom)`}
         />
         <StatCard

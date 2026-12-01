@@ -169,8 +169,7 @@ export default function HodDashboardPage() {
           label="Department Faculty"
           value={facultyLoad.length}
           icon={<Users />}
-          variant="dark"
-          tone="darkNavy"
+          tone="neutral"
           description={deptName}
         />
         <StatCard

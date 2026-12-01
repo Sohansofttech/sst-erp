@@ -10,7 +10,9 @@ import {
   CheckCheck,
   ExternalLink,
   Megaphone,
+  MessageSquare,
   Pin,
+  RotateCcw,
   Send,
   ShieldCheck,
   Users,
@@ -21,10 +23,15 @@ import { cn } from "@/lib/utils"
 import {
   EmptyState,
   ErrorState,
+  FormField,
   LoadingState,
   PageHeader,
   StatCard,
   StatusBadge,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
 } from "@/components/shared"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -32,6 +39,7 @@ import {
   Card,
   CardContent,
   CardDescription,
+  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
@@ -45,7 +53,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import {
   createAnnouncement,
@@ -340,22 +347,21 @@ export default function TeacherCommunicationPage() {
           label="Published Broadcasts"
           value={announcements.length}
           icon={<Megaphone />}
-          variant="dark"
-          tone="darkNavy"
+          tone="neutral"
           description={`${pinnedCount} pinned circular(s)`}
         />
         <StatCard
           label="Unread Notifications"
           value={unreadCount}
           icon={<Bell />}
-          tone="warning"
+          tone={unreadCount > 0 ? "warning" : "neutral"}
           description="Timetable, Leave & Assessment alerts"
         />
         <StatCard
           label="Assigned Sections"
           value={classes.length}
           icon={<Users />}
-          tone="teal"
+          tone="neutral"
           description="Eligible announcement cohorts"
         />
         <StatCard
@@ -368,52 +374,66 @@ export default function TeacherCommunicationPage() {
       </div>
 
       <Tabs defaultValue="announcements" className="space-y-4">
-        <div className="overflow-x-auto pb-1">
-          <TabsList className="inline-flex w-auto min-w-full sm:grid sm:grid-cols-3 rounded-xl border border-[#E5E9EF] bg-[#EEF1F5] p-1">
-            <TabsTrigger value="announcements" className="shrink-0 rounded-lg data-[state=active]:bg-[#123B5A] data-[state=active]:text-white data-[state=active]:font-semibold">
-              Academic Announcements ({announcements.length})
-            </TabsTrigger>
-            <TabsTrigger value="notifications" className="shrink-0 rounded-lg data-[state=active]:bg-[#123B5A] data-[state=active]:text-white data-[state=active]:font-semibold">
-              Notification Center ({unreadCount} unread)
-            </TabsTrigger>
-            <TabsTrigger value="inquiries" className="shrink-0 rounded-lg data-[state=active]:bg-[#123B5A] data-[state=active]:text-white data-[state=active]:font-semibold">
-              Admin Inquiries & Queries ({teacherQueries.length})
-            </TabsTrigger>
-          </TabsList>
-        </div>
+        <TabsList>
+          <TabsTrigger
+            value="announcements"
+            icon={<Megaphone />}
+            count={announcements.length}
+          >
+            Academic Announcements
+          </TabsTrigger>
+          <TabsTrigger
+            value="notifications"
+            icon={<Bell />}
+            count={unreadCount}
+            countLabel="unread"
+          >
+            Notification Center
+          </TabsTrigger>
+          <TabsTrigger
+            value="inquiries"
+            icon={<MessageSquare />}
+            count={teacherQueries.length}
+          >
+            Admin Inquiries & Queries
+          </TabsTrigger>
+        </TabsList>
 
         <TabsContent value="announcements" className="space-y-6">
-          <div className="grid gap-6 lg:grid-cols-12">
+          <div className="grid gap-6 lg:grid-cols-12 items-start">
             {/* Compose Announcement */}
-            <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs lg:col-span-5">
+            <Card className="lg:col-span-6 py-0 gap-0">
               <CardHeader>
-                <CardTitle className="text-lg font-bold text-[#202936]">
-                  Publish Academic Announcement
-                </CardTitle>
-                <CardDescription className="text-sm text-[#788391]">
-                  Target specific class sections or department cohorts via official campus channels.
-                </CardDescription>
+                <div>
+                  <CardTitle>Publish Academic Announcement</CardTitle>
+                  <CardDescription>
+                    Target specific class sections or department cohorts via official campus channels.
+                  </CardDescription>
+                </div>
               </CardHeader>
-              <CardContent>
-                <form onSubmit={handlePublish} className="space-y-4">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ann-title" className="text-xs font-semibold text-[#202936]">Headline</Label>
-                    <Input
-                      id="ann-title"
-                      placeholder="e.g. Lab Journal Submission Deadline Extended"
-                      className="rounded-xl border-[#E5E9EF] bg-white text-[#202936] focus-visible:ring-[#F5A000]"
-                      {...form.register("title")}
-                    />
-                    {form.formState.errors.title && (
-                      <p className="text-xs text-rose-600">
-                        {form.formState.errors.title.message}
-                      </p>
-                    )}
-                  </div>
+              <form onSubmit={handlePublish} noValidate>
+                <CardContent className="space-y-5">
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    <FormField
+                      label="Headline"
+                      htmlFor="ann-title"
+                      required
+                      error={form.formState.errors.title?.message}
+                      className="md:col-span-2"
+                    >
+                      <Input
+                        id="ann-title"
+                        placeholder="e.g. Lab Journal Submission Deadline Extended"
+                        aria-invalid={Boolean(form.formState.errors.title)}
+                        {...form.register("title")}
+                      />
+                    </FormField>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="ann-audience" className="text-xs font-semibold text-[#202936]">Target Audience</Label>
+                    <FormField
+                      label="Target Audience"
+                      htmlFor="ann-audience"
+                      required
+                    >
                       <Select
                         value={audienceVal}
                         onValueChange={(val) =>
@@ -423,10 +443,10 @@ export default function TeacherCommunicationPage() {
                           )
                         }
                       >
-                        <SelectTrigger id="ann-audience" className="rounded-xl border-[#E5E9EF] bg-white text-[#202936]">
+                        <SelectTrigger id="ann-audience">
                           <SelectValue />
                         </SelectTrigger>
-                        <SelectContent className="rounded-xl border-[#E5E9EF]">
+                        <SelectContent>
                           <SelectItem value="Class & Parents">
                             Class & Parents
                           </SelectItem>
@@ -439,10 +459,13 @@ export default function TeacherCommunicationPage() {
                           <SelectItem value="All Staff">All Staff</SelectItem>
                         </SelectContent>
                       </Select>
-                    </div>
+                    </FormField>
 
-                    <div className="space-y-1.5">
-                      <Label htmlFor="ann-priority" className="text-xs font-semibold text-[#202936]">Priority</Label>
+                    <FormField
+                      label="Priority"
+                      htmlFor="ann-priority"
+                      required
+                    >
                       <Select
                         value={priorityVal}
                         onValueChange={(val) =>
@@ -452,128 +475,153 @@ export default function TeacherCommunicationPage() {
                           )
                         }
                       >
-                        <SelectTrigger id="ann-priority" className="rounded-xl border-[#E5E9EF] bg-white text-[#202936]">
+                        <SelectTrigger id="ann-priority">
                           <SelectValue />
                         </SelectTrigger>
-                        <SelectContent className="rounded-xl border-[#E5E9EF]">
+                        <SelectContent>
                           <SelectItem value="normal">Normal</SelectItem>
                           <SelectItem value="important">Important</SelectItem>
                           <SelectItem value="urgent">Urgent</SelectItem>
                         </SelectContent>
                       </Select>
-                    </div>
-                  </div>
+                    </FormField>
 
-                  {needsSections && (
-                    <div className="space-y-2 rounded-xl border border-[#E5E9EF] bg-[#EEF1F5]/50 p-3">
-                      <Label className="text-xs font-bold text-[#202936]">
-                        Target Assigned Sections
-                      </Label>
-                      <div className="flex flex-wrap gap-3">
-                        {classes.map((cls) => {
-                          const label = `${cls.className} - ${cls.section}`
-                          const checked = selectedClasses.includes(label)
-                          return (
-                            <label
-                              key={cls.id}
-                              className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#202936]"
-                            >
-                              <Checkbox
-                                checked={checked}
-                                onCheckedChange={() => toggleClassTarget(label)}
-                              />
-                              <span>
-                                {label} ({cls.studentCount})
-                              </span>
-                            </label>
-                          )
-                        })}
+                    {needsSections && (
+                      <div className="md:col-span-2 space-y-2 rounded-xl border border-border bg-muted/40 p-3.5">
+                        <Label required>Target Assigned Sections</Label>
+                        <div className="flex flex-wrap gap-3 pt-1">
+                          {classes.map((cls) => {
+                            const label = `${cls.className} - ${cls.section}`
+                            const checked = selectedClasses.includes(label)
+                            return (
+                              <label
+                                key={cls.id}
+                                className="flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5 text-xs font-semibold text-foreground transition-colors hover:border-primary/50"
+                              >
+                                <Checkbox
+                                  checked={checked}
+                                  onCheckedChange={() => toggleClassTarget(label)}
+                                />
+                                <span>
+                                  {label} ({cls.studentCount})
+                                </span>
+                              </label>
+                            )
+                          })}
+                        </div>
                       </div>
-                    </div>
-                  )}
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ann-content" className="text-xs font-semibold text-[#202936]">Message Body</Label>
-                    <Textarea
-                      id="ann-content"
-                      rows={4}
-                      placeholder="Write syllabus reminders, exam instructions, or PTI timings..."
-                      className="rounded-xl border-[#E5E9EF] bg-white text-[#202936] focus-visible:ring-[#F5A000]"
-                      {...form.register("content")}
-                    />
-                    {form.formState.errors.content && (
-                      <p className="text-xs text-rose-600">
-                        {form.formState.errors.content.message}
-                      </p>
                     )}
+
+                    <FormField
+                      label="Message Body"
+                      htmlFor="ann-content"
+                      required
+                      error={form.formState.errors.content?.message}
+                      helperText="Include syllabus reminders, exam instructions, or PTI timings."
+                      className="md:col-span-2"
+                    >
+                      <Textarea
+                        id="ann-content"
+                        rows={4}
+                        placeholder="Write syllabus reminders, exam instructions, or PTI timings..."
+                        aria-invalid={Boolean(form.formState.errors.content)}
+                        {...form.register("content")}
+                      />
+                    </FormField>
                   </div>
 
-                  <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-[#202936]">
+                  <label className="flex cursor-pointer items-center gap-2.5 text-xs font-semibold text-foreground">
                     <Checkbox
                       checked={pinnedVal}
                       onCheckedChange={(checked) =>
                         form.setValue("isPinned", Boolean(checked))
                       }
                     />
-                    <span>Pin notice to top of student & parent feed</span>
+                    <span>Pin notice to top of student &amp; parent feed</span>
                   </label>
 
                   {/* Delivery Log Preview (Privacy-Safe) */}
-                  <div className="rounded-xl border border-[#123B5A]/20 bg-[#123B5A]/5 p-3.5 text-xs">
-                    <div className="flex items-center justify-between font-bold text-[#123B5A]">
+                  <div className="rounded-xl border border-border bg-muted/40 p-3.5 text-xs">
+                    <div className="flex items-center justify-between gap-2 font-bold text-foreground">
                       <span>Delivery Log Preview</span>
-                      <Badge
-                        variant="outline"
-                        className="border-[#123B5A]/30 bg-white text-[#123B5A] font-semibold"
-                      >
-                        Portal & Digest Gateway
+                      <Badge variant="brand">
+                        Portal &amp; Digest Gateway
                       </Badge>
                     </div>
-                    <div className="mt-1.5 space-y-1 text-[#788391]">
+                    <div className="mt-2 space-y-1 text-muted-foreground">
                       <div>
                         Headline:{" "}
-                        <strong className="text-[#202936]">
+                        <strong className="text-foreground">
                           {titleVal?.trim() || "Untitled Academic Circular"}
                         </strong>
                       </div>
                       <div>
                         Estimated Cohort Reach:{" "}
-                        <strong className="text-[#202936]">
+                        <strong className="text-foreground">
                           {previewRecipientCount} recipient(s)
                         </strong>{" "}
                         ({audienceVal})
                       </div>
-                      <div className="flex items-center gap-1 text-[11px] text-[#123B5A]">
+                      <div className="flex items-center gap-1.5 pt-0.5 text-[11px] text-emerald-700 dark:text-emerald-400">
                         <ShieldCheck className="size-3.5 shrink-0" />
                         <span>
-                          Phone numbers & personal emails remain masked by ERP
+                          Phone numbers &amp; personal emails remain masked by ERP
                           notification gateway.
                         </span>
                       </div>
                     </div>
                   </div>
+                </CardContent>
 
-                  <Button type="submit" className="w-full rounded-xl bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]" disabled={sending}>
+                <CardFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-between">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full sm:w-auto"
+                    disabled={sending}
+                    onClick={() => {
+                      form.reset({
+                        title: "",
+                        audience: "Class & Parents",
+                        priority: "normal",
+                        content: "",
+                        isPinned: false,
+                      })
+                      setSelectedClasses([])
+                    }}
+                  >
+                    <RotateCcw className="size-4" />
+                    Reset
+                  </Button>
+                  <Button
+                    type="submit"
+                    className="w-full sm:w-auto"
+                    disabled={sending}
+                  >
                     <Send className="size-4" />
                     {sending ? "Broadcasting..." : "Publish Announcement"}
                   </Button>
-                </form>
-              </CardContent>
+                </CardFooter>
+              </form>
             </Card>
 
             {/* Announcements Feed & Delivery Audit */}
-            <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs lg:col-span-7">
+            <Card className="lg:col-span-6 py-0 gap-0">
               <CardHeader>
-                <CardTitle className="text-lg font-bold text-[#202936]">
-                  Recent Academic Circulars & Delivery Logs
-                </CardTitle>
-                <CardDescription className="text-sm text-[#788391]">
-                  Aggregate delivery confirmation across portal banners and parent app notifications.
-                </CardDescription>
+                <div>
+                  <CardTitle>
+                    Recent Academic Circulars &amp; Delivery Logs
+                  </CardTitle>
+                  <CardDescription>
+                    Aggregate delivery confirmation across portal banners and parent app notifications.
+                  </CardDescription>
+                </div>
               </CardHeader>
               <CardContent className="space-y-3">
                 {announcements.length === 0 ? (
                   <EmptyState
+                    compact
+                    icon={<Megaphone />}
                     title="No announcements published"
                     description="Create an academic circular using the composer."
                   />
@@ -581,39 +629,31 @@ export default function TeacherCommunicationPage() {
                   announcements.map((ann) => (
                     <div
                       key={ann.id}
-                      className="rounded-xl border border-[#E5E9EF] p-4 bg-white hover:border-[#123B5A]/30 transition-all"
+                      className="rounded-xl border border-border bg-card p-4 transition-colors hover:border-primary/40"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-2">
                           {ann.isPinned && (
-                            <Badge
-                              variant="outline"
-                              className="border-[#F5A000]/30 bg-amber-50 text-[#F5A000] font-semibold"
-                            >
+                            <Badge variant="warning">
                               <Pin className="mr-1 size-3" />
                               Pinned
                             </Badge>
                           )}
-                          <Badge variant="outline" className="border-[#E5E9EF] bg-[#EEF1F5] text-[#202936] font-semibold">{ann.audience}</Badge>
+                          <Badge variant="neutral">{ann.audience}</Badge>
                           {ann.targetClasses?.map((cls) => (
-                            <Badge
-                              key={cls}
-                              variant="outline"
-                              className="border-[#123B5A]/20 bg-[#123B5A]/10 text-[#123B5A] font-semibold"
-                            >
+                            <Badge key={cls} variant="brand">
                               {cls}
                             </Badge>
                           ))}
                           <Badge
-                            variant="outline"
-                            className={cn(
-                              "capitalize font-semibold",
+                            variant={
                               ann.priority === "urgent"
-                                ? "border-rose-200 bg-rose-50 text-rose-700"
+                                ? "error"
                                 : ann.priority === "important"
-                                  ? "border-amber-200 bg-amber-50 text-amber-700"
-                                  : "border-[#E5E9EF] bg-[#EEF1F5] text-[#788391]"
-                            )}
+                                  ? "warning"
+                                  : "neutral"
+                            }
+                            className="capitalize"
                           >
                             {ann.priority}
                           </Badge>
@@ -621,19 +661,19 @@ export default function TeacherCommunicationPage() {
                         <StatusBadge status="Published" />
                       </div>
 
-                      <h3 className="mt-2 font-bold text-[#202936]">
+                      <h3 className="mt-2.5 font-bold text-foreground">
                         {ann.title}
                       </h3>
-                      <p className="mt-1 text-sm text-[#788391]">
+                      <p className="mt-1 text-sm text-muted-foreground">
                         {ann.content}
                       </p>
 
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#E5E9EF] pt-2 text-xs text-[#788391]">
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2.5 text-xs text-muted-foreground">
                         <span>
                           By {ann.authorName} ({ann.authorRole}) •{" "}
                           {ann.publishedAt}
                         </span>
-                        <span className="font-semibold text-emerald-600">
+                        <span className="font-semibold text-emerald-600 dark:text-emerald-400">
                           Delivered via Portal Feed (Contact Info Protected)
                         </span>
                       </div>
@@ -646,13 +686,11 @@ export default function TeacherCommunicationPage() {
         </TabsContent>
 
         <TabsContent value="notifications" className="space-y-4">
-          <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
+          <Card className="py-0 gap-0">
             <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <CardTitle className="text-lg font-bold text-[#202936]">
-                  Notification Center
-                </CardTitle>
-                <CardDescription className="text-sm text-[#788391]">
+                <CardTitle>Notification Center</CardTitle>
+                <CardDescription>
                   Timetable updates, student leave escalations, IA deadlines, and academic announcements.
                 </CardDescription>
               </div>
@@ -662,12 +700,12 @@ export default function TeacherCommunicationPage() {
                   onValueChange={setCategoryFilter}
                 >
                   <SelectTrigger
-                    className="w-full sm:w-44 rounded-xl border-[#E5E9EF] bg-white text-[#202936]"
+                    className="w-full sm:w-44"
                     aria-label="Filter notifications"
                   >
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent className="rounded-xl border-[#E5E9EF]">
+                  <SelectContent>
                     <SelectItem value="all">All Categories</SelectItem>
                     <SelectItem value="timetable">Timetable Changes</SelectItem>
                     <SelectItem value="leave">Leave Approvals</SelectItem>
@@ -683,7 +721,7 @@ export default function TeacherCommunicationPage() {
                   variant="outline"
                   disabled={unreadCount === 0}
                   onClick={handleMarkAllRead}
-                  className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]"
+                  className="w-full sm:w-auto"
                 >
                   <CheckCheck className="size-4" />
                   Mark All Read
@@ -693,8 +731,12 @@ export default function TeacherCommunicationPage() {
             <CardContent className="space-y-3">
               {filteredNotifications.length === 0 ? (
                 <EmptyState
+                  compact
+                  icon={<Bell />}
                   title="No notifications in this category"
                   description="Switch category filter to view other alerts."
+                  actionLabel={categoryFilter !== "all" ? "Show All Categories" : undefined}
+                  onAction={categoryFilter !== "all" ? () => setCategoryFilter("all") : undefined}
                 />
               ) : (
                 filteredNotifications.map((notif) => {
@@ -707,29 +749,29 @@ export default function TeacherCommunicationPage() {
                       className={cn(
                         "flex flex-col justify-between gap-3 rounded-xl border p-4 sm:flex-row sm:items-center transition-all",
                         notif.isRead
-                          ? "border-[#E5E9EF] bg-white"
-                          : "border-[#F5A000]/40 bg-amber-50/30 shadow-xs"
+                          ? "border-border bg-card"
+                          : "border-amber-300/60 bg-amber-50/40 shadow-xs dark:border-amber-500/30 dark:bg-amber-500/10"
                       )}
                     >
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           {!notif.isRead && (
                             <span
-                              className="size-2 rounded-full bg-[#F5A000]"
+                              className="size-2 rounded-full bg-primary"
                               aria-label="Unread"
                             />
                           )}
-                          <span className="font-bold text-[#202936]">
+                          <span className="font-bold text-foreground">
                             {notif.title}
                           </span>
-                          <Badge variant="outline" className="capitalize border-[#E5E9EF] bg-[#EEF1F5] text-[#202936] font-semibold">
+                          <Badge variant="neutral" className="capitalize">
                             {notif.category}
                           </Badge>
                         </div>
-                        <p className="text-sm text-[#788391]">
+                        <p className="text-sm text-muted-foreground">
                           {notif.message}
                         </p>
-                        <div className="text-xs text-[#788391]">
+                        <div className="text-xs text-muted-foreground">
                           {notif.createdAt.replace("T", " ").slice(0, 16)}
                         </div>
                       </div>
@@ -740,13 +782,13 @@ export default function TeacherCommunicationPage() {
                             size="sm"
                             variant="outline"
                             onClick={() => handleMarkRead(notif.id)}
-                            className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]"
+                            className="w-full sm:w-auto"
                           >
                             Mark Read
                           </Button>
                         )}
                         {targetHref && (
-                          <Button asChild size="sm" variant="secondary" className="w-full sm:w-auto rounded-xl bg-[#123B5A] text-white hover:bg-[#1B4D70]">
+                          <Button asChild size="sm" variant="secondary" className="w-full sm:w-auto">
                             <Link href={targetHref}>
                               Open
                               <ExternalLink className="size-3.5" />
@@ -764,59 +806,62 @@ export default function TeacherCommunicationPage() {
 
         {/* Tab 3: Admin Inquiries & Queries */}
         <TabsContent value="inquiries" className="space-y-6">
-          <div className="grid gap-6 lg:grid-cols-12">
+          <div className="grid gap-6 lg:grid-cols-12 items-start">
             {/* Submit Query Form */}
-            <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs lg:col-span-5">
+            <Card className="lg:col-span-6 py-0 gap-0">
               <CardHeader>
-                <CardTitle className="text-lg font-bold text-[#202936]">
-                  Submit Inquiry to Administration
-                </CardTitle>
-                <CardDescription className="text-sm text-[#788391]">
-                  Submit official departmental, academic, leave, or facility inquiries to institution admins.
-                </CardDescription>
+                <div>
+                  <CardTitle>Submit Inquiry to Administration</CardTitle>
+                  <CardDescription>
+                    Submit official departmental, academic, leave, or facility inquiries to institution admins.
+                  </CardDescription>
+                </div>
               </CardHeader>
-              <CardContent>
-                <form onSubmit={handleQuerySubmit} className="space-y-4">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="query-title" className="text-xs font-semibold text-[#202936]">
-                      Subject / Headline
-                    </Label>
-                    <Input
-                      id="query-title"
-                      placeholder="e.g. Request for Lab 3 Equipment Maintenance"
-                      value={querySubject}
-                      onChange={(e) => setQuerySubject(e.target.value)}
-                      className="rounded-xl border-[#E5E9EF] bg-white text-[#202936] focus-visible:ring-[#F5A000]"
+              <form onSubmit={handleQuerySubmit}>
+                <CardContent className="space-y-4">
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    <FormField
+                      label="Subject / Headline"
+                      htmlFor="query-title"
                       required
-                    />
-                  </div>
+                      className="md:col-span-2"
+                    >
+                      <Input
+                        id="query-title"
+                        placeholder="e.g. Request for Lab 3 Equipment Maintenance"
+                        value={querySubject}
+                        onChange={(e) => setQuerySubject(e.target.value)}
+                        required
+                      />
+                    </FormField>
 
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="query-cat" className="text-xs font-semibold text-[#202936]">
-                        Category
-                      </Label>
+                    <FormField
+                      label="Category"
+                      htmlFor="query-cat"
+                      required
+                    >
                       <Select value={queryCategory} onValueChange={(val) => setQueryCategory(val)}>
-                        <SelectTrigger id="query-cat" className="rounded-xl border-[#E5E9EF] bg-white text-[#202936]">
+                        <SelectTrigger id="query-cat">
                           <SelectValue placeholder="Category" />
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value="ACADEMIC">Academic / Syllabus</SelectItem>
                           <SelectItem value="DEPARTMENTAL">Departmental Affairs</SelectItem>
                           <SelectItem value="EXAMINATION">Exam Duty / Evaluation</SelectItem>
-                          <SelectItem value="LEAVE">Leave & Attendance</SelectItem>
+                          <SelectItem value="LEAVE">Leave &amp; Attendance</SelectItem>
                           <SelectItem value="INFRASTRUCTURE">Campus Infrastructure</SelectItem>
                           <SelectItem value="GENERAL">General Inquiries</SelectItem>
                         </SelectContent>
                       </Select>
-                    </div>
+                    </FormField>
 
-                    <div className="space-y-1.5">
-                      <Label htmlFor="query-priority" className="text-xs font-semibold text-[#202936]">
-                        Priority
-                      </Label>
+                    <FormField
+                      label="Priority"
+                      htmlFor="query-priority"
+                      required
+                    >
                       <Select value={queryPriority} onValueChange={(val) => setQueryPriority(val)}>
-                        <SelectTrigger id="query-priority" className="rounded-xl border-[#E5E9EF] bg-white text-[#202936]">
+                        <SelectTrigger id="query-priority">
                           <SelectValue placeholder="Priority" />
                         </SelectTrigger>
                         <SelectContent>
@@ -824,58 +869,78 @@ export default function TeacherCommunicationPage() {
                           <SelectItem value="URGENT">Urgent</SelectItem>
                         </SelectContent>
                       </Select>
-                    </div>
-                  </div>
+                    </FormField>
 
-                  <div className="space-y-1.5">
-                    <Label htmlFor="query-desc" className="text-xs font-semibold text-[#202936]">
-                      Detailed Description / Inquiry Notes
-                    </Label>
-                    <Textarea
-                      id="query-desc"
-                      rows={4}
-                      value={queryDescription}
-                      onChange={(e) => setQueryDescription(e.target.value)}
-                      placeholder="Detail the complete context, room number, course code, or dates required for administration action..."
-                      className="rounded-xl border-[#E5E9EF] bg-white text-[#202936] focus-visible:ring-[#F5A000] leading-relaxed"
+                    <FormField
+                      label="Detailed Description / Inquiry Notes"
+                      htmlFor="query-desc"
                       required
-                    />
+                      className="md:col-span-2"
+                    >
+                      <Textarea
+                        id="query-desc"
+                        rows={4}
+                        value={queryDescription}
+                        onChange={(e) => setQueryDescription(e.target.value)}
+                        placeholder="Detail the complete context, room number, course code, or dates required for administration action..."
+                        className="leading-relaxed"
+                        required
+                      />
+                    </FormField>
                   </div>
+                </CardContent>
 
+                <CardFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-between">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full sm:w-auto"
+                    disabled={submittingQuery}
+                    onClick={() => {
+                      setQuerySubject("")
+                      setQueryDescription("")
+                      setQueryCategory("ACADEMIC")
+                      setQueryPriority("NORMAL")
+                    }}
+                  >
+                    <RotateCcw className="size-4" />
+                    Reset
+                  </Button>
                   <Button
                     type="submit"
+                    variant="secondary"
                     disabled={submittingQuery || !querySubject.trim() || !queryDescription.trim()}
-                    className="w-full rounded-xl bg-[#123B5A] text-white hover:bg-[#0F2F48] transition cursor-pointer"
+                    className="w-full sm:w-auto"
                   >
-                    <Send className="mr-2 size-4" />
+                    <Send className="size-4" />
                     {submittingQuery ? "Submitting Inquiry..." : "Submit to Administration"}
                   </Button>
-                </form>
-              </CardContent>
+                </CardFooter>
+              </form>
             </Card>
 
             {/* Queries & Responses List */}
-            <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs lg:col-span-7">
+            <Card className="lg:col-span-6 py-0 gap-0">
               <CardHeader>
-                <div className="flex items-center justify-between">
-                  <div>
-                    <CardTitle className="text-lg font-bold text-[#202936]">
-                      Inquiry History & Adjudication Status
-                    </CardTitle>
-                    <CardDescription className="text-sm text-[#788391]">
-                      Real-time responses and administrative remarks from campus leadership.
-                    </CardDescription>
-                  </div>
-                  <Badge variant="outline" className="border-[#E5E9EF] bg-[#EEF1F5] text-[#202936] font-semibold">
-                    {teacherQueries.length} Total
-                  </Badge>
+                <div>
+                  <CardTitle>
+                    Inquiry History &amp; Adjudication Status
+                  </CardTitle>
+                  <CardDescription>
+                    Real-time responses and administrative remarks from campus leadership.
+                  </CardDescription>
                 </div>
+                <Badge variant="neutral">
+                  {teacherQueries.length} Total
+                </Badge>
               </CardHeader>
               <CardContent className="space-y-3">
                 {loadingQueries ? (
-                  <p className="text-xs text-[#788391] text-center py-6">Loading inquiries...</p>
+                  <LoadingState compact title="Loading inquiries..." rows={2} />
                 ) : teacherQueries.length === 0 ? (
                   <EmptyState
+                    compact
+                    icon={<MessageSquare />}
                     title="No inquiries submitted"
                     description="You have not submitted any administrative inquiries or assistance requests yet."
                   />
@@ -883,50 +948,51 @@ export default function TeacherCommunicationPage() {
                   teacherQueries.map((q) => (
                     <div
                       key={q.id}
-                      className="rounded-xl border border-[#E5E9EF] p-4 bg-white space-y-2 hover:border-[#123B5A]/30 transition"
+                      className="rounded-xl border border-border bg-card p-4 space-y-2 transition hover:border-primary/40"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <div className="flex items-center gap-2">
-                            <h4 className="text-sm font-bold text-[#202936]">{q.subject}</h4>
-                            <span
-                              className={`text-[9px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h4 className="text-sm font-bold text-foreground">{q.subject}</h4>
+                            <Badge
+                              variant={
                                 q.status === "RESOLVED"
-                                  ? "bg-[#DCFCE7] text-[#15803D]"
-                                  : q.status === "IN_PROGRESS"
-                                  ? "bg-[#DBEAFE] text-[#1E40AF]"
+                                  ? "success"
                                   : q.status === "REJECTED"
-                                  ? "bg-[#FEE2E2] text-[#B91C1C]"
-                                  : "bg-[#FEF3C7] text-[#B45309]"
-                              }`}
+                                    ? "error"
+                                    : q.status === "IN_PROGRESS"
+                                      ? "brand"
+                                      : "warning"
+                              }
+                              className="text-[10px] uppercase tracking-wider"
                             >
                               {q.status.replace("_", " ")}
-                            </span>
+                            </Badge>
                           </div>
-                          <span className="text-[11px] text-[#788391] uppercase tracking-wider font-semibold block mt-0.5">
+                          <span className="text-[11px] text-muted-foreground uppercase tracking-wider font-semibold block mt-0.5">
                             {q.category} &bull; {new Date(q.createdAt).toLocaleDateString()}
                           </span>
                         </div>
                       </div>
 
-                      <p className="text-xs text-[#475569] leading-relaxed whitespace-pre-wrap">
+                      <p className="text-xs text-muted-foreground leading-relaxed whitespace-pre-wrap">
                         {q.description}
                       </p>
 
                       {q.adminRemarks ? (
-                        <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 text-xs text-emerald-950 mt-2 space-y-1">
-                          <span className="font-semibold block text-[11px] text-emerald-800">
+                        <div className="p-3 bg-emerald-50 rounded-xl border border-emerald-200 text-xs text-emerald-950 dark:bg-emerald-500/10 dark:border-emerald-500/30 dark:text-emerald-200 mt-2 space-y-1">
+                          <span className="font-semibold block text-[11px] text-emerald-800 dark:text-emerald-300">
                             Administrator Response:
                           </span>
                           <p className="leading-relaxed">{q.adminRemarks}</p>
                           {q.reviewedByName && (
-                            <span className="text-[10px] text-emerald-700 block font-medium">
+                            <span className="text-[10px] text-emerald-700 dark:text-emerald-400 block font-medium">
                               Reviewed by: {q.reviewedByName}
                             </span>
                           )}
                         </div>
                       ) : (
-                        <p className="text-[11px] text-[#94A3B8] italic mt-1">
+                        <p className="text-[11px] text-muted-foreground italic mt-1">
                           Awaiting administrative review.
                         </p>
                       )}

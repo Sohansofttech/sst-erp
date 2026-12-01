@@ -1208,8 +1208,29 @@ export async function updateAdmissionApplication(
 // 2. STUDENTS & ENROLLMENT
 // ----------------------------------------------------------------------------
 export async function getStudents(institutionId: string, options?: { search?: string; status?: string; take?: number }) {
+  const archivedSettingPromise = db.platformSetting
+    .findUnique({ where: { key: `archived_students:${institutionId}` } })
+    .catch(() => null);
+
+  const attachArchiveFlags = async (rows: any[]) => {
+    const archivedSetting = await archivedSettingPromise;
+    const archivedList: any[] = Array.isArray(archivedSetting?.value)
+      ? (archivedSetting?.value as any[])
+      : [];
+    const archivedMap = new Map(archivedList.map((a: any) => [a.id, a]));
+    return rows.map((s: any) => {
+      const archiveRecord =
+        archivedMap.get(s.id) || (s.userId ? archivedMap.get(s.userId) : null);
+      return {
+        ...s,
+        isArchived: Boolean(archiveRecord),
+        archivedAt: archiveRecord?.archivedAt || null,
+      };
+    });
+  };
+
   try {
-    // If status filter is passed, since PostgreSQL column is text, query via raw SQL to avoid type "StudentStatus" does not exist
+    // If status filter is passed, since PostgreSQL column may be text/enum, query via raw SQL safely
     if (options?.status) {
       const status = options.status.toUpperCase();
       const search = options?.search ? `%${options.search.trim().toLowerCase()}%` : null;
@@ -1222,15 +1243,15 @@ export async function getStudents(institutionId: string, options?: { search?: st
         LEFT JOIN courses c ON s."currentCourseId"::text = c.id
         LEFT JOIN academic_years ay ON s."currentAcademicYearId"::text = ay.id
         WHERE s."institutionId" = ${institutionId}
-          AND s.status = ${status}
+          AND s.status::text = ${status}
           AND (${search}::text IS NULL OR LOWER(s."fullName") LIKE ${search} OR LOWER(s."rollNumber") LIKE ${search} OR LOWER(s.email) LIKE ${search})
         ORDER BY s."createdAt" DESC
         LIMIT ${options?.take || 100};
       `;
-      return rows;
+      return await attachArchiveFlags(rows);
     }
 
-    return await db.student.findMany({
+    const students = await db.student.findMany({
       where: {
         institutionId,
         ...(options?.search
@@ -1254,6 +1275,7 @@ export async function getStudents(institutionId: string, options?: { search?: st
       orderBy: { createdAt: "desc" },
       take: options?.take || 100,
     });
+    return await attachArchiveFlags(students);
   } catch (err: any) {
     console.warn("getStudents query fallback to raw SQL:", err.message);
     try {
@@ -1269,7 +1291,7 @@ export async function getStudents(institutionId: string, options?: { search?: st
         ORDER BY s."createdAt" DESC
         LIMIT ${options?.take || 100};
       `;
-      return fallbackRows;
+      return await attachArchiveFlags(fallbackRows);
     } catch {
       return [];
     }
@@ -6792,14 +6814,15 @@ export async function archiveOrDeleteStudent(
     throw new Error("Student not found or access denied.");
   }
 
-  // Check for dependent records (attendance, exams, fees)
+  // Check for tenant-scoped dependent records (attendance, fees, exams)
   let hasHistoricalRecords = false;
   let dependentReason = "";
 
   try {
     const attCount: any[] = await db.$queryRawUnsafe(
-      `SELECT count(*) as count FROM attendance_records WHERE "studentId" = $1`,
-      studentId
+      `SELECT count(*) as count FROM attendance_records WHERE "studentId" = $1 AND "institutionId" = $2`,
+      studentId,
+      institutionId
     );
     if (parseInt(attCount[0]?.count || "0", 10) > 0) {
       hasHistoricalRecords = true;
@@ -6810,8 +6833,9 @@ export async function archiveOrDeleteStudent(
   if (!hasHistoricalRecords) {
     try {
       const feeCount: any[] = await db.$queryRawUnsafe(
-        `SELECT count(*) as count FROM fee_payments WHERE "studentId" = $1`,
-        studentId
+        `SELECT count(*) as count FROM fee_payments WHERE "studentId" = $1 AND "institutionId" = $2`,
+        studentId,
+        institutionId
       );
       if (parseInt(feeCount[0]?.count || "0", 10) > 0) {
         hasHistoricalRecords = true;
@@ -6823,8 +6847,9 @@ export async function archiveOrDeleteStudent(
   if (!hasHistoricalRecords) {
     try {
       const examCount: any[] = await db.$queryRawUnsafe(
-        `SELECT count(*) as count FROM exam_results WHERE "studentId" = $1`,
-        studentId
+        `SELECT count(*) as count FROM exam_results WHERE "studentId" = $1 AND "institutionId" = $2`,
+        studentId,
+        institutionId
       );
       if (parseInt(examCount[0]?.count || "0", 10) > 0) {
         hasHistoricalRecords = true;
@@ -6839,30 +6864,77 @@ export async function archiveOrDeleteStudent(
     );
   }
 
-  // Soft-delete / Archive
-  const updated = await db.student.update({
-    where: { id: studentId },
-    data: {
-      status: "ARCHIVED" as any,
-    },
-  });
+  const settingKey = `archived_students:${institutionId}`;
+  const nowIso = new Date().toISOString();
 
-  // Deactivate associated user login
-  if (student.userId) {
-    await db.user.updateMany({
-      where: { id: student.userId, institutionId },
-      data: { isActive: false, status: "INACTIVE" },
+  // Soft-delete / Archive using valid StudentStatus enum ("INACTIVE") + PlatformSetting registry
+  const updated = await db.$transaction(async (tx) => {
+    const setting = await tx.platformSetting
+      .findUnique({ where: { key: settingKey } })
+      .catch(() => null);
+    const archivedList: any[] = Array.isArray(setting?.value)
+      ? (setting?.value as any[])
+      : [];
+
+    const newArchivedRecord = {
+      id: student.id,
+      userId: student.userId || null,
+      rollNumber: student.rollNumber,
+      fullName: student.fullName,
+      archivedAt: nowIso,
+      mode,
+    };
+
+    const nextList = [
+      ...archivedList.filter(
+        (a: any) => a.id !== student.id && (!student.userId || a.id !== student.userId)
+      ),
+      newArchivedRecord,
+    ];
+
+    await tx.platformSetting.upsert({
+      where: { key: settingKey },
+      create: {
+        key: settingKey,
+        value: nextList,
+        description: `Archived students for institution ${institutionId}`,
+      },
+      update: {
+        value: nextList,
+      },
     });
-  }
 
-  await recordAuditLog(db, {
-    institutionId,
-    userId: student.userId || null,
-    actorUserId: null,
-    action: "STUDENT_ARCHIVED",
-    entityType: "STUDENT",
-    entityId: studentId,
-    newValuesJson: JSON.stringify({ status: "ARCHIVED", mode }),
+    await tx.student.updateMany({
+      where: { id: studentId, institutionId },
+      data: {
+        status: "INACTIVE",
+      },
+    });
+
+    if (student.userId) {
+      await tx.user.updateMany({
+        where: { id: student.userId, institutionId },
+        data: { isActive: false, status: "INACTIVE" },
+      });
+    }
+
+    await recordAuditLog(tx, {
+      institutionId,
+      userId: student.userId || null,
+      actorUserId: null,
+      action: "STUDENT_ARCHIVED",
+      entityType: "STUDENT",
+      entityId: studentId,
+      newValuesJson: JSON.stringify({ status: "INACTIVE", isArchived: true, mode }),
+    });
+
+    const refreshed = await tx.student.findFirst({
+      where: { id: studentId, institutionId },
+    });
+    return {
+      ...(refreshed || { ...student, status: "INACTIVE" }),
+      isArchived: true,
+    };
   });
 
   return updated;
@@ -6881,7 +6953,23 @@ export async function restoreStudent(
     throw new Error("Student not found or access denied.");
   }
 
-  if ((student.status as string) !== "ARCHIVED" && (student.status as string) !== "Archived") {
+  const settingKey = `archived_students:${institutionId}`;
+  const setting = await db.platformSetting
+    .findUnique({ where: { key: settingKey } })
+    .catch(() => null);
+  const archivedList: any[] = Array.isArray(setting?.value)
+    ? (setting?.value as any[])
+    : [];
+
+  const isInArchiveList = archivedList.some(
+    (a: any) => a.id === student.id || (student.userId && a.id === student.userId)
+  );
+  const isInactiveStatus =
+    (student.status as string) === "INACTIVE" ||
+    (student.status as string) === "ARCHIVED" ||
+    (student.status as string) === "Archived";
+
+  if (!isInArchiveList && !isInactiveStatus) {
     return {
       success: true,
       message: "Student is not archived.",
@@ -6890,25 +6978,48 @@ export async function restoreStudent(
     };
   }
 
-  const updated = await db.student.update({
-    where: { id: studentId },
-    data: {
-      status: "ACTIVE",
-    },
-  });
+  const updated = await db.$transaction(async (tx) => {
+    if (isInArchiveList) {
+      const nextList = archivedList.filter(
+        (a: any) => a.id !== student.id && (!student.userId || a.id !== student.userId)
+      );
+      await tx.platformSetting.upsert({
+        where: { key: settingKey },
+        create: {
+          key: settingKey,
+          value: nextList,
+          description: `Archived students for institution ${institutionId}`,
+        },
+        update: {
+          value: nextList,
+        },
+      });
+    }
 
-  await recordAuditLog(db, {
-    institutionId,
-    userId: student.userId || null,
-    actorUserId: actorUserId || null,
-    action: "STUDENT_RESTORED",
-    entityType: "STUDENT",
-    entityId: studentId,
-    newValuesJson: JSON.stringify({
-      status: "ACTIVE",
-      restoredAt: new Date().toISOString(),
-      portalAccessRequiresSetup: true,
-    }),
+    await tx.student.updateMany({
+      where: { id: studentId, institutionId },
+      data: {
+        status: "ACTIVE",
+      },
+    });
+
+    await recordAuditLog(tx, {
+      institutionId,
+      userId: student.userId || null,
+      actorUserId: actorUserId || null,
+      action: "STUDENT_RESTORED",
+      entityType: "STUDENT",
+      entityId: studentId,
+      newValuesJson: JSON.stringify({
+        status: "ACTIVE",
+        restoredAt: new Date().toISOString(),
+        portalAccessRequiresSetup: true,
+      }),
+    });
+
+    return await tx.student.findFirst({
+      where: { id: studentId, institutionId },
+    });
   });
 
   return {
@@ -6938,20 +7049,23 @@ export async function getTeacherDependencies(institutionId: string, staffId: str
   }
 
   const teacherProfileId = user.teacherProfile?.id;
-  const activeSlots = await db.timetableSlot.findMany({
+  // Omit `status: "ACTIVE"` from Prisma `where` to avoid casting to non-existent public.TimetableSlotStatus enum
+  const allSlots = await db.timetableSlot.findMany({
     where: {
       institutionId,
       OR: [
         ...(teacherProfileId ? [{ teacherId: teacherProfileId }] : []),
         { staffId: user.id },
       ],
-      status: "ACTIVE",
     },
     include: {
       subject: true,
       course: true,
     },
   });
+  const activeSlots = allSlots.filter(
+    (s) => !s.status || String(s.status).toUpperCase() === "ACTIVE"
+  );
 
   return {
     user,

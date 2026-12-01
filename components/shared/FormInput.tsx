@@ -14,25 +14,26 @@ export const FormInput = React.forwardRef<HTMLInputElement, FormInputProps>(
       <div className="w-full space-y-1.5">
         <label
           htmlFor={inputId}
-          className="block text-[13px] font-medium text-[#1E293B]"
+          className="block text-[13px] font-semibold text-foreground"
         >
-          {label} {props.required && <span className="text-[#DC2626]">*</span>}
+          {label} {props.required && <span className="text-destructive">*</span>}
         </label>
         <input
           id={inputId}
           ref={ref}
           suppressHydrationWarning
-          className={`w-full h-9 px-3 text-sm bg-white border rounded-md transition-colors focus:outline-none focus:ring-1 focus:ring-[#F5A000] disabled:bg-[#EEF1F5] disabled:cursor-not-allowed ${
+          aria-invalid={Boolean(error)}
+          className={`w-full h-10 px-3.5 text-sm bg-card text-foreground border rounded-xl shadow-xs transition-[color,box-shadow] placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-3 disabled:bg-muted disabled:cursor-not-allowed disabled:opacity-60 ${
             error
-              ? "border-[#DC2626] focus:border-[#DC2626]"
-              : "border-[#E2E8F0] focus:border-[#F5A000]"
-          } text-[#1E293B] ${className}`}
+              ? "border-destructive focus-visible:border-destructive focus-visible:ring-destructive/20"
+              : "border-input focus-visible:border-ring focus-visible:ring-ring/25"
+          } ${className}`}
           {...props}
         />
         {error ? (
-          <p className="mt-1 text-xs text-[#DC2626]">{error}</p>
+          <p role="alert" className="mt-1 text-xs font-medium text-destructive">{error}</p>
         ) : helperText ? (
-          <p className="mt-1 text-xs text-[#64748B]">{helperText}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{helperText}</p>
         ) : null}
       </div>
     );

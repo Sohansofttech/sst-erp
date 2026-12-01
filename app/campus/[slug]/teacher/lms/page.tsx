@@ -410,7 +410,7 @@ export default function TeacherLMSPage() {
           {unitNames.map((unitName) => (
             <Card key={unitName} className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
               <CardHeader className="border-b border-[#E5E9EF] pb-4">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex w-full items-center justify-between gap-2">
                   <CardTitle className="flex items-center gap-2 text-[#202936]">
                     <FolderOpen className="size-4 text-[#F5A000]" />
                     {unitName}

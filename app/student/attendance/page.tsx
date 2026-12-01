@@ -4,9 +4,10 @@ import React, { useEffect, useState } from "react";
 import { PortalLayout } from "@/components/layout/PortalLayout";
 import { Card } from "@/components/shared/Card";
 import { StatCard } from "@/components/shared/StatCard";
+import { LoadingState, Tabs, TabsList, TabsTrigger } from "@/components/shared";
 import { Badge } from "@/components/shared/Badge";
 import { Table } from "@/components/shared/Table";
-import { CheckCircle2, XCircle, Clock, AlertTriangle, LogIn, LogOut, ShieldCheck, RefreshCw } from "lucide-react";
+import { CheckCircle2, XCircle, Clock, AlertTriangle, LogIn, LogOut, ShieldCheck, RefreshCw, BookOpen, CalendarDays } from "lucide-react";
 
 /**
  * Format raw biometric verifier identifiers into user-friendly labels.
@@ -94,7 +95,10 @@ export default function AttendancePage() {
   if (loading) {
     return (
       <PortalLayout portalType="STUDENT" pageTitle="Attendance & In/Out Register">
-        <div className="py-20 text-center text-sm text-[#64748B]">Loading attendance records...</div>
+        <LoadingState
+          title="Loading attendance records"
+          description="Fetching your subject-wise, monthly, and gate attendance logs..."
+        />
       </PortalLayout>
     );
   }
@@ -127,14 +131,21 @@ export default function AttendancePage() {
               ? "success"
               : "error"
           }
-          variant="dark"
-          icon={<CheckCircle2 className="w-5 h-5 text-white" />}
+          tone={
+            !summary?.hasData
+              ? "neutral"
+              : summary?.overallPercentage >= 75
+              ? "success"
+              : "error"
+          }
+          icon={<CheckCircle2 />}
         />
         <StatCard
           title="Total Sessions"
           value={summary?.totalClasses ?? 0}
           subtitle="Conducted this semester"
-          icon={<Clock className="w-5 h-5 text-[#F5A000]" />}
+          tone="neutral"
+          icon={<Clock />}
         />
         <StatCard
           title="Classes Attended"
@@ -142,7 +153,8 @@ export default function AttendancePage() {
           subtitle="Present or excused"
           badgeText="Verified"
           badgeVariant="success"
-          icon={<CheckCircle2 className="w-5 h-5 text-[#F5A000]" />}
+          tone="success"
+          icon={<CheckCircle2 />}
         />
         <StatCard
           title="Total Absences"
@@ -150,53 +162,34 @@ export default function AttendancePage() {
           subtitle={`${summary?.lateClasses ?? 0} late marks`}
           badgeText={summary?.absentClasses > 3 ? "Action Req" : "Normal"}
           badgeVariant={summary?.absentClasses > 3 ? "warning" : "neutral"}
-          icon={<XCircle className="w-5 h-5 text-[#DC2626]" />}
+          tone={summary?.absentClasses > 3 ? "warning" : "neutral"}
+          icon={<XCircle />}
         />
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex gap-2 mb-6 border-b border-[#E2E8F0] pb-2 overflow-x-auto">
-        <button
-          onClick={() => setTab("SUBJECT_WISE")}
-          className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-            tab === "SUBJECT_WISE"
-              ? "bg-[#123B5A] text-white shadow-xs"
-              : "text-[#64748B] hover:text-[#1E293B] hover:bg-white"
-          }`}
-        >
-          Subject-Wise Attendance
-        </button>
-        <button
-          onClick={() => setTab("MONTHLY")}
-          className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-            tab === "MONTHLY"
-              ? "bg-[#123B5A] text-white shadow-xs"
-              : "text-[#64748B] hover:text-[#1E293B] hover:bg-white"
-          }`}
-        >
-          Monthly Attendance
-        </button>
-        <button
-          onClick={() => setTab("DAILY_HISTORY")}
-          className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-            tab === "DAILY_HISTORY"
-              ? "bg-[#123B5A] text-white shadow-xs"
-              : "text-[#64748B] hover:text-[#1E293B] hover:bg-white"
-          }`}
-        >
-          Absence History & Logs
-        </button>
-        <button
-          onClick={() => setTab("IN_OUT")}
-          className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-            tab === "IN_OUT"
-              ? "bg-[#123B5A] text-white shadow-xs"
-              : "text-[#64748B] hover:text-[#1E293B] hover:bg-white"
-          }`}
-        >
-          Campus In/Out Gate Register
-        </button>
-      </div>
+      <Tabs
+        value={tab}
+        onValueChange={(val) =>
+          setTab(val as "SUBJECT_WISE" | "MONTHLY" | "DAILY_HISTORY" | "IN_OUT")
+        }
+        className="mb-6"
+      >
+        <TabsList>
+          <TabsTrigger value="SUBJECT_WISE" icon={<BookOpen />}>
+            Subject-Wise Attendance
+          </TabsTrigger>
+          <TabsTrigger value="MONTHLY" icon={<CalendarDays />}>
+            Monthly Attendance
+          </TabsTrigger>
+          <TabsTrigger value="DAILY_HISTORY" icon={<AlertTriangle />}>
+            Absence History &amp; Logs
+          </TabsTrigger>
+          <TabsTrigger value="IN_OUT" icon={<ShieldCheck />} count={inOutLogs.length}>
+            Campus In/Out Gate Register
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
 
       {tab === "SUBJECT_WISE" && (
         <Card title="Subject-Wise Attendance Breakdown">

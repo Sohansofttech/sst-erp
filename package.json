@@ -9,6 +9,7 @@
     "lint": "eslint",
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
+    "seed:demo-teacher": "tsx prisma/demo-seed-teacher.ts",
     "test": "tsx tests/run-tests.ts",
     "db:check:test": "dotenv -e .env.test -- tsx scripts/check-db-connection.ts",
     "db:seed:test": "dotenv -e .env.test -- tsx prisma/seed.ts",

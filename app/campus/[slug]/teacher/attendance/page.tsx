@@ -541,7 +541,9 @@ export default function TeacherAttendancePage() {
                 <SelectValue placeholder="Select class & section" />
               </SelectTrigger>
               <SelectContent>
-                {classAllocs.map((alloc) => (
+                {Array.from(
+                  new Map(classAllocs.map((c) => [c.sectionId, c])).values()
+                ).map((alloc) => (
                   <SelectItem key={alloc.sectionId} value={alloc.sectionId}>
                     {alloc.className} - Section {alloc.section} (
                     {alloc.studentCount})
@@ -561,7 +563,9 @@ export default function TeacherAttendancePage() {
                 <SelectValue placeholder="Select subject" />
               </SelectTrigger>
               <SelectContent>
-                {sectionSubjects.map((sub) => (
+                {Array.from(
+                  new Map(sectionSubjects.map((s) => [s.subjectId, s])).values()
+                ).map((sub) => (
                   <SelectItem key={sub.subjectId} value={sub.subjectId}>
                     {sub.subjectName} ({sub.subjectCode})
                   </SelectItem>

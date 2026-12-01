@@ -17,6 +17,10 @@ import {
   LoadingState,
   PageHeader,
   StatCard,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
 } from "@/components/shared"
 import { Badge } from "@/components/ui/badge"
 import {
@@ -41,7 +45,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   getSubjectAllocations,
   getTimetable,
@@ -261,10 +264,16 @@ export default function TeacherTimetablePage() {
         <div className="xl:col-span-3">
           <Tabs defaultValue="weekly" className="w-full">
             <div className="flex flex-col justify-between gap-3 pb-3 sm:flex-row sm:items-center">
-              <TabsList>
-                <TabsTrigger value="day">Day View</TabsTrigger>
-                <TabsTrigger value="weekly">Weekly Matrix View</TabsTrigger>
-              </TabsList>
+              <div className="w-full sm:w-auto sm:min-w-[340px]">
+                <TabsList>
+                  <TabsTrigger value="day" icon={<Clock />}>
+                    Day View
+                  </TabsTrigger>
+                  <TabsTrigger value="weekly" icon={<Calendar />}>
+                    Weekly Matrix View
+                  </TabsTrigger>
+                </TabsList>
+              </div>
 
               <div className="flex flex-wrap items-center gap-3 text-[12.5px] text-muted-foreground">
                 <span className="inline-flex items-center gap-1.5">
@@ -498,7 +507,7 @@ export default function TeacherTimetablePage() {
 
         {/* Workload Summary Breakdown Card */}
         <Card className="h-fit rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-          <CardHeader className="border-b border-[#E5E9EF] pb-4">
+          <CardHeader className="flex-col items-stretch gap-1 border-b border-[#E5E9EF] pb-4">
             <CardTitle className="text-[#202936]">Workload Summary</CardTitle>
             <CardDescription className="text-[#788391]">
               Weekly allocation across classes & subjects.

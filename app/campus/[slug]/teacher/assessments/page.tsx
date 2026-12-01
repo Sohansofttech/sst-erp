@@ -21,9 +21,14 @@ import { cn } from "@/lib/utils"
 import {
   EmptyState,
   ErrorState,
+  FormField,
   LoadingState,
   PageHeader,
   StatusBadge,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
   type StatusType,
 } from "@/components/shared"
 import { Badge } from "@/components/ui/badge"
@@ -62,7 +67,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import {
   createInternalAssessment,
@@ -272,8 +276,18 @@ export default function TeacherAssessmentsPage() {
 
   const filteredAssessments = React.useMemo(() => {
     if (selectedSectionFilter === "all") return assessments
-    return assessments.filter((a) => a.sectionId === selectedSectionFilter)
-  }, [assessments, selectedSectionFilter])
+    const selectedAlloc = subjectAllocs.find(
+      (alloc) => alloc.id === selectedSectionFilter
+    )
+    if (!selectedAlloc) {
+      return assessments.filter((a) => a.sectionId === selectedSectionFilter)
+    }
+    return assessments.filter(
+      (a) =>
+        a.sectionId === selectedAlloc.sectionId &&
+        a.subjectId === selectedAlloc.subjectId
+    )
+  }, [assessments, selectedSectionFilter, subjectAllocs])
 
   const activeAssessment = React.useMemo(
     () => assessments.find((a) => a.id === selectedAssessmentId) ?? null,
@@ -530,143 +544,175 @@ export default function TeacherAssessmentsPage() {
       />
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <div className="overflow-x-auto pb-1">
-          <TabsList className="inline-flex w-auto min-w-full sm:grid sm:max-w-xl sm:grid-cols-3">
-            <TabsTrigger value="define" className="shrink-0">Define IA Components</TabsTrigger>
-            <TabsTrigger value="enter" className="shrink-0">Enter Marks</TabsTrigger>
-            <TabsTrigger value="corrections" className="shrink-0">
-              Correction Requests ({correctionAssessments.length})
-            </TabsTrigger>
-          </TabsList>
-        </div>
+        <TabsList>
+          <TabsTrigger value="define" icon={<Plus />}>
+            Define IA Components
+          </TabsTrigger>
+          <TabsTrigger value="enter" icon={<ClipboardCheck />} count={assessments.length}>
+            Enter Marks
+          </TabsTrigger>
+          <TabsTrigger
+            value="corrections"
+            icon={<RotateCcw />}
+            count={correctionAssessments.length}
+          >
+            Correction Requests
+          </TabsTrigger>
+        </TabsList>
 
         {/* Tab 1: Define IA Components */}
-        <TabsContent value="define" className="mt-4 grid gap-6 lg:grid-cols-5">
-          <Card className="lg:col-span-2 rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-            <form onSubmit={handleSubmit(onCreateComponent)}>
-              <CardHeader className="border-b border-[#E5E9EF] pb-4">
-                <CardTitle className="text-[#202936]">Define New IA Component</CardTitle>
-                <CardDescription className="text-[#788391]">
-                  Create an internal test, quiz weightage, or lab evaluation component.
-                </CardDescription>
+        <TabsContent value="define" className="mt-4 grid gap-6 lg:grid-cols-12 items-start">
+          <Card className="lg:col-span-6 py-0 gap-0">
+            <form onSubmit={handleSubmit(onCreateComponent)} noValidate>
+              <CardHeader>
+                <div>
+                  <CardTitle>Define New IA Component</CardTitle>
+                  <CardDescription>
+                    Create an internal test, quiz weightage, or lab evaluation component.
+                  </CardDescription>
+                </div>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="space-y-1.5">
-                  <Label htmlFor="ia-alloc">Class & Subject</Label>
-                  <Select
-                    value={selectedAllocId}
-                    onValueChange={(val) =>
-                      setValue("subjectAllocationId", val, {
-                        shouldValidate: true,
-                      })
-                    }
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <FormField
+                    label="Class & Subject"
+                    htmlFor="ia-alloc"
+                    required
+                    error={formErrors.subjectAllocationId?.message}
+                    className="md:col-span-2"
                   >
-                    <SelectTrigger id="ia-alloc" className="w-full">
-                      <SelectValue placeholder="Select class & subject" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {subjectAllocs.map((alloc) => (
-                        <SelectItem key={alloc.id} value={alloc.id}>
-                          {alloc.className}-{alloc.section} ·{" "}
-                          {alloc.subjectName}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {formErrors.subjectAllocationId && (
-                    <p className="text-xs font-medium text-error">
-                      {formErrors.subjectAllocationId.message}
-                    </p>
-                  )}
-                </div>
+                    <Select
+                      value={selectedAllocId}
+                      onValueChange={(val) =>
+                        setValue("subjectAllocationId", val, {
+                          shouldValidate: true,
+                        })
+                      }
+                    >
+                      <SelectTrigger id="ia-alloc">
+                        <SelectValue placeholder="Select class & subject" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {subjectAllocs.map((alloc) => (
+                          <SelectItem key={alloc.id} value={alloc.id}>
+                            {alloc.className}-{alloc.section} ·{" "}
+                            {alloc.subjectName}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </FormField>
 
-                <div className="space-y-1.5">
-                  <Label htmlFor="ia-title">Assessment Title</Label>
-                  <Input
-                    id="ia-title"
-                    placeholder="e.g., Periodic Test 3 — Triangles & Circles"
-                    {...register("title")}
-                  />
-                  {formErrors.title && (
-                    <p className="text-xs font-medium text-error">
-                      {formErrors.title.message}
-                    </p>
-                  )}
-                </div>
+                  <FormField
+                    label="Assessment Title"
+                    htmlFor="ia-title"
+                    required
+                    error={formErrors.title?.message}
+                    className="md:col-span-2"
+                  >
+                    <Input
+                      id="ia-title"
+                      placeholder="e.g., Periodic Test 3 — Triangles & Circles"
+                      aria-invalid={Boolean(formErrors.title)}
+                      {...register("title")}
+                    />
+                  </FormField>
 
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ia-comp">Component Code</Label>
+                  <FormField
+                    label="Component Code"
+                    htmlFor="ia-comp"
+                    required
+                    error={formErrors.componentName?.message}
+                  >
                     <Input
                       id="ia-comp"
                       placeholder="IA-2 / Lab Test"
+                      aria-invalid={Boolean(formErrors.componentName)}
                       {...register("componentName")}
                     />
-                    {formErrors.componentName && (
-                      <p className="text-xs font-medium text-error">
-                        {formErrors.componentName.message}
-                      </p>
-                    )}
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ia-date">Conducted Date</Label>
+                  </FormField>
+
+                  <FormField
+                    label="Conducted Date"
+                    htmlFor="ia-date"
+                    required
+                    error={formErrors.conductedDate?.message}
+                  >
                     <Input
                       id="ia-date"
                       type="date"
+                      aria-invalid={Boolean(formErrors.conductedDate)}
                       {...register("conductedDate")}
                     />
-                    {formErrors.conductedDate && (
-                      <p className="text-xs font-medium text-error">
-                        {formErrors.conductedDate.message}
-                      </p>
-                    )}
-                  </div>
-                </div>
+                  </FormField>
 
-                <div className="grid gap-3 sm:grid-cols-3">
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ia-max">Max Marks</Label>
+                  <FormField
+                    label="Max Marks"
+                    htmlFor="ia-max"
+                    required
+                    error={formErrors.maxMarks?.message}
+                  >
                     <Input
                       id="ia-max"
                       type="number"
+                      aria-invalid={Boolean(formErrors.maxMarks)}
                       {...register("maxMarks", { valueAsNumber: true })}
                     />
-                    {formErrors.maxMarks && (
-                      <p className="text-xs font-medium text-error">
-                        {formErrors.maxMarks.message}
-                      </p>
-                    )}
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ia-pass">Passing</Label>
+                  </FormField>
+
+                  <FormField
+                    label="Passing Marks"
+                    htmlFor="ia-pass"
+                    required
+                    error={formErrors.passingMarks?.message}
+                  >
                     <Input
                       id="ia-pass"
                       type="number"
+                      aria-invalid={Boolean(formErrors.passingMarks)}
                       {...register("passingMarks", { valueAsNumber: true })}
                     />
-                    {formErrors.passingMarks && (
-                      <p className="text-xs font-medium text-error">
-                        {formErrors.passingMarks.message}
-                      </p>
-                    )}
-                  </div>
-                  <div className="space-y-1.5">
-                    <Label htmlFor="ia-weight">Weightage %</Label>
+                  </FormField>
+
+                  <FormField
+                    label="Weightage (%)"
+                    htmlFor="ia-weight"
+                    required
+                    error={formErrors.weightagePercent?.message}
+                    helperText="Contribution toward final term internal grade."
+                    className="md:col-span-2"
+                  >
                     <Input
                       id="ia-weight"
                       type="number"
+                      aria-invalid={Boolean(formErrors.weightagePercent)}
                       {...register("weightagePercent", { valueAsNumber: true })}
                     />
-                    {formErrors.weightagePercent && (
-                      <p className="text-xs font-medium text-error">
-                        {formErrors.weightagePercent.message}
-                      </p>
-                    )}
-                  </div>
+                  </FormField>
                 </div>
               </CardContent>
-              <CardFooter className="border-t pt-4">
-                <Button type="submit" disabled={creatingIA} className="w-full">
+              <CardFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-between">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full sm:w-auto"
+                  disabled={creatingIA}
+                  onClick={() =>
+                    reset({
+                      subjectAllocationId: subjectAllocs[0]?.id ?? "",
+                      title: "",
+                      componentName: "",
+                      maxMarks: 40,
+                      passingMarks: 14,
+                      weightagePercent: 20,
+                      conductedDate: getTodayDate(),
+                    })
+                  }
+                >
+                  <RotateCcw className="size-4" />
+                  Reset
+                </Button>
+                <Button type="submit" disabled={creatingIA} className="w-full sm:w-auto">
                   <Plus className="size-4" />
                   {creatingIA ? "Creating..." : "Create IA Component"}
                 </Button>
@@ -674,15 +720,25 @@ export default function TeacherAssessmentsPage() {
             </form>
           </Card>
 
-          <Card className="lg:col-span-3 rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-            <CardHeader className="border-b border-[#E5E9EF] pb-4">
-              <CardTitle className="text-[#202936]">Configured IA Components</CardTitle>
-              <CardDescription className="text-[#788391]">
-                Click any component to jump directly to marks entry.
-              </CardDescription>
+          <Card className="lg:col-span-6 py-0 gap-0">
+            <CardHeader>
+              <div>
+                <CardTitle>Configured IA Components</CardTitle>
+                <CardDescription>
+                  Click any component to jump directly to marks entry.
+                </CardDescription>
+              </div>
             </CardHeader>
-            <CardContent className="space-y-3 pt-5">
-              {assessments.map((ia) => (
+            <CardContent className="space-y-3">
+              {assessments.length === 0 ? (
+                <EmptyState
+                  compact
+                  icon={<ClipboardCheck />}
+                  title="No IA components configured"
+                  description="Use the form to define your first internal assessment component."
+                />
+              ) : (
+                assessments.map((ia) => (
                 <div
                   key={ia.id}
                   className="flex flex-col justify-between gap-3 rounded-xl border border-[#E5E9EF] bg-[#EEF1F5]/30 p-4 sm:flex-row sm:items-center"
@@ -717,7 +773,8 @@ export default function TeacherAssessmentsPage() {
                     Open Marks
                   </Button>
                 </div>
-              ))}
+                ))
+              )}
             </CardContent>
           </Card>
         </TabsContent>
@@ -732,10 +789,19 @@ export default function TeacherAssessmentsPage() {
                   value={selectedSectionFilter}
                   onValueChange={(val) => {
                     setSelectedSectionFilter(val)
+                    const selectedAlloc = subjectAllocs.find(
+                      (alloc) => alloc.id === val
+                    )
                     const matching =
                       val === "all"
                         ? assessments[0]
-                        : assessments.find((a) => a.sectionId === val)
+                        : selectedAlloc
+                          ? assessments.find(
+                              (a) =>
+                                a.sectionId === selectedAlloc.sectionId &&
+                                a.subjectId === selectedAlloc.subjectId
+                            )
+                          : assessments.find((a) => a.sectionId === val)
                     if (matching) {
                       handleSelectAssessment(matching.id)
                     }
@@ -748,8 +814,8 @@ export default function TeacherAssessmentsPage() {
                     <SelectItem value="all">All Classes & Subjects</SelectItem>
                     {subjectAllocs.map((alloc) => (
                       <SelectItem
-                        key={alloc.sectionId}
-                        value={alloc.sectionId}
+                        key={alloc.id}
+                        value={alloc.id}
                       >
                         {alloc.className} - {alloc.section} ({alloc.subjectName}
                         )
@@ -977,8 +1043,11 @@ export default function TeacherAssessmentsPage() {
           ) : (
             <EmptyState
               compact
+              icon={<ClipboardCheck />}
               title="No assessment selected"
               description="Select or create an IA component to begin entering marks."
+              actionLabel="Define IA Component"
+              onAction={() => setActiveTab("define")}
             />
           )}
         </TabsContent>
@@ -987,7 +1056,7 @@ export default function TeacherAssessmentsPage() {
         <TabsContent value="corrections" className="mt-4 space-y-4">
           <div className="grid gap-6 lg:grid-cols-2">
             <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-              <CardHeader className="border-b border-[#E5E9EF] pb-4">
+              <CardHeader className="flex-col items-stretch gap-1 border-b border-[#E5E9EF] pb-4">
                 <CardTitle className="text-[#202936]">Active Correction Queue</CardTitle>
                 <CardDescription className="text-[#788391]">
                   Assessments returned by HoD or flagged for marks correction.
@@ -1040,7 +1109,7 @@ export default function TeacherAssessmentsPage() {
             </Card>
 
             <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-              <CardHeader className="border-b border-[#E5E9EF] pb-4">
+              <CardHeader className="flex-col items-stretch gap-1 border-b border-[#E5E9EF] pb-4">
                 <CardTitle className="text-[#202936]">Request Re-open for Locked / Approved IA</CardTitle>
                 <CardDescription className="text-[#788391]">
                   Submit a correction request to re-open a locked or approved marksheet.
