@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { PortalLayout } from "@/components/layout/PortalLayout";
 import { Card } from "@/components/shared/Card";
+import { LoadingState, Tabs, TabsList, TabsTrigger } from "@/components/shared";
 import { Badge } from "@/components/shared/Badge";
 import { Button } from "@/components/shared/Button";
 import { Modal } from "@/components/shared/Modal";
@@ -118,7 +119,10 @@ export default function StudentLmsPage() {
   if (loading) {
     return (
       <PortalLayout portalType="STUDENT" pageTitle="Learning Management System">
-        <div className="py-20 text-center text-sm text-[#64748B]">Loading LMS courses...</div>
+        <LoadingState
+          title="Loading LMS courses"
+          description="Fetching study materials, assignments, and practice quizzes..."
+        />
       </PortalLayout>
     );
   }
@@ -128,38 +132,23 @@ export default function StudentLmsPage() {
   return (
     <PortalLayout portalType="STUDENT" pageTitle="Learning Management System (LMS)">
       {/* Navigation Tabs */}
-      <div className="flex gap-2 mb-6 border-b border-[#E2E8F0] pb-2 overflow-x-auto">
-        <button
-          onClick={() => setTab("MATERIALS")}
-          className={`px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-            tab === "MATERIALS"
-              ? "bg-[#123B5A] text-white shadow-sm"
-              : "text-[#64748B] hover:text-[#1E293B] hover:bg-white"
-          }`}
-        >
-          Study Materials & Notes ({materials?.length ?? 0})
-        </button>
-        <button
-          onClick={() => setTab("ASSIGNMENTS")}
-          className={`px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-            tab === "ASSIGNMENTS"
-              ? "bg-[#123B5A] text-white shadow-sm"
-              : "text-[#64748B] hover:text-[#1E293B] hover:bg-white"
-          }`}
-        >
-          Assignments & Submissions ({assignments?.length ?? 0})
-        </button>
-        <button
-          onClick={() => setTab("QUIZZES")}
-          className={`px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-            tab === "QUIZZES"
-              ? "bg-[#123B5A] text-white shadow-sm"
-              : "text-[#64748B] hover:text-[#1E293B] hover:bg-white"
-          }`}
-        >
-          Practice Quizzes ({quizzes?.length ?? 0})
-        </button>
-      </div>
+      <Tabs
+        value={tab}
+        onValueChange={(val) => setTab(val as "MATERIALS" | "ASSIGNMENTS" | "QUIZZES")}
+        className="mb-6"
+      >
+        <TabsList>
+          <TabsTrigger value="MATERIALS" icon={<BookOpen />} count={materials?.length ?? 0}>
+            Study Materials &amp; Notes
+          </TabsTrigger>
+          <TabsTrigger value="ASSIGNMENTS" icon={<Upload />} count={assignments?.length ?? 0}>
+            Assignments &amp; Submissions
+          </TabsTrigger>
+          <TabsTrigger value="QUIZZES" icon={<HelpCircle />} count={quizzes?.length ?? 0}>
+            Practice Quizzes
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
 
       {tab === "MATERIALS" && (
         <Card title="Course Modules & Study Materials">

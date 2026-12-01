@@ -397,7 +397,7 @@ export default function TeacherAssignmentsPage() {
         />
 
         <Card>
-          <CardHeader>
+          <CardHeader className="flex-col items-stretch gap-1">
             <CardTitle>Student Submissions</CardTitle>
             <CardDescription>
               {reviewingAssignment.submittedCount}/
@@ -553,10 +553,20 @@ export default function TeacherAssignmentsPage() {
     )
   }
 
+  const selectedFilterAlloc =
+    sectionFilter === "all"
+      ? undefined
+      : subjectAllocs.find((s) => s.id === sectionFilter)
   const filteredAssignments =
     sectionFilter === "all"
       ? assignments
-      : assignments.filter((a) => a.sectionId === sectionFilter)
+      : selectedFilterAlloc
+        ? assignments.filter(
+            (a) =>
+              a.sectionId === selectedFilterAlloc.sectionId &&
+              a.subjectId === selectedFilterAlloc.subjectId
+          )
+        : assignments.filter((a) => a.sectionId === sectionFilter)
 
   return (
     <div className="space-y-6">
@@ -583,7 +593,7 @@ export default function TeacherAssignmentsPage() {
               <SelectContent>
                 <SelectItem value="all">All Assigned Sections</SelectItem>
                 {subjectAllocs.map((alloc) => (
-                  <SelectItem key={alloc.sectionId} value={alloc.sectionId}>
+                  <SelectItem key={alloc.id} value={alloc.id}>
                     {alloc.className} - {alloc.section} ({alloc.subjectName})
                   </SelectItem>
                 ))}
@@ -616,10 +626,10 @@ export default function TeacherAssignmentsPage() {
                 ? Math.round((asg.submittedCount / asg.totalStudents) * 100)
                 : 0
             return (
-              <Card key={asg.id} className="flex flex-col justify-between rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-                <CardHeader>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="space-y-1">
+              <Card key={asg.id} className="flex min-w-0 flex-col justify-between rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
+                <CardHeader className="flex-col items-stretch gap-2">
+                  <div className="flex w-full items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge variant="brand" className="rounded-full bg-[#123B5A]/10 text-[#123B5A] border-[#123B5A]/20 font-bold">
                           {asg.className}-{asg.section}
@@ -629,7 +639,7 @@ export default function TeacherAssignmentsPage() {
                           <Badge variant="outline" className="rounded-full border-[#E5E9EF] text-[#788391]">Late Allowed</Badge>
                         )}
                       </div>
-                      <CardTitle className="pt-1 text-[#202936]">{asg.title}</CardTitle>
+                      <CardTitle className="pt-1 text-[#202936] break-words">{asg.title}</CardTitle>
                     </div>
                     <StatusBadge
                       status={
@@ -641,7 +651,7 @@ export default function TeacherAssignmentsPage() {
                       }
                     />
                   </div>
-                  <CardDescription className="text-[#788391]">{asg.description}</CardDescription>
+                  <CardDescription className="text-[#788391] break-words">{asg.description}</CardDescription>
                 </CardHeader>
 
                 <CardContent className="space-y-4">

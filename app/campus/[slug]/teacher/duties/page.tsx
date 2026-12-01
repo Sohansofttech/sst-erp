@@ -102,8 +102,7 @@ function CampusDutiesInner() {
           label="Active Campus Duties"
           value={activeCampusCount}
           icon={<Shield />}
-          variant="dark"
-          tone="darkNavy"
+          tone="neutral"
           description="Weekly standing assignments"
         />
         <StatCard
@@ -131,7 +130,7 @@ function CampusDutiesInner() {
 
       {/* Campus Duties Cards */}
       <Card className="bg-white rounded-2xl border-[#E5E9EF] shadow-xs">
-        <CardHeader className="border-b border-[#E5E9EF] pb-4">
+        <CardHeader className="flex-col items-stretch gap-1 border-b border-[#E5E9EF] pb-4">
           <CardTitle className="text-lg font-bold text-[#202936]">
             Campus Supervision & Standing Assignments
           </CardTitle>

@@ -709,7 +709,7 @@ function mapDbStudentToItem(s: any): StudentItem {
     sectionName: s.sectionName || "",
     batch: s.batch || "2026-2030",
     admissionDate: s.admissionDate ? String(s.admissionDate).split("T")[0] : (s.createdAt ? String(s.createdAt).split("T")[0] : "2026-01-01"),
-    status: (s.status === "ACTIVE" ? "Active" : s.status === "INACTIVE" ? "Inactive" : s.status === "SUSPENDED" ? "Suspended" : s.status === "ALUMNI" ? "Alumni" : "Active") as StudentStatus,
+    status: (s.isArchived ? "Archived" : s.status === "ACTIVE" ? "Active" : s.status === "INACTIVE" ? "Inactive" : s.status === "SUSPENDED" ? "Suspended" : s.status === "ALUMNI" ? "Alumni" : "Active") as StudentStatus,
     guardianIds: Array.isArray(s.guardianLinks) ? s.guardianLinks.map((g: any) => g.guardianAccountId || g.guardianId) : [],
     enrollmentHistory: [],
     portalUserId: s.user?.id || s.userId,

@@ -18,20 +18,20 @@ export const Button: React.FC<ButtonProps> = ({
   ...props
 }) => {
   const baseClasses =
-    "inline-flex items-center justify-center font-bold rounded-md transition-all focus:outline-none focus:ring-2 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer text-[14px]";
+    "inline-flex items-center justify-center font-semibold rounded-xl transition-all focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/40 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer text-[14px]";
 
   const variantClasses = {
-    primary: "bg-[#F5A000] hover:bg-[#E09200] text-white focus:ring-[#F5A000] shadow-xs",
-    secondary: "bg-[#123B5A] hover:bg-[#1B4D70] text-white focus:ring-[#123B5A] shadow-xs",
-    outline: "border border-[#E2E8F0] bg-white text-[#1E293B] hover:bg-[#F8FAFC] focus:ring-[#F5A000]",
-    danger: "bg-rose-600 hover:bg-rose-700 text-white focus:ring-rose-600 shadow-xs",
-    ghost: "text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9] focus:ring-[#64748B]",
+    primary: "bg-[#F5A000] hover:bg-[#E09200] text-white shadow-xs",
+    secondary: "bg-[#123B5A] hover:bg-[#1B4D70] text-white shadow-xs",
+    outline: "border border-border bg-card text-foreground hover:bg-muted shadow-xs",
+    danger: "bg-rose-600 hover:bg-rose-700 text-white shadow-xs",
+    ghost: "text-muted-foreground hover:text-foreground hover:bg-muted",
   };
 
   const sizeClasses = {
-    default: "h-9 px-3 text-xs gap-1.5",
-    sm: "h-8 px-2.5 text-xs gap-1.5",
-    md: "h-9 px-4 text-xs gap-2",
+    default: "h-9 px-3.5 text-xs gap-1.5",
+    sm: "h-8 px-3 text-xs gap-1.5",
+    md: "h-9 px-4 text-sm gap-2",
     lg: "h-10 px-5 text-sm gap-2.5",
   };
 

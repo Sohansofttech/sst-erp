@@ -144,8 +144,7 @@ export function TeacherShellPreview({
           label="Assigned Classes"
           value="6"
           icon={<BookOpen />}
-          variant="dark"
-          tone="darkNavy"
+          tone="neutral"
           trend={{ value: "+1", direction: "up", label: "this term" }}
         />
         <StatCard

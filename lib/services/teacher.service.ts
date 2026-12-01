@@ -783,12 +783,13 @@ export async function getTeacherPortalKpis(
     const resolved = await resolveActiveTeacher(undefined, undefined, normSlug)
     const [notificationsCount, leavesCount] = await Promise.all([
       getTeacherUnreadNotificationCount(resolved.user.id, resolved.institutionId),
-      prisma.student_leaves.count({
+      prisma.approval_requests.count({
         where: {
           institutionId: resolved.institutionId,
+          requestType: "STUDENT_LEAVE",
           status: "PENDING",
         },
-      }).catch(() => 2),
+      }).catch(() => 0),
     ])
     return {
       unreadNotificationsCount: notificationsCount,
@@ -3857,30 +3858,41 @@ export async function getCampusDuties(): Promise<CampusDuty[]> {
   })
 
   return reqs.map((r: any) => {
+    const mapCategory = (raw?: string): CampusDuty["category"] => {
+      const val = String(raw || "").toLowerCase()
+      if (val.includes("assembly")) return "Assembly"
+      if (val.includes("club") || val.includes("event") || val.includes("fest") || val.includes("jury")) return "Club"
+      if (val.includes("transport")) return "Transport"
+      if (val.includes("lab")) return "Lab Supervision"
+      return "Discipline"
+    }
+    const rawStatus = String(r.status || "").toUpperCase()
+    const normalizedStatus: CampusDuty["status"] =
+      rawStatus === "COMPLETED" || rawStatus === "APPROVED" ? "completed" : "active"
+
     try {
       const data = JSON.parse(r.requestedDataJson)
+      const scheduleDate = data.date || r.createdAt.toISOString().slice(0, 10)
+      const startTime = data.startTime || "08:00 AM"
+      const endTime = data.endTime || "09:00 AM"
       return {
         id: r.id,
-        institutionId: activeTenantId,
-        dutyName: r.title,
-        dutyType: data.dutyType || "Discipline & Gate",
+        title: r.title || data.title || data.dutyName || "Campus Duty",
+        category: mapCategory(data.category || data.dutyType),
+        schedule: data.schedule || `${scheduleDate} · ${startTime} – ${endTime}`,
         location: data.location || "Main Campus",
-        date: data.date || r.createdAt.toISOString().slice(0, 10),
-        startTime: data.startTime || "08:00 AM",
-        endTime: data.endTime || "09:00 AM",
-        status: (r.status.toLowerCase() as any) || "scheduled",
+        assignedBy: data.assignedBy || "Principal Office",
+        status: normalizedStatus,
       }
     } catch {
       return {
         id: r.id,
-        institutionId: activeTenantId,
-        dutyName: r.title,
-        dutyType: "Campus Duty",
+        title: r.title || "Campus Duty",
+        category: "Discipline",
+        schedule: `${r.createdAt.toISOString().slice(0, 10)} · 08:00 AM – 09:00 AM`,
         location: "Main Gate",
-        date: r.createdAt.toISOString().slice(0, 10),
-        startTime: "08:00 AM",
-        endTime: "09:00 AM",
-        status: (r.status.toLowerCase() as any) || "scheduled",
+        assignedBy: "Principal Office",
+        status: normalizedStatus,
       }
     }
   })

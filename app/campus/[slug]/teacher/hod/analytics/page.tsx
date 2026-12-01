@@ -104,8 +104,7 @@ export default function HodAnalyticsPage() {
           label="Dept Faculty Count"
           value={facultyLoad.length}
           icon={<Users />}
-          tone="darkNavy"
-          variant="dark"
+          tone="neutral"
           description="Active teaching faculty"
         />
         <StatCard
@@ -134,7 +133,7 @@ export default function HodAnalyticsPage() {
       <div className="grid gap-6 grid-cols-1 lg:grid-cols-2">
         {/* Attendance Distribution Card */}
         <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-          <CardHeader className="border-b border-[#E5E9EF] pb-4">
+          <CardHeader className="flex-col items-stretch gap-1 border-b border-[#E5E9EF] pb-4">
             <CardTitle className="text-base font-bold text-[#202936]">
               Department Attendance Distribution
             </CardTitle>
@@ -167,7 +166,7 @@ export default function HodAnalyticsPage() {
 
         {/* Syllabus Completion Card */}
         <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-          <CardHeader className="border-b border-[#E5E9EF] pb-4">
+          <CardHeader className="flex-col items-stretch gap-1 border-b border-[#E5E9EF] pb-4">
             <CardTitle className="text-base font-bold text-[#202936]">
               Curriculum & Syllabus Completion Progress
             </CardTitle>

@@ -155,8 +155,7 @@ export default function StudentLeaveApprovalsPage() {
           label="Pending Queue"
           value={pendingCount}
           icon={<Clock />}
-          tone={pendingCount > 0 ? "warning" : "primary"}
-          variant="dark"
+          tone={pendingCount > 0 ? "warning" : "neutral"}
           description="Action required by Class Teacher"
         />
         <StatCard
@@ -176,7 +175,7 @@ export default function StudentLeaveApprovalsPage() {
       </div>
 
       <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-        <CardHeader className="border-b border-[#E5E9EF] pb-4">
+        <CardHeader className="flex-col items-stretch gap-1 border-b border-[#E5E9EF] pb-4">
           <CardTitle className="text-lg font-bold text-[#202936]">
             Application Queue ({leaveRequests.length})
           </CardTitle>

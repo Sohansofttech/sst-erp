@@ -24,7 +24,7 @@ function CardHeader({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="card-header"
       className={cn(
-        "@container/card-header flex items-center justify-between gap-1.5 px-6 py-4 border-b border-[#F1F5F9] group-data-[size=sm]/card:px-4",
+        "@container/card-header flex items-center justify-between gap-1.5 px-6 py-4 border-b border-border/70 group-data-[size=sm]/card:px-4",
         className
       )}
       {...props}
@@ -80,7 +80,7 @@ function CardFooter({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="card-footer"
       className={cn(
-        "px-6 py-4 bg-[#F8FAFC] border-t border-[#F1F5F9] rounded-b-xl flex items-center group-data-[size=sm]/card:px-4",
+        "px-6 py-4 bg-muted/40 border-t border-border/70 rounded-b-2xl flex items-center group-data-[size=sm]/card:px-4",
         className
       )}
       {...props}

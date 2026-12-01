@@ -19,10 +19,15 @@ import { cn } from "@/lib/utils"
 import {
   EmptyState,
   ErrorState,
+  FormField,
   LoadingState,
   PageHeader,
   StatCard,
   StatusBadge,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
 } from "@/components/shared"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -58,7 +63,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import {
   createLogBookEntry,
@@ -319,10 +323,20 @@ export default function TeacherLogBookPage() {
     (r) => r.status === "locked" || r.status === "approved"
   ).length
 
+  const selectedLogAlloc =
+    sectionFilter === "all"
+      ? undefined
+      : allocations.find((a) => a.id === sectionFilter)
   const filteredEntries =
     sectionFilter === "all"
       ? entries
-      : entries.filter((e) => e.classId === sectionFilter)
+      : selectedLogAlloc
+        ? entries.filter(
+            (e) =>
+              e.classId === selectedLogAlloc.sectionId &&
+              e.subjectId === selectedLogAlloc.subjectId
+          )
+        : entries.filter((e) => e.classId === sectionFilter)
 
   const filteredReviews =
     reviewFilter === "all"
@@ -335,7 +349,7 @@ export default function TeacherLogBookPage() {
         title="Teaching & Project Log Book"
         subtitle="Maintain daily lecture/lab syllabus logs and review periodic student project & internship logs."
         action={
-          <Button onClick={() => setAddOpen(true)} className="w-full sm:w-auto rounded-xl bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]">
+          <Button onClick={() => setAddOpen(true)} className="w-full sm:w-auto">
             <Plus className="size-4" />
             Log Lecture / Lab Topic
           </Button>
@@ -347,8 +361,7 @@ export default function TeacherLogBookPage() {
           label="My Log Entries"
           value={entries.length}
           icon={<BookOpen />}
-          variant="dark"
-          tone="darkNavy"
+          tone="neutral"
           description="Current term records"
         />
         <StatCard
@@ -362,50 +375,54 @@ export default function TeacherLogBookPage() {
           label="Pending Log Reviews"
           value={pendingStudentReviews}
           icon={<Clock />}
-          tone="warning"
+          tone={pendingStudentReviews > 0 ? "warning" : "neutral"}
           description="Student project logs awaiting review"
         />
         <StatCard
           label="Approved & Locked"
           value={lockedStudentReviews}
           icon={<Lock />}
-          tone="teal"
+          tone="success"
           description="Immutable student log records"
         />
       </div>
 
       <Tabs defaultValue="teaching" className="space-y-4">
-        <div className="overflow-x-auto pb-1">
-          <TabsList className="inline-flex w-auto min-w-full sm:grid sm:grid-cols-2 rounded-xl border border-[#E5E9EF] bg-[#EEF1F5] p-1">
-            <TabsTrigger value="teaching" className="shrink-0 rounded-lg data-[state=active]:bg-[#123B5A] data-[state=active]:text-white data-[state=active]:font-semibold">
-              My Teaching / Lab Log Book ({entries.length})
-            </TabsTrigger>
-            <TabsTrigger value="student-reviews" className="shrink-0 rounded-lg data-[state=active]:bg-[#123B5A] data-[state=active]:text-white data-[state=active]:font-semibold">
-              Student Project / Internship Log Reviews ({reviews.length})
-            </TabsTrigger>
-          </TabsList>
-        </div>
+        <TabsList>
+          <TabsTrigger
+            value="teaching"
+            icon={<BookOpen />}
+            count={entries.length}
+          >
+            My Teaching / Lab Log Book
+          </TabsTrigger>
+          <TabsTrigger
+            value="student-reviews"
+            icon={<ClipboardCheck />}
+            count={reviews.length}
+          >
+            Student Project / Internship Log Reviews
+          </TabsTrigger>
+        </TabsList>
 
         <TabsContent value="teaching" className="space-y-4">
-          <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
+          <Card className="py-0 gap-0">
             <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <CardTitle className="text-lg font-bold text-[#202936]">
-                  Daily Lecture & Practical Register
-                </CardTitle>
-                <CardDescription className="text-sm text-[#788391]">
+                <CardTitle>Daily Lecture &amp; Practical Register</CardTitle>
+                <CardDescription>
                   Track unit-wise topics, pedagogy method, and cumulative syllabus completion.
                 </CardDescription>
               </div>
               <div className="w-full sm:w-64">
                 <Select value={sectionFilter} onValueChange={setSectionFilter}>
-                  <SelectTrigger className="rounded-xl border-[#E5E9EF] bg-white text-[#202936]" aria-label="Filter by class">
+                  <SelectTrigger aria-label="Filter by class">
                     <SelectValue placeholder="All Classes & Subjects" />
                   </SelectTrigger>
-                  <SelectContent className="rounded-xl border-[#E5E9EF]">
-                    <SelectItem value="all">All Classes & Subjects</SelectItem>
+                  <SelectContent>
+                    <SelectItem value="all">All Classes &amp; Subjects</SelectItem>
                     {allocations.map((a) => (
-                      <SelectItem key={a.id} value={a.sectionId}>
+                      <SelectItem key={a.id} value={a.id}>
                         {a.className} - {a.section} • {a.subjectName}
                       </SelectItem>
                     ))}
@@ -417,71 +434,87 @@ export default function TeacherLogBookPage() {
               {filteredEntries.length === 0 ? (
                 <div className="p-6">
                   <EmptyState
+                    compact
+                    icon={<BookOpen />}
                     title="No log entries found"
-                    description="Add a new lecture or lab log entry to record syllabus progress."
+                    description={
+                      sectionFilter !== "all"
+                        ? "No log entries match the selected class filter."
+                        : "Add a new lecture or lab log entry to record syllabus progress."
+                    }
+                    actionLabel={
+                      sectionFilter !== "all"
+                        ? "Show All Classes"
+                        : "Log Lecture / Lab Topic"
+                    }
+                    onAction={
+                      sectionFilter !== "all"
+                        ? () => setSectionFilter("all")
+                        : () => setAddOpen(true)
+                    }
                   />
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <Table className="w-full">
-                    <TableHeader className="bg-[#EEF1F5]/80">
-                      <TableRow className="border-b border-[#E5E9EF]">
-                        <TableHead className="font-bold text-[#788391]">Date & Period</TableHead>
-                        <TableHead className="font-bold text-[#788391]">Class & Subject</TableHead>
-                        <TableHead className="font-bold text-[#788391]">Unit & Topic Covered</TableHead>
-                        <TableHead className="font-bold text-[#788391]">Method</TableHead>
-                        <TableHead className="font-bold text-[#788391]">Progress</TableHead>
-                        <TableHead className="font-bold text-[#788391]">Status</TableHead>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Date &amp; Period</TableHead>
+                        <TableHead>Class &amp; Subject</TableHead>
+                        <TableHead>Unit &amp; Topic Covered</TableHead>
+                        <TableHead>Method</TableHead>
+                        <TableHead>Progress</TableHead>
+                        <TableHead>Status</TableHead>
                       </TableRow>
                     </TableHeader>
-                    <TableBody className="divide-y divide-[#E5E9EF]">
+                    <TableBody>
                       {filteredEntries.map((entry) => (
-                        <TableRow key={entry.id} className="border-b border-[#E5E9EF] hover:bg-[#EEF1F5]/50 transition-colors">
+                        <TableRow key={entry.id}>
                           <TableCell>
-                            <div className="font-bold text-[#202936]">
+                            <div className="font-bold text-foreground">
                               {entry.date}
                             </div>
-                            <div className="text-xs text-[#788391]">
+                            <div className="text-xs text-muted-foreground">
                               Period {entry.period}
                             </div>
                           </TableCell>
                           <TableCell>
-                            <div className="font-bold text-[#202936]">
+                            <div className="font-bold text-foreground">
                               {entry.className} - {entry.section}
                             </div>
-                            <div className="text-xs text-[#788391]">
+                            <div className="text-xs text-muted-foreground">
                               {entry.subjectName}
                             </div>
                           </TableCell>
                           <TableCell className="max-w-md">
-                            <div className="text-xs font-bold text-[#123B5A]">
+                            <div className="text-xs font-bold text-[#123B5A] dark:text-sky-300">
                               {entry.unit}
                             </div>
-                            <div className="text-sm font-medium text-[#202936]">
+                            <div className="text-sm font-medium text-foreground">
                               {entry.topicCovered}
                             </div>
                             {entry.homeworkAssigned && (
-                              <div className="mt-1 text-xs text-[#788391]">
+                              <div className="mt-1 text-xs text-muted-foreground">
                                 HW: {entry.homeworkAssigned}
                               </div>
                             )}
                           </TableCell>
                           <TableCell>
-                            <Badge variant="outline" className="border-[#E5E9EF] bg-[#EEF1F5] text-[#202936]">
+                            <Badge variant="neutral">
                               {entry.teachingMethod}
                             </Badge>
                           </TableCell>
                           <TableCell>
                             <div className="flex items-center gap-2">
-                              <div className="h-2 w-16 overflow-hidden rounded-full bg-[#EEF1F5]">
+                              <div className="h-2 w-16 overflow-hidden rounded-full bg-muted">
                                 <div
-                                  className="h-full bg-[#F5A000]"
+                                  className="h-full bg-primary"
                                   style={{
                                     width: `${entry.syllabusProgressPercent}%`,
                                   }}
                                 />
                               </div>
-                              <span className="text-xs font-bold text-[#202936]">
+                              <span className="text-xs font-bold text-foreground">
                                 {entry.syllabusProgressPercent}%
                               </span>
                             </div>
@@ -502,26 +535,24 @@ export default function TeacherLogBookPage() {
         </TabsContent>
 
         <TabsContent value="student-reviews" className="space-y-4">
-          <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
+          <Card className="py-0 gap-0">
             <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <CardTitle className="text-lg font-bold text-[#202936]">
-                  Periodic Student Project & Internship Logs
-                </CardTitle>
-                <CardDescription className="text-sm text-[#788391]">
-                  Review weekly logs, leave formative remarks, return for revision, or approve & lock entries.
+                <CardTitle>Periodic Student Project &amp; Internship Logs</CardTitle>
+                <CardDescription>
+                  Review weekly logs, leave formative remarks, return for revision, or approve &amp; lock entries.
                 </CardDescription>
               </div>
               <div className="w-full sm:w-52">
                 <Select value={reviewFilter} onValueChange={setReviewFilter}>
-                  <SelectTrigger className="rounded-xl border-[#E5E9EF] bg-white text-[#202936]" aria-label="Filter student logs">
+                  <SelectTrigger aria-label="Filter student logs">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent className="rounded-xl border-[#E5E9EF]">
+                  <SelectContent>
                     <SelectItem value="all">All Log Entries</SelectItem>
                     <SelectItem value="pending">Pending Review</SelectItem>
                     <SelectItem value="returned">Returned</SelectItem>
-                    <SelectItem value="locked">Approved & Locked</SelectItem>
+                    <SelectItem value="locked">Approved &amp; Locked</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -529,8 +560,12 @@ export default function TeacherLogBookPage() {
             <CardContent className="space-y-3">
               {filteredReviews.length === 0 ? (
                 <EmptyState
+                  compact
+                  icon={<ClipboardCheck />}
                   title="No student log submissions match filter"
                   description="Switch the filter above to view other project log entries."
+                  actionLabel={reviewFilter !== "all" ? "Show All Entries" : undefined}
+                  onAction={reviewFilter !== "all" ? () => setReviewFilter("all") : undefined}
                 />
               ) : (
                 filteredReviews.map((item) => {
@@ -539,28 +574,28 @@ export default function TeacherLogBookPage() {
                   return (
                     <div
                       key={item.id}
-                      className="flex flex-col justify-between gap-4 rounded-xl border border-[#E5E9EF] p-4 bg-white sm:flex-row sm:items-center hover:border-[#123B5A]/30 transition-all"
+                      className="flex flex-col justify-between gap-4 rounded-xl border border-border bg-card p-4 sm:flex-row sm:items-center transition-all hover:border-primary/40"
                     >
                       <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-bold text-[#202936]">
+                          <span className="font-bold text-foreground">
                             {item.studentName}
                           </span>
-                          <Badge variant="outline" className="border-[#E5E9EF] bg-[#EEF1F5] text-[#202936] font-semibold">{item.rollNo}</Badge>
-                          <span className="text-xs text-[#788391]">
+                          <Badge variant="neutral">{item.rollNo}</Badge>
+                          <span className="text-xs text-muted-foreground">
                             {item.weekLabel} • {item.hoursLogged} hrs logged
                           </span>
                           <StatusBadge status={mapApprovalStatus(item.status)} />
                         </div>
-                        <div className="text-sm font-bold text-[#123B5A]">
+                        <div className="text-sm font-bold text-[#123B5A] dark:text-sky-300">
                           {item.projectTitle}
                         </div>
-                        <p className="text-sm text-[#788391]">
+                        <p className="text-sm text-muted-foreground">
                           {item.summary}
                         </p>
                         {item.teacherRemarks && (
-                          <div className="rounded-xl bg-[#EEF1F5]/60 border border-[#E5E9EF] px-3 py-1.5 text-xs text-[#202936]">
-                            <span className="font-bold text-[#123B5A]">
+                          <div className="rounded-xl border border-border bg-muted/40 px-3 py-1.5 text-xs text-foreground">
+                            <span className="font-bold">
                               Reviewer Remarks:{" "}
                             </span>
                             {item.teacherRemarks}
@@ -573,12 +608,7 @@ export default function TeacherLogBookPage() {
                           size="sm"
                           variant={isLocked ? "outline" : "default"}
                           onClick={() => openReviewModal(item)}
-                          className={cn(
-                            "w-full sm:w-auto rounded-xl",
-                            isLocked
-                              ? "border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]"
-                              : "bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]"
-                          )}
+                          className="w-full sm:w-auto"
                         >
                           {isLocked ? (
                             <>
@@ -604,81 +634,67 @@ export default function TeacherLogBookPage() {
 
       {/* Create Teaching Log Dialog */}
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto w-[calc(100vw-2rem)] rounded-2xl border-[#E5E9EF] bg-white shadow-xl sm:max-w-lg">
+        <DialogContent className="max-h-[90vh] overflow-y-auto w-[calc(100vw-2rem)] sm:max-w-xl">
           <DialogHeader>
-            <DialogTitle className="text-xl font-bold text-[#202936]">New Teaching / Lab Log Entry</DialogTitle>
-            <DialogDescription className="text-xs text-[#788391]">
+            <DialogTitle>New Teaching / Lab Log Entry</DialogTitle>
+            <DialogDescription>
               Log daily topic delivery and cumulative syllabus progress.
             </DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleAddEntry} className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="allocationId" className="text-xs font-semibold text-[#202936]">Class & Subject</Label>
-              <Select
-                value={form.getValues("allocationId")}
-                onValueChange={(val) => form.setValue("allocationId", val)}
+          <form onSubmit={handleAddEntry} className="space-y-4" noValidate>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <FormField
+                label="Class & Subject"
+                htmlFor="allocationId"
+                required
+                className="sm:col-span-2"
               >
-                <SelectTrigger id="allocationId" className="rounded-xl border-[#E5E9EF] bg-white text-[#202936]">
-                  <SelectValue placeholder="Select class & subject" />
-                </SelectTrigger>
-                <SelectContent className="rounded-xl border-[#E5E9EF]">
-                  {allocations.map((a) => (
-                    <SelectItem key={a.id} value={a.id}>
-                      {a.className} - {a.section} • {a.subjectName}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+                <Select
+                  value={form.getValues("allocationId")}
+                  onValueChange={(val) => form.setValue("allocationId", val)}
+                >
+                  <SelectTrigger id="allocationId">
+                    <SelectValue placeholder="Select class & subject" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {allocations.map((a) => (
+                      <SelectItem key={a.id} value={a.id}>
+                        {a.className} - {a.section} • {a.subjectName}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FormField>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="log-date" className="text-xs font-semibold text-[#202936]">Date</Label>
-                <Input id="log-date" type="date" className="rounded-xl border-[#E5E9EF] bg-white text-[#202936] focus-visible:ring-[#F5A000]" {...form.register("date")} />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="log-period" className="text-xs font-semibold text-[#202936]">Period (1–8)</Label>
+              <FormField label="Date" htmlFor="log-date" required>
+                <Input id="log-date" type="date" {...form.register("date")} />
+              </FormField>
+
+              <FormField label="Period (1–8)" htmlFor="log-period" required>
                 <Input
                   id="log-period"
                   type="number"
                   min={1}
                   max={8}
-                  className="rounded-xl border-[#E5E9EF] bg-white text-[#202936] focus-visible:ring-[#F5A000]"
                   {...form.register("period", { valueAsNumber: true })}
                 />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="log-progress" className="text-xs font-semibold text-[#202936]">Syllabus %</Label>
-                <Input
-                  id="log-progress"
-                  type="number"
-                  min={0}
-                  max={100}
-                  className="rounded-xl border-[#E5E9EF] bg-white text-[#202936] focus-visible:ring-[#F5A000]"
-                  {...form.register("syllabusProgressPercent", {
-                    valueAsNumber: true,
-                  })}
-                />
-              </div>
-            </div>
+              </FormField>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="log-unit" className="text-xs font-semibold text-[#202936]">Unit / Chapter</Label>
+              <FormField
+                label="Unit / Chapter"
+                htmlFor="log-unit"
+                required
+                error={form.formState.errors.unit?.message}
+              >
                 <Input
                   id="log-unit"
                   placeholder="e.g. Unit 5: Coordinate Geometry"
-                  className="rounded-xl border-[#E5E9EF] bg-white text-[#202936] focus-visible:ring-[#F5A000]"
+                  aria-invalid={Boolean(form.formState.errors.unit)}
                   {...form.register("unit")}
                 />
-                {form.formState.errors.unit && (
-                  <p className="text-xs text-rose-600">
-                    {form.formState.errors.unit.message}
-                  </p>
-                )}
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="log-method" className="text-xs font-semibold text-[#202936]">Teaching Method</Label>
+              </FormField>
+
+              <FormField label="Teaching Method" htmlFor="log-method" required>
                 <Select
                   value={selectedMethod}
                   onValueChange={(val) =>
@@ -688,10 +704,10 @@ export default function TeacherLogBookPage() {
                     )
                   }
                 >
-                  <SelectTrigger id="log-method" className="rounded-xl border-[#E5E9EF] bg-white text-[#202936]">
+                  <SelectTrigger id="log-method">
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent className="rounded-xl border-[#E5E9EF]">
+                  <SelectContent>
                     <SelectItem value="Lecture">Lecture</SelectItem>
                     <SelectItem value="Lab Demo">Lab Demo</SelectItem>
                     <SelectItem value="Interactive">Interactive</SelectItem>
@@ -699,47 +715,58 @@ export default function TeacherLogBookPage() {
                     <SelectItem value="Assessment">Assessment</SelectItem>
                   </SelectContent>
                 </Select>
-              </div>
+              </FormField>
+
+              <FormField label="Syllabus %" htmlFor="log-progress" required>
+                <Input
+                  id="log-progress"
+                  type="number"
+                  min={0}
+                  max={100}
+                  {...form.register("syllabusProgressPercent", {
+                    valueAsNumber: true,
+                  })}
+                />
+              </FormField>
+
+              <FormField
+                label="Homework / Follow-up Task"
+                htmlFor="homeworkAssigned"
+              >
+                <Input
+                  id="homeworkAssigned"
+                  placeholder="e.g. Exercise 7.2 Q1–Q6"
+                  {...form.register("homeworkAssigned")}
+                />
+              </FormField>
+
+              <FormField
+                label="Topic Covered"
+                htmlFor="topicCovered"
+                required
+                error={form.formState.errors.topicCovered?.message}
+                className="sm:col-span-2"
+              >
+                <Textarea
+                  id="topicCovered"
+                  rows={2}
+                  placeholder="Key theorems, solved examples, or practical demonstration..."
+                  aria-invalid={Boolean(form.formState.errors.topicCovered)}
+                  {...form.register("topicCovered")}
+                />
+              </FormField>
             </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="topicCovered" className="text-xs font-semibold text-[#202936]">Topic Covered</Label>
-              <Textarea
-                id="topicCovered"
-                rows={2}
-                placeholder="Key theorems, solved examples, or practical demonstration..."
-                className="rounded-xl border-[#E5E9EF] bg-white text-[#202936] focus-visible:ring-[#F5A000]"
-                {...form.register("topicCovered")}
-              />
-              {form.formState.errors.topicCovered && (
-                <p className="text-xs text-rose-600">
-                  {form.formState.errors.topicCovered.message}
-                </p>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="homeworkAssigned" className="text-xs font-semibold text-[#202936]">
-                Homework / Follow-up Task (optional)
-              </Label>
-              <Input
-                id="homeworkAssigned"
-                placeholder="e.g. Exercise 7.2 Q1–Q6"
-                className="rounded-xl border-[#E5E9EF] bg-white text-[#202936] focus-visible:ring-[#F5A000]"
-                {...form.register("homeworkAssigned")}
-              />
-            </div>
-
-            <DialogFooter className="flex-col-reverse sm:flex-row gap-2">
+            <DialogFooter className="border-t border-border pt-4">
               <Button
                 type="button"
                 variant="outline"
-                className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]"
+                className="w-full sm:w-auto"
                 onClick={() => setAddOpen(false)}
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={savingEntry} className="w-full sm:w-auto rounded-xl bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]">
+              <Button type="submit" disabled={savingEntry} className="w-full sm:w-auto">
                 {savingEntry ? "Submitting..." : "Submit Log Entry"}
               </Button>
             </DialogFooter>

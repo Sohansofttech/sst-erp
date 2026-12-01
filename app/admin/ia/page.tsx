@@ -10,6 +10,7 @@ import {
   IAComponentType,
 } from "@/types/institution";
 import { Card } from "@/components/ui/card";
+import { PageHeader, Tabs, TabsList, TabsTrigger } from "@/components/shared";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -811,46 +812,39 @@ export default function InternalAssessmentsPage() {
   return (
     <div className="space-y-6">
       {/* Top Breadcrumb & Page Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight">
-            Internal Assessments
-          </h1>
-          <p className="text-sm text-[#64748B] mt-1">
-            Define continuous internal assessments, unit tests, and multi-component rubrics.
-          </p>
-        </div>
-
-        {/* Header Action Buttons */}
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <Link href="/admin/ia/marks-entry">
+      <PageHeader
+        title="Internal Assessments"
+        subtitle="Define continuous internal assessments, unit tests, and multi-component rubrics."
+        action={
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <Link href="/admin/ia/marks-entry">
+              <Button
+                variant="outline"
+                size="sm"
+                leftIcon={<FileSpreadsheet className="w-4 h-4 text-[#0D9488]" />}
+              >
+                Marks Entry Desk
+              </Button>
+            </Link>
             <Button
               variant="outline"
               size="sm"
-              leftIcon={<FileSpreadsheet className="w-4 h-4 text-[#0D9488]" />}
-              className="border-[#99F6E4] bg-[#CCFBF1] text-[#0D9488] hover:bg-[#99F6E4]"
+              onClick={handleExportCSV}
+              leftIcon={<Download className="w-4 h-4 text-primary" />}
             >
-              Marks Entry Desk
+              Export Schedule
             </Button>
-          </Link>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleExportCSV}
-            leftIcon={<Download className="w-4 h-4 text-[#F5A000]" />}
-          >
-            Export Schedule
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={handleOpenCreateModal}
-            leftIcon={<Plus className="w-4 h-4" />}
-          >
-            Create Assessment
-          </Button>
-        </div>
-      </div>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={handleOpenCreateModal}
+              leftIcon={<Plus className="w-4 h-4" />}
+            >
+              Create Assessment
+            </Button>
+          </div>
+        }
+      />
 
       {/* Toast Alert Feedback */}
       {feedback && (
@@ -920,62 +914,34 @@ export default function InternalAssessmentsPage() {
       </div>
 
       {/* Navigation Sub-Tabs */}
-      <div className="flex items-center gap-1 border-b border-[#E2E8F0] overflow-x-auto pb-px">
-        <button
-          onClick={() => setActiveTab("dashboard")}
-          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-bold transition-colors cursor-pointer border-b-2 whitespace-nowrap ${
-            activeTab === "dashboard"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <BarChart2 className="w-4 h-4" /> Dashboard & Schedule
-        </button>
-
-        <button
-          onClick={() => setActiveTab("assessments")}
-          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-bold transition-colors cursor-pointer border-b-2 whitespace-nowrap ${
-            activeTab === "assessments"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <Award className="w-4 h-4" /> All Assessments ({filteredAssessments.length})
-        </button>
-
-        <button
-          onClick={() => setActiveTab("components")}
-          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-bold transition-colors cursor-pointer border-b-2 whitespace-nowrap ${
-            activeTab === "components"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <Sliders className="w-4 h-4" /> Components & Weightage
-        </button>
-
-        <button
-          onClick={() => setActiveTab("matrix")}
-          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-bold transition-colors cursor-pointer border-b-2 whitespace-nowrap ${
-            activeTab === "matrix"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <Layers className="w-4 h-4" /> Class & Subject Matrix
-        </button>
-
-        <button
-          onClick={() => setActiveTab("history")}
-          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-bold transition-colors cursor-pointer border-b-2 whitespace-nowrap ${
-            activeTab === "history"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <RotateCcw className="w-4 h-4" /> Lifecycle & Audit Trail
-        </button>
-      </div>
+      <Tabs
+        value={activeTab}
+        onValueChange={(val) => setActiveTab(val as ActiveTab)}
+        variant="underline"
+        className="w-full"
+      >
+        <TabsList>
+          <TabsTrigger value="dashboard" icon={<BarChart2 />}>
+            Dashboard &amp; Schedule
+          </TabsTrigger>
+          <TabsTrigger
+            value="assessments"
+            icon={<Award />}
+            count={filteredAssessments.length}
+          >
+            All Assessments
+          </TabsTrigger>
+          <TabsTrigger value="components" icon={<Sliders />}>
+            Components &amp; Weightage
+          </TabsTrigger>
+          <TabsTrigger value="matrix" icon={<Layers />}>
+            Class &amp; Subject Matrix
+          </TabsTrigger>
+          <TabsTrigger value="history" icon={<RotateCcw />}>
+            Lifecycle &amp; Audit Trail
+          </TabsTrigger>
+        </TabsList>
+      </Tabs>
 
       {/* ----------------------------------------------------------- */}
       {/* TAB 1: DASHBOARD & UPCOMING SCHEDULE */}

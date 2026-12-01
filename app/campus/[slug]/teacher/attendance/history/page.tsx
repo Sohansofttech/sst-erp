@@ -330,7 +330,9 @@ export default function TeacherAttendanceHistoryPage() {
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">All Classes & Sections</SelectItem>
-              {classAllocs.map((alloc) => (
+              {Array.from(
+                new Map(classAllocs.map((c) => [c.sectionId, c])).values()
+              ).map((alloc) => (
                 <SelectItem key={alloc.sectionId} value={alloc.sectionId}>
                   {alloc.className} - Section {alloc.section}
                 </SelectItem>
@@ -382,7 +384,7 @@ export default function TeacherAttendanceHistoryPage() {
 
       {/* Sessions Table */}
       <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-        <CardHeader className="border-b border-[#E5E9EF] pb-4">
+        <CardHeader className="flex-col items-stretch gap-1 border-b border-[#E5E9EF] pb-4">
           <CardTitle className="flex items-center gap-2 text-[#202936]">
             <History className="size-4 text-[#F5A000]" />
             Submitted & Saved Attendance Sessions

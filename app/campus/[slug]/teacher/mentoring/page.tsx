@@ -380,8 +380,7 @@ export default function TeacherMentoringPage() {
           label="Assigned Mentees"
           value={mentees.length}
           icon={<Users />}
-          variant="dark"
-          tone="darkNavy"
+          tone="neutral"
           description={cohortLabel}
         />
         <StatCard
@@ -686,7 +685,7 @@ export default function TeacherMentoringPage() {
 
               {/* Session History */}
               <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-                <CardHeader>
+                <CardHeader className="flex-col items-stretch gap-1">
                   <CardTitle className="text-lg font-bold text-[#202936]">
                     Mentoring Meeting Logs ({activeSessions.length})
                   </CardTitle>
