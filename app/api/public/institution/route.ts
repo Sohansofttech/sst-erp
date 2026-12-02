@@ -197,7 +197,6 @@ export async function GET(req: NextRequest) {
     const latestRealInst = await db.institution.findFirst({
       where: {
         isActive: true,
-        id: { not: "inst_apex" },
         slug: { notIn: ["apex-tech", "APEX-TECH"] },
         name: { not: { startsWith: "E2E" } },
       },
@@ -220,7 +219,6 @@ export async function GET(req: NextRequest) {
     const latestPlatInst = await db.platformInstitution.findFirst({
       where: {
         status: "ACTIVE",
-        id: { not: "inst_apex" },
         slug: { notIn: ["apex-tech", "APEX-TECH"] },
         name: { not: { startsWith: "E2E" } },
       },

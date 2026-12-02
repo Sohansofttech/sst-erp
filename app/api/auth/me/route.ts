@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession, getAuthErrorStatus } from "@/lib/auth/session";
 import db from "@/lib/db";
 import { AUTH_COOKIE_NAME, SUPPORT_ACCESS_COOKIE_NAME } from "@/lib/auth/jwt";
+import { getSecureCookieOptions } from "@/lib/auth/cookies";
 import { TEACHER_AUTH_COOKIE } from "@/lib/auth/teacher-session";
 import { isTemporaryPasswordActive } from "@/lib/services/credential-management.service";
 import { getRoleLandingRoute, isAdminPortalRole } from "@/lib/security/rbac";
@@ -276,32 +277,30 @@ export async function POST() {
     message: "Logged out successfully",
   });
 
+  const expiredOpts = getSecureCookieOptions(undefined, { expires: new Date(0) });
+
   response.cookies.set({
     name: AUTH_COOKIE_NAME,
     value: "",
-    path: "/",
-    expires: new Date(0),
+    ...expiredOpts,
   });
 
   response.cookies.set({
     name: "sst_session",
     value: "",
-    path: "/",
-    expires: new Date(0),
+    ...expiredOpts,
   });
 
   response.cookies.set({
     name: TEACHER_AUTH_COOKIE,
     value: "",
-    path: "/",
-    expires: new Date(0),
+    ...expiredOpts,
   });
 
   response.cookies.set({
     name: SUPPORT_ACCESS_COOKIE_NAME,
     value: "",
-    path: "/",
-    expires: new Date(0),
+    ...expiredOpts,
   });
 
   return response;

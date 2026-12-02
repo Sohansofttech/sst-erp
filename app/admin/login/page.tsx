@@ -4,6 +4,7 @@ import React, { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useInstitution } from "@/lib/store";
+import { resolveSafeAdminRedirectTarget } from "@/lib/security/rbac";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Alert } from "@/components/ui/alert";
@@ -33,6 +34,7 @@ function LoginContent() {
   const { profile } = useInstitution();
 
   const requestedRole = searchParams.get("role") || searchParams.get("portal");
+  const fromParam = searchParams.get("from");
 
   // Automatically redirect if Super Admin was explicitly requested
   useEffect(() => {
@@ -186,7 +188,16 @@ function LoginContent() {
       }
 
       setLoginSuccess(true);
-      router.replace(data.data?.redirectUrl || "/admin");
+      const userPermissions: string[] = Array.isArray(data.data?.user?.permissions)
+        ? data.data.user.permissions
+        : [];
+      const targetUrl = resolveSafeAdminRedirectTarget(
+        fromParam,
+        userRole,
+        userPermissions,
+        data.data?.redirectUrl || "/admin"
+      );
+      router.replace(targetUrl);
     } catch (err: unknown) {
       setIsLoading(false);
       const msg = err instanceof Error ? err.message : "A network or server error occurred during login. Please try again.";
