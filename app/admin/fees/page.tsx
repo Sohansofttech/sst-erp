@@ -24,6 +24,9 @@ import {
 } from "lucide-react";
 import { useInstitution } from "@/lib/store";
 import { DepartmentStaffPanel } from "@/components/admin/DepartmentStaffPanel";
+import { TabParamSync } from "@/components/shared/TabParamSync";
+
+const FEES_TABS = ["overview", "invoices", "structures", "collection", "receipts", "concessions", "refunds", "team"] as const;
 
 export default function FeesFinancePage() {
   const { students, academicYears } = useInstitution();
@@ -278,7 +281,8 @@ export default function FeesFinancePage() {
       </div>
 
       {/* Module Navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-[#E2E8F0]">
+      <TabParamSync allowedTabs={FEES_TABS} onTabChange={(tab) => setActiveTab(tab as any)} />
+      <div className="inline-flex flex-wrap items-center gap-1.5 rounded-xl bg-[#F1F5F9] p-1.5 border border-[#E2E8F0]">
         {[
           { id: "overview", label: "Overview", icon: TrendingUp },
           { id: "invoices", label: `Invoices (${invoices.length})`, icon: CreditCard },
@@ -294,10 +298,10 @@ export default function FeesFinancePage() {
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id as any)}
-              className={`pb-3 px-3 text-xs font-bold border-b-2 flex items-center gap-1.5 transition-colors cursor-pointer ${
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
                 activeTab === tab.id
-                  ? "border-[#F5A000] text-[#F5A000]"
-                  : "border-transparent text-[#64748B] hover:text-[#1E293B]"
+                  ? "bg-[#123B5A] text-white shadow-xs"
+                  : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
               }`}
             >
               <Icon className="w-3.5 h-3.5" />

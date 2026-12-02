@@ -337,20 +337,20 @@ export default function DashboardPage() {
 
       {/* 2. Top Executive Highlight Cards Grid (6 Cards reproducing the Reference Theme) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
-        {/* Card 1: Students - Signature Deep Navy Highlight Card */}
-        <Card className="bg-[#123B5A] text-white border-[#123B5A] shadow-xs hover:shadow-md transition-shadow">
+        {/* Card 1: Students */}
+        <Card className="border-[#E2E8F0] shadow-xs hover:shadow-md transition-shadow">
           <CardContent className="p-4">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[#8EA4C2]">{peopleLabel}</span>
-              <div className="w-8 h-8 rounded-lg bg-white/10 text-white flex items-center justify-center">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">{peopleLabel}</span>
+              <div className="w-8 h-8 rounded-lg bg-[#EFF6FF] text-[#123B5A] flex items-center justify-center">
                 <Users className="w-4 h-4" />
               </div>
             </div>
-            <div className="text-2xl font-black text-white mt-1.5">
+            <div className="text-2xl font-black text-[#1E293B] mt-1.5">
               {loadingDashboard ? "..." : totalStudents.toLocaleString()}
             </div>
-            <div className="flex items-center gap-1.5 text-[11px] text-[#38BDF8] font-bold mt-1">
-              <TrendingUp className="w-3 h-3" />
+            <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] font-medium mt-1">
+              <TrendingUp className="w-3 h-3 text-[#123B5A]" />
               <span>{totalStudents > 0 ? (liveStats?.studentGrowth || "Growth data unavailable") : `No active ${peopleLabel.toLowerCase()}`}</span>
             </div>
           </CardContent>
