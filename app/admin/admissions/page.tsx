@@ -638,18 +638,24 @@ export default function AdmissionsPage() {
             Process candidate applications, track verification checklists, and register approved applicants.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-center shrink-0">
           {canImportStudents && (
-            <Button variant="outline" size="sm" asChild>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 px-3.5 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] hover:text-[#0F2942] text-xs font-semibold gap-1.5 whitespace-nowrap"
+              asChild
+            >
               <Link href="/admin/students/import">
-                <Upload aria-hidden="true" />
-                Bulk Import Students
+                <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Bulk Import Students</span>
               </Link>
             </Button>
           )}
           <Button
             variant="primary"
             size="sm"
+            className="h-9 px-3.5 rounded-lg text-xs font-semibold gap-1.5 whitespace-nowrap"
             onClick={handleOpenAddModal}
             leftIcon={<Plus className="w-4 h-4" />}
           >
