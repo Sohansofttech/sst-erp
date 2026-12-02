@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { ArrowRight, Check, ChevronDown } from "lucide-react";
+import { ArrowRight, ChevronDown } from "lucide-react";
 import styles from "./landing.module.css";
 
 export function ContactForm() {
@@ -14,7 +14,7 @@ export function ContactForm() {
     message: "",
   });
   const [status, setStatus] = useState<
-    "idle" | "submitting" | "success" | "error"
+    "idle" | "submitting" | "error"
   >("idle");
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -32,7 +32,7 @@ export function ContactForm() {
     return e;
   }
 
-  async function handleSubmit(e: FormEvent) {
+  function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const errs = validate();
     if (Object.keys(errs).length) {
@@ -40,42 +40,12 @@ export function ContactForm() {
       return;
     }
     setErrors({});
-    setStatus("submitting");
-    // No live submission API configured — simulate acknowledgement
-    await new Promise((r) => setTimeout(r, 900));
-    setStatus("success");
-  }
-
-  if (status === "success") {
-    return (
-      <div className={styles.formSuccess}>
-        <span className={styles.formSuccessIcon}>
-          <Check size={28} />
-        </span>
-        <h3>Thank you for getting in touch.</h3>
-        <p>
-          We have received your enquiry and will respond as soon as possible.
-          You can also reach us directly at{" "}
-          <a href="mailto:info@sohansoft.uk">info@sohansoft.uk</a>.
-        </p>
-        <button
-          className={styles.buttonWarm}
-          onClick={() => {
-            setStatus("idle");
-            setFormData({
-              name: "",
-              organization: "",
-              email: "",
-              phone: "",
-              enquiryType: "",
-              message: "",
-            });
-          }}
-        >
-          Send another message
-        </button>
-      </div>
+    const subject = encodeURIComponent(`SST-ERP enquiry: ${formData.enquiryType}`);
+    const body = encodeURIComponent(
+      `Name: ${formData.name}\nOrganization: ${formData.organization}\nEmail: ${formData.email}\nPhone: ${formData.phone || "Not provided"}\nEnquiry Type: ${formData.enquiryType}\n\n${formData.message}`
     );
+    window.location.href = `mailto:info@sohansoft.in?subject=${subject}&body=${body}`;
+    setStatus("idle");
   }
 
   return (
@@ -142,7 +112,7 @@ export function ContactForm() {
           <input
             id="cf-phone"
             type="tel"
-            placeholder="+91 or +44 number"
+            placeholder="+91 phone number"
             autoComplete="tel"
             value={formData.phone}
             onChange={(e) =>
@@ -197,9 +167,9 @@ export function ContactForm() {
         )}
       </div>
       <div className={styles.formNote}>
-        🔒 Your information is kept private and will only be used to respond to
-        your enquiry. No live submission API is currently configured — please
-        also use the contact channels below to reach us directly.
+        🔒 Submitting opens your email application with an addressed enquiry.
+        You can also contact us directly at{" "}
+        <a href="mailto:info@sohansoft.in">info@sohansoft.in</a>.
       </div>
       <button
         type="submit"

@@ -22,6 +22,9 @@ import {
   AlertCircle,
   ChevronRight,
   Layers,
+  Upload,
+  Mail,
+  RefreshCw,
 } from "lucide-react";
 
 export interface QueryRecord {
@@ -56,8 +59,115 @@ export interface QueryRecord {
   reviewedAt?: string;
 }
 
+export interface ImportedStudentApprovalRecord {
+  id: string;
+  institutionId: string;
+  institutionName: string;
+  importJobId: string;
+  importBatchName: string;
+  importFileType: string;
+  rowNumber: number;
+  operation: string;
+  approvalStatus: "PENDING_APPROVAL" | "APPROVED" | "REJECTED" | string;
+  studentId: string | null;
+  fullName: string;
+  rollNumber: string;
+  admissionNumber: string;
+  email: string | null;
+  phone: string | null;
+  academicYearName: string | null;
+  courseCode: string | null;
+  departmentName: string | null;
+  semester: number;
+  section: string;
+  batch: string | null;
+  submittedAt: string | null;
+  reviewedByUserId: string | null;
+  reviewedByName: string | null;
+  reviewedAt: string | null;
+  rejectionReason: string | null;
+  accountProvisionStatus: string | null;
+  hasLinkedAccount: boolean;
+  linkedAccountActive: boolean;
+  latestEmailJob: {
+    id: string;
+    purpose: string;
+    status: string;
+    attempts: number;
+    maxAttempts: number;
+    providerUsed: string | null;
+    lastError: string | null;
+    lastAttemptAt: string | null;
+    sentAt: string | null;
+  } | null;
+  createdAt: string;
+}
+
 export default function ApprovalsPage() {
-  const [activeTab, setActiveTab] = useState<"QUERIES" | "APPROVALS">("QUERIES");
+  const [activeTab, setActiveTab] = useState<"QUERIES" | "APPROVALS" | "IMPORTED_STUDENTS">("QUERIES");
+
+  // --- Bulk Imported Student Approvals State ---
+  const [importedRecords, setImportedRecords] = useState<ImportedStudentApprovalRecord[]>([]);
+  const [importedBatches, setImportedBatches] = useState<Array<{
+    id: string;
+    institutionId: string;
+    institutionName: string;
+    fileName: string;
+    fileType: string;
+    totalRows: number;
+    stagedRows: number;
+    submittedAt: string | null;
+    approvalSummaryStatus: string;
+    pendingCount: number;
+    approvedCount: number;
+    rejectedCount: number;
+    createCount: number;
+    updateCount: number;
+  }>>([]);
+  const [importedSummary, setImportedSummary] = useState({
+    pending: 0,
+    approved: 0,
+    rejected: 0,
+    pendingCreateCount: 0,
+    pendingUpdateCount: 0,
+    emailPendingCount: 0,
+    emailSentCount: 0,
+    emailFailedCount: 0,
+  });
+  const [loadingImported, setLoadingImported] = useState(true);
+  const [importedStatusFilter, setImportedStatusFilter] = useState<"ALL" | "PENDING_APPROVAL" | "APPROVED" | "REJECTED">("PENDING_APPROVAL");
+  const [importedOperationFilter, setImportedOperationFilter] = useState<"ALL" | "CREATE" | "UPDATE">("ALL");
+  const [selectedImportJobId, setSelectedImportJobId] = useState<string>("");
+  const [importedSearch, setImportedSearch] = useState("");
+  const [selectedImportIds, setSelectedImportIds] = useState<string[]>([]);
+  const [processingBulkImport, setProcessingBulkImport] = useState(false);
+  const [retryingEmails, setRetryingEmails] = useState(false);
+  const [importFeedback, setImportFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  const [bulkRejectModal, setBulkRejectModal] = useState<{
+    isOpen: boolean;
+    recordIds: string[];
+    reason: string;
+  }>({
+    isOpen: false,
+    recordIds: [],
+    reason: "",
+  });
+  const [bulkApproveConfirmModal, setBulkApproveConfirmModal] = useState<{
+    isOpen: boolean;
+    recordIds: string[];
+  }>({
+    isOpen: false,
+    recordIds: [],
+  });
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const tabParam = new URLSearchParams(window.location.search).get("tab");
+      if (tabParam === "IMPORTED_STUDENTS" || tabParam === "APPROVALS" || tabParam === "QUERIES") {
+        setActiveTab(tabParam);
+      }
+    }
+  }, []);
 
   // --- Administrative Approvals State ---
   const [requests, setRequests] = useState<any[]>([]);
@@ -146,10 +256,112 @@ export default function ApprovalsPage() {
     }
   };
 
+  const fetchImportedApprovals = async () => {
+    try {
+      setLoadingImported(true);
+      const params = new URLSearchParams();
+      if (importedStatusFilter) params.append("status", importedStatusFilter);
+      if (importedOperationFilter !== "ALL") params.append("operation", importedOperationFilter);
+      if (selectedImportJobId) params.append("importJobId", selectedImportJobId);
+      if (importedSearch.trim()) params.append("q", importedSearch.trim());
+      const res = await fetch(`/api/admin/approvals/imported-students?${params.toString()}`, {
+        credentials: "include",
+      });
+      const json = await res.json();
+      if (json.success && json.data) {
+        setImportedRecords(json.data.records || []);
+        setImportedBatches(json.data.batches || []);
+        if (json.data.summary) setImportedSummary((prev) => ({ ...prev, ...json.data.summary }));
+        setSelectedImportIds([]);
+      }
+    } catch (err) {
+      console.warn("Failed to load imported student approvals:", err);
+    } finally {
+      setLoadingImported(false);
+    }
+  };
+
   useEffect(() => {
     fetchRequests();
     fetchStaff();
   }, []);
+
+  useEffect(() => {
+    fetchImportedApprovals();
+  }, [importedStatusFilter, importedOperationFilter, selectedImportJobId, importedSearch]);
+
+  const handleBulkStudentDecision = async (
+    decision: "APPROVE" | "REJECT",
+    recordIds: string[],
+    rejectionReason?: string
+  ) => {
+    if (recordIds.length === 0) return;
+    setProcessingBulkImport(true);
+    setImportFeedback(null);
+    try {
+      const res = await fetch("/api/admin/approvals/imported-students", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          decision === "APPROVE"
+            ? { action: "APPROVE", recordIds }
+            : { action: "REJECT", recordIds, rejectionReason: rejectionReason || "" }
+        ),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setImportFeedback({ type: "error", message: json.error || "Bulk student decision failed." });
+        return;
+      }
+      const d = json.data;
+      const emailNote = d.emailDispatch?.attempted
+        ? ` Emails: ${d.emailDispatch.sent} sent, ${d.emailDispatch.failed} failed/queued for retry.`
+        : "";
+      setImportFeedback({
+        type: d.failedCount > 0 && d.approvedCount === 0 && d.rejectedCount === 0 ? "error" : "success",
+        message:
+          decision === "APPROVE"
+            ? `Approved ${d.approvedCount} student(s) (skipped: ${d.skippedCount}, failed: ${d.failedCount}).${emailNote}`
+            : `Rejected ${d.rejectedCount} student(s) (skipped: ${d.skippedCount}, failed: ${d.failedCount}).${emailNote}`,
+      });
+      setBulkRejectModal({ isOpen: false, recordIds: [], reason: "" });
+      setBulkApproveConfirmModal({ isOpen: false, recordIds: [] });
+      await fetchImportedApprovals();
+    } catch (err: any) {
+      setImportFeedback({ type: "error", message: err?.message || "Approval action failed." });
+    } finally {
+      setProcessingBulkImport(false);
+    }
+  };
+
+  const handleRetryOutboxEmails = async (outboxJobIds?: string[]) => {
+    setRetryingEmails(true);
+    setImportFeedback(null);
+    try {
+      const res = await fetch("/api/admin/approvals/imported-students", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "RETRY_EMAILS", ...(outboxJobIds ? { outboxJobIds } : {}) }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setImportFeedback({ type: "error", message: json.error || "Email retry failed." });
+        return;
+      }
+      const d = json.data;
+      setImportFeedback({
+        type: d.failed > 0 && d.sent === 0 ? "error" : "success",
+        message: `Email retry finished: ${d.attempted} attempted, ${d.sent} sent, ${d.failed} failed.`,
+      });
+      await fetchImportedApprovals();
+    } catch (err: any) {
+      setImportFeedback({ type: "error", message: err?.message || "Email retry failed." });
+    } finally {
+      setRetryingEmails(false);
+    }
+  };
 
   useEffect(() => {
     fetchQueries();
@@ -247,7 +459,7 @@ export default function ApprovalsPage() {
       {/* Section Navigation Tabs */}
       <Tabs
         value={activeTab}
-        onValueChange={(val) => setActiveTab(val as "QUERIES" | "APPROVALS")}
+        onValueChange={(val) => setActiveTab(val as "QUERIES" | "APPROVALS" | "IMPORTED_STUDENTS")}
         className="w-full"
       >
         <TabsList>
@@ -266,6 +478,14 @@ export default function ApprovalsPage() {
             countLabel={pendingApprovalCount > 0 ? "pending" : undefined}
           >
             Administrative Approvals
+          </TabsTrigger>
+          <TabsTrigger
+            value="IMPORTED_STUDENTS"
+            icon={<Upload />}
+            count={importedSummary.pending > 0 ? importedSummary.pending : undefined}
+            countLabel={importedSummary.pending > 0 ? "pending" : undefined}
+          >
+            Bulk Imported Students
           </TabsTrigger>
         </TabsList>
       </Tabs>
@@ -725,6 +945,485 @@ export default function ApprovalsPage() {
       )}
 
       {/* =========================================================================
+          TAB 3: BULK STUDENT IMPORT APPROVALS & EMAIL OUTBOX
+      ========================================================================= */}
+      {activeTab === "IMPORTED_STUDENTS" && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <Card className="border-[#E2E8F0]">
+              <CardContent className="p-4 flex items-center justify-between">
+                <div>
+                  <p className="text-xs font-semibold text-[#64748B] uppercase">Awaiting Approval</p>
+                  <h3 className="text-2xl font-bold text-[#F5A000] mt-1">{importedSummary.pending}</h3>
+                  <p className="text-[11px] text-[#64748B] mt-0.5">Submitted Import Batches</p>
+                </div>
+                <div className="w-10 h-10 rounded-lg bg-[#FEF3C7] flex items-center justify-center text-[#F5A000]">
+                  <Clock className="w-5 h-5" />
+                </div>
+              </CardContent>
+            </Card>
+            <Card className="border-[#E2E8F0]">
+              <CardContent className="p-4 flex items-center justify-between">
+                <div>
+                  <p className="text-xs font-semibold text-[#64748B] uppercase">Approved Students</p>
+                  <h3 className="text-2xl font-bold text-[#16A34A] mt-1">{importedSummary.approved}</h3>
+                  <p className="text-[11px] text-[#16A34A] mt-0.5">Profiles &amp; Logins Linked</p>
+                </div>
+                <div className="w-10 h-10 rounded-lg bg-[#16A34A]/10 flex items-center justify-center text-[#16A34A]">
+                  <CheckCircle className="w-5 h-5" />
+                </div>
+              </CardContent>
+            </Card>
+            <Card className="border-[#E2E8F0]">
+              <CardContent className="p-4 flex items-center justify-between">
+                <div>
+                  <p className="text-xs font-semibold text-[#64748B] uppercase">Rejected Records</p>
+                  <h3 className="text-2xl font-bold text-[#DC2626] mt-1">{importedSummary.rejected}</h3>
+                  <p className="text-[11px] text-[#64748B] mt-0.5">Audit Trail Retained</p>
+                </div>
+                <div className="w-10 h-10 rounded-lg bg-[#FEE2E2] flex items-center justify-center text-[#DC2626]">
+                  <XCircle className="w-5 h-5" />
+                </div>
+              </CardContent>
+            </Card>
+            <Card className="border-[#E2E8F0]">
+              <CardContent className="p-4 flex items-center justify-between">
+                <div>
+                  <p className="text-xs font-semibold text-[#64748B] uppercase">Email Outbox</p>
+                  <h3 className="text-2xl font-bold text-[#123B5A] mt-1">
+                    {importedSummary.emailSentCount} Sent
+                  </h3>
+                  <p className="text-[11px] text-[#64748B] mt-0.5">
+                    Pending: {importedSummary.emailPendingCount} &bull; Failed: {importedSummary.emailFailedCount}
+                  </p>
+                </div>
+                <div className="w-10 h-10 rounded-lg bg-[#123B5A]/10 flex items-center justify-center text-[#123B5A]">
+                  <Mail className="w-5 h-5" />
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+
+          {importFeedback && (
+            <div
+              className={`p-3 rounded-lg border text-xs flex items-center gap-2 ${
+                importFeedback.type === "error"
+                  ? "bg-red-50 border-red-200 text-red-800"
+                  : "bg-emerald-50 border-emerald-200 text-emerald-800"
+              }`}
+              role="status"
+            >
+              {importFeedback.type === "error" ? (
+                <AlertCircle className="w-4 h-4 shrink-0" />
+              ) : (
+                <CheckCircle className="w-4 h-4 shrink-0" />
+              )}
+              <span>{importFeedback.message}</span>
+            </div>
+          )}
+
+          {importedBatches.length > 0 && (
+            <Card className="border-[#E2E8F0]">
+              <CardHeader className="p-4 border-b border-[#E2E8F0] flex flex-row items-center justify-between gap-2">
+                <CardTitle className="text-sm font-bold text-[#1E293B]">
+                  Submitted Import Batches ({importedBatches.length})
+                </CardTitle>
+                {selectedImportJobId && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setSelectedImportJobId("")}
+                  >
+                    Show All Batches
+                  </Button>
+                )}
+              </CardHeader>
+              <CardContent className="p-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {importedBatches.slice(0, 6).map((batch) => {
+                  const isActiveBatch = selectedImportJobId === batch.id;
+                  return (
+                    <button
+                      key={batch.id}
+                      type="button"
+                      onClick={() => setSelectedImportJobId(isActiveBatch ? "" : batch.id)}
+                      className={`text-left p-3 rounded-lg border transition cursor-pointer ${
+                        isActiveBatch
+                          ? "border-[#123B5A] bg-[#123B5A]/5 ring-1 ring-[#123B5A]"
+                          : "border-[#E2E8F0] bg-[#F8FAFC] hover:bg-white"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="font-semibold text-xs text-[#0F2942] truncate" title={batch.fileName}>
+                          {batch.fileName}
+                        </div>
+                        <Badge variant={batch.pendingCount > 0 ? "warning" : "success"}>
+                          {batch.approvalSummaryStatus}
+                        </Badge>
+                      </div>
+                      <div className="text-[11px] text-[#475569] mt-1">
+                        {batch.institutionName} &bull;{" "}
+                        {batch.submittedAt
+                          ? `Submitted ${new Date(batch.submittedAt).toLocaleString()}`
+                          : "Submitted"}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 mt-2 text-[10px] font-semibold">
+                        <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                          {batch.createCount} New
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800">
+                          {batch.updateCount} Updates
+                        </span>
+                        <span className="text-[#64748B] ml-auto">
+                          Pending: {batch.pendingCount} &bull; Approved: {batch.approvedCount}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          )}
+
+          <Card className="border-[#E2E8F0] p-4">
+            <div className="flex flex-col lg:flex-row gap-3 justify-between items-start lg:items-center">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(["PENDING_APPROVAL", "APPROVED", "REJECTED", "ALL"] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setImportedStatusFilter(st)}
+                      className={`px-3 py-1.5 text-xs font-bold rounded-lg transition cursor-pointer ${
+                        importedStatusFilter === st
+                          ? "bg-[#123B5A] text-white"
+                          : "bg-[#F1F5F9] text-[#64748B] hover:bg-[#E2E8F0]"
+                      }`}
+                    >
+                      {st === "PENDING_APPROVAL" ? "Awaiting Approval" : st}
+                    </button>
+                  ))}
+                </div>
+                <div className="h-5 w-px bg-[#E2E8F0] hidden sm:block" />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: "ALL", label: "All Operations" },
+                      { id: "CREATE", label: `New Registrations (${importedSummary.pendingCreateCount})` },
+                      { id: "UPDATE", label: `Profile Updates (${importedSummary.pendingUpdateCount})` },
+                    ] as const
+                  ).map((op) => (
+                    <button
+                      key={op.id}
+                      type="button"
+                      onClick={() => setImportedOperationFilter(op.id)}
+                      className={`px-3 py-1.5 text-xs font-bold rounded-lg transition cursor-pointer ${
+                        importedOperationFilter === op.id
+                          ? "bg-[#0F2942] text-white"
+                          : "bg-[#F8FAFC] text-[#475569] border border-[#E2E8F0] hover:bg-[#F1F5F9]"
+                      }`}
+                    >
+                      {op.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+                <div className="relative flex-1 sm:w-64">
+                  <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-[#64748B]" />
+                  <Input
+                    value={importedSearch}
+                    onChange={(e) => setImportedSearch(e.target.value)}
+                    placeholder="Search name, roll no, email..."
+                    className="pl-8 text-xs h-8"
+                  />
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={fetchImportedApprovals}
+                  disabled={loadingImported}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 mr-1 ${loadingImported ? "animate-spin" : ""}`} />
+                  Refresh
+                </Button>
+                {(importedSummary.emailFailedCount > 0 || importedSummary.emailPendingCount > 0) && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={retryingEmails}
+                    onClick={() => handleRetryOutboxEmails()}
+                  >
+                    <Mail className="w-3.5 h-3.5 mr-1" />
+                    {retryingEmails ? "Retrying Emails..." : "Retry Failed Emails"}
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {selectedImportIds.length > 0 && (
+              <div className="mt-3 pt-3 border-t border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#123B5A]">
+                  {selectedImportIds.length} imported student record(s) selected
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={processingBulkImport}
+                    onClick={() =>
+                      setBulkApproveConfirmModal({
+                        isOpen: true,
+                        recordIds: selectedImportIds,
+                      })
+                    }
+                  >
+                    {processingBulkImport ? "Processing..." : `Approve Selected (${selectedImportIds.length})`}
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    disabled={processingBulkImport}
+                    onClick={() =>
+                      setBulkRejectModal({
+                        isOpen: true,
+                        recordIds: selectedImportIds,
+                        reason: "",
+                      })
+                    }
+                  >
+                    Reject Selected ({selectedImportIds.length})
+                  </Button>
+                </div>
+              </div>
+            )}
+          </Card>
+
+          <Card className="border-[#E2E8F0]">
+            <CardHeader className="p-4 border-b border-[#E2E8F0]">
+              <CardTitle className="text-sm font-bold text-[#1E293B]">
+                Bulk Imported Student Approvals ({importedRecords.length})
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="p-0">
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow className="bg-[#F8FAFC]">
+                      <TableHead className="w-10">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all pending imported students"
+                          checked={
+                            importedRecords.some((r) => r.approvalStatus === "PENDING_APPROVAL") &&
+                            importedRecords
+                              .filter((r) => r.approvalStatus === "PENDING_APPROVAL")
+                              .every((r) => selectedImportIds.includes(r.id))
+                          }
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedImportIds(
+                                importedRecords
+                                  .filter((r) => r.approvalStatus === "PENDING_APPROVAL")
+                                  .map((r) => r.id)
+                              );
+                            } else {
+                              setSelectedImportIds([]);
+                            }
+                          }}
+                        />
+                      </TableHead>
+                      <TableHead className="text-xs font-bold text-[#1E293B]">Student Details</TableHead>
+                      <TableHead className="text-xs font-bold text-[#1E293B]">Import Batch &amp; Institution</TableHead>
+                      <TableHead className="text-xs font-bold text-[#1E293B]">Academic Year &amp; Course</TableHead>
+                      <TableHead className="text-xs font-bold text-[#1E293B]">Approval &amp; Audit</TableHead>
+                      <TableHead className="text-xs font-bold text-[#1E293B]">Email Delivery</TableHead>
+                      <TableHead className="text-xs font-bold text-[#1E293B] text-right">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {loadingImported ? (
+                      <TableRow>
+                        <TableCell colSpan={7} className="text-center py-8 text-sm text-[#64748B]">
+                          Loading imported students queue...
+                        </TableCell>
+                      </TableRow>
+                    ) : importedRecords.length === 0 ? (
+                      <TableEmpty
+                        colSpan={7}
+                        message="No imported student records match the current filter."
+                      />
+                    ) : (
+                      importedRecords.map((rec) => {
+                        const isPending = rec.approvalStatus === "PENDING_APPROVAL";
+                        const checked = selectedImportIds.includes(rec.id);
+                        return (
+                          <TableRow key={rec.id} className="hover:bg-[#F8FAFC]">
+                            <TableCell>
+                              {isPending && (
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Select ${rec.fullName} (${rec.rollNumber})`}
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      setSelectedImportIds((prev) =>
+                                        prev.includes(rec.id) ? prev : [...prev, rec.id]
+                                      );
+                                    } else {
+                                      setSelectedImportIds((prev) => prev.filter((id) => id !== rec.id));
+                                    }
+                                  }}
+                                />
+                              )}
+                            </TableCell>
+                            <TableCell className="text-xs">
+                              <div className="font-semibold text-[#0F2942]">{rec.fullName}</div>
+                              <div className="text-[11px] text-[#475569]">
+                                Roll: {rec.rollNumber} &bull; Adm: {rec.admissionNumber}
+                              </div>
+                              <div className="text-[11px] text-[#64748B]">
+                                {rec.email || "No email provided"} {rec.batch ? `• Batch ${rec.batch}` : ""}
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-xs">
+                              <div className="font-medium text-[#1E293B]">{rec.importBatchName}</div>
+                              <div className="text-[11px] text-[#64748B]">
+                                {rec.institutionName} &bull; Row #{rec.rowNumber}
+                              </div>
+                              {rec.submittedAt && (
+                                <div className="text-[10px] text-[#64748B]">
+                                  Submitted: {new Date(rec.submittedAt).toLocaleString()}
+                                </div>
+                              )}
+                              <Badge
+                                variant={rec.operation === "UPDATE" ? "warning" : "success"}
+                                className="mt-1"
+                              >
+                                {rec.operation === "UPDATE" ? "Profile Update" : "New Student"}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="text-xs">
+                              <div className="font-medium text-[#1E293B]">
+                                {rec.academicYearName || "Unassigned Year"}
+                              </div>
+                              <div className="text-[11px] text-[#475569]">
+                                {rec.courseCode || "No Course"} {rec.departmentName ? `• ${rec.departmentName}` : ""}
+                              </div>
+                              <div className="text-[11px] text-[#64748B]">
+                                Sem {rec.semester} &bull; Sec {rec.section}
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-xs">
+                              <Badge
+                                variant={
+                                  rec.approvalStatus === "APPROVED"
+                                    ? "success"
+                                    : rec.approvalStatus === "REJECTED"
+                                      ? "destructive"
+                                      : "warning"
+                                }
+                              >
+                                {rec.approvalStatus}
+                              </Badge>
+                              {rec.accountProvisionStatus && (
+                                <div className="text-[10px] text-[#475569] mt-1">
+                                  Account: {rec.accountProvisionStatus}
+                                </div>
+                              )}
+                              {rec.reviewedByName && (
+                                <div className="text-[10px] text-[#64748B] mt-0.5">
+                                  By {rec.reviewedByName}{" "}
+                                  {rec.reviewedAt ? `on ${new Date(rec.reviewedAt).toLocaleString()}` : ""}
+                                </div>
+                              )}
+                              {rec.rejectionReason && (
+                                <div className="text-[10px] text-red-700 mt-0.5">
+                                  Reason: {rec.rejectionReason}
+                                </div>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-xs">
+                              {rec.latestEmailJob ? (
+                                <div className="space-y-0.5">
+                                  <Badge
+                                    variant={
+                                      rec.latestEmailJob.status === "SENT"
+                                        ? "success"
+                                        : rec.latestEmailJob.status === "FAILED"
+                                          ? "destructive"
+                                          : "warning"
+                                    }
+                                  >
+                                    {rec.latestEmailJob.status}
+                                  </Badge>
+                                  <div className="text-[10px] text-[#64748B]">
+                                    Attempts: {rec.latestEmailJob.attempts}/{rec.latestEmailJob.maxAttempts}
+                                  </div>
+                                  {rec.latestEmailJob.lastError && (
+                                    <div className="text-[10px] text-red-600 max-w-[180px] truncate" title={rec.latestEmailJob.lastError}>
+                                      {rec.latestEmailJob.lastError}
+                                    </div>
+                                  )}
+                                  {rec.latestEmailJob.status === "FAILED" && (
+                                    <button
+                                      type="button"
+                                      disabled={retryingEmails}
+                                      onClick={() => handleRetryOutboxEmails([rec.latestEmailJob!.id])}
+                                      className="text-[10px] font-semibold text-[#123B5A] underline cursor-pointer"
+                                    >
+                                      Retry email
+                                    </button>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-[#94A3B8]">None</span>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right whitespace-nowrap">
+                              {isPending ? (
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <Button
+                                    variant="primary"
+                                    size="sm"
+                                    disabled={processingBulkImport}
+                                    onClick={() => handleBulkStudentDecision("APPROVE", [rec.id])}
+                                  >
+                                    Approve
+                                  </Button>
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    className="text-[#DC2626] border-[#DC2626]/30"
+                                    disabled={processingBulkImport}
+                                    onClick={() =>
+                                      setBulkRejectModal({
+                                        isOpen: true,
+                                        recordIds: [rec.id],
+                                        reason: "",
+                                      })
+                                    }
+                                  >
+                                    Reject
+                                  </Button>
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-[#94A3B8]">Reviewed</span>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* =========================================================================
           MODAL 1: QUERY REVIEW, ASSIGNMENT & RESPONSE MODAL
       ========================================================================= */}
       {selectedQuery && (
@@ -929,6 +1628,108 @@ export default function ApprovalsPage() {
             </Button>
           </div>
         </div>
+      </Modal>
+
+      {/* =========================================================================
+          MODAL 3: BULK IMPORTED STUDENT REJECTION REASON MODAL
+      ========================================================================= */}
+      <Modal
+        isOpen={bulkRejectModal.isOpen}
+        onClose={() => setBulkRejectModal({ isOpen: false, recordIds: [], reason: "" })}
+        title="Reject Imported Student Record(s)"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-[#64748B]">
+            Provide a rejection reason for {bulkRejectModal.recordIds.length} imported student record(s). This reason will be saved to the audit log and used in status notifications.
+          </p>
+          <div>
+            <label className="text-xs font-semibold text-[#1E293B] block mb-1">
+              Rejection Reason <span className="text-red-500">*</span>
+            </label>
+            <Input
+              value={bulkRejectModal.reason}
+              onChange={(e) => setBulkRejectModal({ ...bulkRejectModal, reason: e.target.value })}
+              placeholder="e.g. Missing verification documents or incorrect course code."
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              variant="outline"
+              onClick={() => setBulkRejectModal({ isOpen: false, recordIds: [], reason: "" })}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={!bulkRejectModal.reason.trim() || processingBulkImport}
+              onClick={() =>
+                handleBulkStudentDecision("REJECT", bulkRejectModal.recordIds, bulkRejectModal.reason)
+              }
+            >
+              {processingBulkImport ? "Rejecting..." : "Confirm Reject"}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* =========================================================================
+          MODAL 4: BULK IMPORTED STUDENT APPROVAL CONFIRMATION MODAL
+      ========================================================================= */}
+      <Modal
+        isOpen={bulkApproveConfirmModal.isOpen}
+        onClose={() => setBulkApproveConfirmModal({ isOpen: false, recordIds: [] })}
+        title="Confirm Bulk Student Approval"
+      >
+        {(() => {
+          const selectedSet = new Set(bulkApproveConfirmModal.recordIds);
+          const selectedItems = importedRecords.filter((r) => selectedSet.has(r.id));
+          const createCount = selectedItems.filter((r) => r.operation === "CREATE").length;
+          const updateCount = selectedItems.filter((r) => r.operation === "UPDATE").length;
+          const missingEmailCount = selectedItems.filter((r) => !r.email).length;
+          return (
+            <div className="space-y-4">
+              <p className="text-xs text-[#475569] leading-relaxed">
+                You are about to approve <strong>{bulkApproveConfirmModal.recordIds.length}</strong> imported student record(s) for your institution. Student profiles and enrollments will be finalized, dormant portal accounts will be provisioned or linked where emails exist, and single-use password setup invitations will be queued.
+              </p>
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200">
+                  <div className="text-[10px] font-semibold uppercase text-emerald-700">New Profiles</div>
+                  <div className="text-base font-bold text-emerald-900">{createCount}</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200">
+                  <div className="text-[10px] font-semibold uppercase text-amber-700">Profile Updates</div>
+                  <div className="text-base font-bold text-amber-900">{updateCount}</div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                  <div className="text-[10px] font-semibold uppercase text-slate-600">Missing Email</div>
+                  <div className="text-base font-bold text-slate-900">{missingEmailCount}</div>
+                </div>
+              </div>
+              {missingEmailCount > 0 && (
+                <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                  {missingEmailCount} selected student(s) have no email address; profiles will approve without inventing emails and remain flagged for manual email completion.
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <Button
+                  variant="outline"
+                  onClick={() => setBulkApproveConfirmModal({ isOpen: false, recordIds: [] })}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant="primary"
+                  disabled={processingBulkImport || bulkApproveConfirmModal.recordIds.length === 0}
+                  onClick={() => handleBulkStudentDecision("APPROVE", bulkApproveConfirmModal.recordIds)}
+                >
+                  {processingBulkImport
+                    ? "Approving..."
+                    : `Confirm & Approve (${bulkApproveConfirmModal.recordIds.length})`}
+                </Button>
+              </div>
+            </div>
+          );
+        })()}
       </Modal>
     </div>
   );

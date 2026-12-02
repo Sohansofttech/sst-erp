@@ -173,6 +173,8 @@ export async function listDivisions(
           _count: {
             select: {
               classes: true,
+              departments: true,
+              courses: true,
               students: true,
               enrollments: true,
               feeInvoices: true,
@@ -492,20 +494,45 @@ export async function deleteDivision(
     counts.memberships +
     counts.enrollmentHistories;
 
-  if (totalRecords > 0) {
+  if (totalRecords > 0 || options.forceArchive) {
     if (options.forceArchive || existing.status === DivisionStatus.ACTIVE) {
-      // Safe archival
-      const archived = await db.institutionDivision.update({
-        where: { id: divisionId },
-        data: {
-          status: DivisionStatus.ARCHIVED,
-          isDefault: false,
-        },
+      // Safe archival with default promotion if another ACTIVE division remains
+      const archived = await db.$transaction(async (tx) => {
+        const updated = await tx.institutionDivision.update({
+          where: { id: divisionId },
+          data: {
+            status: DivisionStatus.ARCHIVED,
+            isDefault: false,
+          },
+        });
+
+        if (existing.isDefault) {
+          const fallbackDefault = await tx.institutionDivision.findFirst({
+            where: {
+              institutionId,
+              id: { not: divisionId },
+              status: DivisionStatus.ACTIVE,
+            },
+            orderBy: { createdAt: "asc" },
+            select: { id: true },
+          });
+          if (fallbackDefault) {
+            await tx.institutionDivision.update({
+              where: { id: fallbackDefault.id },
+              data: { isDefault: true },
+            });
+          }
+        }
+
+        return updated;
       });
 
       return {
         action: "ARCHIVED",
-        message: `Division has been archived safely. It contains ${totalRecords} linked records (${counts.students} students, ${counts.enrollments} enrollments, ${counts.feeInvoices} invoices) and cannot be permanently deleted.`,
+        message:
+          totalRecords > 0
+            ? `Division has been archived safely. It contains ${totalRecords} linked records (${counts.students} students, ${counts.enrollments} enrollments, ${counts.feeInvoices} invoices, ${counts.departments} departments, ${counts.courses} courses, ${counts.classes} classes) and cannot be permanently deleted.`
+            : "Division has been archived safely.",
         division: archived,
       };
     }
@@ -516,8 +543,26 @@ export async function deleteDivision(
   }
 
   // Division is completely empty: hard deletion is safe
-  await db.institutionDivision.delete({
-    where: { id: divisionId },
+  await db.$transaction(async (tx) => {
+    await tx.institutionDivision.delete({
+      where: { id: divisionId },
+    });
+    if (existing.isDefault) {
+      const fallbackDefault = await tx.institutionDivision.findFirst({
+        where: {
+          institutionId,
+          status: DivisionStatus.ACTIVE,
+        },
+        orderBy: { createdAt: "asc" },
+        select: { id: true },
+      });
+      if (fallbackDefault) {
+        await tx.institutionDivision.update({
+          where: { id: fallbackDefault.id },
+          data: { isDefault: true },
+        });
+      }
+    }
   });
 
   return {

@@ -2,6 +2,8 @@
 
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import Link from "next/link";
+import { useAdminPermissions, useAdminRole } from "@/components/layout/AdminLayout";
+import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
 import { DepartmentStaffPanel } from "@/components/admin/DepartmentStaffPanel";
 import { TabParamSync } from "@/components/shared/TabParamSync";
 
@@ -35,6 +37,7 @@ import {
   Phone,
   Mail,
   MapPin,
+  Upload,
   Check,
   X,
   History,
@@ -123,6 +126,9 @@ function mapApiAdmission(item: any): AdmissionApplication {
 }
 
 export default function AdmissionsPage() {
+  const adminRole = useAdminRole();
+  const adminPermissions = useAdminPermissions();
+  const canImportStudents = hasPermission(adminPermissions, PERMISSIONS.STUDENTS_IMPORT, adminRole);
   const [admissions, setAdmissions] = useState<AdmissionApplication[]>([]);
   const [departments, setDepartments] = useState<any[]>([]);
   const [courses, setCourses] = useState<any[]>([]);
@@ -635,14 +641,30 @@ export default function AdmissionsPage() {
             Process candidate applications, track verification checklists, and register approved applicants.
           </p>
         </div>
-        <Button
-          variant="primary"
-          size="sm"
-          onClick={handleOpenAddModal}
-          leftIcon={<Plus className="w-4 h-4" />}
-        >
-          New Application
-        </Button>
+        <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-center shrink-0">
+          {canImportStudents && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 px-3.5 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] hover:text-[#0F2942] text-xs font-semibold gap-1.5 whitespace-nowrap"
+              asChild
+            >
+              <Link href="/admin/students/import">
+                <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Bulk Import Students</span>
+              </Link>
+            </Button>
+          )}
+          <Button
+            variant="primary"
+            size="sm"
+            className="h-9 px-3.5 rounded-lg text-xs font-semibold gap-1.5 whitespace-nowrap"
+            onClick={handleOpenAddModal}
+            leftIcon={<Plus className="w-4 h-4" />}
+          >
+            New Application
+          </Button>
+        </div>
       </div>
 
       {/* Portal Tabs */}

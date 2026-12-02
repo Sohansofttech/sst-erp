@@ -20,6 +20,7 @@ export const IMPORT_TARGET_FIELDS = [
   { key: "dateOfBirth", label: "Date of Birth (YYYY-MM-DD)", required: false },
   { key: "academicYear", label: "Academic Year", required: false },
   { key: "courseCode", label: "Course Code / Name", required: false },
+  { key: "department", label: "Department Code / Name", required: false },
   { key: "semester", label: "Semester", required: false },
   { key: "section", label: "Section", required: false },
   { key: "batch", label: "Batch", required: false },
@@ -30,6 +31,7 @@ export const IMPORT_TARGET_FIELDS = [
 ] as const;
 
 export type ImportTargetField = (typeof IMPORT_TARGET_FIELDS)[number]["key"];
+export type ImportRowAction = "CREATE" | "UPDATE" | "SKIP";
 
 export interface ParsedSpreadsheetResult {
   fileType: "CSV" | "XLSX";
@@ -49,6 +51,7 @@ export interface MappedStudentRow {
   dateOfBirth?: string;
   academicYear?: string;
   courseCode?: string;
+  department?: string;
   semester?: string;
   section?: string;
   batch?: string;
@@ -56,6 +59,27 @@ export interface MappedStudentRow {
   city?: string;
   state?: string;
   postalCode?: string;
+  action?: ImportRowAction;
+}
+
+export interface ExistingStudentMatch {
+  id: string;
+  fullName: string;
+  rollNumber: string;
+  admissionNumber: string;
+  email: string | null;
+  phone: string | null;
+  gender: string | null;
+  batch: string | null;
+  academicYearId: string | null;
+  courseId: string | null;
+  departmentId: string | null;
+  semester: number;
+  section: string;
+  status: string;
+  hasUserAccount: boolean;
+  matchedBy: "ROLL_AND_ADMISSION" | "ROLL_NUMBER" | "ADMISSION_NUMBER";
+  changedFields: string[];
 }
 
 export interface RowValidationResult {
@@ -64,7 +88,13 @@ export interface RowValidationResult {
   errors: string[];
   data: MappedStudentRow;
   resolvedAcademicYearId?: string | null;
+  resolvedAcademicYearName?: string | null;
   resolvedCourseId?: string | null;
+  resolvedCourseCode?: string | null;
+  resolvedDepartmentId?: string | null;
+  resolvedDepartmentName?: string | null;
+  existingStudent?: ExistingStudentMatch | null;
+  recommendedAction?: ImportRowAction;
 }
 
 export interface ImportErrorEntry {
@@ -84,6 +114,7 @@ const HEADER_ALIASES: Record<ImportTargetField, string[]> = {
   dateOfBirth: ["dateofbirth", "date_of_birth", "dob", "birthdate"],
   academicYear: ["academicyear", "academic_year", "academicyearid", "ay", "year"],
   courseCode: ["coursecode", "course_code", "course", "program", "courseid"],
+  department: ["department", "departmentcode", "department_code", "dept", "deptcode", "departmentname", "department_name"],
   semester: ["semester", "sem", "currentsemester"],
   section: ["section", "sec", "currentsection"],
   batch: ["batch", "cohort"],
@@ -313,6 +344,57 @@ export async function parseImportFileBuffer(
   };
 }
 
+const MISSING_PLACEHOLDER_TOKENS = new Set([
+  "na",
+  "n/a",
+  "to be updated",
+  "to_be_updated",
+  "tbd",
+  "none",
+  "null",
+  "nil",
+  "-",
+  "--",
+  "not available",
+]);
+
+/**
+ * Normalizes explicit missing-value placeholders (`TO BE UPDATED`, `NA`, blanks, dashes)
+ * into an empty string without inventing data.
+ */
+export function normalizeImportCellValue(value: unknown): string {
+  const trimmed = String(value ?? "").trim();
+  if (!trimmed) return "";
+  return MISSING_PLACEHOLDER_TOKENS.has(trimmed.toLowerCase()) ? "" : trimmed;
+}
+
+export function normalizeMappedImportRows(rows: Record<string, unknown>[]): MappedStudentRow[] {
+  return rows.map((raw, idx) => {
+    const clean = (key: ImportTargetField): string => normalizeImportCellValue(raw[key]);
+    const rowNum = Number(raw.rowNumber);
+    return {
+      rowNumber: Number.isInteger(rowNum) && rowNum >= 2 ? rowNum : idx + 2,
+      fullName: clean("fullName"),
+      rollNumber: clean("rollNumber"),
+      admissionNumber: clean("admissionNumber"),
+      email: clean("email") || undefined,
+      phone: clean("phone") || undefined,
+      gender: clean("gender") || undefined,
+      dateOfBirth: clean("dateOfBirth") || undefined,
+      academicYear: clean("academicYear") || undefined,
+      courseCode: clean("courseCode") || undefined,
+      department: clean("department") || undefined,
+      semester: clean("semester") || undefined,
+      section: clean("section") || undefined,
+      batch: clean("batch") || undefined,
+      addressLine: clean("addressLine") || undefined,
+      city: clean("city") || undefined,
+      state: clean("state") || undefined,
+      postalCode: clean("postalCode") || undefined,
+    };
+  });
+}
+
 export function applyColumnMapping(
   rawRows: Record<string, string>[],
   mapping: Partial<Record<ImportTargetField, string>>
@@ -321,7 +403,7 @@ export function applyColumnMapping(
     const get = (field: ImportTargetField): string => {
       const colName = mapping[field];
       if (!colName) return "";
-      return (raw[colName] ?? "").toString().trim();
+      return normalizeImportCellValue(raw[colName]);
     };
     return {
       rowNumber: idx + 2, // 1-indexed header + 1
@@ -334,6 +416,7 @@ export function applyColumnMapping(
       dateOfBirth: get("dateOfBirth") || undefined,
       academicYear: get("academicYear") || undefined,
       courseCode: get("courseCode") || undefined,
+      department: get("department") || undefined,
       semester: get("semester") || undefined,
       section: get("section") || undefined,
       batch: get("batch") || undefined,
@@ -353,6 +436,66 @@ function isValidIsoOrParseableDate(value: string): boolean {
   return !isNaN(d.getTime()) && d.getFullYear() >= 1950 && d.getFullYear() <= 2100;
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeGender(value?: string): "MALE" | "FEMALE" | "OTHER" {
+  const raw = (value || "MALE").trim().toUpperCase();
+  if (raw === "M" || raw === "MALE") return "MALE";
+  if (raw === "F" || raw === "FEMALE") return "FEMALE";
+  return "OTHER";
+}
+
+function computeChangedProfileFields(
+  row: MappedStudentRow,
+  existing: {
+    fullName: string | null;
+    firstName?: string | null;
+    lastName?: string | null;
+    email?: string | null;
+    phone?: string | null;
+    gender?: string | null;
+    dateOfBirth?: Date | string | null;
+    currentAcademicYearId?: string | null;
+    currentCourseId?: string | null;
+    currentDepartmentId?: string | null;
+    currentSemester?: number | null;
+    currentSection?: string | null;
+    batch?: string | null;
+    addressLine?: string | null;
+    city?: string | null;
+    state?: string | null;
+    postalCode?: string | null;
+  },
+  resolved: {
+    academicYearId: string | null;
+    courseId: string | null;
+    departmentId: string | null;
+  }
+): string[] {
+  const changed: string[] = [];
+  const existingFull = (existing.fullName || `${existing.firstName || ""} ${existing.lastName || ""}`).trim();
+  if (row.fullName.trim() && row.fullName.trim() !== existingFull) changed.push("fullName");
+  if (row.email && row.email.trim().toLowerCase() !== (existing.email || "").trim().toLowerCase()) changed.push("email");
+  if (row.phone && row.phone.trim() !== (existing.phone || "").trim()) changed.push("phone");
+  if (row.gender && normalizeGender(row.gender) !== String(existing.gender || "").toUpperCase()) changed.push("gender");
+  if (row.dateOfBirth) {
+    const incomingIso = new Date(row.dateOfBirth).toISOString().slice(0, 10);
+    const currentIso = existing.dateOfBirth ? new Date(existing.dateOfBirth).toISOString().slice(0, 10) : "";
+    if (incomingIso !== currentIso) changed.push("dateOfBirth");
+  }
+  if (row.academicYear && resolved.academicYearId !== (existing.currentAcademicYearId || null)) changed.push("academicYear");
+  if (row.courseCode && resolved.courseId !== (existing.currentCourseId || null)) changed.push("courseCode");
+  if (row.department && resolved.departmentId !== (existing.currentDepartmentId || null)) changed.push("department");
+  if (row.semester && parseInt(row.semester, 10) !== existing.currentSemester) changed.push("semester");
+  if (row.section && row.section.trim() !== (existing.currentSection || "")) changed.push("section");
+  if (row.batch && row.batch.trim() !== (existing.batch || "").trim()) changed.push("batch");
+  if (row.addressLine && row.addressLine.trim() !== (existing.addressLine || "").trim()) changed.push("addressLine");
+  if (row.city && row.city.trim() !== (existing.city || "").trim()) changed.push("city");
+  if (row.state && row.state.trim() !== (existing.state || "").trim()) changed.push("state");
+  if (row.postalCode && row.postalCode.trim() !== (existing.postalCode || "").trim()) changed.push("postalCode");
+  return changed;
+}
+
 export async function validateStudentImportRows(
   institutionId: string,
   mappedRows: MappedStudentRow[]
@@ -360,43 +503,125 @@ export async function validateStudentImportRows(
   results: RowValidationResult[];
   summary: { total: number; valid: number; duplicatesInFile: number; existingStudents: number; errors: number };
 }> {
+  const candidateEmails = Array.from(
+    new Set(
+      mappedRows
+        .map((r) => (r.email || "").trim().toLowerCase())
+        .filter((e) => EMAIL_REGEX.test(e))
+    )
+  );
+
   // Preload institution-scoped existing identifiers & academic references
-  const [existingStudents, academicYears, courses] = await Promise.all([
-    db.$queryRawUnsafe<Array<{ rollNumber: string; admissionNumber: string }>>(
-      `SELECT "rollNumber", "admissionNumber" FROM students WHERE "institutionId" = $1`,
-      institutionId
-    ),
-    db.$queryRawUnsafe<Array<{ id: string; name: string; isCurrent: boolean }>>(
-      `SELECT id, name, "isCurrent" FROM academic_years WHERE "institutionId" = $1`,
-      institutionId
-    ),
-    db.$queryRawUnsafe<Array<{ id: string; code: string; name: string }>>(
-      `SELECT id, code, name FROM courses WHERE "institutionId" = $1`,
-      institutionId
-    ),
+  const [existingStudents, academicYears, courses, departments, sections, matchedUsers] = await Promise.all([
+    db.student.findMany({
+      where: { institutionId },
+      select: {
+        id: true,
+        userId: true,
+        rollNumber: true,
+        admissionNumber: true,
+        fullName: true,
+        firstName: true,
+        lastName: true,
+        email: true,
+        phone: true,
+        gender: true,
+        dateOfBirth: true,
+        currentAcademicYearId: true,
+        currentCourseId: true,
+        currentDepartmentId: true,
+        currentSemester: true,
+        currentSection: true,
+        batch: true,
+        addressLine: true,
+        city: true,
+        state: true,
+        postalCode: true,
+        status: true,
+      },
+    }),
+    db.academicYear.findMany({
+      where: { institutionId },
+      select: { id: true, name: true, isCurrent: true },
+    }),
+    db.course.findMany({
+      where: { institutionId },
+      select: { id: true, code: true, name: true, departmentId: true },
+    }),
+    typeof (db as any).department?.findMany === "function"
+      ? (db as any).department.findMany({
+          where: { institutionId },
+          select: { id: true, code: true, name: true },
+        })
+      : Promise.resolve([]),
+    typeof (db as any).section?.findMany === "function"
+      ? (db as any).section.findMany({
+          where: { institutionId },
+          select: { id: true, batchName: true },
+        })
+      : Promise.resolve([]),
+    candidateEmails.length > 0 && typeof (db as any).user?.findMany === "function"
+      ? (db as any).user.findMany({
+          where: { email: { in: candidateEmails } },
+          select: { id: true, email: true, institutionId: true, role: true },
+        })
+      : Promise.resolve([]),
   ]);
 
-  const existingRollSet = new Set(existingStudents.map((s) => (s.rollNumber || "").trim().toLowerCase()).filter(Boolean));
-  const existingAdmSet = new Set(existingStudents.map((s) => (s.admissionNumber || "").trim().toLowerCase()).filter(Boolean));
+  const existingByRoll = new Map<string, (typeof existingStudents)[number]>();
+  const existingByAdm = new Map<string, (typeof existingStudents)[number]>();
+  const existingByEmail = new Map<string, (typeof existingStudents)[number]>();
+  for (const s of existingStudents) {
+    const rn = (s.rollNumber || "").trim().toLowerCase();
+    const an = (s.admissionNumber || "").trim().toLowerCase();
+    const em = (s.email || "").trim().toLowerCase();
+    if (rn) existingByRoll.set(rn, s);
+    if (an) existingByAdm.set(an, s);
+    if (em) existingByEmail.set(em, s);
+  }
 
-  const ayMap = new Map<string, string>();
-  let defaultAyId: string | null = null;
+  const userByEmail = new Map<string, { id: string; email: string; institutionId: string | null; role: string | null }>();
+  for (const u of (matchedUsers || []) as Array<{ id: string; email: string; institutionId: string | null; role: string | null }>) {
+    if (u.email) userByEmail.set(u.email.trim().toLowerCase(), u);
+  }
+
+  const ayMap = new Map<string, { id: string; name: string }>();
+  const ayById = new Map<string, { id: string; name: string }>();
+  let defaultAy: { id: string; name: string } | null = null;
   for (const ay of academicYears) {
-    ayMap.set(ay.id.toLowerCase(), ay.id);
-    if (ay.name) ayMap.set(ay.name.trim().toLowerCase(), ay.id);
-    if (ay.isCurrent && !defaultAyId) defaultAyId = ay.id;
+    const entry = { id: ay.id, name: ay.name };
+    ayMap.set(ay.id.toLowerCase(), entry);
+    ayById.set(ay.id, entry);
+    if (ay.name) ayMap.set(ay.name.trim().toLowerCase(), entry);
+    if (ay.isCurrent && !defaultAy) defaultAy = entry;
   }
-  if (!defaultAyId && academicYears.length > 0) defaultAyId = academicYears[0].id;
+  if (!defaultAy && academicYears.length > 0) defaultAy = { id: academicYears[0].id, name: academicYears[0].name };
 
-  const courseMap = new Map<string, string>();
-  for (const c of courses) {
-    courseMap.set(c.id.toLowerCase(), c.id);
-    if (c.code) courseMap.set(c.code.trim().toLowerCase(), c.id);
-    if (c.name) courseMap.set(c.name.trim().toLowerCase(), c.id);
+  const deptMap = new Map<string, { id: string; code: string; name: string }>();
+  const deptById = new Map<string, { id: string; code: string; name: string }>();
+  for (const d of (departments || []) as Array<{ id: string; code: string; name: string }>) {
+    const entry = { id: d.id, code: d.code, name: d.name };
+    deptMap.set(d.id.toLowerCase(), entry);
+    deptById.set(d.id, entry);
+    if (d.code) deptMap.set(d.code.trim().toLowerCase(), entry);
+    if (d.name) deptMap.set(d.name.trim().toLowerCase(), entry);
   }
+
+  const courseMap = new Map<string, { id: string; code: string; name: string; departmentId: string | null }>();
+  for (const c of courses as Array<{ id: string; code: string; name: string; departmentId?: string | null }>) {
+    const entry = { id: c.id, code: c.code, name: c.name, departmentId: c.departmentId ?? null };
+    courseMap.set(c.id.toLowerCase(), entry);
+    if (c.code) courseMap.set(c.code.trim().toLowerCase(), entry);
+    if (c.name) courseMap.set(c.name.trim().toLowerCase(), entry);
+  }
+
+  const validSectionIds = new Set(
+    ((sections || []) as Array<{ id: string; batchName?: string | null }>).map((s) => s.id.toLowerCase())
+  );
 
   const seenRolls = new Set<string>();
   const seenAdms = new Set<string>();
+  const seenEmails = new Set<string>();
 
   let valid = 0;
   let duplicatesInFile = 0;
@@ -407,12 +632,13 @@ export async function validateStudentImportRows(
     const errors: string[] = [];
     const rollNorm = row.rollNumber.trim().toLowerCase();
     const admNorm = row.admissionNumber.trim().toLowerCase();
+    const emailNorm = (row.email || "").trim().toLowerCase();
 
     if (!row.fullName.trim()) errors.push("Full Name is required.");
     if (!rollNorm) errors.push("Roll Number is required.");
     if (!admNorm) errors.push("Admission Number is required.");
 
-    if (row.email && !EMAIL_REGEX.test(row.email.trim())) {
+    if (emailNorm && !EMAIL_REGEX.test(emailNorm)) {
       errors.push(`Invalid email format: '${row.email}'.`);
     }
     if (row.phone && !PHONE_REGEX.test(row.phone.trim())) {
@@ -434,44 +660,144 @@ export async function validateStudentImportRows(
       }
     }
 
-    let resolvedAcademicYearId: string | null = defaultAyId;
+    let resolvedAcademicYearId: string | null = defaultAy?.id ?? null;
+    let resolvedAcademicYearName: string | null = defaultAy?.name ?? null;
     if (row.academicYear && row.academicYear.trim()) {
       const matchedAy = ayMap.get(row.academicYear.trim().toLowerCase());
       if (!matchedAy) {
         errors.push(`Academic Year '${row.academicYear}' not found for this institution.`);
       } else {
-        resolvedAcademicYearId = matchedAy;
+        resolvedAcademicYearId = matchedAy.id;
+        resolvedAcademicYearName = matchedAy.name;
+      }
+    }
+
+    let resolvedDepartmentId: string | null = null;
+    let resolvedDepartmentName: string | null = null;
+    if (row.department && row.department.trim()) {
+      const matchedDept = deptMap.get(row.department.trim().toLowerCase());
+      if (!matchedDept) {
+        errors.push(`Department '${row.department}' not found for this institution.`);
+      } else {
+        resolvedDepartmentId = matchedDept.id;
+        resolvedDepartmentName = matchedDept.name;
       }
     }
 
     let resolvedCourseId: string | null = null;
+    let resolvedCourseCode: string | null = null;
     if (row.courseCode && row.courseCode.trim()) {
       const matchedCourse = courseMap.get(row.courseCode.trim().toLowerCase());
       if (!matchedCourse) {
         errors.push(`Course '${row.courseCode}' not found for this institution.`);
       } else {
-        resolvedCourseId = matchedCourse;
+        resolvedCourseId = matchedCourse.id;
+        resolvedCourseCode = matchedCourse.code || matchedCourse.name;
+        if (matchedCourse.departmentId) {
+          if (resolvedDepartmentId && resolvedDepartmentId !== matchedCourse.departmentId) {
+            errors.push(`Course '${row.courseCode}' does not belong to Department '${row.department}' in this institution.`);
+          } else if (!resolvedDepartmentId) {
+            resolvedDepartmentId = matchedCourse.departmentId;
+            resolvedDepartmentName = deptById.get(matchedCourse.departmentId)?.name ?? null;
+          }
+        }
+      }
+    }
+
+    if (row.batch && UUID_REGEX.test(row.batch.trim()) && !validSectionIds.has(row.batch.trim().toLowerCase())) {
+      errors.push(`Batch identifier '${row.batch}' does not belong to this institution.`);
+    }
+
+    if (emailNorm) {
+      const existingUser = userByEmail.get(emailNorm);
+      if (existingUser) {
+        if (existingUser.institutionId && existingUser.institutionId !== institutionId) {
+          errors.push(`Email '${row.email}' is already registered under another institution.`);
+        } else if (existingUser.role && existingUser.role !== "STUDENT") {
+          errors.push(`Email '${row.email}' belongs to an existing '${existingUser.role}' account.`);
+        }
+      }
+    }
+
+    const rollMatch = rollNorm ? existingByRoll.get(rollNorm) : undefined;
+    const admMatch = admNorm ? existingByAdm.get(admNorm) : undefined;
+    if (rollMatch && admMatch && rollMatch.id !== admMatch.id) {
+      errors.push("Roll Number and Admission Number match two different existing students in this institution.");
+    }
+    const matchedStudent = rollMatch || admMatch || null;
+
+    if (emailNorm) {
+      const emailOwnerStudent = existingByEmail.get(emailNorm);
+      if (emailOwnerStudent && (!matchedStudent || emailOwnerStudent.id !== matchedStudent.id)) {
+        errors.push(`Email '${row.email}' is already assigned to another student in this institution.`);
       }
     }
 
     let status: RowValidationResult["status"] = "VALID";
+    let existingStudent: ExistingStudentMatch | null = null;
+    let recommendedAction: ImportRowAction = row.action || "CREATE";
+
     if (errors.length > 0) {
       status = "ERROR";
       errorsCount++;
-    } else if ((rollNorm && seenRolls.has(rollNorm)) || (admNorm && seenAdms.has(admNorm))) {
+      recommendedAction = "SKIP";
+    } else if (
+      (rollNorm && seenRolls.has(rollNorm)) ||
+      (admNorm && seenAdms.has(admNorm)) ||
+      (emailNorm && seenEmails.has(emailNorm))
+    ) {
       status = "DUPLICATE_IN_FILE";
-      errors.push("Duplicate Roll Number or Admission Number within uploaded file.");
+      errors.push("Duplicate Roll Number, Admission Number, or Email within uploaded file.");
       duplicatesInFile++;
-    } else if ((rollNorm && existingRollSet.has(rollNorm)) || (admNorm && existingAdmSet.has(admNorm))) {
+      recommendedAction = "SKIP";
+    } else if (matchedStudent) {
       status = "EXISTING_STUDENT";
-      errors.push("Student with this Roll Number or Admission Number already exists.");
+      const matchedBy: ExistingStudentMatch["matchedBy"] =
+        rollMatch && admMatch
+          ? "ROLL_AND_ADMISSION"
+          : rollMatch
+            ? "ROLL_NUMBER"
+            : "ADMISSION_NUMBER";
+      const changedFields = computeChangedProfileFields(row, matchedStudent, {
+        academicYearId: resolvedAcademicYearId,
+        courseId: resolvedCourseId,
+        departmentId: resolvedDepartmentId,
+      });
+      existingStudent = {
+        id: matchedStudent.id,
+        fullName:
+          (matchedStudent.fullName || `${matchedStudent.firstName || ""} ${matchedStudent.lastName || ""}`).trim(),
+        rollNumber: matchedStudent.rollNumber,
+        admissionNumber: matchedStudent.admissionNumber,
+        email: matchedStudent.email ?? null,
+        phone: matchedStudent.phone ?? null,
+        gender: matchedStudent.gender ?? null,
+        batch: matchedStudent.batch ?? null,
+        academicYearId: matchedStudent.currentAcademicYearId ?? null,
+        courseId: matchedStudent.currentCourseId ?? null,
+        departmentId: matchedStudent.currentDepartmentId ?? null,
+        semester: matchedStudent.currentSemester ?? 1,
+        section: matchedStudent.currentSection ?? "A",
+        status: matchedStudent.status ?? "ACTIVE",
+        hasUserAccount: Boolean(matchedStudent.userId),
+        matchedBy,
+        changedFields,
+      };
+      recommendedAction = row.action === "UPDATE" ? "UPDATE" : "SKIP";
+      errors.push(
+        changedFields.length > 0
+          ? `Existing student matched (${matchedStudent.rollNumber}). Select Update Profile or Skip.`
+          : `Existing student matched (${matchedStudent.rollNumber}); no profile changes detected.`
+      );
       existingCount++;
     } else {
       valid++;
+      recommendedAction = row.action === "SKIP" ? "SKIP" : "CREATE";
     }
 
     if (rollNorm) seenRolls.add(rollNorm);
     if (admNorm) seenAdms.add(admNorm);
+    if (emailNorm) seenEmails.add(emailNorm);
 
     return {
       rowNumber: row.rowNumber,
@@ -479,7 +805,13 @@ export async function validateStudentImportRows(
       errors,
       data: row,
       resolvedAcademicYearId,
+      resolvedAcademicYearName,
       resolvedCourseId,
+      resolvedCourseCode,
+      resolvedDepartmentId,
+      resolvedDepartmentName,
+      existingStudent,
+      recommendedAction,
     };
   });
 
@@ -605,10 +937,23 @@ export async function processStudentImportBatch(params: {
         );
       }
 
+      const existingStagedRowSet = new Set<number>();
+      if (typeof (tx as any).studentImportRecord?.findMany === "function") {
+        const existingStaged = await (tx as any).studentImportRecord.findMany({
+          where: { institutionId, importJobId: job.id },
+          select: { rowNumber: true },
+        });
+        for (const s of existingStaged || []) {
+          if (typeof s?.rowNumber === "number") existingStagedRowSet.add(s.rowNumber);
+        }
+      }
+
       for (const item of validation.results) {
         const r = item.data;
+        const explicitAction: ImportRowAction =
+          r.action || (item.status === "EXISTING_STUDENT" ? "SKIP" : "CREATE");
 
-        if (item.status === "EXISTING_STUDENT" || item.status === "DUPLICATE_IN_FILE") {
+        if (explicitAction === "SKIP" || item.status === "DUPLICATE_IN_FILE") {
           skipped++;
           continue;
         }
@@ -622,88 +967,168 @@ export async function processStudentImportBatch(params: {
           });
           continue;
         }
-
-        // Idempotency guard inside transaction
-        const existingInTx: any[] = await tx.$queryRawUnsafe(
-          `SELECT id FROM students
-           WHERE "institutionId" = $1
-             AND (LOWER("rollNumber") = LOWER($2) OR LOWER("admissionNumber") = LOWER($3))
-           LIMIT 1`,
-          institutionId,
-          r.rollNumber.trim(),
-          r.admissionNumber.trim()
-        );
-        if (existingInTx.length > 0) {
+        if (existingStagedRowSet.has(r.rowNumber)) {
           skipped++;
           continue;
         }
 
-        const studentId = crypto.randomUUID();
         const fullName = r.fullName.trim();
-        const parts = fullName.split(/\s+/);
-        const firstName = parts[0] || "Student";
-        const lastName = parts.slice(1).join(" ") || "Enrolled";
-
-        const rawGender = (r.gender || "MALE").trim().toUpperCase();
-        const genderStr =
-          rawGender === "M" ? "MALE" : rawGender === "F" ? "FEMALE" : ["MALE", "FEMALE", "OTHER"].includes(rawGender) ? rawGender : "MALE";
-        const safeDob = r.dateOfBirth ? new Date(r.dateOfBirth) : new Date("2004-01-01");
+        const genderStr = normalizeGender(r.gender);
         const semesterInt = r.semester ? Math.max(1, Math.min(16, parseInt(r.semester, 10) || 1)) : 1;
         const sectionStr = (r.section || "A").trim() || "A";
 
-        // Insert into students with userId = NULL (no login account / no invitation)
-        await tx.$queryRawUnsafe(
-          `INSERT INTO students (
-            "id", "institutionId", "userId", "firstName", "lastName", "fullName",
-            "email", "rollNumber", "admissionNumber", "phone", "gender", "status",
-            "dateOfBirth", "currentCourseId", "currentAcademicYearId",
-            "addressLine", "city", "state", "postalCode", "batch",
-            "currentSemester", "currentSection", "createdAt", "updatedAt"
-          ) VALUES (
-            $1, $2, NULL, $3, $4, $5,
-            $6, $7, $8, $9, $10, 'ACTIVE',
-            $11, $12::uuid, $13::uuid,
-            $14, $15, $16, $17, $18,
-            $19, $20, NOW(), NOW()
-          )`,
-          studentId,
-          institutionId,
-          firstName,
-          lastName,
-          fullName,
-          r.email ? r.email.trim().toLowerCase() : null,
-          r.rollNumber.trim(),
-          r.admissionNumber.trim(),
-          r.phone ? r.phone.trim() : null,
-          genderStr,
-          safeDob,
-          item.resolvedCourseId || null,
-          item.resolvedAcademicYearId || null,
-          r.addressLine ? r.addressLine.trim() : null,
-          r.city ? r.city.trim() : null,
-          r.state ? r.state.trim() : null,
-          r.postalCode ? r.postalCode.trim() : null,
-          r.batch ? r.batch.trim() : null,
-          semesterInt,
-          sectionStr
-        );
+        if (explicitAction === "UPDATE") {
+          if (item.status !== "EXISTING_STUDENT" || !item.existingStudent?.id) {
+            failed++;
+            batchErrors.push({
+              rowNumber: r.rowNumber,
+              rollNumber: r.rollNumber,
+              admissionNumber: r.admissionNumber,
+              error: "Cannot update row because no matching student exists in this institution.",
+            });
+            continue;
+          }
 
-        // Create active Enrollment when academicYearId and courseId are resolved
-        if (item.resolvedAcademicYearId && item.resolvedCourseId) {
-          await tx.$queryRawUnsafe(
-            `INSERT INTO enrollments (
-              "id", "institutionId", "studentId", "academicYearId", "courseId",
-              "semester", "section", "status", "enrolledDate"
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'ACTIVE', NOW())`,
-            crypto.randomUUID(),
-            institutionId,
-            studentId,
-            item.resolvedAcademicYearId,
-            item.resolvedCourseId,
-            semesterInt,
-            sectionStr
-          );
+          // Re-verify existing student ownership inside transaction
+          const targetStudent = await tx.student.findFirst({
+            where: { id: item.existingStudent.id, institutionId },
+            select: {
+              id: true,
+              userId: true,
+              rollNumber: true,
+              admissionNumber: true,
+              currentAcademicYearId: true,
+              currentCourseId: true,
+            },
+          });
+          if (!targetStudent) {
+            failed++;
+            batchErrors.push({
+              rowNumber: r.rowNumber,
+              rollNumber: r.rollNumber,
+              admissionNumber: r.admissionNumber,
+              error: "Matched student is unavailable or belongs to another institution.",
+            });
+            continue;
+          }
+
+          const finalAyId = item.resolvedAcademicYearId || targetStudent.currentAcademicYearId;
+          const finalCourseId = item.resolvedCourseId || targetStudent.currentCourseId;
+
+          if (typeof (tx as any).studentImportRecord?.upsert === "function") {
+            await (tx as any).studentImportRecord.upsert({
+              where: {
+                institutionId_importJobId_rowNumber: {
+                  institutionId,
+                  importJobId: job.id,
+                  rowNumber: r.rowNumber,
+                },
+              },
+              update: {},
+              create: {
+                id: crypto.randomUUID(),
+                institutionId,
+                importJobId: job.id,
+                rowNumber: r.rowNumber,
+                operation: "UPDATE",
+                approvalStatus: "DRAFT",
+                studentId: targetStudent.id,
+                fullName,
+                rollNumber: targetStudent.rollNumber,
+                admissionNumber: targetStudent.admissionNumber,
+                email: r.email ? r.email.trim().toLowerCase() : null,
+                phone: r.phone ? r.phone.trim() : null,
+                gender: r.gender ? genderStr : null,
+                dateOfBirth: r.dateOfBirth ? new Date(r.dateOfBirth) : null,
+                academicYearId: finalAyId || null,
+                academicYearName: item.resolvedAcademicYearName || null,
+                courseId: finalCourseId || null,
+                courseCode: item.resolvedCourseCode || r.courseCode || null,
+                departmentId: item.resolvedDepartmentId || null,
+                departmentName: item.resolvedDepartmentName || r.department || null,
+                semester: semesterInt,
+                section: sectionStr,
+                batch: r.batch ? r.batch.trim() : null,
+                addressLine: r.addressLine ? r.addressLine.trim() : null,
+                city: r.city ? r.city.trim() : null,
+                state: r.state ? r.state.trim() : null,
+                postalCode: r.postalCode ? r.postalCode.trim() : null,
+                changedFieldsJson: JSON.stringify(item.existingStudent.changedFields || []),
+              },
+            });
+          }
+          existingStagedRowSet.add(r.rowNumber);
+
+          succeeded++;
+          continue;
         }
+
+        if (item.status === "EXISTING_STUDENT") {
+          skipped++;
+          continue;
+        }
+
+        // Idempotency guard inside transaction for CREATE
+        const existingInTx = await tx.student.findFirst({
+          where: {
+            institutionId,
+            OR: [
+              { rollNumber: { equals: r.rollNumber.trim(), mode: "insensitive" } },
+              { admissionNumber: { equals: r.admissionNumber.trim(), mode: "insensitive" } },
+            ],
+          },
+          select: { id: true },
+        });
+        if (existingInTx) {
+          skipped++;
+          continue;
+        }
+
+        const safeDob = r.dateOfBirth ? new Date(r.dateOfBirth) : new Date("2004-01-01");
+
+        if (typeof (tx as any).studentImportRecord?.upsert === "function") {
+          await (tx as any).studentImportRecord.upsert({
+            where: {
+              institutionId_importJobId_rowNumber: {
+                institutionId,
+                importJobId: job.id,
+                rowNumber: r.rowNumber,
+              },
+            },
+            update: {},
+            create: {
+              id: crypto.randomUUID(),
+              institutionId,
+              importJobId: job.id,
+              rowNumber: r.rowNumber,
+              operation: "CREATE",
+              approvalStatus: "DRAFT",
+              studentId: null,
+              fullName,
+              rollNumber: r.rollNumber.trim(),
+              admissionNumber: r.admissionNumber.trim(),
+              email: r.email ? r.email.trim().toLowerCase() : null,
+              phone: r.phone ? r.phone.trim() : null,
+              gender: genderStr,
+              dateOfBirth: safeDob,
+              academicYearId: item.resolvedAcademicYearId || null,
+              academicYearName: item.resolvedAcademicYearName || null,
+              courseId: item.resolvedCourseId || null,
+              courseCode: item.resolvedCourseCode || r.courseCode || null,
+              departmentId: item.resolvedDepartmentId || null,
+              departmentName: item.resolvedDepartmentName || r.department || null,
+              semester: semesterInt,
+              section: sectionStr,
+              batch: r.batch ? r.batch.trim() : null,
+              addressLine: r.addressLine ? r.addressLine.trim() : null,
+              city: r.city ? r.city.trim() : null,
+              state: r.state ? r.state.trim() : null,
+              postalCode: r.postalCode ? r.postalCode.trim() : null,
+              changedFieldsJson: JSON.stringify(["fullName", "rollNumber", "admissionNumber"]),
+            },
+          });
+        }
+        existingStagedRowSet.add(r.rowNumber);
 
         succeeded++;
       }
@@ -849,12 +1274,128 @@ export async function finalizeImportJob(params: {
   return updated;
 }
 
+export async function submitImportJobForApproval(params: {
+  institutionId: string;
+  jobId: string;
+  actorUserId: string;
+}) {
+  const { institutionId, jobId, actorUserId } = params;
+  const now = new Date();
+
+  return await db.$transaction(async (tx) => {
+    const job = await tx.studentImportJob.findFirst({
+      where: { id: jobId, institutionId },
+    });
+    if (!job) {
+      throw createImportValidationError("Import job not found for this institution.");
+    }
+
+    const updatedRecords = await tx.studentImportRecord.updateMany({
+      where: {
+        institutionId,
+        importJobId: job.id,
+        approvalStatus: "DRAFT",
+      },
+      data: {
+        approvalStatus: "PENDING_APPROVAL",
+        submittedAt: now,
+        submittedByUserId: actorUserId,
+      },
+    });
+
+    const pendingCount = await tx.studentImportRecord.count({
+      where: { institutionId, importJobId: job.id, approvalStatus: "PENDING_APPROVAL" },
+    });
+
+    if (pendingCount === 0 && updatedRecords.count === 0) {
+      const existingApprovedOrRejected = await tx.studentImportRecord.count({
+        where: { institutionId, importJobId: job.id, approvalStatus: { in: ["APPROVED", "REJECTED"] } },
+      });
+      if (existingApprovedOrRejected === 0) {
+        throw createImportValidationError("This import batch has no imported or updated student records to submit.");
+      }
+    }
+
+    const summaryStatus = pendingCount > 0 ? "PENDING_APPROVAL" : job.approvalSummaryStatus;
+    const updatedJob = await tx.studentImportJob.update({
+      where: { id: job.id },
+      data: {
+        submittedForApprovalAt: job.submittedForApprovalAt || now,
+        submittedByUserId: job.submittedByUserId || actorUserId,
+        approvalSummaryStatus: summaryStatus,
+      },
+    });
+
+    await recordAuditLog(tx, {
+      institutionId,
+      actorUserId,
+      action: "STUDENTS_BULK_IMPORT_SUBMITTED_FOR_APPROVAL",
+      entityType: "STUDENT_IMPORT_JOB",
+      entityId: job.id,
+      newValuesJson: JSON.stringify({
+        submittedCount: updatedRecords.count,
+        pendingApprovalCount: pendingCount,
+      }),
+    }).catch(() => {});
+
+    return {
+      job: updatedJob,
+      submittedCount: updatedRecords.count,
+      pendingApprovalCount: pendingCount,
+    };
+  });
+}
+
 export async function getImportHistory(institutionId: string, take = 25) {
-  return await db.studentImportJob.findMany({
+  const jobs = await db.studentImportJob.findMany({
     where: { institutionId },
     orderBy: { createdAt: "desc" },
     take,
   });
+
+  if (jobs.length === 0 || typeof (db as any).studentImportRecord?.groupBy !== "function") {
+    return jobs;
+  }
+
+  const jobIds = jobs.map((j) => j.id);
+  const grouped = await db.studentImportRecord.groupBy({
+    by: ["importJobId", "approvalStatus"],
+    where: { institutionId, importJobId: { in: jobIds } },
+    _count: { _all: true },
+  });
+
+  const countMap = new Map<string, { draft: number; pendingApproval: number; approved: number; rejected: number }>();
+  for (const row of grouped) {
+    const entry = countMap.get(row.importJobId) || { draft: 0, pendingApproval: 0, approved: 0, rejected: 0 };
+    const cnt = row._count._all;
+    if (row.approvalStatus === "DRAFT") entry.draft += cnt;
+    else if (row.approvalStatus === "PENDING_APPROVAL") entry.pendingApproval += cnt;
+    else if (row.approvalStatus === "APPROVED") entry.approved += cnt;
+    else if (row.approvalStatus === "REJECTED") entry.rejected += cnt;
+    countMap.set(row.importJobId, entry);
+  }
+
+  return jobs.map((job) => ({
+    id: job.id,
+    institutionId: job.institutionId,
+    actorUserId: job.actorUserId,
+    fileName: job.fileName,
+    fileType: job.fileType,
+    status: job.status,
+    totalRows: job.totalRows,
+    processedRows: job.processedRows,
+    successCount: job.successCount,
+    skippedCount: job.skippedCount,
+    failedCount: job.failedCount,
+    errorReportJson: job.errorReportJson,
+    submittedForApprovalAt: job.submittedForApprovalAt ?? null,
+    submittedByUserId: job.submittedByUserId ?? null,
+    approvalSummaryStatus: job.approvalSummaryStatus ?? "NOT_SUBMITTED",
+    approvalCounts: countMap.get(job.id) || { draft: 0, pendingApproval: 0, approved: 0, rejected: 0 },
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+    completedAt: job.completedAt,
+  }));
 }
 
 export function buildCsvTemplate(): string {
@@ -868,6 +1409,7 @@ export function buildCsvTemplate(): string {
     "MALE",
     "2006-05-14",
     "2026-27",
+    "CSE",
     "CSE",
     "1",
     "A",
@@ -893,6 +1435,7 @@ export async function buildXlsxTemplateBuffer(): Promise<Buffer> {
     "MALE",
     "2006-05-14",
     "2026-27",
+    "CSE",
     "CSE",
     1,
     "A",

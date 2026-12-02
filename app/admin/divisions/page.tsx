@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
+import { useDivision } from "@/lib/division-store";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -62,6 +63,8 @@ export interface DivisionRecord {
   createdAt: string;
   _count?: {
     classes: number;
+    departments?: number;
+    courses?: number;
     students: number;
     enrollments: number;
     feeInvoices: number;
@@ -79,6 +82,7 @@ const TYPE_CONFIG: Record<DivisionType, { label: string; icon: React.ComponentTy
 };
 
 export default function DivisionsManagementPage() {
+  const { refreshDivisions } = useDivision();
   const [divisions, setDivisions] = useState<DivisionRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -217,6 +221,7 @@ export default function DivisionsManagementPage() {
       setSuccessMessage(editingDivision ? "Division updated successfully." : "Division created successfully.");
       setIsModalOpen(false);
       await fetchDivisions();
+      refreshDivisions();
     } catch (err: any) {
       setError(err.message || "Failed to save division.");
     } finally {
@@ -241,6 +246,7 @@ export default function DivisionsManagementPage() {
       }
       setSuccessMessage(`Division "${div.name}" is now ${nextStatus}.`);
       await fetchDivisions();
+      refreshDivisions();
     } catch (err: any) {
       setError(err.message || "Failed to toggle status.");
     }
@@ -263,6 +269,7 @@ export default function DivisionsManagementPage() {
       }
       setSuccessMessage(`"${div.name}" set as the default educational division.`);
       await fetchDivisions();
+      refreshDivisions();
     } catch (err: any) {
       setError(err.message || "Failed to set default division.");
     }
@@ -291,6 +298,7 @@ export default function DivisionsManagementPage() {
       setDeleteModalOpen(false);
       setDivisionToDelete(null);
       await fetchDivisions();
+      refreshDivisions();
     } catch (err: any) {
       setDeleteErrorMessage(err.message || "Operation failed.");
     } finally {
@@ -504,6 +512,8 @@ export default function DivisionsManagementPage() {
                         <TableCell>
                           <div className="text-xs text-gray-600 space-y-0.5">
                             <div>
+                              <strong>{div._count?.departments ?? 0}</strong> depts ·{" "}
+                              <strong>{div._count?.courses ?? 0}</strong> courses ·{" "}
                               <strong>{div._count?.classes ?? 0}</strong> classes ·{" "}
                               <strong>{div._count?.students ?? 0}</strong> students
                             </div>
@@ -841,6 +851,14 @@ export default function DivisionsManagementPage() {
               disabled={isSubmitting}
             >
               Cancel
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => handleConfirmDelete(true)}
+              disabled={isSubmitting || divisionToDelete?.status === "ARCHIVED"}
+            >
+              Archive Division
             </Button>
             <Button
               variant="destructive"

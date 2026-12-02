@@ -19,7 +19,6 @@ import {
 } from "@/lib/services/division.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 
-
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -91,10 +90,16 @@ export async function DELETE(
 
     const result = await deleteDivision(context.institutionId, id, { forceArchive });
 
-    return NextResponse.json({
+    const response = NextResponse.json({
       success: true,
       ...result,
     });
+    const activeCookie = req.cookies.get("sst_active_division")?.value || req.cookies.get("erp_active_division")?.value;
+    if (activeCookie === id) {
+      response.cookies.set({ name: "sst_active_division", value: "", path: "/", maxAge: 0 });
+      response.cookies.set({ name: "erp_active_division", value: "", path: "/", maxAge: 0 });
+    }
+    return response;
   } catch (error: any) {
     if (error.message && error.message.includes("Cannot permanently delete division")) {
       return NextResponse.json(
