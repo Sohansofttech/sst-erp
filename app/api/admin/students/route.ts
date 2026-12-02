@@ -97,7 +97,7 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId } = await requireActiveSubscription(req);
+    const { institutionId, userId: actorUserId } = await requireActiveSubscription(req);
     await requireWriteReq(req, institutionId);
     const { id, ...data } = await req.json();
 
@@ -108,7 +108,7 @@ export async function PUT(req: NextRequest) {
       );
     }
 
-    const updated = await updateStudent(institutionId, id, data);
+    const updated = await updateStudent(institutionId, id, data, actorUserId);
     return NextResponse.json({
       success: true,
       message: "Student record updated.",

@@ -1,7 +1,8 @@
-﻿import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { PERMISSIONS, RESERVED_PRIVILEGED_ROLE_CODES } from "@/lib/security/rbac";
+import { ASSIGNABLE_PERMISSION_DEFINITIONS } from "@/lib/security/permission-catalog";
 import { recordAuditLog } from "@/lib/services/institution-admin.service";
 import db from "@/lib/db";
 
@@ -51,8 +52,50 @@ export async function GET(req: NextRequest) {
       permissions = await db.permission.findMany({
         orderBy: { name: "asc" },
       });
+
+      const existingCodes = new Set(permissions.map((p: any) => String(p?.code || "").toLowerCase()));
+      const missingDefinitions = ASSIGNABLE_PERMISSION_DEFINITIONS.filter(
+        (def) => !existingCodes.has(def.code.toLowerCase())
+      );
+
+      if (missingDefinitions.length > 0 && typeof (db.permission as any)?.createMany === "function") {
+        try {
+          await (db.permission as any).createMany({
+            data: missingDefinitions.map((def) => ({
+              name: def.name,
+              code: def.code,
+              description: def.description,
+            })),
+            skipDuplicates: true,
+          });
+          permissions = await db.permission.findMany({
+            orderBy: { name: "asc" },
+          });
+        } catch {
+          // Non-fatal if permission table is read-only or mocked in isolated tests
+        }
+      }
     } catch {
       // Permission table optional
+    }
+
+    if (roles.length > 0 && typeof (db.userRoleAssignment as any)?.groupBy === "function") {
+      try {
+        const counts = await (db.userRoleAssignment as any).groupBy({
+          by: ["roleId"],
+          where: { institutionId },
+          _count: { _all: true },
+        });
+        const countByRoleId = new Map<string, number>(
+          (counts || []).map((entry: any) => [entry.roleId, Number(entry._count?._all ?? 0)])
+        );
+        roles = roles.map((r: any) => ({
+          ...r,
+          userCount: typeof r.userCount === "number" ? r.userCount : (countByRoleId.get(r.id) ?? 0),
+        }));
+      } catch {
+        // Non-fatal if groupBy unavailable in test mocks
+      }
     }
 
     return NextResponse.json({
@@ -153,7 +196,7 @@ export async function PUT(req: NextRequest) {
 
     let uniquePermissionIds: string[] = [];
     if (Array.isArray(permissionIds)) {
-      uniquePermissionIds = Array.from(new Set<string>(permissionIds.map((p: any) => String(p))));
+      uniquePermissionIds = Array.from(new Set<string>(permissionIds.map((p: any) => String(p).trim())));
       if (!uniquePermissionIds.every((pId) => isValidUuid(pId))) {
         return NextResponse.json(
           { success: false, error: "Valid UUID permission IDs are required." },

@@ -269,21 +269,21 @@ export default function StudentsPage() {
       const ayObj = academicYears.find((ay) => ay.id === selectedAYId);
 
       if (editingStudent) {
-        try {
-          await fetch("/api/admin/students", {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              id: editingStudent.id,
-              fullName: `${firstName.trim()} ${lastName.trim()}`,
-              email: email.trim(),
-              phone: phone.trim(),
-              gender,
-              status,
-            }),
-          });
-        } catch (apiErr) {
-          console.warn("PUT /api/admin/students fallback:", apiErr);
+        const response = await fetch("/api/admin/students", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: editingStudent.id,
+            fullName: `${firstName.trim()} ${lastName.trim()}`,
+            email: email.trim(),
+            phone: phone.trim(),
+            gender,
+            status,
+          }),
+        });
+        const result = await response.json().catch(() => null);
+        if (!response.ok || !result?.success || !result.data) {
+          throw new Error(result?.error || result?.message || "Student changes could not be saved.");
         }
 
         updateStudent(editingStudent.id, {
@@ -293,7 +293,8 @@ export default function StudentsPage() {
           gender,
           bloodGroup,
           category,
-          email: email.trim(),
+          email: result.data.email ?? email.trim(),
+          portalEmail: result.data.user?.email ?? result.data.email ?? email.trim(),
           phone: phone.trim(),
           addressLine: addressLine.trim(),
           city: city.trim(),
@@ -1279,7 +1280,7 @@ export default function StudentsPage() {
                   </div>
                   <div>
                     <span className="text-[#64748B] font-medium block">Portal Destination:</span>
-                    <span className="font-semibold text-[#1E293B]">/dashboard (Student Dashboard via /login)</span>
+                    <span className="font-semibold text-[#1E293B]">/student/dashboard (via /login?role=student)</span>
                   </div>
                 </div>
 

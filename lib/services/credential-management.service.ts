@@ -308,8 +308,8 @@ export async function issueStudentCredentials(
 
   // Resolve student email
   const studentEmail = (
-    student.institutionalEmail ||
     student.email ||
+    student.institutionalEmail ||
     `${student.rollNumber.toLowerCase().replace(/[^a-z0-9]/g, "")}@student.${institutionId.slice(0, 8)}.edu`
   ).trim().toLowerCase();
 

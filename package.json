@@ -12,6 +12,7 @@
     "seed:demo-teacher": "tsx prisma/demo-seed-teacher.ts",
     "test": "tsx tests/run-tests.ts",
     "test:student-import": "node --conditions=react-server --import tsx scripts/test-bulk-student-import.ts",
+    "test:pr101-email-sync": "node --conditions=react-server --import tsx scripts/test-pr101-student-email-sync.ts",
     "db:check:test": "dotenv -e .env.test -- tsx scripts/check-db-connection.ts",
     "db:seed:test": "dotenv -e .env.test -- tsx prisma/seed.ts",
     "test:local": "dotenv -e .env.test -- tsx tests/run-tests.ts"

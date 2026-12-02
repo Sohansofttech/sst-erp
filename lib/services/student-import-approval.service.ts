@@ -5,6 +5,7 @@ import db from "@/lib/db";
 import { signPasswordSetupToken } from "@/lib/auth/jwt";
 import {
   getAppBaseUrl,
+  getRolePortalLoginUrl,
   sendDirectEmail,
   sendRoleCredentialInvitation,
   type EmailSendResult,
@@ -1008,10 +1009,11 @@ export async function dispatchEmailOutboxJobs(params: {
 
   const institution = await db.institution.findUnique({
     where: { id: institutionId },
-    select: { name: true },
+    select: { name: true, slug: true },
   });
   const institutionName = institution?.name || "Campus Administration";
   const appUrl = getAppBaseUrl();
+  const studentPortalLoginUrl = getRolePortalLoginUrl("STUDENT", institution?.slug, appUrl);
 
   let attempted = 0;
   let sent = 0;
@@ -1048,58 +1050,46 @@ export async function dispatchEmailOutboxJobs(params: {
 
     let emailResult: EmailSendResult;
     try {
-      if (job.purpose === "STUDENT_ACCOUNT_ACTIVATION") {
-        const user = job.userId
-          ? await db.user.findUnique({
-              where: { id: job.userId },
-              select: {
-                id: true,
-                email: true,
-                fullName: true,
-                institutionId: true,
-                isActive: true,
-                passwordHash: true,
-              },
-            })
-          : null;
-
-        if (!user || (user.institutionId && user.institutionId !== institutionId)) {
-          emailResult = {
-            success: false,
-            status: "DELIVERY_FAILED",
-            provider: "validation",
-            error: "Target student account was not found in this institution.",
-          };
-        } else if (user.isActive && user.passwordHash) {
+      const recipient = await resolveStudentImportOutboxRecipient(job, institutionId);
+      if (!recipient) {
+        emailResult = {
+          success: false,
+          status: "DELIVERY_FAILED",
+          provider: "validation",
+          error: "The student import record and recipient could not be verified for this institution.",
+        };
+      } else if (job.purpose === "STUDENT_ACCOUNT_ACTIVATION") {
+        if (recipient.isActive && recipient.passwordHash) {
           emailResult = await sendDirectEmail(
-            { email: job.recipientEmail, name: job.recipientName || undefined },
+            { email: recipient.email, name: recipient.name },
             {
-              recipientName: job.recipientName || job.recipientEmail,
+              recipientName: recipient.name || recipient.email,
               subject: `${institutionName}: Student Enrollment Confirmed`,
               message: `Your student record (${String(payload.rollNumber || "")}) at ${institutionName} has been approved. Your existing portal account remains active.`,
               institutionName,
               actionLabel: "Open Student Portal",
-              actionUrl: `${appUrl}/student/dashboard`,
+              actionUrl: studentPortalLoginUrl,
               institutionId,
             },
           );
         } else {
           const setupToken = await signPasswordSetupToken({
-            userId: user.id,
-            email: user.email,
+            userId: recipient.userId!,
+            email: recipient.email,
             institutionId,
-            passwordHash: user.passwordHash || null,
+            passwordHash: recipient.passwordHash || null,
           });
           const setupUrl = `${appUrl}/auth/setup-password?token=${encodeURIComponent(setupToken)}`;
 
           emailResult = await sendRoleCredentialInvitation(
-            { email: job.recipientEmail, name: job.recipientName || undefined },
+            { email: recipient.email, name: recipient.name },
             {
               setupUrl,
               institutionName,
               expiresIn: "24 hours",
               role: "STUDENT",
-              username: job.recipientEmail,
+              loginUrl: studentPortalLoginUrl,
+              username: recipient.email,
               institutionId,
             },
           );
@@ -1107,20 +1097,20 @@ export async function dispatchEmailOutboxJobs(params: {
       } else if (job.purpose === "STUDENT_IMPORT_REJECTED") {
         const reason = String(payload.rejectionReason || "Rejected by administration.");
         emailResult = await sendDirectEmail(
-          { email: job.recipientEmail, name: job.recipientName || undefined },
+          { email: recipient.email, name: recipient.name },
           {
-            recipientName: job.recipientName || job.recipientEmail,
+            recipientName: recipient.name || recipient.email,
             subject: job.subject || `${institutionName}: Onboarding Status Update`,
             message: `Your imported student record (${String(payload.rollNumber || "")}) was not approved by ${institutionName}. Reason: ${reason}`,
             institutionName,
             institutionId,
           },
         );
-      } else {
+      } else if (job.purpose === "STUDENT_IMPORT_APPROVED") {
         emailResult = await sendDirectEmail(
-          { email: job.recipientEmail, name: job.recipientName || undefined },
+          { email: recipient.email, name: recipient.name },
           {
-            recipientName: job.recipientName || job.recipientEmail,
+            recipientName: recipient.name || recipient.email,
             subject: job.subject || `${institutionName}: Student Profile Approved`,
             message: `Your student record (${String(payload.rollNumber || "")}) at ${institutionName} has been approved by administration.`,
             institutionName,
@@ -1129,6 +1119,13 @@ export async function dispatchEmailOutboxJobs(params: {
             institutionId,
           },
         );
+      } else {
+        emailResult = {
+          success: false,
+          status: "DELIVERY_FAILED",
+          provider: "validation",
+          error: "Unsupported student import notification purpose.",
+        };
       }
     } catch (err: unknown) {
       emailResult = {
@@ -1175,4 +1172,104 @@ export async function dispatchEmailOutboxJobs(params: {
   }
 
   return { attempted, sent, failed };
+}
+
+export async function resolveStudentImportOutboxRecipient(
+  job: {
+    purpose: string;
+    studentImportRecordId?: string | null;
+    studentId?: string | null;
+    userId?: string | null;
+  },
+  institutionId: string,
+): Promise<{
+  email: string;
+  name?: string;
+  userId?: string;
+  isActive?: boolean;
+  passwordHash?: string | null;
+} | null> {
+  if (!institutionId || !job.studentImportRecordId) return null;
+
+  if (job.purpose === "STUDENT_IMPORT_REJECTED") {
+    const record = await db.studentImportRecord.findFirst({
+      where: {
+        id: job.studentImportRecordId,
+        institutionId,
+        approvalStatus: "REJECTED",
+      },
+      select: { id: true, institutionId: true, studentId: true, email: true, fullName: true },
+    });
+    if (
+      !record ||
+      record.institutionId !== institutionId ||
+      (record.studentId || null) !== (job.studentId || null) ||
+      !record.email?.trim()
+    ) {
+      return null;
+    }
+    return { email: record.email.trim().toLowerCase(), name: record.fullName || undefined };
+  }
+
+  if (
+    job.purpose !== "STUDENT_ACCOUNT_ACTIVATION" &&
+    job.purpose !== "STUDENT_IMPORT_APPROVED"
+  ) {
+    return null;
+  }
+  if (!job.studentId || !job.userId) return null;
+
+  const record = await db.studentImportRecord.findFirst({
+    where: {
+      id: job.studentImportRecordId,
+      institutionId,
+      approvalStatus: "APPROVED",
+      studentId: job.studentId,
+    },
+    select: { id: true, institutionId: true, studentId: true },
+  });
+  if (!record || record.institutionId !== institutionId || record.studentId !== job.studentId) {
+    return null;
+  }
+
+  const student = await db.student.findFirst({
+    where: { id: job.studentId, institutionId, userId: job.userId },
+    select: {
+      id: true,
+      institutionId: true,
+      userId: true,
+      user: {
+        select: {
+          id: true,
+          email: true,
+          fullName: true,
+          institutionId: true,
+          role: true,
+          isActive: true,
+          passwordHash: true,
+        },
+      },
+    },
+  });
+  const user = student?.user;
+  if (
+    !student ||
+    student.institutionId !== institutionId ||
+    student.userId !== job.userId ||
+    !user ||
+    user.id !== job.userId ||
+    user.institutionId !== institutionId ||
+    user.role !== "STUDENT" ||
+    !user.email?.trim()
+  ) {
+    return null;
+  }
+
+  return {
+    email: user.email.trim().toLowerCase(),
+    name: user.fullName || undefined,
+    userId: user.id,
+    isActive: user.isActive,
+    passwordHash: user.passwordHash,
+  };
 }

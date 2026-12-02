@@ -5,8 +5,20 @@ import { assertTenant } from "./tenant";
 import { requireRead } from "./support-access";
 
 /**
+ * Enforce mandatory password change before allowing students to access portal APIs
+ * while signed in with an unacknowledged administrator-issued temporary password.
+ */
+export function assertStudentPasswordChanged(session: SessionUser): void {
+  if ((session.role || "").toUpperCase() === "STUDENT" && session.mustChangePassword === true) {
+    throw new ForbiddenError(
+      "Password change required: Please update your temporary password before accessing the Student Portal."
+    );
+  }
+}
+
+/**
  * Validates whether the authenticated user is authorized to view or mutate a specific student's record.
- * - If STUDENT: targetStudentId MUST match session.studentId
+ * - If STUDENT: targetStudentId MUST match session.studentId and temporary password must be updated
  * - If PARENT: targetStudentId MUST be linked via an active, verified GuardianLink for this parent within the same institution
  * - If ADMIN / TEACHER: Allowed within the same institution
  */
@@ -14,6 +26,8 @@ export async function authorizeStudentOrParentAccess(
   session: SessionUser,
   targetStudentId: string
 ): Promise<{ studentId: string; isParent: boolean }> {
+  assertStudentPasswordChanged(session);
+
   if (!targetStudentId) {
     throw new ForbiddenError("Target student ID is required.");
   }

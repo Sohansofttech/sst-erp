@@ -50,6 +50,9 @@ export async function resolvePreTenantLoginIdentity(
 }> {
   const email = params.email.trim();
   const trimmedCode = typeof params.institutionCode === "string" ? params.institutionCode.trim() : "";
+  const isUuidCode = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    trimmedCode
+  );
 
   let requestedInstitution: PreTenantInstitutionRecord | null = null;
   if (trimmedCode) {
@@ -57,7 +60,7 @@ export async function resolvePreTenantLoginIdentity(
       where: {
         OR: [
           { code: { equals: trimmedCode, mode: "insensitive" } },
-          { id: { equals: trimmedCode, mode: "insensitive" } },
+          ...(isUuidCode ? [{ id: trimmedCode }] : []),
           { slug: { equals: trimmedCode, mode: "insensitive" } },
         ],
       },

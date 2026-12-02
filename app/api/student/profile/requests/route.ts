@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireRole, UnauthorizedError, ForbiddenError } from "@/lib/auth/session";
+import { assertStudentPasswordChanged } from "@/lib/security/authorize";
 import { submitRequest } from "@/lib/services/approval.service";
 import db from "@/lib/db";
 
 export async function GET(req: NextRequest) {
   try {
     const session = await requireRole(req, ["STUDENT", "PARENT"]);
+    assertStudentPasswordChanged(session);
 
     const requests = await db.approvalRequest.findMany({
       where: {
@@ -29,6 +31,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const session = await requireRole(req, ["STUDENT", "PARENT"]);
+    assertStudentPasswordChanged(session);
 
     const body = await req.json();
     const { title, details } = body;
