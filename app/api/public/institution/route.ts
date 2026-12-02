@@ -63,11 +63,14 @@ export async function GET(req: NextRequest) {
 
     // 1. If explicit college code or slug provided, resolve that institution
     if (code || slug) {
+      const codeIsUuid = Boolean(
+        code && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(code)
+      );
       const match = await db.institution.findFirst({
         where: {
           OR: [
             ...(code ? [{ code: { equals: code, mode: "insensitive" as const } }] : []),
-            ...(code ? [{ id: { equals: code, mode: "insensitive" as const } }] : []),
+            ...(code && codeIsUuid ? [{ id: code }] : []),
             ...(slug ? [{ slug: { equals: slug, mode: "insensitive" as const } }] : []),
             ...(code ? [{ slug: { equals: code, mode: "insensitive" as const } }] : []),
           ],
@@ -91,7 +94,7 @@ export async function GET(req: NextRequest) {
         where: {
           OR: [
             ...(code ? [{ code: { equals: code, mode: "insensitive" as const } }] : []),
-            ...(code ? [{ id: { equals: code, mode: "insensitive" as const } }] : []),
+            ...(code && codeIsUuid ? [{ id: code }] : []),
             ...(slug ? [{ slug: { equals: slug, mode: "insensitive" as const } }] : []),
             ...(code ? [{ slug: { equals: code, mode: "insensitive" as const } }] : []),
           ],

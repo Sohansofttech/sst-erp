@@ -238,6 +238,20 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                         {sub.label}
                       </Link>
                     ))}
+                    {hasPermission(userPermissions, PERMISSIONS.STUDENTS_IMPORT, userRole) && (
+                      <Link
+                        href="/admin/students/import"
+                        onClick={onClose}
+                        className={cn(
+                          "block px-2.5 py-1 rounded-md text-[11px] transition-colors",
+                          pathname.startsWith("/admin/students/import")
+                            ? "bg-[var(--admin-active-nav,#F5A000)] text-white font-semibold"
+                            : "text-[#E2E8F0] hover:bg-white/10 hover:text-white"
+                        )}
+                      >
+                        Bulk Import Students
+                      </Link>
+                    )}
                   </div>
                 </div>
               )}
@@ -370,7 +384,9 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                     onClick={onClose}
                     className={cn(
                       "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
-                      pathname.startsWith("/admin/students")
+                      pathname === "/admin/students" ||
+                        (pathname.startsWith("/admin/students/") &&
+                          !pathname.startsWith("/admin/students/import"))
                         ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
                         : "text-white hover:bg-white/10 hover:text-white"
                     )}
