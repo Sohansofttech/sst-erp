@@ -7,6 +7,7 @@ import ExcelJS from "exceljs";
 import { NextRequest } from "next/server";
 import { PGlite } from "@electric-sql/pglite";
 import db from "../lib/db";
+import { adjudicateImportedStudentRecords } from "../lib/services/student-import-approval.service";
 import { AUTH_COOKIE_NAME, computePasswordSignature, signToken } from "../lib/auth/jwt";
 import { POST as validatePost } from "../app/api/admin/students/import/validate/route";
 import { POST as executePost } from "../app/api/admin/students/import/execute/route";
@@ -532,6 +533,33 @@ async function createBulkImportPgHarness() {
         findFirst: async (args: { where: Record<string, unknown> }) => {
           const w = args.where;
           if (w.id) {
+            if (w.userId) {
+              const res = await runner.query(
+                `SELECT s.*, u."id" AS "linkedUserId", u."email" AS "linkedUserEmail",
+                        u."fullName" AS "linkedUserFullName", u."institutionId" AS "linkedUserInstitutionId",
+                        u."role" AS "linkedUserRole", u."isActive" AS "linkedUserIsActive",
+                        u."passwordHash" AS "linkedUserPasswordHash"
+                 FROM "students" s
+                 JOIN "users" u ON u."id" = s."userId"
+                 WHERE s."id" = $1::uuid AND s."institutionId" = $2::uuid AND s."userId" = $3::uuid
+                 LIMIT 1`,
+                [w.id, w.institutionId, w.userId],
+              );
+              const row = res.rows[0] as Record<string, unknown> | undefined;
+              if (!row) return null;
+              return {
+                ...row,
+                user: {
+                  id: row.linkedUserId,
+                  email: row.linkedUserEmail,
+                  fullName: row.linkedUserFullName,
+                  institutionId: row.linkedUserInstitutionId,
+                  role: row.linkedUserRole,
+                  isActive: row.linkedUserIsActive,
+                  passwordHash: row.linkedUserPasswordHash,
+                },
+              };
+            }
             const res = await runner.query(
               `SELECT * FROM "students" WHERE "id" = $1::uuid AND "institutionId" = $2::uuid LIMIT 1`,
               [w.id, w.institutionId],
@@ -1022,6 +1050,49 @@ function makeCookieReq(url: string, method: "GET" | "POST", token?: string, body
   });
 }
 
+test("PDF approval preserves unknown demographics and rechecks names within the tenant", async (t) => {
+  const harness = await createBulkImportPgHarness();
+  patchDb(t, harness);
+  const institutionId = randomUUID();
+  const otherInstitution = randomUUID();
+  const actor = randomUUID();
+  const job = randomUUID();
+  const first = randomUUID();
+  const duplicate = randomUUID();
+  await harness.pg.query(`INSERT INTO "institutions" ("id") VALUES ($1::uuid), ($2::uuid)`, [institutionId, otherInstitution]);
+  await harness.pg.query(
+    `INSERT INTO "student_import_jobs" ("id", "institutionId", "actorUserId", "fileName", "fileType")
+     VALUES ($1::uuid, $2::uuid, $3, 'sample.pdf', 'PDF')`,
+    [job, institutionId, actor],
+  );
+  await harness.pg.query(
+    `INSERT INTO "student_import_records" ("id", "institutionId", "importJobId", "rowNumber", "operation", "approvalStatus", "fullName", "rollNumber", "admissionNumber", "phone")
+     VALUES ($1::uuid, $3::uuid, $4::uuid, 1, 'CREATE', 'PENDING_APPROVAL', 'Single', 'R1', 'A1', '9876543210'),
+            ($2::uuid, $3::uuid, $4::uuid, 2, 'CREATE', 'PENDING_APPROVAL', ' single ', 'R2', 'A2', NULL)`,
+    [first, duplicate, institutionId, job],
+  );
+  const wrongTenant = await adjudicateImportedStudentRecords({
+    institutionId: otherInstitution, recordIds: [first], decision: "APPROVE", actorUserId: actor, dispatchEmails: false,
+  });
+  assert.equal(wrongTenant.failedCount, 1);
+  const result = await adjudicateImportedStudentRecords({
+    institutionId, recordIds: [first, duplicate], decision: "APPROVE", actorUserId: actor, dispatchEmails: false,
+  });
+  assert.equal(result.approvedCount, 1);
+  assert.equal(result.failedCount, 1);
+  assert.match(result.results[1].error || "", /name already exists/i);
+  const saved = await harness.pg.query<{ institutionId: string; firstName: string; lastName: string; phone: string; gender: string | null; dateOfBirth: Date | null }>(
+    `SELECT "institutionId", "firstName", "lastName", "phone", "gender", "dateOfBirth" FROM "students"`,
+  );
+  assert.equal(saved.rows.length, 1);
+  assert.equal(saved.rows[0].institutionId, institutionId);
+  assert.equal(saved.rows[0].firstName, "Single");
+  assert.equal(saved.rows[0].lastName, "");
+  assert.equal(saved.rows[0].phone, "9876543210");
+  assert.equal(saved.rows[0].gender, null);
+  assert.equal(saved.rows[0].dateOfBirth, null);
+});
+
 test("Full E2E Bulk Student Import -> Create/Update -> Submit -> Bulk Approve/Reject -> Credential Setup -> Email Outbox Retry -> Cross-Tenant Isolation", async (t) => {
   const prevJwt = process.env.JWT_SECRET;
   const prevAppUrl = process.env.NEXT_PUBLIC_APP_URL;
@@ -1391,7 +1462,7 @@ test("Full E2E Bulk Student Import -> Create/Update -> Submit -> Bulk Approve/Re
   assert.equal(retryRes.status, 200);
   const retryJson = await retryRes.json();
   assert.ok(retryJson.data.sent >= 1);
-  assert.equal(retryJson.data.failed, 0);
+  assert.equal(retryJson.data.failed, 0, JSON.stringify(retryJson.data));
 
   // Confirm delivered email contains activation link for Meera (and not stored in DB outbox payload / history API!)
   const meeraEmail = smtpSink.receivedMessages.find((m) => m.to.some((rcpt) => rcpt.includes("meera.nair@alpha.test")));

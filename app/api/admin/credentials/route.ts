@@ -43,18 +43,25 @@ async function dispatchSetupEmailSafe(
       select: { name: true, slug: true },
     });
 
-    // Invalidate previous tokens by updating with a fresh setup marker
-    const freshMarker = `INVITED_${Date.now()}_${crypto.randomUUID()}`;
-    await db.user.update({
-      where: { id: user.id },
-      data: { passwordHash: freshMarker },
-    });
+    // Preserve an active bcrypt temporary password when sending the setup invitation
+    // alongside temporary credentials; only cycle a setup marker if no bcrypt hash exists.
+    const hasActiveBcryptHash = !!dbUser.passwordHash && dbUser.passwordHash.startsWith("$2");
+    const setupPasswordHash = hasActiveBcryptHash
+      ? dbUser.passwordHash!
+      : `INVITED_${Date.now()}_${crypto.randomUUID()}`;
+
+    if (!hasActiveBcryptHash) {
+      await db.user.update({
+        where: { id: user.id },
+        data: { passwordHash: setupPasswordHash },
+      });
+    }
 
     const setupToken = await signPasswordSetupToken({
       userId: user.id,
       email: user.email,
       institutionId,
-      passwordHash: freshMarker,
+      passwordHash: setupPasswordHash,
     });
 
     const appUrl = getAppBaseUrl();
@@ -497,6 +504,7 @@ export async function POST(req: NextRequest) {
             temporaryPassword: result.temporaryPassword,
             mustChangePassword: true,
             role: "STUDENT",
+            portalLoginUrl: getRolePortalLoginUrl("STUDENT", undefined, ""),
             instruction: "Temporary password displayed only once. Student must change password upon first login.",
           },
         });
@@ -694,6 +702,10 @@ export async function POST(req: NextRequest) {
           userId: targetUserId,
           temporaryPassword: resetResult.temporaryPassword,
           mustChangePassword: true,
+          portalLoginUrl:
+            (resetResult.role || entityType || "").toUpperCase() === "STUDENT"
+              ? getRolePortalLoginUrl("STUDENT", undefined, "")
+              : undefined,
           instruction: "Temporary password displayed only once. User must change password upon first login.",
         },
       });

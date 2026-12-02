@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import { useInstitution } from "@/lib/store";
 import { useDivision, ALL_DIVISIONS_ID } from "@/lib/division-store";
 import { cn } from "@/lib/utils";
+import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
 import { getTerminology, isFeatureEnabled } from "@/lib/institution-type-config";
 import {
   getRoleLandingRoute,
@@ -162,7 +163,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
       {/* Sidebar Panel - Fixed Deep Navy Blue Vertical Sidebar */}
       <aside
         className={cn(
-          "fixed top-0 bottom-0 left-0 z-50 w-64 bg-[var(--admin-sidebar-bg,#123B5A)] text-white flex flex-col transition-transform duration-300 ease-in-out shadow-xl",
+          "fixed top-0 bottom-0 left-0 z-50 w-64 bg-[var(--admin-sidebar-bg,#123B5A)] text-[var(--admin-sidebar-text,#FFFFFF)] flex flex-col transition-transform duration-300 ease-in-out shadow-xl",
           "lg:static lg:h-full lg:shrink-0 lg:translate-x-0",
           isOpen ? "translate-x-0" : "-translate-x-full"
         )}
@@ -170,16 +171,16 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
         {/* Brand / Logo Area (Fixed Top) */}
         <div className="flex items-center justify-between h-16 px-5 border-b border-white/10 bg-black/20 shrink-0">
           <Link href={homeHref} className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-[var(--admin-accent,#F5A000)] flex items-center justify-center font-black text-white text-xs shadow-xs shrink-0 overflow-hidden">
-              {profile?.logoUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={profile.logoUrl} alt="Logo" className="w-8 h-8 object-cover rounded-lg" />
-              ) : (
-                institutionInitials
-              )}
+            <div className="w-8 h-8 rounded-lg bg-[var(--admin-accent,#F5A000)] flex items-center justify-center font-black text-[var(--admin-primary-btn-text,#FFFFFF)] text-xs shadow-xs shrink-0 overflow-hidden">
+              <InstitutionLogo
+                logoUrl={profile?.logoUrl}
+                institutionName={profile?.name || "Institution"}
+                className="w-full h-full object-contain p-1"
+                fallback={institutionInitials}
+              />
             </div>
             <div className="min-w-0">
-              <span className="text-sm font-extrabold tracking-wide text-white block leading-tight truncate" title={profile?.name || "Campus Portal"}>
+              <span className="text-sm font-extrabold tracking-wide text-[var(--admin-sidebar-text,#FFFFFF)] block leading-tight truncate" title={profile?.name || "Campus Portal"}>
                 {profile?.name || "Campus Portal"}
               </span>
               <span className="text-[10px] uppercase font-bold text-[#8EA4C2] tracking-wider block truncate">
@@ -238,6 +239,20 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                         {sub.label}
                       </Link>
                     ))}
+                    {hasPermission(userPermissions, PERMISSIONS.STUDENTS_IMPORT, userRole) && (
+                      <Link
+                        href="/admin/students/import"
+                        onClick={onClose}
+                        className={cn(
+                          "block px-2.5 py-1 rounded-md text-[11px] transition-colors",
+                          pathname.startsWith("/admin/students/import")
+                            ? "bg-[var(--admin-active-nav,#F5A000)] text-white font-semibold"
+                            : "text-[#E2E8F0] hover:bg-white/10 hover:text-white"
+                        )}
+                      >
+                        Bulk Import Students
+                      </Link>
+                    )}
                   </div>
                 </div>
               )}
@@ -370,7 +385,9 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                     onClick={onClose}
                     className={cn(
                       "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
-                      pathname.startsWith("/admin/students")
+                      pathname === "/admin/students" ||
+                        (pathname.startsWith("/admin/students/") &&
+                          !pathname.startsWith("/admin/students/import"))
                         ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
                         : "text-white hover:bg-white/10 hover:text-white"
                     )}

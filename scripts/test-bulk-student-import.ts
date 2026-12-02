@@ -571,10 +571,12 @@ async function main() {
     });
 
     await check("8. Dashboard card and preserved Bulk Import / Import History pages exist", () => {
-      const dash = fs.readFileSync(path.resolve("app/admin/page.tsx"), "utf8");
+      const dashPage = fs.readFileSync(path.resolve("app/admin/page.tsx"), "utf8");
+      const dash = fs.readFileSync(path.resolve("components/admin/AdminDashboard.tsx"), "utf8");
       const sidebar = fs.readFileSync(path.resolve("components/layout/AdminSidebar.tsx"), "utf8");
       const admissions = fs.readFileSync(path.resolve("app/admin/admissions/page.tsx"), "utf8");
       const pageGuard = fs.readFileSync(path.resolve("lib/security/admin-page-guard.ts"), "utf8");
+      assert.ok(dashPage.includes("AdminDashboard"));
       assert.ok(dash.includes('/admin/students/import') && dash.includes("Bulk Import Students"));
       assert.ok(sidebar.includes('href="/admin/students"') && fs.existsSync(path.resolve("app/admin/students/import/page.tsx")));
       assert.ok(admissions.includes("Bulk Import Students") && admissions.includes("STUDENTS_IMPORT"));

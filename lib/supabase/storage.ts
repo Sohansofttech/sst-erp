@@ -1,4 +1,5 @@
-import { createClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { getSupabaseConfig } from "./config";
 import { db } from "@/lib/db";
 import {
   reserveStorage,
@@ -10,10 +11,31 @@ import {
   StorageCapacityError,
 } from "@/lib/billing/storage-capacity";
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "";
+let cachedStorageClient: SupabaseClient | null = null;
+let cachedConfigKey = "";
 
-export const supabaseStorage = createClient(supabaseUrl, supabaseKey);
+/**
+ * Lazily instantiates the Supabase storage client on first runtime use so importing
+ * storage helpers during Next.js build route collection never throws when env vars
+ * are intentionally absent.
+ */
+export function getSupabaseStorageClient(): SupabaseClient {
+  const { url, key } = getSupabaseConfig();
+  const configKey = `${url}::${key}`;
+  if (!cachedStorageClient || cachedConfigKey !== configKey) {
+    cachedStorageClient = createClient(url, key);
+    cachedConfigKey = configKey;
+  }
+  return cachedStorageClient;
+}
+
+export const supabaseStorage: SupabaseClient = new Proxy({} as SupabaseClient, {
+  get(_target, prop, receiver) {
+    const client = getSupabaseStorageClient();
+    const value = Reflect.get(client, prop, receiver);
+    return typeof value === "function" ? value.bind(client) : value;
+  },
+});
 
 export const COURSE_MATERIALS_BUCKET = "course-materials";
 

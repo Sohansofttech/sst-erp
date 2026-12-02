@@ -118,7 +118,7 @@ export function ChangePasswordModal({
               </h3>
               <p className="text-xs text-[#788391]">
                 {isMandatory
-                  ? "Your current password is a default/breached password. Set a secure one now."
+                  ? "You are signed in with a temporary or unverified password. Set a secure permanent password now."
                   : "Protect your account with a unique, strong password."}
               </p>
             </div>

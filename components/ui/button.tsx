@@ -84,9 +84,17 @@ function Button({
 
   const isPrimary = variant === "default" || variant === "primary" || variant === "accent"
   const dynamicStyle = isPrimary
-    ? { backgroundColor: "var(--admin-primary-btn, #F5A000)", ...style }
+    ? {
+        backgroundColor: "var(--admin-primary-btn, var(--portal-primary-button, #F5A000))",
+        color: "var(--admin-primary-btn-text, var(--portal-primary-button-text, #FFFFFF))",
+        ...style,
+      }
     : variant === "navy"
-    ? { backgroundColor: "var(--admin-sidebar-bg, #123B5A)", ...style }
+    ? {
+        backgroundColor: "var(--admin-sidebar-bg, var(--portal-sidebar-bg, #123B5A))",
+        color: "var(--admin-sidebar-text, var(--portal-sidebar-text, #FFFFFF))",
+        ...style,
+      }
     : style
 
   return (

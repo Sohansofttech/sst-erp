@@ -3,6 +3,7 @@ import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import { db } from "@/lib/db";
 import { reconcileInstitutionStorage } from "@/lib/services/storage-reconciliation.service";
 import { assertSupportAccess, SUPPORT_WRITE } from "@/lib/security/support-access";
+import { SupabaseConfigError } from "@/lib/supabase/config";
 
 export async function POST(request: NextRequest) {
   const actor = await requireSuperAdmin();
@@ -24,7 +25,16 @@ export async function POST(request: NextRequest) {
   if (!inst) {
     return NextResponse.json({ success: false, error: "Institution not found" }, { status: 404 });
   }
-  const result = await reconcileInstitutionStorage(institutionId);
+
+  let result: { usedBytes: bigint; orphans: string[] };
+  try {
+    result = await reconcileInstitutionStorage(institutionId);
+  } catch (error) {
+    if (error instanceof SupabaseConfigError) {
+      return NextResponse.json({ success: false, error: error.message }, { status: 503 });
+    }
+    throw error;
+  }
 
   try {
     await db.platformAuditLog.create({

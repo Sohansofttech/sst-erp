@@ -6,6 +6,7 @@ import { isAdminPortalRole } from "@/lib/security/rbac"
 import { getAuthJwtKey } from "@/lib/auth/jwt-secret"
 import { getRequestHostname, isMainErpHostname } from "@/lib/tenant-hostname"
 import { validateMutationOrigin } from "@/lib/security/csrf"
+import { getSupabaseConfig, isSupabaseConfigured } from "@/lib/supabase/config"
 
 const TEACHER_AUTH_COOKIE = "sst_teacher_session"
 
@@ -275,9 +276,14 @@ export async function proxy(request: NextRequest) {
   }
 
   let response = NextResponse.next({ request: { headers: requestHeaders } })
+  if (!isSupabaseConfigured()) {
+    return response
+  }
+
+  const { url, key } = getSupabaseConfig()
   const supabase = createServerClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+    url,
+    key,
     {
       cookies: {
         getAll() {
