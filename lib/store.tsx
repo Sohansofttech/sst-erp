@@ -143,8 +143,8 @@ interface InstitutionContextType {
   /** Template key from the database-backed profile; null while loading or if the profile could not be loaded. */
   institutionKind: InstitutionTypeKey | null;
   theme: InstitutionThemeConfig;
-  updateTheme: (newTheme: Partial<InstitutionThemeConfig>) => void;
-  resetThemeToDefaults: () => void;
+  updateTheme: (newTheme: Partial<InstitutionThemeConfig>) => Promise<void>;
+  resetThemeToDefaults: () => Promise<void>;
 
   academicYears: AcademicYear[];
   activeAcademicYear: AcademicYear | undefined;
@@ -1086,45 +1086,6 @@ export function InstitutionProvider({
   const [issuedCertificates, setIssuedCertificates] = useState<IssuedCertificateItem[]>(initialIssuedCertificates);
   const [certificateAudits, setCertificateAudits] = useState<CertificateAuditLog[]>(initialCertificateAudits);
 
-  // Load from localStorage on mount (hydration-safe)
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      try {
-        let currentInstId = initialInstitutionProfile.id;
-        const savedProfile = localStorage.getItem(`${STORAGE_KEY_PREFIX}profile`);
-        if (savedProfile) {
-          const parsed = JSON.parse(savedProfile);
-          currentInstId = parsed.id || currentInstId;
-          setProfile(parsed);
-          if (parsed.themeConfig) {
-            setTheme(parsed.themeConfig);
-            try {
-              document.cookie = `sst_theme_active=${encodeURIComponent(JSON.stringify(parsed.themeConfig))}; path=/; max-age=31536000; SameSite=Lax`;
-            } catch {}
-          }
-        }
-
-        if (currentInstId) {
-          const savedTheme = localStorage.getItem(`${STORAGE_KEY_PREFIX}theme_${currentInstId}`);
-          if (savedTheme) {
-            try {
-              const parsedTheme = JSON.parse(savedTheme);
-              setTheme(parsedTheme);
-              document.cookie = `sst_theme_active=${encodeURIComponent(savedTheme)}; path=/; max-age=31536000; SameSite=Lax`;
-            } catch {}
-          }
-        }
-
-        // Phase C: Decoupled ERP domain entities (admissions, certificates, examinations,
-        // internal assessments, results, promotions, roles-permissions, academics)
-        // are strictly database-backed and are NOT hydrated from localStorage.
-      } catch {
-        // LocalStorage access fallback
-      }
-    }, 0);
-    return () => clearTimeout(timer);
-  }, []);
-
   const [isProfileLoading, setIsProfileLoading] = useState(true);
   const [profileError, setProfileError] = useState<string | null>(null);
   const institutionKind: InstitutionTypeKey | null =
@@ -1156,7 +1117,7 @@ export function InstitutionProvider({
     try {
       setIsProfileLoading(true);
       setProfileError(null);
-      const res = await fetch("/api/admin/settings");
+      const res = await fetch("/api/admin/settings", { cache: "no-store" });
       const json = await res.json();
       if (!res.ok || !json.success || !json.data) {
         throw new Error(json.error || "Failed to load institution settings from server.");
@@ -1190,19 +1151,6 @@ export function InstitutionProvider({
 
       if (serverProfile.themeConfig) {
         setTheme(serverProfile.themeConfig);
-        if (typeof window !== "undefined") {
-          try {
-            const serialized = JSON.stringify(serverProfile.themeConfig);
-            localStorage.setItem(`${STORAGE_KEY_PREFIX}theme_active`, serialized);
-            if (serverProfile.id) {
-              localStorage.setItem(`${STORAGE_KEY_PREFIX}theme_${serverProfile.id}`, serialized);
-            }
-            document.cookie = `sst_theme_active=${encodeURIComponent(serialized)}; path=/; max-age=31536000; SameSite=Lax`;
-            if (serverProfile.id) {
-              document.cookie = `sst_theme_${serverProfile.id}=${encodeURIComponent(serialized)}; path=/; max-age=31536000; SameSite=Lax`;
-            }
-          } catch {}
-        }
       }
     } catch (err: any) {
       console.warn("Could not refresh institution profile from /api/admin/settings:", err);
@@ -1225,66 +1173,54 @@ export function InstitutionProvider({
     });
   }, []);
 
-  const updateTheme = useCallback((newTheme: Partial<InstitutionThemeConfig>) => {
-    setTheme((prev) => {
-      const updated: InstitutionThemeConfig = { ...prev, ...newTheme };
-      setProfile((p) => {
-        const updatedProfile = {
-          ...p,
-          themeConfig: updated,
-          primaryColor: updated.sidebarBackground,
-          accentColor: updated.accentColor,
-        };
-        saveState("profile", updatedProfile);
-        if (typeof window !== "undefined") {
-          try {
-            const serialized = JSON.stringify(updated);
-            localStorage.setItem(`${STORAGE_KEY_PREFIX}theme_active`, serialized);
-            localStorage.setItem(`${STORAGE_KEY_PREFIX}theme_${p.id}`, serialized);
-            document.cookie = `sst_theme_active=${encodeURIComponent(serialized)}; path=/; max-age=31536000; SameSite=Lax`;
-            if (typeof document !== "undefined") {
-              const r = document.documentElement;
-              r.style.setProperty('--admin-sidebar-bg', updated.sidebarBackground);
-              r.style.setProperty('--admin-primary-btn', updated.primaryButtonColor);
-              r.style.setProperty('--admin-active-nav', updated.activeSidebarNav);
-              r.style.setProperty('--admin-workspace-bg', updated.workspaceBackground);
-              r.style.setProperty('--admin-card-bg', updated.cardBackground);
-              r.style.setProperty('--admin-text-primary', updated.primaryTextColor);
-              r.style.setProperty('--admin-text-secondary', updated.secondaryTextColor);
-              r.style.setProperty('--admin-accent', updated.accentColor);
-            }
-          } catch {}
-        }
-        return updatedProfile;
-      });
-      try {
-        fetch("/api/admin/settings/theme", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(updated),
-        }).catch(() => {});
-      } catch {}
-      return updated;
+  const updateTheme = useCallback(async (newTheme: Partial<InstitutionThemeConfig>) => {
+    const updated: InstitutionThemeConfig = { ...theme, ...newTheme };
+    const response = await fetch("/api/admin/settings/theme", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(updated),
     });
-  }, []);
-
-  const resetThemeToDefaults = useCallback(() => {
-    updateTheme(DEFAULT_INSTITUTION_THEME);
-    if (typeof window !== "undefined") {
-      try {
-        const serialized = JSON.stringify(DEFAULT_INSTITUTION_THEME);
-        localStorage.setItem(`${STORAGE_KEY_PREFIX}theme_active`, serialized);
-        document.cookie = `sst_theme_active=${encodeURIComponent(serialized)}; path=/; max-age=31536000; SameSite=Lax`;
-      } catch {}
+    const json = await response.json();
+    if (!response.ok || !json.success) {
+      throw new Error(json.error || "Failed to save institution theme.");
     }
-    try {
-      fetch("/api/admin/settings/theme", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "RESET" }),
-      }).catch(() => {});
-    } catch {}
-  }, [updateTheme]);
+
+    setTheme(updated);
+    setProfile((previous) => {
+      const updatedProfile = {
+        ...previous,
+        themeConfig: updated,
+        primaryColor: updated.sidebarBackground,
+        accentColor: updated.accentColor,
+      };
+      saveState("profile", updatedProfile);
+      return updatedProfile;
+    });
+  }, [saveState, theme]);
+
+  const resetThemeToDefaults = useCallback(async () => {
+    const response = await fetch("/api/admin/settings/theme", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "RESET" }),
+    });
+    const json = await response.json();
+    if (!response.ok || !json.success) {
+      throw new Error(json.error || "Failed to reset institution theme.");
+    }
+
+    setTheme(DEFAULT_INSTITUTION_THEME);
+    setProfile((previous) => {
+      const updatedProfile = {
+        ...previous,
+        themeConfig: DEFAULT_INSTITUTION_THEME,
+        primaryColor: DEFAULT_INSTITUTION_THEME.sidebarBackground,
+        accentColor: DEFAULT_INSTITUTION_THEME.accentColor,
+      };
+      saveState("profile", updatedProfile);
+      return updatedProfile;
+    });
+  }, [saveState]);
 
   const refreshAcademicYears = useCallback(async (tenantId?: string) => {
     try {

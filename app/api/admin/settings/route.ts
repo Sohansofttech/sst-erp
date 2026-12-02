@@ -5,6 +5,10 @@ import { DEFAULT_INSTITUTION_THEME } from "@/lib/theme-utils";
 import { InstitutionProfile, InstitutionType } from "@/types/institution";
 import { applyDatabaseAuthority, normalizeInstitutionType } from "@/lib/institution-type-config";
 import db from "@/lib/db";
+import {
+  resolveInstitutionBranding,
+  saveInstitutionBranding,
+} from "@/lib/services/institution-branding.service";
 
 const globalSettingsRegistry = new Map<string, InstitutionProfile>();
 
@@ -69,37 +73,7 @@ export async function GET(req: NextRequest) {
   try {
     const { institutionId, institutionName } = await resolveAdminContext(req);
     await requireReadReq(req, institutionId);
-
-    // Resolve saved theme for this institution (database PlatformSetting -> Branding -> Registry -> Default)
-    let savedTheme: any = null;
-    try {
-      const settingKey = `theme:${institutionId}`;
-      const rows: any = await db.$queryRaw`
-        SELECT value FROM "PlatformSetting" WHERE key = ${settingKey} LIMIT 1
-      `;
-      if (rows && rows.length > 0 && rows[0]?.value) {
-        savedTheme = rows[0].value;
-      }
-    } catch {}
-
-    if (!savedTheme) {
-      try {
-        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(institutionId);
-        if (isUuid) {
-          const branding = await db.institutionBranding.findUnique({
-            where: { institutionId },
-          });
-          if (branding) {
-            savedTheme = {
-              ...DEFAULT_INSTITUTION_THEME,
-              sidebarBackground: branding.primaryColor || DEFAULT_INSTITUTION_THEME.sidebarBackground,
-              primaryButtonColor: branding.secondaryColor || DEFAULT_INSTITUTION_THEME.primaryButtonColor,
-              activeSidebarNav: branding.secondaryColor || DEFAULT_INSTITUTION_THEME.activeSidebarNav,
-            };
-          }
-        }
-      } catch {}
-    }
+    const branding = await resolveInstitutionBranding(institutionId, institutionName);
 
     // 1. Try finding in table "institutions"
     try {
@@ -125,10 +99,11 @@ export async function GET(req: NextRequest) {
         };
         const cached = globalSettingsRegistry.get(institutionId);
         const merged = applyDatabaseAuthority(profile, cached, DATABASE_AUTHORITATIVE_KEYS);
-        const effectiveTheme = savedTheme || merged.themeConfig || DEFAULT_INSTITUTION_THEME;
-        merged.themeConfig = effectiveTheme;
-        merged.primaryColor = effectiveTheme.sidebarBackground || merged.primaryColor;
-        merged.accentColor = effectiveTheme.accentColor || merged.accentColor;
+        merged.name = branding.displayName;
+        merged.logoUrl = branding.logoUrl || "";
+        merged.themeConfig = branding.themeConfig;
+        merged.primaryColor = branding.primaryColor;
+        merged.accentColor = branding.secondaryColor;
         globalSettingsRegistry.set(institutionId, merged);
 
         return NextResponse.json({
@@ -171,10 +146,11 @@ export async function GET(req: NextRequest) {
 
         const cached = globalSettingsRegistry.get(institutionId);
         const merged = applyDatabaseAuthority(mappedProfile, cached, DATABASE_AUTHORITATIVE_KEYS);
-        const effectiveTheme = savedTheme || merged.themeConfig || DEFAULT_INSTITUTION_THEME;
-        merged.themeConfig = effectiveTheme;
-        merged.primaryColor = effectiveTheme.sidebarBackground || merged.primaryColor;
-        merged.accentColor = effectiveTheme.accentColor || merged.accentColor;
+        merged.name = branding.displayName;
+        merged.logoUrl = branding.logoUrl || "";
+        merged.themeConfig = branding.themeConfig;
+        merged.primaryColor = branding.primaryColor;
+        merged.accentColor = branding.secondaryColor;
         globalSettingsRegistry.set(institutionId, merged);
 
         return NextResponse.json({
@@ -191,11 +167,12 @@ export async function GET(req: NextRequest) {
       institutionId,
       institutionName || "Educational Institution"
     );
-    if (savedTheme) {
-      cached.themeConfig = savedTheme;
-      cached.primaryColor = savedTheme.sidebarBackground || cached.primaryColor;
-      cached.accentColor = savedTheme.accentColor || cached.accentColor;
-    }
+    cached.name = branding.displayName;
+    cached.logoUrl = branding.logoUrl || "";
+    cached.themeConfig = branding.themeConfig;
+    cached.primaryColor = branding.primaryColor;
+    cached.accentColor = branding.secondaryColor;
+    globalSettingsRegistry.set(institutionId, cached);
 
     return NextResponse.json({
       success: true,
@@ -239,9 +216,50 @@ export async function POST(req: NextRequest) {
       body.name || institutionName || "Educational Institution"
     );
     // The institution type and code are managed by the platform (Super Admin); never accept them from the browser.
-    const { type: _ignoredType, institutionType: _ignoredKind, institutionCategory: _ignoredCategory, code: _ignoredCode, ...safeBody } = body;
+    const {
+      type: _ignoredType,
+      institutionType: _ignoredKind,
+      institutionCategory: _ignoredCategory,
+      code: _ignoredCode,
+      logoUrl,
+      themeConfig: _ignoredTheme,
+      ...safeBody
+    } = body;
     void _ignoredType; void _ignoredKind; void _ignoredCategory; void _ignoredCode;
-    const updated = { ...current, ...safeBody, id: institutionId };
+    void _ignoredTheme;
+
+    if (logoUrl !== undefined) {
+      if (typeof logoUrl !== "string") {
+        return NextResponse.json(
+          { success: false, error: "Logo URL must be a string." },
+          { status: 400 }
+        );
+      }
+    }
+    const brandingUpdate: { institutionId: string; displayName?: string; logoUrl?: string } = {
+      institutionId,
+    };
+    if (typeof body.name === "string" && body.name.trim()) {
+      brandingUpdate.displayName = body.name.trim();
+    }
+    if (typeof logoUrl === "string") brandingUpdate.logoUrl = logoUrl;
+    if (brandingUpdate.displayName !== undefined || brandingUpdate.logoUrl !== undefined) {
+      await saveInstitutionBranding(brandingUpdate);
+    }
+
+    const resolvedBranding = await resolveInstitutionBranding(
+      institutionId,
+      institutionName
+    );
+    const updated = {
+      ...current,
+      ...safeBody,
+      id: institutionId,
+      logoUrl: resolvedBranding.logoUrl || "",
+      themeConfig: resolvedBranding.themeConfig,
+      primaryColor: resolvedBranding.primaryColor,
+      accentColor: resolvedBranding.secondaryColor,
+    };
     globalSettingsRegistry.set(institutionId, updated);
 
     // Update table "institutions"
@@ -278,22 +296,6 @@ export async function POST(req: NextRequest) {
       `;
     } catch {
       // Non-critical mirror update
-    }
-
-    if (body.themeConfig) {
-      try {
-        const settingKey = `theme:${institutionId}`;
-        const themeJson = JSON.stringify(body.themeConfig);
-        await db.$executeRawUnsafe(
-          `INSERT INTO "PlatformSetting" (id, key, value, "updatedAt")
-           VALUES (gen_random_uuid(), $1, $2::jsonb, NOW())
-           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = NOW()`,
-          settingKey,
-          themeJson
-        );
-      } catch (themeDbErr: any) {
-        console.warn("Could not persist themeConfig to PlatformSetting:", themeDbErr.message);
-      }
     }
 
     return NextResponse.json({

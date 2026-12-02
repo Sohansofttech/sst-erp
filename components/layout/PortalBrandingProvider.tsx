@@ -110,8 +110,12 @@ export function getPortalBrandingSnapshot(
     return null;
   }
   const institutionId = brandingInstitutionId || sessionInstitutionId;
-  const role = session.role.toUpperCase();
-  if (!institutionId || (role !== "STUDENT" && role !== "PARENT")) return null;
+  const sessionRole = session.role.toUpperCase();
+  if (
+    !institutionId ||
+    (sessionRole !== "STUDENT" && sessionRole !== "PARENT" && sessionRole !== "GUARDIAN")
+  ) return null;
+  const role = sessionRole === "GUARDIAN" ? "PARENT" : sessionRole;
 
   const rawTheme = branding?.themeConfig ?? institution?.themeConfig;
   return {
@@ -122,7 +126,10 @@ export function getPortalBrandingSnapshot(
     institutionName:
       branding?.displayName || institution?.name || session.institutionName || "Campus Portal",
     institutionCode: branding?.code || institution?.code || null,
-    institutionLogo: branding?.logoUrl || institution?.logoUrl || null,
+    institutionLogo:
+      branding?.logoUrl !== undefined
+        ? branding.logoUrl
+        : institution?.logoUrl || null,
     themeConfig: resolveTheme(
       rawTheme,
       branding?.primaryColor || institution?.primaryColor,

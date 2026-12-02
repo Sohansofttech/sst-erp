@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { Sidebar } from "./Sidebar";
 import { Header } from "./Header";
 import { MustChangePasswordBanner } from "@/components/shared/MustChangePasswordBanner";
-import { fetchClientSession } from "@/lib/auth/client-session";
+import { usePortalBranding } from "./PortalBrandingProvider";
+import { DEFAULT_INSTITUTION_THEME, getContrastingTextColor } from "@/lib/theme-utils";
 
 interface PortalLayoutProps {
   children: React.ReactNode;
@@ -14,7 +15,62 @@ interface PortalLayoutProps {
   onSelectChild?: (childId: string) => void;
 }
 
-export const PortalLayout: React.FC<PortalLayoutProps> = ({
+interface PortalShellProps {
+  children: React.ReactNode;
+  portalType?: PortalLayoutProps["portalType"];
+}
+
+interface PortalPageContextValue {
+  registerPage: (pageTitle: string | undefined, selectedChildId: string | undefined) => void;
+}
+
+const PortalPageContext = React.createContext<PortalPageContextValue | null>(null);
+
+export const PortalShell: React.FC<PortalShellProps> = ({
+  children,
+  portalType = "STUDENT",
+}) => {
+  const [pageTitle, setPageTitle] = useState<string | undefined>();
+  const [selectedChildId, setSelectedChildId] = useState<string | undefined>();
+
+  const registerPage = useCallback<PortalPageContextValue["registerPage"]>(
+    (nextPageTitle, nextSelectedChildId) => {
+      setPageTitle((current) => current === nextPageTitle ? current : nextPageTitle);
+      setSelectedChildId((current) =>
+        current === nextSelectedChildId ? current : nextSelectedChildId
+      );
+    },
+    []
+  );
+  const pageContext = useMemo(() => ({ registerPage }), [registerPage]);
+
+  return (
+    <PortalPageContext.Provider value={pageContext}>
+      <PortalLayoutFrame
+        portalType={portalType}
+        pageTitle={pageTitle}
+        selectedChildId={selectedChildId}
+      >
+        {children}
+      </PortalLayoutFrame>
+    </PortalPageContext.Provider>
+  );
+};
+
+export const PortalLayout: React.FC<PortalLayoutProps> = (props) => {
+  const pageContext = useContext(PortalPageContext);
+
+  useEffect(() => {
+    if (pageContext) {
+      pageContext.registerPage(props.pageTitle, props.selectedChildId);
+    }
+  }, [pageContext, props.pageTitle, props.selectedChildId]);
+
+  if (pageContext) return <>{props.children}</>;
+  return <PortalLayoutFrame {...props} />;
+};
+
+const PortalLayoutFrame: React.FC<PortalLayoutProps> = ({
   children,
   portalType = "STUDENT",
   pageTitle,
@@ -23,14 +79,17 @@ export const PortalLayout: React.FC<PortalLayoutProps> = ({
 }) => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [internalChildId, setInternalChildId] = useState<string>("");
-  const [user, setUser] = useState<{
-    fullName: string;
-    role: "STUDENT" | "PARENT" | "INSTITUTION_ADMIN" | "SUPER_ADMIN" | string;
-    institutionName: string;
-    institutionCode?: string | null;
-    institutionLogo?: string | null;
-    email?: string;
-  } | null>(null);
+  const branding = usePortalBranding();
+  const user = branding
+    ? {
+        fullName: branding.fullName,
+        role: branding.role,
+        institutionName: branding.institutionName,
+        institutionCode: branding.institutionCode,
+        institutionLogo: branding.institutionLogo,
+        email: branding.email,
+      }
+    : null;
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -48,41 +107,6 @@ export const PortalLayout: React.FC<PortalLayoutProps> = ({
     };
   }, []);
 
-  useEffect(() => {
-    let isMounted = true;
-    const fetchMe = async () => {
-      try {
-        const token = typeof window !== "undefined" ? localStorage.getItem("erp_token") : null;
-        const json = await fetchClientSession(token);
-        if (isMounted && json.success && json.data?.session) {
-          const sess = json.data.session;
-          const inst = sess.institution || json.data.institution;
-          const instName = inst?.name || sess.institutionName || "";
-          const instCode = inst?.code || sess.institutionCode || null;
-          const instLogo = inst?.logo || null;
-          if (typeof window !== "undefined") {
-            if (instName) localStorage.setItem("erp_institution_name", instName);
-            if (inst) localStorage.setItem("erp_institution", JSON.stringify(inst));
-          }
-          setUser({
-            fullName: sess.fullName || sess.name || "Student",
-            role: sess.role,
-            institutionName: instName,
-            institutionCode: instCode,
-            institutionLogo: instLogo,
-            email: sess.email,
-          });
-        }
-      } catch (err) {
-        console.error("PortalLayout fetch error", err);
-      }
-    };
-    fetchMe();
-    return () => {
-      isMounted = false;
-    };
-  }, []);
-
   const effectiveRole = portalType === "INSTITUTION_ADMIN"
     ? "INSTITUTION_ADMIN"
     : portalType === "SUPER_ADMIN"
@@ -90,6 +114,21 @@ export const PortalLayout: React.FC<PortalLayoutProps> = ({
       : user?.role === "PARENT" || (!user && portalType === "PARENT")
         ? "PARENT"
         : "STUDENT";
+  const theme = branding?.themeConfig || DEFAULT_INSTITUTION_THEME;
+  const portalThemeStyle = {
+    "--portal-sidebar-bg": theme.sidebarBackground,
+    "--portal-active-nav": theme.activeSidebarNav,
+    "--portal-primary-button": theme.primaryButtonColor,
+    "--portal-workspace-bg": theme.workspaceBackground,
+    "--portal-card-bg": theme.cardBackground,
+    "--portal-primary-text": theme.primaryTextColor,
+    "--portal-secondary-text": theme.secondaryTextColor,
+    "--portal-accent": theme.accentColor,
+    "--portal-sidebar-text": getContrastingTextColor(theme.sidebarBackground),
+    "--portal-active-nav-text": getContrastingTextColor(theme.activeSidebarNav),
+    "--portal-accent-text": getContrastingTextColor(theme.accentColor),
+    "--portal-primary-button-text": getContrastingTextColor(theme.primaryButtonColor),
+  } as React.CSSProperties;
   const currentChildId = selectedChildId || internalChildId;
   const handleSelect = (id: string) => {
     setInternalChildId(id);
@@ -102,7 +141,10 @@ export const PortalLayout: React.FC<PortalLayoutProps> = ({
   };
 
   return (
-    <div className="flex min-h-screen lg:h-screen lg:overflow-hidden bg-[#EEF1F5]">
+    <div
+      className="sst-portal-theme flex min-h-screen lg:h-screen lg:overflow-hidden bg-[var(--portal-workspace-bg,#EEF1F5)]"
+      style={portalThemeStyle}
+    >
       {/* Shared Responsive Sidebar - Hidden in Print */}
       <div className="print:hidden">
         <Sidebar
@@ -113,7 +155,6 @@ export const PortalLayout: React.FC<PortalLayoutProps> = ({
           userFullName={user?.fullName}
           userEmail={user?.email}
           institutionName={user?.institutionName}
-          institutionCode={user?.institutionCode}
           institutionLogo={user?.institutionLogo}
         />
       </div>
@@ -141,7 +182,7 @@ export const PortalLayout: React.FC<PortalLayoutProps> = ({
           <div className="max-w-7xl w-full mx-auto space-y-6 print:max-w-none print:space-y-4">
             {pageTitle && (
               <div className="print:hidden">
-                <h1 className="text-xl sm:text-2xl font-bold text-[#1E293B]">
+                <h1 className="text-xl sm:text-2xl font-bold text-[var(--portal-primary-text,#1E293B)]">
                   {pageTitle}
                 </h1>
               </div>

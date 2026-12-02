@@ -4,6 +4,7 @@ import db from "@/lib/db";
 import { AUTH_COOKIE_NAME, SUPPORT_ACCESS_COOKIE_NAME } from "@/lib/auth/jwt";
 import { TEACHER_AUTH_COOKIE } from "@/lib/auth/teacher-session";
 import { isTemporaryPasswordActive } from "@/lib/services/credential-management.service";
+import { resolveInstitutionBranding } from "@/lib/services/institution-branding.service";
 import { getRoleLandingRoute, isAdminPortalRole } from "@/lib/security/rbac";
 import { resolveUserPermissionsFromDb } from "@/lib/security/rbac-server";
 
@@ -46,6 +47,7 @@ export async function GET(req: NextRequest) {
     }
 
     let additionalInfo: any = {};
+    let portalBranding: Awaited<ReturnType<typeof resolveInstitutionBranding>> | null = null;
 
     // Verify account active status and load role/institution data concurrently
     const isUuid = (val?: string | null): boolean =>
@@ -237,6 +239,35 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    const portalRole = (session.role || "").toUpperCase();
+    const verifiedInstitutionId = userRecord?.institutionId || targetInstitutionId;
+    if (
+      (portalRole === "STUDENT" || portalRole === "PARENT" || portalRole === "GUARDIAN") &&
+      verifiedInstitutionId
+    ) {
+      portalBranding = await resolveInstitutionBranding(
+        verifiedInstitutionId,
+        institutionDetails?.name || session.institutionName
+      );
+      institutionDetails = {
+        ...institutionDetails,
+        id: portalBranding.institutionId,
+        name: portalBranding.displayName,
+        code: portalBranding.code || institutionDetails?.code || null,
+        slug: portalBranding.slug || institutionDetails?.slug || null,
+        logo: portalBranding.logoUrl,
+        logoUrl: portalBranding.logoUrl,
+        primaryColor: portalBranding.primaryColor,
+        secondaryColor: portalBranding.secondaryColor,
+        themeConfig: portalBranding.themeConfig,
+      };
+      session.institutionId = portalBranding.institutionId;
+      session.institutionName = portalBranding.displayName;
+      session.institutionCode = portalBranding.code || session.institutionCode || null;
+      session.institutionSlug = portalBranding.slug || session.institutionSlug || null;
+      session.institution = institutionDetails;
+    }
+
     // Strip internal security signatures from client session output
     const safeSession: any = {
       ...session,
@@ -254,6 +285,17 @@ export async function GET(req: NextRequest) {
       data: {
         session: safeSession,
         institution: institutionDetails,
+        ...(portalBranding ? {
+          branding: {
+            institutionId: portalBranding.institutionId,
+            displayName: portalBranding.displayName,
+            code: portalBranding.code,
+            logoUrl: portalBranding.logoUrl,
+            primaryColor: portalBranding.primaryColor,
+            secondaryColor: portalBranding.secondaryColor,
+            themeConfig: portalBranding.themeConfig,
+          },
+        } : {}),
         ...additionalInfo,
       },
     }, {
