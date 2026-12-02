@@ -149,17 +149,32 @@ export const AdminLayout: React.FC<{
   const [userPermissions, setUserPermissions] = useState<string[]>(initialAuth?.permissions || []);
   const sessionIdentityRef = useRef<string | null>(initialAuth?.sessionIdentity ?? null);
   const hasObservedSessionRef = useRef(Boolean(initialAuth?.sessionIdentity));
-  const [sessionVerified, setSessionVerified] = useState(false);
   const pathname = usePathname();
+  const pathnameRef = useRef(pathname);
   const router = useRouter();
   const isLoginPage = pathname === "/admin/login";
+  const [sessionVerified, setSessionVerified] = useState(() => Boolean(initialAuth));
+  const isRouteAuthorized =
+    !userRole ||
+    (isAdminPortalRole(userRole) &&
+      (!isDepartmentalRole(userRole) ||
+        canAccessAdminPage(userRole, userPermissions, pathname)));
+
+  // Keep pathnameRef synced and enforce departmental RBAC on route navigation (zero network calls)
+  useEffect(() => {
+    pathnameRef.current = pathname;
+    if (isLoginPage || !userRole) return;
+    if (!isAdminPortalRole(userRole)) {
+      router.replace("/admin/login");
+    } else if (isDepartmentalRole(userRole) && !canAccessAdminPage(userRole, userPermissions, pathname)) {
+      router.replace(getRoleLandingRoute(userRole));
+    }
+  }, [isLoginPage, pathname, userRole, userPermissions, router]);
 
   useEffect(() => {
     if (isLoginPage) {
       sessionIdentityRef.current = null;
       hasObservedSessionRef.current = false;
-      setUserRole(undefined);
-      setUserPermissions([]);
       return;
     }
 
@@ -209,7 +224,7 @@ export const AdminLayout: React.FC<{
         } else if (!isAdminPortalRole(role)) {
           router.replace("/admin/login");
         } else {
-          if (isDepartmentalRole(role) && !canAccessAdminPage(role, perms, pathname)) {
+          if (isDepartmentalRole(role) && !canAccessAdminPage(role, perms, pathnameRef.current)) {
             router.replace(getRoleLandingRoute(role));
           } else {
             setSessionVerified(true);
@@ -227,7 +242,9 @@ export const AdminLayout: React.FC<{
       }
     };
 
-    void verifySession();
+    if (!hasObservedSessionRef.current) {
+      void verifySession();
+    }
     const intervalId = window.setInterval(() => {
       void verifySession();
     }, 60_000);
@@ -241,7 +258,7 @@ export const AdminLayout: React.FC<{
       window.removeEventListener("focus", refreshVisibleSession);
       document.removeEventListener("visibilitychange", refreshVisibleSession);
     };
-  }, [isLoginPage, pathname, router]);
+  }, [isLoginPage, router]);
 
   if (isLoginPage) {
     return (
@@ -255,7 +272,7 @@ export const AdminLayout: React.FC<{
     );
   }
 
-  if (!sessionVerified) {
+  if (!sessionVerified || !isRouteAuthorized) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#EEF1F5] text-sm text-[#64748B]">
         Verifying Institution Admin access…

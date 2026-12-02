@@ -3,7 +3,10 @@ import { connection } from "next/server";
 import db from "@/lib/db";
 import { getSession } from "@/lib/auth/session";
 import { computePasswordSignature } from "@/lib/auth/jwt";
+import { getClientSessionIdentity } from "@/lib/auth/client-session";
 import { getRoleLandingRoute, isAdminPortalRole } from "@/lib/security/rbac";
+import { resolveInstitutionBranding } from "@/lib/services/institution-branding.service";
+import type { PortalBrandingSnapshot } from "@/components/layout/PortalBrandingProvider";
 
 export type PortalRole = "STUDENT" | "PARENT";
 
@@ -13,6 +16,55 @@ export interface PortalAuthContext {
   institutionId: string;
   fullName: string;
   email: string;
+  branding: PortalBrandingSnapshot | null;
+}
+
+export async function resolveServerPortalBranding(params: {
+  userId: string;
+  fullName: string;
+  email: string;
+  role: string;
+  institutionId?: string | null;
+  fallbackName?: string | null;
+  jti?: string;
+  iat?: number;
+  exp?: number;
+}): Promise<PortalBrandingSnapshot | null> {
+  if (!params.institutionId) return null;
+  const rawRole = (params.role || "").toUpperCase();
+  if (rawRole !== "STUDENT" && rawRole !== "PARENT" && rawRole !== "GUARDIAN") {
+    return null;
+  }
+
+  try {
+    const resolved = await resolveInstitutionBranding(
+      params.institutionId,
+      params.fallbackName
+    );
+    const portalRole: PortalRole = rawRole === "STUDENT" ? "STUDENT" : "PARENT";
+    return {
+      institutionId: resolved.institutionId,
+      fullName: params.fullName,
+      email: params.email,
+      role: portalRole,
+      institutionName: resolved.displayName,
+      institutionCode: resolved.code,
+      institutionLogo: resolved.logoUrl,
+      themeConfig: resolved.themeConfig,
+      sessionIdentity: getClientSessionIdentity({
+        userId: params.userId,
+        email: params.email,
+        jti: params.jti,
+        iat: params.iat,
+        exp: params.exp,
+        institutionId: resolved.institutionId,
+        role: rawRole,
+      }),
+    };
+  } catch (err) {
+    console.warn("[PortalPageGuard] Branding resolution fallback:", err);
+    return null;
+  }
 }
 
 function getPortalLoginPath(requiredRole: PortalRole): string {
@@ -93,11 +145,31 @@ export async function verifyPortalPageAccess(
     redirect(redirectTarget);
   }
 
+  const sessionClaims = session as typeof session & {
+    jti?: string;
+    iat?: number;
+    exp?: number;
+  };
+  const fullName = dbUser.fullName || session.fullName || "";
+  const email = dbUser.email || session.email || "";
+  const branding = await resolveServerPortalBranding({
+    userId: dbUser.id,
+    fullName,
+    email,
+    role: liveRole,
+    institutionId: dbUser.institutionId,
+    fallbackName: session.institutionName,
+    jti: sessionClaims.jti,
+    iat: sessionClaims.iat,
+    exp: sessionClaims.exp,
+  });
+
   return {
     userId: dbUser.id,
     role: requiredRole,
     institutionId: dbUser.institutionId,
-    fullName: dbUser.fullName || session.fullName || "",
-    email: dbUser.email || session.email || "",
+    fullName,
+    email,
+    branding,
   };
 }

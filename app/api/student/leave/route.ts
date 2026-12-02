@@ -21,13 +21,24 @@ export async function GET(req: NextRequest) {
 
     const { studentId } = await authorizeStudentOrParentAccess(session, requestedStudentId);
 
-    // Query approval_requests for STUDENT_LEAVE scoped strictly to this institution
+    // Query approval_requests for STUDENT_LEAVE scoped strictly to this institution & student
     const rawRequests = await db.approvalRequest.findMany({
       where: {
         institutionId: session.institutionId,
         requestType: "STUDENT_LEAVE",
+        requestedDataJson: { contains: studentId },
+      },
+      select: {
+        id: true,
+        institutionId: true,
+        requestedDataJson: true,
+        createdAt: true,
+        status: true,
+        adminRemarks: true,
+        reviewedAt: true,
       },
       orderBy: { createdAt: "desc" },
+      take: 200,
     });
 
     const studentLeaves: any[] = [];

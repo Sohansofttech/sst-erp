@@ -109,6 +109,7 @@ export async function GET(req: NextRequest) {
                   city: true,
                   state: true,
                   country: true,
+                  logoUrl: true,
                 },
               })
               .catch(() => null)
@@ -117,7 +118,12 @@ export async function GET(req: NextRequest) {
           ? db.institutionBranding
               .findUnique({
                 where: { institutionId: session.institutionId },
-                select: { logoUrl: true },
+                select: {
+                  displayName: true,
+                  logoUrl: true,
+                  primaryColor: true,
+                  secondaryColor: true,
+                },
               })
               .catch(() => null)
           : Promise.resolve(null),
@@ -247,7 +253,10 @@ export async function GET(req: NextRequest) {
     ) {
       portalBranding = await resolveInstitutionBranding(
         verifiedInstitutionId,
-        institutionDetails?.name || session.institutionName
+        institutionDetails?.name || session.institutionName,
+        verifiedInstitutionId === session.institutionId
+          ? { institution: instRecord, branding: brandingRecord }
+          : undefined
       );
       institutionDetails = {
         ...institutionDetails,

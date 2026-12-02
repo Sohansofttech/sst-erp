@@ -1,6 +1,7 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from "react";
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from "react";
+import { usePathname } from "next/navigation";
 import {
   InstitutionThemeConfig,
   DEFAULT_INSTITUTION_THEME,
@@ -87,46 +88,14 @@ import {
 import { isTeachingFacultyTitle } from "@/lib/utils/credential-helpers";
 import {
   initialInstitutionProfile,
-  initialAcademicYears,
-  initialDepartments,
-  initialCourses,
-  initialClasses,
-  initialSections,
-  initialSubjects,
   initialRoles,
   initialPermissionCategories,
-  initialDashboardStats,
-  initialRecentActivities,
-  initialAdmissions,
-  initialStudents,
-  initialGuardians,
-  initialStaff,
   initialPeriodConfigs,
-  initialTimetableSlots,
   initialAttendanceThreshold,
-  initialAttendanceRecords,
-  initialAttendanceAudits,
-  initialExamHalls,
-  initialExaminations,
-  initialExamEligibilityOverrides,
-  initialExamAudits,
-  initialIAAssessments,
-  initialMarksSheets,
-  initialMarksAudits,
   initialGradingScaleConfig,
-  initialResultBatches,
-  initialResultAudits,
-  initialPromotionPolicies,
-  initialPromotionBatches,
-  initialPromotionHistory,
-  initialPromotionAudits,
-  initialCertificateTemplates,
   initialCertificateNumberConfig,
-  initialCertificateApplications,
-  initialIssuedCertificates,
-  initialCertificateAudits,
-  RecentActivity,
-} from "@/lib/mock-data";
+  type RecentActivity,
+} from "@/lib/defaults/institution-defaults";
 
 interface ConvertStudentResult {
   success: boolean;
@@ -1010,81 +979,81 @@ export function InstitutionProvider({
     initialProfile?.themeConfig ?? initialTheme,
   );
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
-  const [isAcademicYearsLoading, setIsAcademicYearsLoading] = useState<boolean>(true);
+  const [isAcademicYearsLoading, setIsAcademicYearsLoading] = useState<boolean>(false);
   const [academicYearsError, setAcademicYearsError] = useState<string | null>(null);
 
   const [departments, setDepartments] = useState<Department[]>([]);
-  const [isDepartmentsLoading, setIsDepartmentsLoading] = useState<boolean>(true);
+  const [isDepartmentsLoading, setIsDepartmentsLoading] = useState<boolean>(false);
   const [departmentsError, setDepartmentsError] = useState<string | null>(null);
 
   const [courses, setCourses] = useState<Course[]>([]);
-  const [isCoursesLoading, setIsCoursesLoading] = useState<boolean>(true);
+  const [isCoursesLoading, setIsCoursesLoading] = useState<boolean>(false);
   const [coursesError, setCoursesError] = useState<string | null>(null);
 
   const [classes, setClasses] = useState<ClassItem[]>([]);
-  const [isClassesLoading, setIsClassesLoading] = useState<boolean>(true);
+  const [isClassesLoading, setIsClassesLoading] = useState<boolean>(false);
   const [classesError, setClassesError] = useState<string | null>(null);
 
   const [sections, setSections] = useState<SectionItem[]>([]);
 
   const [subjects, setSubjects] = useState<SubjectItem[]>([]);
-  const [isSubjectsLoading, setIsSubjectsLoading] = useState<boolean>(true);
+  const [isSubjectsLoading, setIsSubjectsLoading] = useState<boolean>(false);
   const [subjectsError, setSubjectsError] = useState<string | null>(null);
 
   const [roles, setRoles] = useState<RoleItem[]>(initialRoles);
   const [recentActivities] = useState<RecentActivity[]>([]);
 
-  // Phase 2 Entities - Initialized to empty arrays; hydrated from DB / authentic tenant state
+  // Phase 2 Entities - Initialized to empty arrays; hydrated on demand from DB / authentic tenant state
   const [admissions, setAdmissions] = useState<AdmissionApplication[]>([]);
-  const [isAdmissionsLoading, setIsAdmissionsLoading] = useState<boolean>(true);
+  const [isAdmissionsLoading, setIsAdmissionsLoading] = useState<boolean>(false);
   const [admissionsError, setAdmissionsError] = useState<string | null>(null);
   const [students, setStudents] = useState<StudentItem[]>([]);
-  const [isStudentsLoading, setIsStudentsLoading] = useState<boolean>(true);
+  const [isStudentsLoading, setIsStudentsLoading] = useState<boolean>(false);
   const [studentsError, setStudentsError] = useState<string | null>(null);
 
   const [guardians, setGuardians] = useState<GuardianItem[]>([]);
-  const [isGuardiansLoading, setIsGuardiansLoading] = useState<boolean>(true);
+  const [isGuardiansLoading, setIsGuardiansLoading] = useState<boolean>(false);
   const [guardiansError, setGuardiansError] = useState<string | null>(null);
 
   const [staff, setStaff] = useState<StaffItem[]>([]);
-  const [isStaffLoading, setIsStaffLoading] = useState<boolean>(true);
+  const [isStaffLoading, setIsStaffLoading] = useState<boolean>(false);
   const [staffError, setStaffError] = useState<string | null>(null);
 
-  // Phase 3 Entities
+  // Phase 3 Entities (database-backed pages load live APIs; initialized empty to avoid bundling mock data)
   const [periodConfigs, setPeriodConfigs] = useState<PeriodConfig[]>(initialPeriodConfigs);
-  const [timetableSlots, setTimetableSlots] = useState<TimetableSlot[]>(initialTimetableSlots);
+  const [timetableSlots, setTimetableSlots] = useState<TimetableSlot[]>([]);
   const [attendanceThreshold, setAttendanceThreshold] = useState<AttendanceThresholdConfig>(initialAttendanceThreshold);
-  const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>(initialAttendanceRecords);
-  const [attendanceAudits, setAttendanceAudits] = useState<AttendanceCorrectionAudit[]>(initialAttendanceAudits);
-  const [examinations, setExaminations] = useState<ExaminationItem[]>(initialExaminations);
-  const [examHalls, setExamHalls] = useState<ExamHall[]>(initialExamHalls);
-  const [examEligibilityOverrides, setExamEligibilityOverrides] = useState<ExamEligibilityOverride[]>(initialExamEligibilityOverrides);
-  const [examAudits, setExamAudits] = useState<ExamAuditLog[]>(initialExamAudits);
+  const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
+  const [attendanceAudits, setAttendanceAudits] = useState<AttendanceCorrectionAudit[]>([]);
+  const [examinations, setExaminations] = useState<ExaminationItem[]>([]);
+  const [examHalls, setExamHalls] = useState<ExamHall[]>([]);
+  const [examEligibilityOverrides, setExamEligibilityOverrides] = useState<ExamEligibilityOverride[]>([]);
+  const [examAudits, setExamAudits] = useState<ExamAuditLog[]>([]);
 
   // Phase 4A: Internal Assessment Entities
-  const [iaAssessments, setIaAssessments] = useState<IAAssessment[]>(initialIAAssessments);
+  const [iaAssessments, setIaAssessments] = useState<IAAssessment[]>([]);
 
   // Phase 4B: Student Marks Entry Entities
-  const [marksSheets, setMarksSheets] = useState<AssessmentMarksSheet[]>(initialMarksSheets);
-  const [marksAudits, setMarksAudits] = useState<MarksAuditLog[]>(initialMarksAudits);
+  const [marksSheets, setMarksSheets] = useState<AssessmentMarksSheet[]>([]);
+  const [marksAudits, setMarksAudits] = useState<MarksAuditLog[]>([]);
 
   // Phase 4C: Result Processing Entities
   const [gradingConfig, setGradingConfig] = useState<GradingScaleConfig>(initialGradingScaleConfig);
-  const [resultBatches, setResultBatches] = useState<ResultBatchItem[]>(initialResultBatches);
-  const [resultAudits, setResultAudits] = useState<ResultAuditLog[]>(initialResultAudits);
+  const [resultBatches, setResultBatches] = useState<ResultBatchItem[]>([]);
+  const [resultAudits, setResultAudits] = useState<ResultAuditLog[]>([]);
 
   // Phase 4D: Promotions & Academic Standing Entities
-  const [promotionPolicies, setPromotionPolicies] = useState<PromotionPolicy[]>(initialPromotionPolicies);
-  const [promotionBatches, setPromotionBatches] = useState<PromotionBatchItem[]>(initialPromotionBatches);
-  const [promotionHistory, setPromotionHistory] = useState<PromotionHistoryRecord[]>(initialPromotionHistory);
-  const [promotionAudits, setPromotionAudits] = useState<PromotionAuditLog[]>(initialPromotionAudits);
+  const [promotionPolicies, setPromotionPolicies] = useState<PromotionPolicy[]>([]);
+  const [promotionBatches, setPromotionBatches] = useState<PromotionBatchItem[]>([]);
+  const [promotionHistory, setPromotionHistory] = useState<PromotionHistoryRecord[]>([]);
+  const [promotionAudits, setPromotionAudits] = useState<PromotionAuditLog[]>([]);
 
   // Phase 4E: Certificate & Degree Entities
-  const [certificateTemplates, setCertificateTemplates] = useState<CertificateTemplate[]>(initialCertificateTemplates);
+  const [certificateTemplates, setCertificateTemplates] = useState<CertificateTemplate[]>([]);
   const [certificateNumberConfig, setCertificateNumberConfig] = useState<CertificateNumberConfig>(initialCertificateNumberConfig);
-  const [certificateApplications, setCertificateApplications] = useState<CertificateApplicationItem[]>(initialCertificateApplications);
-  const [issuedCertificates, setIssuedCertificates] = useState<IssuedCertificateItem[]>(initialIssuedCertificates);
-  const [certificateAudits, setCertificateAudits] = useState<CertificateAuditLog[]>(initialCertificateAudits);
+  const [certificateApplications, setCertificateApplications] = useState<CertificateApplicationItem[]>([]);
+  const [issuedCertificates, setIssuedCertificates] = useState<IssuedCertificateItem[]>([]);
+  const [certificateAudits, setCertificateAudits] = useState<CertificateAuditLog[]>([]);
 
   const [isProfileLoading, setIsProfileLoading] = useState(true);
   const [profileError, setProfileError] = useState<string | null>(null);
@@ -1426,12 +1395,18 @@ export function InstitutionProvider({
     }
   }, []);
 
-  // Synchronize academic years and all core entities with authenticated institution context & prevent cross-tenant leaks
-  const [activeHydratedTenantId, setActiveHydratedTenantId] = useState<string | null>(null);
+  // Synchronize academic years and route-required entity slices on demand (preventing cross-tenant leaks)
+  const pathname = usePathname() || "";
+  const hydratedSlicesRef = useRef<{ tenantId: string | null; loaded: Set<string> }>({
+    tenantId: null,
+    loaded: new Set(),
+  });
 
   useEffect(() => {
-    if (profile.id && profile.id !== activeHydratedTenantId) {
-      setActiveHydratedTenantId(profile.id);
+    if (!profile.id || pathname === "/admin/login") return;
+
+    if (hydratedSlicesRef.current.tenantId !== profile.id) {
+      hydratedSlicesRef.current = { tenantId: profile.id, loaded: new Set() };
       // Immediately clear previous tenant's records so stale data never lingers
       setAcademicYears([]);
       setDepartments([]);
@@ -1443,51 +1418,88 @@ export function InstitutionProvider({
       setStudents([]);
       setStaff([]);
       setGuardians([]);
-
-      setIsAcademicYearsLoading(true);
-      setIsDepartmentsLoading(true);
-      setIsCoursesLoading(true);
-      setIsClassesLoading(true);
-      setIsSubjectsLoading(true);
-      setIsAdmissionsLoading(true);
-      setIsStudentsLoading(true);
-      setIsStaffLoading(true);
-      setIsGuardiansLoading(true);
-
-      let cancelled = false;
-      (async () => {
-        // Stagger hydration in waves of 3 to avoid bursting Supabase's 15-connection session pool
-        await Promise.all([
-          refreshAcademicYears(profile.id),
-          refreshDepartments(profile.id),
-          refreshCourses(profile.id),
-        ]);
-        if (cancelled) return;
-        await Promise.all([
-          refreshClasses(profile.id),
-          refreshSubjects(profile.id),
-          refreshAdmissions(profile.id),
-        ]);
-        if (cancelled) return;
-        await Promise.all([
-          refreshStudents(profile.id),
-          refreshStaff(profile.id),
-          refreshGuardians(profile.id),
-        ]);
-      })();
-      return () => {
-        cancelled = true;
-      };
     }
+
+    const needed = new Set<string>(["academicYears"]);
+    if (pathname === "/admin" || pathname === "") {
+      needed.add("departments");
+      needed.add("courses");
+      needed.add("classes");
+      needed.add("students");
+      needed.add("staff");
+      needed.add("guardians");
+    } else if (
+      (pathname === "/admin/students" || pathname.startsWith("/admin/students/")) &&
+      !pathname.startsWith("/admin/students/import")
+    ) {
+      needed.add("departments");
+      needed.add("courses");
+      needed.add("classes");
+      needed.add("students");
+      needed.add("guardians");
+    } else if (pathname.startsWith("/admin/staff")) {
+      needed.add("departments");
+      needed.add("staff");
+    } else if (pathname.startsWith("/admin/guardians")) {
+      needed.add("students");
+      needed.add("guardians");
+    } else if (pathname.startsWith("/admin/attendance")) {
+      needed.add("courses");
+      needed.add("classes");
+      needed.add("students");
+    } else if (pathname.startsWith("/admin/timetable")) {
+      needed.add("courses");
+      needed.add("classes");
+      needed.add("subjects");
+      needed.add("staff");
+    } else if (
+      pathname.startsWith("/admin/fees") ||
+      pathname.startsWith("/admin/hostel") ||
+      pathname.startsWith("/admin/transport") ||
+      pathname.startsWith("/admin/gate-management")
+    ) {
+      needed.add("students");
+    }
+
+    const sliceLoaders: Record<string, () => Promise<unknown>> = {
+      academicYears: () => refreshAcademicYears(profile.id),
+      departments: () => refreshDepartments(profile.id),
+      courses: () => refreshCourses(profile.id),
+      classes: () => refreshClasses(profile.id),
+      subjects: () => refreshSubjects(profile.id),
+      students: () => refreshStudents(profile.id),
+      staff: () => refreshStaff(profile.id),
+      guardians: () => refreshGuardians(profile.id),
+    };
+
+    const toFetch = Array.from(needed).filter(
+      (slice) => !hydratedSlicesRef.current.loaded.has(slice) && sliceLoaders[slice]
+    );
+    if (toFetch.length === 0) return;
+
+    toFetch.forEach((slice) => hydratedSlicesRef.current.loaded.add(slice));
+
+    let cancelled = false;
+    (async () => {
+      // Stagger hydration in waves of 3 to avoid bursting the DB connection pool
+      for (let i = 0; i < toFetch.length; i += 3) {
+        if (cancelled) return;
+        const batch = toFetch.slice(i, i + 3);
+        await Promise.all(batch.map((slice) => sliceLoaders[slice]()));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [
     profile.id,
-    activeHydratedTenantId,
+    pathname,
     refreshAcademicYears,
     refreshDepartments,
     refreshCourses,
     refreshClasses,
     refreshSubjects,
-    refreshAdmissions,
     refreshStudents,
     refreshStaff,
     refreshGuardians,
@@ -6963,7 +6975,7 @@ export function InstitutionProvider({
     };
   };
 
-  const resetToDefaults = () => {
+  const resetToDefaults = useCallback(() => {
     setProfile(initialInstitutionProfile);
     setAcademicYears([]);
     setDepartments([]);
@@ -6977,40 +6989,43 @@ export function InstitutionProvider({
     setGuardians([]);
     setStaff([]);
     setPeriodConfigs(initialPeriodConfigs);
-    setTimetableSlots(initialTimetableSlots);
+    setTimetableSlots([]);
     setAttendanceThreshold(initialAttendanceThreshold);
-    setAttendanceRecords(initialAttendanceRecords);
-    setAttendanceAudits(initialAttendanceAudits);
-    setExaminations(initialExaminations);
-    setExamHalls(initialExamHalls);
-    setExamEligibilityOverrides(initialExamEligibilityOverrides);
-    setExamAudits(initialExamAudits);
-    setIaAssessments(initialIAAssessments);
-    setMarksSheets(initialMarksSheets);
-    setMarksAudits(initialMarksAudits);
+    setAttendanceRecords([]);
+    setAttendanceAudits([]);
+    setExaminations([]);
+    setExamHalls([]);
+    setExamEligibilityOverrides([]);
+    setExamAudits([]);
+    setIaAssessments([]);
+    setMarksSheets([]);
+    setMarksAudits([]);
     setGradingConfig(initialGradingScaleConfig);
-    setResultBatches(initialResultBatches);
-    setResultAudits(initialResultAudits);
-    setPromotionPolicies(initialPromotionPolicies);
-    setPromotionBatches(initialPromotionBatches);
-    setPromotionHistory(initialPromotionHistory);
-    setPromotionAudits(initialPromotionAudits);
-    setCertificateTemplates(initialCertificateTemplates);
+    setResultBatches([]);
+    setResultAudits([]);
+    setPromotionPolicies([]);
+    setPromotionBatches([]);
+    setPromotionHistory([]);
+    setPromotionAudits([]);
+    setCertificateTemplates([]);
     setCertificateNumberConfig(initialCertificateNumberConfig);
-    setCertificateApplications(initialCertificateApplications);
-    setIssuedCertificates(initialIssuedCertificates);
-    setCertificateAudits(initialCertificateAudits);
+    setCertificateApplications([]);
+    setIssuedCertificates([]);
+    setCertificateAudits([]);
     setTheme(DEFAULT_INSTITUTION_THEME);
     try {
       localStorage.clear();
     } catch {
       // ignore
     }
-  };
+  }, []);
 
-  const activeAY = academicYears.find((ay) => ay.isActive) || undefined;
+  const activeAY = useMemo(
+    () => academicYears.find((ay) => ay.isActive) || undefined,
+    [academicYears]
+  );
 
-  const stats: DashboardStats = {
+  const stats: DashboardStats = useMemo(() => ({
     activeAcademicYear: activeAY ? activeAY.name : "None",
     totalCourses: courses.length,
     totalDepartments: departments.length,
@@ -7022,7 +7037,16 @@ export function InstitutionProvider({
     pendingApprovals: 0,
     attendanceRateToday: 0,
     totalFeesCollected: 0,
-  };
+  }), [
+    activeAY,
+    courses.length,
+    departments.length,
+    sections.length,
+    students,
+    staff,
+    admissions.length,
+    guardians.length,
+  ]);
 
   const contextValue = useMemo(() => ({
     profile,

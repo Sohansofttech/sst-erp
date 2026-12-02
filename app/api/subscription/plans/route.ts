@@ -27,7 +27,10 @@ export async function GET(request: NextRequest) {
     }
     const catalogue = await getPlanCatalogue();
     const plans = catalogue.plans.filter((plan) => active === null || plan.isActive === (active === "true"));
-    return NextResponse.json({ data: plans.slice(skip, skip + take), pagination: { skip, take, total: plans.length }, studentLimitAvailable: catalogue.studentLimitAvailable });
+    return NextResponse.json(
+      { data: plans.slice(skip, skip + take), pagination: { skip, take, total: plans.length }, studentLimitAvailable: catalogue.studentLimitAvailable },
+      { headers: { "Cache-Control": "private, max-age=30, stale-while-revalidate=60" } }
+    );
   } catch (error) { return subscriptionApiError(error); }
 }
 

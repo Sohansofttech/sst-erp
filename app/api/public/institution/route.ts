@@ -2,7 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
 import { resolveInstitutionDomain } from "@/lib/institution-domain";
 import { getRequestHostname, isMainErpHostname } from "@/lib/tenant-hostname";
-import { resolveInstitutionBranding } from "@/lib/services/institution-branding.service";
+import {
+  getCachedPublicInstitution,
+  resolveInstitutionBranding,
+  setCachedPublicInstitution,
+} from "@/lib/services/institution-branding.service";
 
 async function resolveLogo(instId?: string | null): Promise<string | null> {
   if (!instId) return null;
@@ -20,6 +24,13 @@ function noStoreJson(body: unknown, status = 200) {
   });
 }
 
+function publicCachedJson(body: unknown) {
+  return NextResponse.json(body, {
+    status: 200,
+    headers: { "Cache-Control": "public, max-age=30, s-maxage=30, stale-while-revalidate=60" },
+  });
+}
+
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
@@ -28,10 +39,32 @@ export async function GET(req: NextRequest) {
     const slug = searchParams.get("slug")?.trim().toLowerCase();
     const hostname = getRequestHostname(req.headers);
 
+    const publicCacheKey = email
+      ? null
+      : hostname && !isMainErpHostname(hostname) && !code && !slug
+      ? `host:${hostname.toLowerCase()}`
+      : code || slug
+      ? `lookup:${(code || "").toLowerCase()}|${(slug || "").toLowerCase()}`
+      : "default";
+
+    if (publicCacheKey) {
+      const cachedPayload = getCachedPublicInstitution(publicCacheKey);
+      if (cachedPayload) {
+        return publicCachedJson(cachedPayload);
+      }
+    }
+
+    const respondPublic = (payload: Record<string, unknown>, institutionId?: string | null) => {
+      if (publicCacheKey) {
+        setCachedPublicInstitution(publicCacheKey, payload, institutionId);
+      }
+      return publicCachedJson(payload);
+    };
+
     if (hostname && !isMainErpHostname(hostname) && !code && !slug && !email) {
       const tenant = await resolveInstitutionDomain(hostname);
       if (tenant.status === "ACTIVE") {
-        return noStoreJson({
+        return respondPublic({
           success: true,
           tenantScoped: true,
           id: tenant.institutionId,
@@ -40,7 +73,7 @@ export async function GET(req: NextRequest) {
           slug: tenant.institutionSlug,
           type: tenant.institutionType,
           logo: await resolveLogo(tenant.institutionId),
-        });
+        }, tenant.institutionId);
       }
 
       const messages: Record<string, string> = {
@@ -78,14 +111,14 @@ export async function GET(req: NextRequest) {
       });
 
       if (match?.name) {
-        return noStoreJson({
+        return respondPublic({
           success: true,
           id: match.id,
           name: match.name,
           code: match.code,
           slug: match.slug,
           logo: await resolveLogo(match.id),
-        });
+        }, match.id);
       }
 
       // Check platform institution as well
@@ -102,14 +135,14 @@ export async function GET(req: NextRequest) {
       });
 
       if (platMatch?.name) {
-        return noStoreJson({
+        return respondPublic({
           success: true,
           id: platMatch.id,
           name: platMatch.name,
           code: platMatch.code,
           slug: platMatch.slug,
           logo: await resolveLogo(platMatch.id),
-        });
+        }, platMatch.id);
       }
     }
 
@@ -172,19 +205,19 @@ export async function GET(req: NextRequest) {
           }));
 
         if (inst?.name) {
-          return noStoreJson({
+          return respondPublic({
             success: true,
             id: inst.id,
             name: inst.name,
             code: inst.code,
             slug: inst.slug,
             logo: await resolveLogo(inst.id),
-          });
+          }, inst.id);
         }
       }
 
       if (nameSetting && typeof nameSetting.value === "string") {
-        return noStoreJson({
+        return respondPublic({
           success: true,
           name: nameSetting.value,
           logo: null,
@@ -205,14 +238,14 @@ export async function GET(req: NextRequest) {
     });
 
     if (latestRealInst?.name) {
-      return noStoreJson({
+      return respondPublic({
         success: true,
         id: latestRealInst.id,
         name: latestRealInst.name,
         code: latestRealInst.code,
         slug: latestRealInst.slug,
         logo: await resolveLogo(latestRealInst.id),
-      });
+      }, latestRealInst.id);
     }
 
     // Check latest in platformInstitution as well
@@ -228,14 +261,14 @@ export async function GET(req: NextRequest) {
     });
 
     if (latestPlatInst?.name) {
-      return noStoreJson({
+      return respondPublic({
         success: true,
         id: latestPlatInst.id,
         name: latestPlatInst.name,
         code: latestPlatInst.code,
         slug: latestPlatInst.slug,
         logo: await resolveLogo(latestPlatInst.id),
-      });
+      }, latestPlatInst.id);
     }
 
     // 5. Fallback to any active institution
@@ -246,14 +279,14 @@ export async function GET(req: NextRequest) {
     });
 
     if (anyActive?.name) {
-      return noStoreJson({
+      return respondPublic({
         success: true,
         id: anyActive.id,
         name: anyActive.name,
         code: anyActive.code,
         slug: anyActive.slug,
         logo: await resolveLogo(anyActive.id),
-      });
+      }, anyActive.id);
     }
 
     return noStoreJson({

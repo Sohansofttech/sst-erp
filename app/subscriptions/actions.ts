@@ -6,6 +6,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/super-admin/prisma";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import { getSubscriptionEnd } from "@/lib/billing/subscription-period";
+import * as managementData from "@/lib/subscriptions/management-data";
 import { hasBillingDocumentColumns, hasStudentLimitColumn } from "@/lib/subscriptions/management-data";
 import type { ActionResult } from "@/lib/subscriptions/management-types";
 import { describeInstitutionType, isPlanCompatible } from "@/lib/institution-type-config";
@@ -40,6 +41,7 @@ function failure(error: unknown): ActionResult {
 class ManagementError extends Error {}
 
 function refresh() {
+  (managementData as { invalidatePlanCatalogueCache?: () => void }).invalidatePlanCatalogueCache?.();
   revalidatePath("/subscriptions", "layout");
   revalidatePath("/super-admin");
   revalidatePath("/admin/subscriptions");

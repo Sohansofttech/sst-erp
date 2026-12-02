@@ -3,6 +3,7 @@
 // It is cleared on process restart; suitable for test/dev environments.
 
 import bcrypt from "bcryptjs";
+import { setBoundedMap } from "@/lib/cache/bounded-cache";
 
 type OtpEntry = {
   hash: string; // bcrypt hash of the OTP
@@ -10,6 +11,7 @@ type OtpEntry = {
   attempts: number; // number of verification attempts used
 };
 
+const MAX_OTP_STORE_ENTRIES = 5_000;
 // Map keyed by normalized mobile number (digits only)
 const store = new Map<string, OtpEntry>();
 
@@ -21,7 +23,7 @@ export function storeOtp(mobile: string, otp: string, ttlMinutes?: number) {
   const ttl = ttlMinutes ?? Number(process.env.FAST2SMS_OTP_EXPIRY ?? 15);
   const expiry = Date.now() + ttl * 60 * 1000;
   const hash = bcrypt.hashSync(otp, 10);
-  store.set(mobile, { hash, expiresAt: expiry, attempts: 0 });
+  setBoundedMap(store, mobile, { hash, expiresAt: expiry, attempts: 0 }, MAX_OTP_STORE_ENTRIES, (v, now) => now > v.expiresAt);
 }
 
 /**

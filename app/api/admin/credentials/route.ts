@@ -171,15 +171,18 @@ export async function GET(req: NextRequest) {
         // If entityId is a guardianUniqueId (e.g. GRD-xxxx), resolve via GuardianAccount ID suffix
         if (parentOrFilters.length === 0 && entityId.startsWith("GRD-")) {
           const suffix = entityId.slice(4).toLowerCase();
-          const accounts = await db.guardianAccount.findMany({
-            where: { institutionId },
-            select: { id: true, userId: true },
-          });
-          const matched = accounts.find((ga) => ga.id.toLowerCase().endsWith(suffix));
-          if (matched) {
-            parentOrFilters.push({ guardianAccountId: matched.id });
-            if (matched.userId) {
-              parentOrFilters.push({ guardianAccount: { userId: matched.userId } });
+          if (suffix) {
+            const accounts = await db.guardianAccount.findMany({
+              where: { institutionId },
+              select: { id: true, userId: true },
+              take: 5000,
+            });
+            const matched = accounts.find((ga) => ga.id.toLowerCase().endsWith(suffix));
+            if (matched) {
+              parentOrFilters.push({ guardianAccountId: matched.id });
+              if (matched.userId) {
+                parentOrFilters.push({ guardianAccount: { userId: matched.userId } });
+              }
             }
           }
         }
@@ -280,26 +283,45 @@ export async function GET(req: NextRequest) {
       }
 
       if (entityType === "TEACHER") {
-        const teachers = await db.teacher.findMany({
-          where: { institutionId },
-          select: {
-            id: true,
-            userId: true,
-            designation: true,
-            department: true,
-            user: {
-              select: {
-                id: true,
-                email: true,
-                role: true,
-                isActive: true,
-                status: true,
-                passwordHash: true,
-                lastLoginAt: true,
+        const [teachers, orphanTeachers] = await Promise.all([
+          db.teacher.findMany({
+            where: { institutionId },
+            select: {
+              id: true,
+              userId: true,
+              designation: true,
+              department: true,
+              user: {
+                select: {
+                  id: true,
+                  email: true,
+                  role: true,
+                  isActive: true,
+                  status: true,
+                  passwordHash: true,
+                  lastLoginAt: true,
+                },
               },
             },
-          },
-        });
+          }),
+          db.user.findMany({
+            where: {
+              institutionId,
+              role: "TEACHER",
+              teacherProfile: null,
+            },
+            select: {
+              id: true,
+              email: true,
+              isActive: true,
+              status: true,
+              passwordHash: true,
+              lastLoginAt: true,
+              fullName: true,
+              role: true,
+            },
+          }).catch(() => []),
+        ]);
 
         const statusMap: Record<string, any> = {};
         for (const t of teachers) {
@@ -339,24 +361,6 @@ export async function GET(req: NextRequest) {
             statusMap[t.userId] = entry;
           }
         }
-
-        const orphanTeachers = await db.user.findMany({
-          where: {
-            institutionId,
-            role: "TEACHER",
-            teacherProfile: null,
-          },
-          select: {
-            id: true,
-            email: true,
-            isActive: true,
-            status: true,
-            passwordHash: true,
-            lastLoginAt: true,
-            fullName: true,
-            role: true,
-          },
-        }).catch(() => []);
 
         for (const u of orphanTeachers) {
           if (!statusMap[u.id]) {

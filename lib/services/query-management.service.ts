@@ -267,7 +267,13 @@ export async function getQueries(params: {
     take: 200,
   });
 
-  const parsedItems: QueryItem[] = [];
+  interface CandidateQuery {
+    r: (typeof requests)[number];
+    payload: any;
+    itemRole: QueryRole;
+  }
+  const candidates: CandidateQuery[] = [];
+  const syncSubjects = new Set<string>();
 
   for (const r of requests) {
     let payload: any = {};
@@ -310,6 +316,41 @@ export async function getQueries(params: {
       if (!match) continue;
     }
 
+    if ((r.status || "PENDING") === "PENDING" || !r.adminRemarks) {
+      syncSubjects.add(r.title);
+    }
+    candidates.push({ r, payload, itemRole });
+  }
+
+  // Batch-load mirrored feedback resolutions once instead of N+1 db.feedback.findFirst calls
+  const feedbackBySubject = new Map<string, { status: string; response: string | null; respondedAt: Date | null }>();
+  const feedbackBySubjectStudent = new Map<string, { status: string; response: string | null; respondedAt: Date | null }>();
+  if (syncSubjects.size > 0) {
+    try {
+      const feedbackRows = await db.feedback.findMany({
+        where: {
+          institutionId,
+          subject: { in: Array.from(syncSubjects) },
+          status: { not: "PENDING" },
+        },
+        select: { subject: true, studentId: true, status: true, response: true, respondedAt: true },
+      });
+      for (const fb of feedbackRows) {
+        if (!feedbackBySubject.has(fb.subject)) {
+          feedbackBySubject.set(fb.subject, fb);
+        }
+        if (fb.studentId) {
+          const key = `${fb.subject}\0${fb.studentId}`;
+          if (!feedbackBySubjectStudent.has(key)) {
+            feedbackBySubjectStudent.set(key, fb);
+          }
+        }
+      }
+    } catch {}
+  }
+
+  const parsedItems: QueryItem[] = [];
+  for (const { r, payload, itemRole } of candidates) {
     // Cross-table sync fallback: if query is still PENDING or missing adminRemarks,
     // check if the mirrored feedback entry has already been resolved by institution administration
     let effectiveStatus = (r.status as QueryStatus) || "PENDING";
@@ -317,22 +358,14 @@ export async function getQueries(params: {
     let effectiveReviewedAt = r.reviewedAt?.toISOString() || undefined;
 
     if (effectiveStatus === "PENDING" || !effectiveAdminRemarks) {
-      try {
-        const matchingFeedback = await db.feedback.findFirst({
-          where: {
-            institutionId: r.institutionId,
-            subject: r.title,
-            ...(payload.studentId ? { studentId: payload.studentId } : {}),
-            status: { not: "PENDING" },
-          },
-          select: { status: true, response: true, respondedAt: true },
-        });
-        if (matchingFeedback && matchingFeedback.status !== "PENDING") {
-          effectiveStatus = matchingFeedback.status as QueryStatus;
-          effectiveAdminRemarks = matchingFeedback.response || effectiveAdminRemarks;
-          effectiveReviewedAt = matchingFeedback.respondedAt?.toISOString() || effectiveReviewedAt;
-        }
-      } catch {}
+      const matchingFeedback = payload.studentId
+        ? feedbackBySubjectStudent.get(`${r.title}\0${payload.studentId}`)
+        : feedbackBySubject.get(r.title);
+      if (matchingFeedback && matchingFeedback.status !== "PENDING") {
+        effectiveStatus = matchingFeedback.status as QueryStatus;
+        effectiveAdminRemarks = matchingFeedback.response || effectiveAdminRemarks;
+        effectiveReviewedAt = matchingFeedback.respondedAt?.toISOString() || effectiveReviewedAt;
+      }
     }
 
     parsedItems.push({

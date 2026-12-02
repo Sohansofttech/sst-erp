@@ -2,12 +2,27 @@ import "server-only";
 import { prisma } from "@/lib/super-admin/prisma";
 import type { PlanCatalogue } from "./management-types";
 
+const COLUMN_CHECK_TTL_MS = 60_000;
+const PLAN_CATALOGUE_TTL_MS = 30_000;
+let studentLimitColCache: { value: boolean; timestamp: number } | null = null;
+let planCatalogueCache: { data: PlanCatalogue; timestamp: number } | null = null;
+
+export function invalidatePlanCatalogueCache(): void {
+  planCatalogueCache = null;
+}
+
 export async function hasStudentLimitColumn() {
+  const now = Date.now();
+  if (studentLimitColCache && now - studentLimitColCache.timestamp < COLUMN_CHECK_TTL_MS) {
+    return studentLimitColCache.value;
+  }
   const rows = await prisma.$queryRaw<Array<{ exists: boolean }>>`
     SELECT EXISTS (SELECT 1 FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = 'SubscriptionPlan' AND column_name = 'studentLimit') AS "exists"
   `;
-  return rows[0].exists;
+  const exists = rows[0].exists;
+  studentLimitColCache = { value: exists, timestamp: now };
+  return exists;
 }
 
 export async function hasBillingDocumentColumns() {
@@ -21,6 +36,10 @@ export async function hasBillingDocumentColumns() {
 }
 
 export async function getPlanCatalogue(): Promise<PlanCatalogue> {
+  const now = Date.now();
+  if (planCatalogueCache && now - planCatalogueCache.timestamp < PLAN_CATALOGUE_TTL_MS) {
+    return planCatalogueCache.data;
+  }
   const studentLimitAvailable = await hasStudentLimitColumn();
   const [plans, features] = await Promise.all([
     prisma.subscriptionPlan.findMany({
@@ -36,7 +55,7 @@ export async function getPlanCatalogue(): Promise<PlanCatalogue> {
     }),
     prisma.platformFeature.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, code: true, isAvailable: true } }),
   ]);
-  return {
+  const catalogue: PlanCatalogue = {
     studentLimitAvailable,
     features,
     plans: plans.map((plan) => ({
@@ -51,6 +70,8 @@ export async function getPlanCatalogue(): Promise<PlanCatalogue> {
       subscriptionCount: plan._count.subscriptions,
     })),
   };
+  planCatalogueCache = { data: catalogue, timestamp: Date.now() };
+  return catalogue;
 }
 
 export async function getInvoiceRegister(institutionId?: string, requestedPage = 1, paymentInvoiceId?: string, requestedPaymentPage = 1) {

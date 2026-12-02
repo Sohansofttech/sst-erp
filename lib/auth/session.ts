@@ -11,6 +11,15 @@ export { UnauthorizedError, ForbiddenError };
 
 const PLATFORM_PATH_PATTERN = /^\/(?:api\/)?super-admin(?:\/|$)/;
 
+const requestSessionCache = new WeakMap<
+  object,
+  {
+    cookieHeader: string | null;
+    authHeader: string | null;
+    promise: Promise<SessionUser | null>;
+  }
+>();
+
 // Support access only reshapes the session for institution-portal requests;
 // platform (Super Admin) routes must always see the real Super Admin identity.
 async function isPlatformRequest(req?: NextRequest): Promise<boolean> {
@@ -25,7 +34,7 @@ async function isPlatformRequest(req?: NextRequest): Promise<boolean> {
   return !!pathname && PLATFORM_PATH_PATTERN.test(pathname);
 }
 
-export async function getSession(req?: NextRequest): Promise<SessionUser | null> {
+async function resolveSessionUncached(req?: NextRequest): Promise<SessionUser | null> {
   if (!(await isPlatformRequest(req))) {
     const supportSession = await resolveSuperAdminSupportSession(req);
     if (supportSession) return supportSession;
@@ -85,6 +94,37 @@ export async function getSession(req?: NextRequest): Promise<SessionUser | null>
     }
   }
   return session;
+}
+
+export async function getSession(req?: NextRequest): Promise<SessionUser | null> {
+  if (!req || typeof req !== "object") {
+    return resolveSessionUncached(req);
+  }
+
+  const cookieHeader = req.headers?.get("cookie") ?? null;
+  const authHeader = req.headers?.get("authorization") ?? null;
+  const cached = requestSessionCache.get(req);
+
+  if (
+    cached &&
+    cached.cookieHeader === cookieHeader &&
+    cached.authHeader === authHeader
+  ) {
+    const resolved = await cached.promise;
+    return resolved ? { ...resolved } : null;
+  }
+
+  const promise = resolveSessionUncached(req);
+  requestSessionCache.set(req, { cookieHeader, authHeader, promise });
+  try {
+    const resolved = await promise;
+    return resolved ? { ...resolved } : null;
+  } catch (err) {
+    if (requestSessionCache.get(req)?.promise === promise) {
+      requestSessionCache.delete(req);
+    }
+    throw err;
+  }
 }
 
 export function getAuthErrorStatus(error: unknown): number | null {

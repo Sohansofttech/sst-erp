@@ -2214,6 +2214,7 @@ export default function ExaminationsPage() {
       {/* =====================================================================
           MODAL: CREATE / EDIT EXAMINATION
       ===================================================================== */}
+      {isExamModalOpen && (
       <Modal
         isOpen={isExamModalOpen}
         onClose={() => setIsExamModalOpen(false)}
@@ -2420,10 +2421,12 @@ export default function ExaminationsPage() {
           </div>
         </form>
       </Modal>
+      )}
 
       {/* =====================================================================
           MODAL: SCHEDULE SUBJECT PAPER (TIMETABLE SLOT)
       ===================================================================== */}
+      {isSlotModalOpen && (
       <Modal
         isOpen={isSlotModalOpen}
         onClose={() => setIsSlotModalOpen(false)}
@@ -2636,10 +2639,12 @@ export default function ExaminationsPage() {
           </div>
         </form>
       </Modal>
+      )}
 
       {/* =====================================================================
           MODAL: ADD / EDIT EXAMINATION HALL
       ===================================================================== */}
+      {isHallModalOpen && (
       <Modal
         isOpen={isHallModalOpen}
         onClose={() => setIsHallModalOpen(false)}
@@ -2755,10 +2760,12 @@ export default function ExaminationsPage() {
           </div>
         </form>
       </Modal>
+      )}
 
       {/* =====================================================================
           MODAL: RECORD ATTENDANCE ELIGIBILITY OVERRIDE
       ===================================================================== */}
+      {isOverrideModalOpen && (
       <Modal
         isOpen={isOverrideModalOpen}
         onClose={() => setIsOverrideModalOpen(false)}
@@ -2854,6 +2861,7 @@ export default function ExaminationsPage() {
           </div>
         </form>
       </Modal>
+      )}
     </div>
   );
 }

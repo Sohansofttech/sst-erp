@@ -62,45 +62,61 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // Resolve Academic Term if ID provided
-    let termObj: any = null;
-    if (academicTermId) {
-      termObj = await db.academicTerm.findFirst({
-        where: { id: academicTermId, institutionId },
-      });
-    }
+    // Resolve Academic Term & subjects in parallel
+    const [termObj, subjects] = await Promise.all([
+      academicTermId
+        ? db.academicTerm.findFirst({
+            where: { id: academicTermId, institutionId },
+          })
+        : Promise.resolve(null),
+      db.subject.findMany({
+        where: { institutionId },
+        select: { id: true, name: true, code: true },
+        take: 20,
+      }),
+    ]);
 
     const effectiveTermName = termObj?.name || termName;
+    const studentIds = students.map((s) => s.id);
 
-    // Fetch subjects for this institution/division
-    const subjects = await db.subject.findMany({
-      where: { institutionId },
-      select: { id: true, name: true, code: true },
-      take: 20,
+    // Batch-fetch assessment records for all matched students in one query
+    const allRecords = await db.assessmentRecord.findMany({
+      where: {
+        institutionId,
+        studentId: { in: studentIds },
+        assessmentName: { contains: effectiveTermName, mode: "insensitive" },
+      },
+      include: {
+        subject: { select: { id: true, name: true, code: true } },
+      },
     });
 
-    // Build report cards for each student
-    const reportCards = await Promise.all(
-      students.map(async (student) => {
-        // Query existing assessment records for this student and term
-        const records = await db.assessmentRecord.findMany({
-          where: {
-            institutionId,
-            studentId: student.id,
-            assessmentName: { contains: effectiveTermName, mode: "insensitive" },
-          },
-          include: {
-            subject: { select: { id: true, name: true, code: true } },
-          },
-        });
+    const recordsByStudent = new Map<string, typeof allRecords>();
+    for (const rec of allRecords) {
+      const list = recordsByStudent.get(rec.studentId);
+      if (list) list.push(rec);
+      else recordsByStudent.set(rec.studentId, [rec]);
+    }
 
-        // Also check examResults if assessmentRecords are empty
-        const examResults = records.length === 0
-          ? await db.examResult.findMany({
-            where: { institutionId, studentId: student.id },
-            include: { subject: { select: { id: true, name: true, code: true } } },
-          })
-          : [];
+    // Batch-fetch exam results only for students without term assessment records
+    const missingRecordStudentIds = studentIds.filter((id) => !recordsByStudent.has(id));
+    const examResultsByStudent = new Map<string, any[]>();
+    if (missingRecordStudentIds.length > 0) {
+      const allExamResults = await db.examResult.findMany({
+        where: { institutionId, studentId: { in: missingRecordStudentIds } },
+        include: { subject: { select: { id: true, name: true, code: true } } },
+      });
+      for (const er of allExamResults) {
+        const list = examResultsByStudent.get(er.studentId);
+        if (list) list.push(er);
+        else examResultsByStudent.set(er.studentId, [er]);
+      }
+    }
+
+    // Build report cards for each student
+    const reportCards = students.map((student) => {
+        const records = recordsByStudent.get(student.id) ?? [];
+        const examResults = records.length === 0 ? (examResultsByStudent.get(student.id) ?? []) : [];
 
         // Build subject breakdown
         let subjectItems: any[] = [];
@@ -185,8 +201,7 @@ export async function GET(req: NextRequest) {
               ? "Good academic progress. Consistent effort required in core quantitative areas."
               : "Requires additional support and remedial practice.",
         };
-      })
-    );
+      });
 
     return NextResponse.json({
       success: true,

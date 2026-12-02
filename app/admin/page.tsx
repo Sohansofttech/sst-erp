@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import Link from "next/link";
 import { useInstitution } from "@/lib/store";
 import { useDivision, ALL_DIVISIONS_ID } from "@/lib/division-store";
@@ -96,6 +96,13 @@ export default function DashboardPage() {
   const staffLabel = terms.staff;
 
   const [activeChartTab, setActiveChartTab] = useState<"enrollment" | "finance" | "attendance">("enrollment");
+  const classAttendanceList = useMemo(
+    () =>
+      activeChartTab === "attendance" && getClassAttendanceSummaries
+        ? getClassAttendanceSummaries()
+        : [],
+    [activeChartTab, getClassAttendanceSummaries]
+  );
   const [approvals, setApprovals] = useState<any[]>([]);
   const [loadingApprovals, setLoadingApprovals] = useState(false);
 
@@ -681,12 +688,12 @@ export default function DashboardPage() {
 
           {activeChartTab === "attendance" && isGroupTemplate && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {(getClassAttendanceSummaries ? getClassAttendanceSummaries() : []).length === 0 ? (
+              {classAttendanceList.length === 0 ? (
                 <div className="col-span-full text-center py-6 text-xs text-[#64748B] border border-dashed border-[#CBD5E1] rounded-xl bg-[#F8FAFC]">
                   No attendance sessions recorded for any {terms.group} yet.
                 </div>
               ) : (
-                (getClassAttendanceSummaries ? getClassAttendanceSummaries() : []).slice(0, 8).map((summary) => {
+                classAttendanceList.slice(0, 8).map((summary) => {
                   const pct = summary.averagePercentage ?? null;
                   return (
                     <div key={summary.className} className="p-3 text-center rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
@@ -712,7 +719,6 @@ export default function DashboardPage() {
                 { label: "3rd Year (Semester 5 & 6)", key: "3" },
                 { label: "Final Year (Semester 7 & 8)", key: "4" },
               ].map((yr) => {
-                const classAttendanceList = getClassAttendanceSummaries ? getClassAttendanceSummaries() : [];
                 const matchedClass = classAttendanceList.find(
                   (c) =>
                     c.className.toLowerCase().includes(`${yr.key}st`) ||

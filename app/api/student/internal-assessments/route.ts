@@ -31,6 +31,14 @@ export async function GET(req: NextRequest) {
           institutionId: session.institutionId,
           requestType: "INTERNAL_ASSESSMENT",
         },
+        select: {
+          id: true,
+          title: true,
+          status: true,
+          requestedDataJson: true,
+        },
+        orderBy: { createdAt: "desc" },
+        take: 500,
       }),
     ]);
 

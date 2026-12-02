@@ -1,4 +1,4 @@
-﻿import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import {
@@ -153,23 +153,38 @@ export async function PUT(req: NextRequest) {
       let promotedCount = 0;
 
       await db.$transaction(async (tx) => {
-        for (const sId of ids) {
-          // Find existing active enrollment
-          const currentEnrollment = await tx.enrollment.findFirst({
-            where: {
-              institutionId,
-              studentId: sId,
-              status: "ACTIVE",
-            },
-            orderBy: { enrolledDate: "desc" },
-          });
+        if (ids.length > 0) {
+          const [activeEnrollments, existingTargets] = await Promise.all([
+            tx.enrollment.findMany({
+              where: {
+                institutionId,
+                studentId: { in: ids },
+                status: "ACTIVE",
+              },
+              orderBy: { enrolledDate: "desc" },
+              select: { id: true, studentId: true, semester: true },
+            }),
+            tx.enrollment.findMany({
+              where: {
+                institutionId,
+                studentId: { in: ids },
+                academicYearId: batch.targetAcademicYearId,
+              },
+              select: { studentId: true },
+            }),
+          ]);
 
-          const currentSem = currentEnrollment?.semester || 1;
-          const targetSem = currentSem + 1;
+          const activeByStudent = new Map<string, { id: string; semester: number | null }>();
+          for (const e of activeEnrollments) {
+            if (!activeByStudent.has(e.studentId)) {
+              activeByStudent.set(e.studentId, e);
+            }
+          }
 
-          if (currentEnrollment) {
+          const activeEnrollmentIds = Array.from(activeByStudent.values()).map((e) => e.id);
+          if (activeEnrollmentIds.length > 0) {
             await tx.enrollment.updateMany({
-              where: { id: currentEnrollment.id, institutionId },
+              where: { id: { in: activeEnrollmentIds }, institutionId },
               data: {
                 status: "PROMOTED",
                 completedDate: new Date(),
@@ -178,29 +193,24 @@ export async function PUT(req: NextRequest) {
             });
           }
 
-          // Check if already enrolled in target academic year to prevent duplicates
-          const existingTarget = await tx.enrollment.findFirst({
-            where: {
+          const existingTargetStudentIds = new Set(existingTargets.map((e) => e.studentId));
+          const newEnrollments = ids
+            .filter((sId) => !existingTargetStudentIds.has(sId))
+            .map((sId) => ({
               institutionId,
               studentId: sId,
               academicYearId: batch.targetAcademicYearId,
-            },
-          });
+              courseId: batch.targetCourseId || batch.sourceCourseId,
+              semester: (activeByStudent.get(sId)?.semester || 1) + 1,
+              section: "A",
+              status: "ACTIVE",
+            }));
 
-          if (!existingTarget) {
-            await tx.enrollment.create({
-              data: {
-                institutionId,
-                studentId: sId,
-                academicYearId: batch.targetAcademicYearId,
-                courseId: batch.targetCourseId || batch.sourceCourseId,
-                semester: targetSem,
-                section: "A",
-                status: "ACTIVE",
-              },
-            });
+          if (newEnrollments.length > 0) {
+            await tx.enrollment.createMany({ data: newEnrollments });
           }
-          promotedCount++;
+
+          promotedCount = ids.length;
         }
 
         const batchUpdated = await tx.promotionBatch.updateMany({

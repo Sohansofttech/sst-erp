@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
-import { initialRoles, initialPermissionCategories } from "@/lib/mock-data";
+import { initialRoles, initialPermissionCategories } from "@/lib/defaults/institution-defaults";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
