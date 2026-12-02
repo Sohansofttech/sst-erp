@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { db } from "@/lib/db";
 import {
   reserveStorage,
@@ -10,10 +11,30 @@ import {
   StorageCapacityError,
 } from "@/lib/billing/storage-capacity";
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || "";
+let supabaseStorage: SupabaseClient | undefined;
 
-export const supabaseStorage = createClient(supabaseUrl, supabaseKey);
+export class SupabaseStorageConfigurationError extends Error {
+  constructor() {
+    super(
+      "Supabase Storage is not configured. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY.",
+    );
+    this.name = "SupabaseStorageConfigurationError";
+  }
+}
+
+/** Initialize Supabase Storage only when a request actually needs it. */
+export function getSupabaseStorage(): SupabaseClient {
+  if (supabaseStorage) return supabaseStorage;
+
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
+  if (!supabaseUrl || !supabaseKey) {
+    throw new SupabaseStorageConfigurationError();
+  }
+
+  supabaseStorage = createClient(supabaseUrl, supabaseKey);
+  return supabaseStorage;
+}
 
 export const COURSE_MATERIALS_BUCKET = "course-materials";
 
@@ -107,7 +128,7 @@ export async function uploadCourseMaterialFile({
   const resolvedContentType = contentType || getMimeTypeFromFilename(sanitizedFilename);
 
   try {
-    const { error: uploadError } = await supabaseStorage.storage
+    const { error: uploadError } = await getSupabaseStorage().storage
       .from(COURSE_MATERIALS_BUCKET)
       .upload(filePath, file, { contentType: resolvedContentType, upsert: true });
 
@@ -132,7 +153,7 @@ export async function uploadCourseMaterialFile({
       });
     }
 
-    const { data: publicUrlData } = supabaseStorage.storage.from(COURSE_MATERIALS_BUCKET).getPublicUrl(filePath);
+    const { data: publicUrlData } = getSupabaseStorage().storage.from(COURSE_MATERIALS_BUCKET).getPublicUrl(filePath);
 
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     return { publicUrl: publicUrlData.publicUrl, filePath };
@@ -177,7 +198,7 @@ function buildObjectExistsProbe(): (path: string) => Promise<{ state: "exists" |
       const lastSlash = path.lastIndexOf("/");
       const folder = lastSlash >= 0 ? path.slice(0, lastSlash) : "";
       const name = lastSlash >= 0 ? path.slice(lastSlash + 1) : path;
-      const { data, error } = await supabaseStorage.storage
+      const { data, error } = await getSupabaseStorage().storage
         .from(COURSE_MATERIALS_BUCKET)
         .list(folder, { search: name, limit: 100 });
       if (error) return { state: "unknown" };

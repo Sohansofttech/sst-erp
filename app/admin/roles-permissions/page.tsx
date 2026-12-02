@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
-import { initialRoles, initialPermissionCategories } from "@/lib/mock-data";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,11 +15,28 @@ import {
   Square,
   Shield,
 } from "lucide-react";
+import type { PermissionCategory, RoleItem } from "@/types/institution";
+import {
+  getRolePermissionIds,
+  groupPermissionCatalog,
+  isUuidPermissionId,
+} from "@/lib/security/permission-catalog";
+import { RESERVED_PRIVILEGED_ROLE_CODES } from "@/lib/security/rbac";
+
+interface ApiRoleRecord {
+  id: string;
+  name: string;
+  code: string;
+  description?: string | null;
+  isSystem?: boolean;
+  userCount?: number;
+  permissions?: unknown;
+}
 
 export default function RolesPermissionsPage() {
-  const [roles, setRoles] = useState<any[]>(initialRoles);
-  const [permissionCategories] = useState<any[]>(initialPermissionCategories);
-  const [selectedRoleId, setSelectedRoleId] = useState<string>(initialRoles[0]?.id || "");
+  const [roles, setRoles] = useState<RoleItem[]>([]);
+  const [permissionCategories, setPermissionCategories] = useState<PermissionCategory[]>([]);
+  const [selectedRoleId, setSelectedRoleId] = useState<string>("");
   const [isNewRoleModalOpen, setIsNewRoleModalOpen] = useState(false);
   const [newRoleName, setNewRoleName] = useState("");
   const [newRoleCode, setNewRoleCode] = useState("");
@@ -32,38 +48,52 @@ export default function RolesPermissionsPage() {
   const loadRolesData = useCallback(async () => {
     try {
       setIsLoading(true);
-      const res = await fetch("/api/admin/roles");
+      setErrorMessage("");
+      const res = await fetch("/api/admin/roles", { cache: "no-store", credentials: "include" });
       const json = await res.json();
-      if (json.success && json.data?.roles && json.data.roles.length > 0) {
-        const mapped = json.data.roles.map((r: any) => ({
+      if (!res.ok || !json.success || !json.data) {
+        throw new Error(json.error || "Unable to load database roles and permissions.");
+      }
+
+      const apiRoles: ApiRoleRecord[] = Array.isArray(json.data.roles) ? json.data.roles : [];
+      const mapped: RoleItem[] = apiRoles
+        .filter((r) => isUuidPermissionId(r.id))
+        .map((r) => ({
           id: r.id,
           name: r.name,
           code: r.code,
           description: r.description || "",
           isSystemRole: !!r.isSystem,
           userCount: r.userCount || 0,
-          permissions: (r.permissions || []).map((p: any) => p.permissionId || p.permission?.id || p.id),
+          permissions: getRolePermissionIds(r.permissions),
         }));
-        setRoles(mapped);
-        if (!selectedRoleId || !mapped.some((m: any) => m.id === selectedRoleId)) {
-          setSelectedRoleId(mapped[0]?.id || "");
-        }
-      }
+      setRoles(mapped);
+      setPermissionCategories(groupPermissionCatalog(json.data.permissions));
+      setSelectedRoleId((current) =>
+        current && mapped.some((role) => role.id === current) ? current : mapped[0]?.id || "",
+      );
     } catch (err) {
-      console.error("Error loading roles:", err);
+      setRoles([]);
+      setPermissionCategories([]);
+      setSelectedRoleId("");
+      setErrorMessage(err instanceof Error ? err.message : "Unable to load database roles and permissions.");
     } finally {
       setIsLoading(false);
     }
-  }, [selectedRoleId]);
+  }, []);
 
   useEffect(() => {
     loadRolesData();
   }, [loadRolesData]);
 
   const selectedRole = roles.find((r) => r.id === selectedRoleId) || roles[0];
+  const selectedRoleCode = (selectedRole?.code || "").toUpperCase();
+  const isRoleReadOnly = Boolean(
+    selectedRole?.isSystemRole || RESERVED_PRIVILEGED_ROLE_CODES.has(selectedRoleCode),
+  );
 
   const handleTogglePermission = async (permissionId: string) => {
-    if (!selectedRole) return;
+    if (!selectedRole || isRoleReadOnly) return;
     const currentPermissions = selectedRole.permissions || [];
     const updated = currentPermissions.includes(permissionId)
       ? currentPermissions.filter((p: string) => p !== permissionId)
@@ -97,7 +127,7 @@ export default function RolesPermissionsPage() {
   };
 
   const handleToggleCategory = async (categoryPermissions: { id: string }[]) => {
-    if (!selectedRole) return;
+    if (!selectedRole || isRoleReadOnly) return;
     const catIds = categoryPermissions.map((p) => p.id);
     const currentPermissions = selectedRole.permissions || [];
     const allSelected = catIds.every((id) => currentPermissions.includes(id));
@@ -207,7 +237,7 @@ export default function RolesPermissionsPage() {
       )}
 
       {errorMessage && (
-        <Alert variant="error" title="Action Prohibited">
+        <Alert variant="error" title="Roles & Permissions">
           {errorMessage}
         </Alert>
       )}
@@ -291,17 +321,24 @@ export default function RolesPermissionsPage() {
               </div>
             </CardHeader>
             <CardContent className="p-6 space-y-6">
-              {!selectedRole ? (
+              {isRoleReadOnly && (
+                <Alert variant="info" title="Built-in role is read-only">
+                  Built-in and administrator roles are governed by application RBAC and migrations. Their permissions cannot be changed here.
+                </Alert>
+              )}
+              {isLoading ? (
+                <div className="p-8 text-center text-sm text-[#64748B]">Loading roles and database permissions...</div>
+              ) : !selectedRole ? (
                 <div className="p-8 text-center text-sm text-[#64748B]">
-                  No security role selected. Choose a role from the left to configure permissions.
+                  No database roles are available for this institution. Check the institution context and role configuration.
                 </div>
               ) : (
                 permissionCategories.map((cat) => {
-                  const catIds = cat.permissions.map((p: any) => p.id);
+                  const catIds = cat.permissions.map((p) => p.id);
                   const selectedCount = catIds.filter((id: any) =>
                     selectedRole.permissions.includes(id)
                   ).length;
-                const allSelected = selectedCount === catIds.length;
+                const allSelected = catIds.length > 0 && selectedCount === catIds.length;
 
                 return (
                   <div
@@ -318,6 +355,7 @@ export default function RolesPermissionsPage() {
                         variant="ghost"
                         size="sm"
                         onClick={() => handleToggleCategory(cat.permissions)}
+                        disabled={isRoleReadOnly || catIds.length === 0}
                         className="text-xs text-[#F5A000]"
                       >
                         {allSelected ? "Deselect All" : "Select Category"}
@@ -325,13 +363,16 @@ export default function RolesPermissionsPage() {
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
-                      {cat.permissions.map((perm: any) => {
+                      {cat.permissions.map((perm) => {
                         const isGranted = selectedRole.permissions.includes(perm.id);
                         return (
-                          <div
+                          <button
+                            type="button"
                             key={perm.id}
                             onClick={() => handleTogglePermission(perm.id)}
-                            className={`p-2.5 rounded-lg border transition-all cursor-pointer flex items-start gap-2.5 ${
+                            disabled={isRoleReadOnly}
+                            aria-pressed={isGranted}
+                            className={`p-2.5 rounded-lg border transition-all text-left flex items-start gap-2.5 disabled:cursor-not-allowed disabled:opacity-60 ${
                               isGranted
                                 ? "bg-[#EFF6FF] border-[#BFDBFE] text-[#F5A000]"
                                 : "bg-[#F8FAFC] border-[#E2E8F0] text-[#64748B] hover:bg-[#F1F5F9]"
@@ -352,7 +393,7 @@ export default function RolesPermissionsPage() {
                                 {perm.description}
                               </span>
                             </div>
-                          </div>
+                          </button>
                         );
                       })}
                     </div>

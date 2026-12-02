@@ -3,6 +3,7 @@ import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import { db } from "@/lib/db";
 import { reconcileInstitutionStorage } from "@/lib/services/storage-reconciliation.service";
 import { assertSupportAccess, SUPPORT_WRITE } from "@/lib/security/support-access";
+import { SupabaseStorageConfigurationError } from "@/lib/supabase/storage";
 
 export async function POST(request: NextRequest) {
   const actor = await requireSuperAdmin();
@@ -24,7 +25,21 @@ export async function POST(request: NextRequest) {
   if (!inst) {
     return NextResponse.json({ success: false, error: "Institution not found" }, { status: 404 });
   }
-  const result = await reconcileInstitutionStorage(institutionId);
+  let result: Awaited<ReturnType<typeof reconcileInstitutionStorage>>;
+  try {
+    result = await reconcileInstitutionStorage(institutionId);
+  } catch (error) {
+    if (error instanceof SupabaseStorageConfigurationError) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Storage reconciliation is unavailable because Supabase Storage configuration is incomplete.",
+        },
+        { status: 503 },
+      );
+    }
+    throw error;
+  }
 
   try {
     await db.platformAuditLog.create({
