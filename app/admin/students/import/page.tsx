@@ -17,11 +17,20 @@ import {
   ArrowRight,
   RefreshCw,
   Pencil,
+  Trash2,
   Check,
   ShieldCheck,
   FileText,
   Sparkles,
 } from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 
 const TARGET_FIELDS = [
   { key: "fullName", label: "Full Name", required: true },
@@ -89,6 +98,7 @@ function BulkStudentImportContent() {
   const [validationResults, setValidationResults] = useState<any[]>([]);
   const [rowDecisions, setRowDecisions] = useState<Record<number, "CREATE" | "UPDATE" | "SKIP">>({});
   const [editingRowNumber, setEditingRowNumber] = useState<number | null>(null);
+  const [deleteCandidate, setDeleteCandidate] = useState<any | null>(null);
   const [hasUnsavedEdits, setHasUnsavedEdits] = useState(false);
   const [previewFilter, setPreviewFilter] = useState<"ALL" | "ACTIONABLE" | "EXISTING" | "ISSUES">("ALL");
   const [summary, setSummary] = useState({
@@ -289,6 +299,50 @@ function BulkStudentImportContent() {
       }
     } catch (e: any) {
       setErrorMsg(e?.message || "Failed to re-validate edits.");
+    } finally {
+      setLoading(false);
+      setLoadingStageLabel("");
+    }
+  };
+
+  const handleConfirmDeleteRow = async () => {
+    if (!deleteCandidate) return;
+
+    const rowNumber = deleteCandidate.rowNumber;
+    const remainingRows = validationResults
+      .filter((row) => row.rowNumber !== rowNumber)
+      .map((row) => ({ rowNumber: row.rowNumber, ...row.data }));
+
+    setLoading(true);
+    setLoadingStageLabel("Removing preview row and re-validating remaining students...");
+    setErrorMsg(null);
+    try {
+      let resultsList: any[] = [];
+      let nextSummary = { total: 0, valid: 0, duplicatesInFile: 0, existingStudents: 0, errors: 0 };
+
+      if (remainingRows.length > 0) {
+        const res = await fetch("/api/admin/students/import/validate", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ fileName, fileType, headers, mapping, mappedRows: remainingRows }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          throw new Error(json.error || "Failed to re-validate remaining rows.");
+        }
+        resultsList = json.data.results || [];
+        nextSummary = json.data.summary;
+      }
+
+      setValidationResults(resultsList);
+      syncDecisionsFromResults(resultsList);
+      setSummary(nextSummary);
+      setHasUnsavedEdits(false);
+      setEditingRowNumber(null);
+      setDeleteCandidate(null);
+    } catch (e: any) {
+      setErrorMsg(e?.message || "Failed to remove and re-validate the selected row.");
     } finally {
       setLoading(false);
       setLoadingStageLabel("");
@@ -1128,7 +1182,7 @@ function BulkStudentImportContent() {
                         <th className="p-2.5">Identifiers</th>
                         <th className="p-2.5">Academic</th>
                         <th className="p-2.5">Existing Match &amp; Diagnostics</th>
-                        <th className="p-2.5 text-right">Edit</th>
+                        <th className="p-2.5 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
@@ -1251,15 +1305,28 @@ function BulkStudentImportContent() {
                                   )}
                                 </td>
                                 <td className="p-2.5 text-right whitespace-nowrap">
-                                  <Button
-                                    variant="outline"
-                                    size="sm"
-                                    aria-label={`Edit row ${r.rowNumber}`}
-                                    onClick={() => setEditingRowNumber(isEditing ? null : r.rowNumber)}
-                                  >
-                                    <Pencil className="w-3 h-3 mr-1" />
-                                    {isEditing ? "Close" : "Edit"}
-                                  </Button>
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      aria-label={`Edit row ${r.rowNumber}`}
+                                      onClick={() => setEditingRowNumber(isEditing ? null : r.rowNumber)}
+                                    >
+                                      <Pencil className="w-3 h-3 mr-1" />
+                                      {isEditing ? "Close" : "Edit"}
+                                    </Button>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      aria-label={`Delete row ${r.rowNumber}`}
+                                      className="border-red-200 text-red-700 hover:bg-red-50"
+                                      disabled={loading}
+                                      onClick={() => setDeleteCandidate(r)}
+                                    >
+                                      <Trash2 className="w-3 h-3 mr-1" />
+                                      Delete
+                                    </Button>
+                                  </div>
                                 </td>
                               </tr>
                               {isEditing && (
@@ -1332,6 +1399,7 @@ function BulkStudentImportContent() {
                     <div className="text-[11px] text-amber-700 uppercase font-semibold">Permitted Profile Updates</div>
                     <div className="text-xl font-bold text-amber-900 mt-1">{selectedUpdateCount}</div>
                   </div>
+
                 </div>
                 <p className="text-slate-600 text-xs leading-relaxed">
                   Records from <strong>{fileName}</strong> will be staged in transactional batches of {BATCH_SIZE}. Existing credentials are never overwritten, and no activation emails are sent until an Institution Admin explicitly approves the submitted batch.
@@ -1420,6 +1488,36 @@ function BulkStudentImportContent() {
           )}
         </>
       )}
+      <Dialog
+        open={deleteCandidate !== null}
+        onOpenChange={(open) => {
+          if (!open && !loading) setDeleteCandidate(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete this import row?</DialogTitle>
+            <DialogDescription>
+              {deleteCandidate
+                ? `Remove row ${deleteCandidate.rowNumber}${deleteCandidate.data?.fullName ? ` (${deleteCandidate.data.fullName})` : ""} from this preview? Remaining rows will be re-validated. No existing student record will be deleted.`
+                : "Remove this row from the import preview?"}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" disabled={loading} onClick={() => setDeleteCandidate(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              className="bg-red-600 hover:bg-red-700"
+              disabled={loading}
+              onClick={handleConfirmDeleteRow}
+            >
+              {loading ? "Re-validating..." : "Delete row"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
