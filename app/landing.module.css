@@ -165,6 +165,66 @@
   background: #1d5275;
 }
 
+.mobileMenuBtn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  color: var(--navy);
+  background: #ffffff;
+  border: 1px solid #dce5e8;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 160ms ease, border-color 160ms ease;
+}
+
+.mobileMenuBtn:hover {
+  background: #f4f7f9;
+  border-color: rgba(18, 59, 90, 0.28);
+}
+
+.mobileMenu {
+  position: fixed;
+  top: 68px;
+  left: 0;
+  right: 0;
+  z-index: 40;
+  display: grid;
+  gap: 18px;
+  padding: 20px 20px 24px;
+  background: rgba(255, 255, 255, 0.99);
+  border-bottom: 1px solid rgba(18, 59, 90, 0.12);
+  box-shadow: 0 20px 44px rgba(7, 24, 40, 0.16);
+}
+
+.mobileMenu nav {
+  display: grid;
+  gap: 4px;
+}
+
+.mobileMenu nav a {
+  padding: 10px 4px;
+  color: var(--navy);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  border-bottom: 1px solid #edf1f3;
+}
+
+.mobileMenuActions {
+  display: grid;
+  gap: 10px;
+}
+
+.buttonDarkOutline {
+  padding: 0 18px;
+  color: var(--navy);
+  background: #ffffff;
+  border: 1px solid rgba(18, 59, 90, 0.24);
+}
+
 .hero {
   position: relative;
   overflow: hidden;
@@ -190,18 +250,18 @@
   position: relative;
   display: grid;
   width: min(1200px, calc(100% - 64px));
-  min-height: 620px;
-  grid-template-columns: 0.94fr 1.06fr;
+  min-height: 540px;
+  grid-template-columns: 0.96fr 1.04fr;
   align-items: center;
-  gap: clamp(35px, 6vw, 84px);
+  gap: clamp(32px, 5vw, 72px);
   margin: 0 auto;
-  padding: 68px 0 60px;
+  padding: 48px 0;
 }
 
 .heroCopy {
   position: relative;
   z-index: 1;
-  padding: 14px 0;
+  padding: 8px 0;
 }
 
 .heroEyebrow,
@@ -244,12 +304,12 @@
 
 .hero h1 {
   max-width: 640px;
-  margin: 24px 0 0;
+  margin: 18px 0 0;
   color: #fff;
-  font-size: clamp(47px, 5.3vw, 72px);
+  font-size: clamp(44px, 4.9vw, 66px);
   font-weight: 690;
-  letter-spacing: -0.067em;
-  line-height: 1.04;
+  letter-spacing: -0.045em;
+  line-height: 1.06;
 }
 
 .hero h1 span,
@@ -265,11 +325,11 @@
 }
 
 .heroText {
-  max-width: 500px;
-  margin: 23px 0 0;
+  max-width: 510px;
+  margin: 18px 0 0;
   color: #c3d0d6;
   font-size: 14px;
-  line-height: 1.85;
+  line-height: 1.72;
 }
 
 .heroActions,
@@ -279,7 +339,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
-  margin-top: 29px;
+  margin-top: 24px;
 }
 
 .buttonPrimary,
@@ -315,7 +375,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-top: 31px;
+  margin-top: 24px;
   color: #9fb3be;
   font-size: 10px;
   letter-spacing: 0.025em;
@@ -2122,10 +2182,12 @@
 
   .headerInner {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    align-items: center;
     justify-content: space-between;
+    min-height: 68px;
     gap: 12px;
-    padding: 13px 0;
+    padding: 12px 0;
   }
 
   .brand {
@@ -2145,30 +2207,13 @@
     font-size: 7px;
   }
 
-  .nav {
-    order: 3;
-    width: 100%;
-    justify-content: space-between;
-    gap: 7px;
-    padding: 11px 1px 0;
-    border-top: 1px solid #edf0ef;
-  }
-
-  .nav a {
-    font-size: 9px;
-  }
-
+  .nav,
   .headerActions {
-    order: 2;
-    gap: 6px;
+    display: none;
   }
 
-  .headerExplore,
-  .headerPortal {
-    min-height: 35px;
-    gap: 5px;
-    padding: 0 9px;
-    font-size: 8px;
+  .mobileMenuBtn {
+    display: inline-flex;
   }
 
   .heroInner {
@@ -2542,28 +2587,6 @@
   .heroInner,
   .heroBottom {
     width: calc(100% - 30px);
-  }
-
-  .nav {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 8px;
-  }
-
-  .nav a {
-    padding: 6px 0;
-    font-size: 8px;
-  }
-
-  .headerActions {
-    gap: 5px;
-  }
-
-  .headerExplore,
-  .headerPortal {
-    min-height: 33px;
-    padding: 0 7px;
-    font-size: 7px;
   }
 
   .brandText strong {
