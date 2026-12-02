@@ -1,0 +1,4 @@
+ALTER TABLE "students"
+  ALTER COLUMN "dateOfBirth" DROP NOT NULL,
+  ALTER COLUMN "gender" DROP NOT NULL,
+  ALTER COLUMN "gender" DROP DEFAULT;

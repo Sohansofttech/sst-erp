@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import { StudentItem, StudentStatus } from "@/types/institution";
 import { PortalAccountStatus } from "@/lib/utils/credential-helpers";
+import { StudentPdfImport } from "@/components/admin/StudentPdfImport";
 
 const CredentialManagementModal = dynamic(
   () => import("@/components/admin/CredentialManagementModal").then((m) => m.CredentialManagementModal),
@@ -747,6 +748,7 @@ export default function StudentsPage() {
           </CardTitle>
 
           <div className="flex items-center gap-2">
+            <StudentPdfImport />
             <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
               <button
                 type="button"

@@ -12,6 +12,7 @@ export interface ModalProps {
   children: React.ReactNode;
   footer?: React.ReactNode;
   maxWidth?: "sm" | "md" | "lg" | "xl" | "2xl";
+  fitViewport?: boolean;
 }
 
 export const Modal: React.FC<ModalProps> = ({
@@ -22,6 +23,7 @@ export const Modal: React.FC<ModalProps> = ({
   children,
   footer,
   maxWidth = "lg",
+  fitViewport = false,
 }) => {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -61,11 +63,12 @@ export const Modal: React.FC<ModalProps> = ({
       <div
         className={cn(
           "relative w-full bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl z-10 overflow-hidden transform transition-all animate-in zoom-in-95",
-          maxWidthStyles[maxWidth]
+          maxWidthStyles[maxWidth],
+          fitViewport && "flex flex-col max-h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-3rem)]"
         )}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-[#F1F5F9]">
+        <div className="flex shrink-0 items-center justify-between px-6 py-4 border-b border-[#F1F5F9]">
           <div>
             <h3 className="text-lg font-semibold text-[#1E293B]">{title}</h3>
             {description && <p className="text-xs text-[#64748B] mt-0.5">{description}</p>}
@@ -80,11 +83,11 @@ export const Modal: React.FC<ModalProps> = ({
         </div>
 
         {/* Content */}
-        <div className="px-6 py-5 max-h-[75vh] overflow-y-auto">{children}</div>
+        <div className="px-6 py-5 min-h-0 max-h-[75vh] overflow-y-auto">{children}</div>
 
         {/* Footer */}
         {footer && (
-          <div className="flex items-center justify-end gap-3 px-6 py-4 bg-[#F8FAFC] border-t border-[#F1F5F9]">
+          <div className="flex shrink-0 items-center justify-end gap-3 px-6 py-4 bg-[#F8FAFC] border-t border-[#F1F5F9]">
             {footer}
           </div>
         )}

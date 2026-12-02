@@ -496,14 +496,10 @@ export async function adjudicateImportedStudentRecords(params: {
     try {
       const outcome = await db.$transaction(
         async (tx) => {
-          // Lock the staged record inside the current institution to eliminate duplicate approvals
-          try {
-            await tx.$queryRaw(
-              Prisma.sql`SELECT id FROM "student_import_records" WHERE id = ${recordId}::uuid AND "institutionId" = ${institutionId}::uuid FOR UPDATE`,
-            );
-          } catch {
-            // Mocked transactions without $queryRaw continue safely
-          }
+          // Lock the staged record inside the current institution to eliminate duplicate approvals.
+          await tx.$queryRaw(
+            Prisma.sql`SELECT id FROM "student_import_records" WHERE id = ${recordId}::uuid AND "institutionId" = ${institutionId}::uuid FOR UPDATE`,
+          );
 
           const rec = await tx.studentImportRecord.findFirst({
             where: { id: recordId, institutionId },
@@ -652,6 +648,13 @@ export async function adjudicateImportedStudentRecords(params: {
               });
             }
           } else if (rec.operation === "CREATE") {
+            const job = await tx.studentImportJob.findFirst({
+              where: { id: rec.importJobId, institutionId },
+              select: { fileType: true },
+            });
+            if (!job) throw createApprovalValidationError("Import job not found for this institution.", 409);
+            const isPdf = job.fileType === "PDF";
+            await assertStudentRegistrationCapacity(tx, institutionId);
             const existingStudent = await tx.student.findFirst({
               where: {
                 institutionId,
@@ -664,9 +667,22 @@ export async function adjudicateImportedStudentRecords(params: {
             if (existingStudent) {
               throw createApprovalValidationError("A student with this roll or admission number already exists.", 409);
             }
+            if (isPdf) {
+              const students = await tx.student.findMany({
+                where: { institutionId },
+                select: { fullName: true, firstName: true, lastName: true },
+              });
+              const normalizeName = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase();
+              if (students.some((candidate) =>
+                normalizeName(candidate.fullName || `${candidate.firstName} ${candidate.lastName}`) === normalizeName(rec.fullName))) {
+                throw createApprovalValidationError("A student with this name already exists; reconcile the identity before approval.", 409);
+              }
+            }
 
-            await assertStudentRegistrationCapacity(tx, institutionId);
-            const { firstName, lastName } = splitNameParts(rec.fullName);
+            const parts = rec.fullName.trim().split(/\s+/);
+            const { firstName, lastName } = isPdf
+              ? { firstName: parts[0], lastName: parts.slice(1).join(" ") }
+              : splitNameParts(rec.fullName);
             student = await tx.student.create({
               data: {
                 id: crypto.randomUUID(),
@@ -677,8 +693,8 @@ export async function adjudicateImportedStudentRecords(params: {
                 fullName: rec.fullName,
                 email: rec.email,
                 phone: rec.phone,
-                gender: normalizeGender(rec.gender),
-                dateOfBirth: rec.dateOfBirth || new Date("2004-01-01"),
+                gender: isPdf && !rec.gender ? null : normalizeGender(rec.gender),
+                dateOfBirth: isPdf ? rec.dateOfBirth : rec.dateOfBirth || new Date("2004-01-01"),
                 rollNumber: rec.rollNumber,
                 admissionNumber: rec.admissionNumber,
                 currentAcademicYearId: rec.academicYearId,
