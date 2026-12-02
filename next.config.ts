@@ -61,7 +61,7 @@ const nextConfig: NextConfig = {
   cacheComponents: true,
   partialPrefetching: true,
   devIndicators: false,
-  serverExternalPackages: ["pdfkit"],
+  serverExternalPackages: ["pdfkit", "pdfjs-dist"],
   experimental: {
     optimizePackageImports: ["lucide-react", "sonner"],
   },

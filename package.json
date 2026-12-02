@@ -36,6 +36,7 @@
     "lucide-react": "^1.72.0",
     "next": "16.4.6",
     "nodemailer": "^10.6.0",
+    "pdfjs-dist": "^4.10.38",
     "pdfkit": "^0.21.0",
     "pg": "^8.23.1",
     "radix-ui": "^1.8.1",

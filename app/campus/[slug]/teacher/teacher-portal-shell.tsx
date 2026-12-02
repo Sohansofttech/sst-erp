@@ -73,6 +73,11 @@ import {
 import { TEACHER_ROLE_CONFIGS } from "@/lib/auth/roles"
 import { getTeacherPortalKpis } from "@/lib/services/teacher.service"
 import { TeacherDivisionSwitcher } from "@/components/teacher/TeacherDivisionSwitcher"
+import { InstitutionLogo } from "@/components/shared/InstitutionLogo"
+import {
+  getContrastingTextColor,
+  type InstitutionThemeConfig,
+} from "@/lib/theme-utils"
 
 const FALLBACK_ACADEMIC_YEARS = ["2026-27", "2025-26", "2024-25"]
 
@@ -172,13 +177,13 @@ function TeacherRoleSwitch({
                 className={cn(
                   "relative flex min-h-[38px] items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-center text-[11px] font-bold transition-all",
                   active
-                    ? "bg-[#F5A000] text-[#123B5A] shadow-xs"
+                    ? "bg-[var(--portal-active-nav,#F5A000)] text-[var(--portal-active-nav-text,#FFFFFF)] shadow-xs"
                     : "text-white/80 hover:bg-white/10 hover:text-white",
                   isSwitching && "opacity-70 cursor-wait"
                 )}
               >
                 {active && isSwitching && (
-                  <Loader2 className="size-3 animate-spin text-[#123B5A]" />
+                  <Loader2 className="size-3 animate-spin text-[var(--portal-sidebar-bg,#123B5A)]" />
                 )}
                 <span className="truncate">{option.shortLabel}</span>
               </button>
@@ -207,13 +212,13 @@ function TeacherRoleSwitch({
             className={cn(
               "relative flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-bold transition-all",
               active
-                ? "bg-[#123B5A] text-white shadow-xs"
+                ? "bg-[var(--portal-sidebar-bg,#123B5A)] text-[var(--portal-sidebar-text,#FFFFFF)] shadow-xs"
                 : "text-[#788391] hover:text-[#202936] hover:bg-white/60",
               isSwitching && "opacity-70 cursor-wait"
             )}
           >
             {active && isSwitching && (
-              <Loader2 className="size-3 animate-spin text-[#F5A000]" />
+              <Loader2 className="size-3 animate-spin text-[var(--portal-accent,#F5A000)]" />
             )}
             <span className="hidden xl:inline">{option.label}</span>
             <span className="xl:hidden">{option.shortLabel}</span>
@@ -229,6 +234,7 @@ function TeacherRoleSwitch({
  */
 function SidebarContent({
   institutionName,
+  institutionLogo,
   institutionSlug,
   portalLabel,
   groups,
@@ -242,6 +248,7 @@ function SidebarContent({
   onAcademicYearChange,
 }: {
   institutionName: string
+  institutionLogo: string | null
   institutionSlug: string
   portalLabel: string
   groups: PortalNavGroup[]
@@ -275,15 +282,20 @@ function SidebarContent({
   const displayYears = academicYears && academicYears.length > 0 ? academicYears : FALLBACK_ACADEMIC_YEARS
 
   return (
-    <div className="flex h-full flex-col bg-[#123B5A] text-white select-none">
+    <div className="flex h-full flex-col bg-[var(--portal-sidebar-bg,#123B5A)] text-[var(--portal-sidebar-text,#FFFFFF)] select-none">
       {/* Brand header */}
       <div className="flex h-16 shrink-0 items-center justify-between border-b border-white/10 px-5">
         <div className="flex min-w-0 items-center gap-3">
-          <div className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-[#F5A000] text-[#123B5A] shadow-xs">
-            <GraduationCap className="size-5" />
+          <div className="flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[var(--portal-accent,#F5A000)] text-[var(--portal-accent-text,#FFFFFF)] shadow-xs">
+            <InstitutionLogo
+              logoUrl={institutionLogo}
+              institutionName={institutionName}
+              className="size-full object-contain p-1"
+              fallback={<GraduationCap className="size-5" />}
+            />
           </div>
           <div className="min-w-0 flex-1">
-            <p className="truncate text-[15px] font-bold tracking-tight text-white">
+            <p className="truncate text-[15px] font-bold tracking-tight">
               {institutionName}
             </p>
             <p className="truncate text-[12px] font-medium text-white/75">
@@ -312,8 +324,8 @@ function SidebarContent({
 
       {/* Profile banner inside sidebar */}
       <div className="mx-3 mt-2 mb-1 flex items-center gap-3 rounded-xl bg-white/[0.06] p-3 border border-white/10">
-        <Avatar className="size-10 shrink-0 ring-2 ring-[#F5A000]/60">
-          <AvatarFallback className="bg-[#F5A000] text-[#123B5A] font-bold text-xs">
+        <Avatar className="size-10 shrink-0 ring-2 ring-[var(--portal-accent,#F5A000)]/60">
+        <AvatarFallback className="bg-[var(--portal-accent,#F5A000)] text-[var(--portal-accent-text,#FFFFFF)] font-bold text-xs">
             {userInitials}
           </AvatarFallback>
         </Avatar>
@@ -331,7 +343,7 @@ function SidebarContent({
       <div className="mx-3 my-1 block lg:hidden">
         <div className="flex items-center justify-between rounded-xl bg-white/[0.06] px-3 py-2 border border-white/10">
           <span className="flex items-center gap-1.5 text-[11px] font-bold text-white/75">
-            <Calendar className="size-3.5 text-[#F5A000]" />
+            <Calendar className="size-3.5 text-[var(--portal-accent,#F5A000)]" />
             ACADEMIC YEAR
           </span>
           <select
@@ -398,7 +410,7 @@ function SidebarContent({
                         className={cn(
                           "group relative flex min-h-[40px] items-center gap-3 rounded-lg px-3 py-2 text-xs transition-all",
                           isActive
-                            ? "bg-[#F5A000] font-bold text-[#123B5A] shadow-xs"
+                            ? "bg-[var(--portal-active-nav,#F5A000)] font-bold text-[var(--portal-active-nav-text,#FFFFFF)] shadow-xs"
                             : "text-white/80 font-semibold hover:bg-[#1B4D70] hover:text-white"
                         )}
                       >
@@ -407,7 +419,7 @@ function SidebarContent({
                             className={cn(
                               "flex size-4 shrink-0 items-center justify-center transition-colors",
                               isActive
-                                ? "text-[#123B5A]"
+                                ? "text-[var(--portal-active-nav-text,#FFFFFF)]"
                                 : "text-white/75 group-hover:text-white"
                             )}
                           >
@@ -420,9 +432,9 @@ function SidebarContent({
                             className={cn(
                               "inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[10.5px] font-bold",
                               isActive
-                                ? "bg-[#123B5A]/20 text-[#123B5A]"
+                                ? "bg-white/20 text-inherit"
                                 : item.badgeTone === "warning"
-                                  ? "bg-[#F5A000]/30 text-amber-200"
+                                  ? "bg-[var(--portal-accent,#F5A000)]/30 text-white"
                                   : "bg-white/15 text-white"
                             )}
                           >
@@ -457,7 +469,13 @@ function SidebarContent({
   )
 }
 
-function TeacherPortalShellInner({ children }: { children: React.ReactNode }) {
+function TeacherPortalShellInner({
+  children,
+  branding,
+}: {
+  children: React.ReactNode
+  branding: { logoUrl: string | null; themeConfig: InstitutionThemeConfig }
+}) {
   const pathname = usePathname()
   const {
     role,
@@ -469,6 +487,20 @@ function TeacherPortalShellInner({ children }: { children: React.ReactNode }) {
     user,
     signOut,
   } = useTeacherRole()
+  const portalThemeStyle = {
+    "--portal-sidebar-bg": branding.themeConfig.sidebarBackground,
+    "--portal-active-nav": branding.themeConfig.activeSidebarNav,
+    "--portal-primary-button": branding.themeConfig.primaryButtonColor,
+    "--portal-workspace-bg": branding.themeConfig.workspaceBackground,
+    "--portal-card-bg": branding.themeConfig.cardBackground,
+    "--portal-primary-text": branding.themeConfig.primaryTextColor,
+    "--portal-secondary-text": branding.themeConfig.secondaryTextColor,
+    "--portal-accent": branding.themeConfig.accentColor,
+    "--portal-sidebar-text": getContrastingTextColor(branding.themeConfig.sidebarBackground),
+    "--portal-active-nav-text": getContrastingTextColor(branding.themeConfig.activeSidebarNav),
+    "--portal-accent-text": getContrastingTextColor(branding.themeConfig.accentColor),
+    "--portal-primary-button-text": getContrastingTextColor(branding.themeConfig.primaryButtonColor),
+  } as React.CSSProperties;
 
   const [mobileOpen, setMobileOpen] = React.useState(false)
   const [unreadCount, setUnreadCount] = React.useState(0)
@@ -845,7 +877,7 @@ function TeacherPortalShellInner({ children }: { children: React.ReactNode }) {
     <div className="space-y-1.5 rounded-xl bg-white/[0.06] border border-white/10 px-3 py-2.5">
       <div className="flex items-center justify-between text-[11px] font-bold text-white/70">
         <span>ACTIVE WORKSPACE</span>
-        <span className="inline-flex items-center gap-1 rounded-full bg-[#F5A000]/25 px-2 py-0.5 text-[10px] font-bold text-[#F5A000]">
+        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--portal-accent,#F5A000)]/25 px-2 py-0.5 text-[10px] font-bold text-[var(--portal-accent,#F5A000)]">
           <Award className="size-2.5" />
           {currentRoleMeta?.label}
         </span>
@@ -857,11 +889,15 @@ function TeacherPortalShellInner({ children }: { children: React.ReactNode }) {
   )
 
   return (
-    <div className="sst-teacher-theme min-h-screen bg-[#EEF1F5] text-[#202936]">
+    <div
+      className="sst-teacher-theme min-h-screen bg-[var(--portal-workspace-bg,#EEF1F5)] text-[var(--portal-primary-text,#202936)]"
+      style={portalThemeStyle}
+    >
       {/* Desktop Fixed Left Sidebar (>=1024px) */}
       <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:w-64 lg:flex-col shadow-lg">
         <SidebarContent
           institutionName={institutionName}
+          institutionLogo={branding.logoUrl}
           institutionSlug={slug}
           portalLabel={portalLabel}
           groups={navGroups}
@@ -895,6 +931,7 @@ function TeacherPortalShellInner({ children }: { children: React.ReactNode }) {
           >
             <SidebarContent
               institutionName={institutionName}
+              institutionLogo={branding.logoUrl}
               institutionSlug={slug}
               portalLabel={portalLabel}
               groups={navGroups}
@@ -914,7 +951,7 @@ function TeacherPortalShellInner({ children }: { children: React.ReactNode }) {
       {/* Main Content Column */}
       <div className="flex min-h-screen flex-col lg:pl-64">
         {/* Responsive Header Bar */}
-        <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between border-b border-[#E2E8F0] bg-white px-3 sm:px-4 lg:px-8 shadow-xs">
+        <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between border-b border-[#E2E8F0] bg-[var(--portal-card-bg,#FFFFFF)] px-3 sm:px-4 lg:px-8 shadow-xs">
           {/* Left section: Hamburger + Institution Brand */}
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <Button
@@ -930,15 +967,20 @@ function TeacherPortalShellInner({ children }: { children: React.ReactNode }) {
             </Button>
 
             <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
-              <div className="hidden size-8 shrink-0 items-center justify-center rounded-lg bg-[#123B5A]/10 text-[#123B5A] sm:flex">
-                <Building2 className="size-4" />
+              <div className="hidden size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[var(--portal-sidebar-bg,#123B5A)] text-[var(--portal-sidebar-text,#FFFFFF)] sm:flex">
+                <InstitutionLogo
+                  logoUrl={branding.logoUrl}
+                  institutionName={institutionName}
+                  className="size-full object-contain p-1"
+                  fallback={<Building2 className="size-4" />}
+                />
               </div>
-              <span className="truncate text-[14px] sm:text-[15px] font-bold text-[#202936] max-w-[130px] xs:max-w-[170px] sm:max-w-[240px] md:max-w-xs lg:max-w-none">
+              <span className="truncate text-[14px] sm:text-[15px] font-bold text-[var(--portal-primary-text,#202936)] max-w-[130px] xs:max-w-[170px] sm:max-w-[240px] md:max-w-xs lg:max-w-none">
                 {institutionName}
               </span>
               <Badge
                 variant="outline"
-                className="hidden rounded-full border-[#F5A000]/40 bg-amber-50 font-sans text-[11px] font-bold text-[#9A6200] sm:inline-flex"
+                className="hidden rounded-full border-[var(--portal-accent,#F5A000)]/40 bg-amber-50 font-sans text-[11px] font-bold text-[#9A6200] sm:inline-flex"
               >
                 {currentRoleMeta?.label ?? "Active Teacher"}
               </Badge>
@@ -961,7 +1003,7 @@ function TeacherPortalShellInner({ children }: { children: React.ReactNode }) {
                 <SelectTrigger
                   size="sm"
                   aria-label="Select academic year"
-                  className="h-9 gap-1.5 border-[#E5E9EF] bg-white text-[13px] font-semibold text-[#202936] rounded-xl hover:bg-[#EEF1F5]/50 focus:ring-[#F5A000]"
+                  className="h-9 gap-1.5 border-[#E5E9EF] bg-white text-[13px] font-semibold text-[var(--portal-primary-text,#202936)] rounded-xl hover:bg-[#EEF1F5]/50 focus:ring-[var(--portal-accent,#F5A000)]"
                 >
                   <Calendar className="size-3.5 text-[#788391]" />
                   <span className="hidden text-[#788391] md:inline">AY</span>
@@ -995,8 +1037,8 @@ function TeacherPortalShellInner({ children }: { children: React.ReactNode }) {
                   className="size-9 shrink-0 p-0 rounded-full hover:bg-transparent focus-visible:ring-[#F5A000]"
                   aria-label="User account menu"
                 >
-                  <Avatar className="size-8 sm:size-9 ring-2 ring-[#F5A000]/60">
-                    <AvatarFallback className="bg-[#123B5A] text-xs font-bold text-white">
+                  <Avatar className="size-8 sm:size-9 ring-2 ring-[var(--portal-accent,#F5A000)]/60">
+                    <AvatarFallback className="bg-[var(--portal-sidebar-bg,#123B5A)] text-xs font-bold text-[var(--portal-sidebar-text,#FFFFFF)]">
                       {userInitials}
                     </AvatarFallback>
                   </Avatar>
@@ -1008,8 +1050,8 @@ function TeacherPortalShellInner({ children }: { children: React.ReactNode }) {
               >
                 <DropdownMenuLabel className="p-2">
                   <div className="flex items-center gap-2.5">
-                    <Avatar className="size-9 ring-1 ring-[#F5A000]/40">
-                      <AvatarFallback className="bg-[#123B5A] text-xs font-bold text-white">
+                    <Avatar className="size-9 ring-1 ring-[var(--portal-accent,#F5A000)]/40">
+                      <AvatarFallback className="bg-[var(--portal-sidebar-bg,#123B5A)] text-xs font-bold text-[var(--portal-sidebar-text,#FFFFFF)]">
                         {userInitials}
                       </AvatarFallback>
                     </Avatar>
@@ -1040,7 +1082,7 @@ function TeacherPortalShellInner({ children }: { children: React.ReactNode }) {
                         className={cn(
                           "flex-1 rounded-lg py-1 text-center text-[11px] font-bold transition-all",
                           academicYear === y
-                            ? "bg-[#123B5A] text-white"
+                            ? "bg-[var(--portal-sidebar-bg,#123B5A)] text-[var(--portal-sidebar-text,#FFFFFF)]"
                             : "bg-[#EEF1F5] text-[#202936] hover:bg-slate-200"
                         )}
                       >
@@ -1086,6 +1128,7 @@ function TeacherPortalShellInner({ children }: { children: React.ReactNode }) {
 export function TeacherPortalShell({
   slug,
   institutionName,
+  branding,
   initialRole = "teacher",
   availableRoles = ["teacher", "class_teacher", "hod"],
   academicYears,
@@ -1095,6 +1138,7 @@ export function TeacherPortalShell({
 }: {
   slug: string
   institutionName: string
+  branding: { logoUrl: string | null; themeConfig: InstitutionThemeConfig }
   initialRole?: TeacherRole
   availableRoles?: TeacherRole[]
   academicYears?: string[]
@@ -1112,7 +1156,7 @@ export function TeacherPortalShell({
       initialAcademicYear={initialAcademicYear}
       user={user}
     >
-      <TeacherPortalShellInner>{children}</TeacherPortalShellInner>
+      <TeacherPortalShellInner branding={branding}>{children}</TeacherPortalShellInner>
     </TeacherRoleProvider>
   )
 }

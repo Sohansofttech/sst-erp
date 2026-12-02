@@ -6,6 +6,7 @@ import { getTeacherSession } from "@/lib/auth/teacher-session"
 import { LoadingState } from "@/components/shared/StateViews"
 import { TeacherPortalShell } from "./teacher-portal-shell"
 import type { TeacherRole } from "@/lib/auth/roles"
+import { resolveInstitutionBranding } from "@/lib/services/institution-branding.service"
 
 function formatInstitutionName(slug: string): string {
   if (slug === "demo-school") return "Vidya Niketan Public School"
@@ -58,7 +59,11 @@ async function TeacherLayoutResolver({
     redirect(`/login?from=${encodeURIComponent(`/campus/${slug}/teacher`)}&error=unauthorized`)
   }
 
-  const institutionName = teacherSession.institution?.name || formatInstitutionName(slug)
+  const resolvedBranding = await resolveInstitutionBranding(
+    teacherSession.institution.id,
+    teacherSession.institution.name || formatInstitutionName(slug)
+  )
+  const institutionName = resolvedBranding.displayName
   const activeRole: TeacherRole = teacherSession.activeRole || "teacher"
   const availableRoles: TeacherRole[] = teacherSession.availableRoles || ["teacher"]
 
@@ -87,6 +92,7 @@ async function TeacherLayoutResolver({
       academicYears={academicYearsList}
       initialAcademicYear={initialAcademicYear}
       user={userContext}
+      branding={resolvedBranding}
     >
       {children}
     </TeacherPortalShell>

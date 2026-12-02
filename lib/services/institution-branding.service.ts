@@ -29,10 +29,11 @@ import db from "@/lib/db";
 import {
   DEFAULT_INSTITUTION_THEME,
   InstitutionThemeConfig,
+  MAX_INSTITUTION_LOGO_BYTES,
   isValidHex,
   normalizeHex,
 } from "@/lib/theme-utils";
-export const MAX_LOGO_BYTES = 2 * 1024 * 1024; // 2 MB
+export const MAX_LOGO_BYTES = MAX_INSTITUTION_LOGO_BYTES;
 export const BRANDING_STORAGE_BUCKET =
   process.env.SUPABASE_BRANDING_BUCKET || "course-materials";
 
@@ -248,7 +249,12 @@ export function extractBrandingStorageObjectPath(
   );
   if (!match || !match[1]) return null;
 
-  const decoded = decodeURIComponent(match[1]);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
   if (!decoded || decoded.includes("..") || decoded.startsWith("/")) {
     return null;
   }

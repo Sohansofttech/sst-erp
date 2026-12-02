@@ -5,6 +5,7 @@ import { Menu, School, LogOut, Calendar, ChevronDown, KeyRound } from "lucide-re
 import { NotificationDropdown } from "../shared/NotificationDropdown";
 import { Badge } from "../shared/Badge";
 import { ChangePasswordModal } from "../shared/ChangePasswordModal";
+import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
 import { clearClientSessionCache } from "@/lib/auth/client-session";
 import { StudentDivisionSwitcher } from "@/components/student/StudentDivisionSwitcher";
 import { ParentChildDivisionSwitcher } from "@/components/parent/ParentChildDivisionSwitcher";
@@ -56,7 +57,7 @@ export const Header: React.FC<HeaderProps> = ({
     }
   };
   return (
-    <header className="sticky top-0 z-30 flex items-center justify-between h-16 px-4 md:px-6 bg-white border-b border-[#E2E8F0] shadow-xs shrink-0">
+    <header className="sticky top-0 z-30 flex items-center justify-between h-16 px-4 md:px-6 bg-[var(--portal-card-bg,#FFFFFF)] border-b border-[#E2E8F0] shadow-xs shrink-0">
       {/* Left side: Mobile Toggle & Institution Breadcrumb */}
       <div className="flex items-center gap-3">
         <button
@@ -68,18 +69,19 @@ export const Header: React.FC<HeaderProps> = ({
         </button>
 
         <div className="flex items-center gap-2.5">
-          <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-[#123B5A] text-white font-bold shadow-xs shrink-0 overflow-hidden">
-            {institutionLogo ? (
-              <img src={institutionLogo} alt={institutionName} className="w-full h-full object-contain p-1" />
-            ) : (
-              <School className="w-5 h-5 text-white" />
-            )}
+          <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-[var(--portal-sidebar-bg,#123B5A)] text-[var(--portal-sidebar-text,#FFFFFF)] font-bold shadow-xs shrink-0 overflow-hidden">
+            <InstitutionLogo
+              logoUrl={institutionLogo}
+              institutionName={institutionName}
+              className="w-full h-full object-contain p-1"
+              fallback={<School className="w-5 h-5" />}
+            />
           </div>
           <div className="min-w-0">
-            <h1 className="text-sm md:text-base font-bold text-[#1E293B] leading-tight truncate max-w-[200px] sm:max-w-xs md:max-w-md" title={institutionName}>
+            <h1 className="text-sm md:text-base font-bold text-[var(--portal-primary-text,#1E293B)] leading-tight truncate max-w-[200px] sm:max-w-xs md:max-w-md" title={institutionName}>
               {institutionName}
             </h1>
-            <p className="text-[11px] text-[#64748B] font-medium hidden sm:block">
+            <p className="text-[11px] text-[var(--portal-secondary-text,#64748B)] font-medium hidden sm:block">
               {portalType === "INSTITUTION_ADMIN"
                 ? "Institution Subscription Center"
                 : portalType === "SUPER_ADMIN"
@@ -91,7 +93,7 @@ export const Header: React.FC<HeaderProps> = ({
               {academicYearName ? ` • AY ${academicYearName}` : ""}
             </p>
           </div>
-          <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-[#123B5A] text-white ml-1">
+          <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-[var(--portal-sidebar-bg,#123B5A)] text-[var(--portal-sidebar-text,#FFFFFF)] ml-1">
             {(() => {
               if (portalType === "INSTITUTION_ADMIN") return "Institution Admin";
               if (portalType === "SUPER_ADMIN") return "Super Admin";
@@ -116,7 +118,7 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Academic Year Switcher matching Admin Header */}
         {academicYearName ? (
           <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-semibold text-[#1E293B]">
-            <Calendar className="w-4 h-4 text-[#F5A000]" />
+            <Calendar className="w-4 h-4 text-[var(--portal-accent,#F5A000)]" />
             <span>AY {academicYearName}</span>
           </div>
         ) : null}
@@ -126,7 +128,7 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="h-6 w-px bg-[#E2E8F0] hidden sm:block" />
 
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-full bg-[#123B5A] text-white flex items-center justify-center font-bold text-xs shadow-xs">
+          <div className="w-8 h-8 rounded-full bg-[var(--portal-sidebar-bg,#123B5A)] text-[var(--portal-sidebar-text,#FFFFFF)] flex items-center justify-center font-bold text-xs shadow-xs">
             {userFullName
               .split(" ")
               .map((n) => n[0])
@@ -135,10 +137,10 @@ export const Header: React.FC<HeaderProps> = ({
               .toUpperCase()}
           </div>
           <div className="hidden md:block text-left">
-            <p className="text-xs font-semibold text-[#1E293B] leading-tight">
+            <p className="text-xs font-semibold text-[var(--portal-primary-text,#1E293B)] leading-tight">
               {userFullName}
             </p>
-            <p className="text-[11px] text-[#64748B] truncate max-w-[150px]" title={userEmail || userRole.toLowerCase()}>
+            <p className="text-[11px] text-[var(--portal-secondary-text,#64748B)] truncate max-w-[150px]" title={userEmail || userRole.toLowerCase()}>
               {userEmail || userRole.toLowerCase()}
             </p>
           </div>
@@ -146,10 +148,10 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             onClick={() => setIsPasswordModalOpen(true)}
             title="Change Password"
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] text-xs font-medium text-[#64748B] hover:text-[#123B5A] hover:bg-slate-50 hover:border-[#123B5A]/30 transition-colors ml-1 cursor-pointer"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] text-xs font-medium text-[var(--portal-secondary-text,#64748B)] hover:text-[var(--portal-sidebar-bg,#123B5A)] hover:bg-slate-50 hover:border-[#123B5A]/30 transition-colors ml-1 cursor-pointer"
             aria-label="Change Password"
           >
-            <KeyRound className="w-3.5 h-3.5 text-[#F5A000]" />
+            <KeyRound className="w-3.5 h-3.5 text-[var(--portal-accent,#F5A000)]" />
             <span className="hidden sm:inline">Password</span>
           </button>
 

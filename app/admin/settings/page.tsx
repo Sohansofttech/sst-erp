@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { useInstitution } from "@/lib/store";
 import { Card, CardHeader, CardTitle, CardContent, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -28,10 +28,12 @@ import {
 } from "lucide-react";
 import { PaymentGatewaysSettings } from "@/components/admin/PaymentGatewaysSettings";
 import { InstitutionEmailSettings } from "@/components/admin/InstitutionEmailSettings";
+import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
 import {
   InstitutionThemeConfig,
   DEFAULT_INSTITUTION_THEME,
   PRESET_THEMES,
+  MAX_INSTITUTION_LOGO_BYTES,
   isValidHex,
   normalizeHex,
   checkThemeAccessibility,
@@ -64,14 +66,13 @@ export default function InstitutionSettingsPage() {
   const [formData, setFormData] = useState(profile);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [themeSaveSuccess, setThemeSaveSuccess] = useState(false);
+  const [isUploadingLogo, setIsUploadingLogo] = useState(false);
   const [logoPreview, setLogoPreview] = useState(profile.logoUrl || "");
 
   // Sync form data whenever profile is hydrated from the authoritative store
   useEffect(() => {
     setFormData(profile);
-    if (profile.logoUrl) {
-      setLogoPreview(profile.logoUrl);
-    }
+    setLogoPreview(profile.logoUrl || "");
   }, [profile]);
 
   // Local theme state for live preview before saving
@@ -100,22 +101,67 @@ export default function InstitutionSettingsPage() {
     }));
   };
 
-  const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const result = reader.result as string;
-        setLogoPreview(result);
-        setFormData((prev) => ({ ...prev, logoUrl: result }));
-      };
-      reader.readAsDataURL(file);
+    e.target.value = "";
+    if (!file) return;
+
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      setSaveError("Only PNG, JPEG, and WebP logo files are supported.");
+      return;
+    }
+    if (file.size === 0 || file.size > MAX_INSTITUTION_LOGO_BYTES) {
+      setSaveError("Logo file must be between 1 byte and 2 MB.");
+      return;
+    }
+
+    setIsUploadingLogo(true);
+    setSaveError(null);
+    try {
+      const uploadData = new FormData();
+      uploadData.set("file", file);
+      const response = await fetch("/api/admin/settings/logo", {
+        method: "POST",
+        body: uploadData,
+      });
+      const json = await response.json();
+      const uploadedLogoUrl = json.data?.logoUrl;
+      if (!response.ok || !json.success || typeof uploadedLogoUrl !== "string" || !uploadedLogoUrl) {
+        throw new Error(json.error || "Logo upload failed.");
+      }
+
+      setFormData((previous) => ({ ...previous, logoUrl: uploadedLogoUrl }));
+      setLogoPreview(uploadedLogoUrl);
+      updateProfile({ logoUrl: uploadedLogoUrl });
+      await refreshProfile();
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "Logo upload failed.");
+    } finally {
+      setIsUploadingLogo(false);
     }
   };
 
-  const handleRemoveLogo = () => {
+  const handleRemoveLogo = async () => {
+    if (profile.logoUrl && profile.logoUrl === formData.logoUrl) {
+      setIsUploadingLogo(true);
+      setSaveError(null);
+      try {
+        const response = await fetch("/api/admin/settings/logo", { method: "DELETE" });
+        const json = await response.json();
+        if (!response.ok || !json.success) {
+          throw new Error(json.error || "Failed to remove institution logo.");
+        }
+        await refreshProfile();
+      } catch (error) {
+        setSaveError(error instanceof Error ? error.message : "Failed to remove institution logo.");
+        return;
+      } finally {
+        setIsUploadingLogo(false);
+      }
+    }
     setLogoPreview("");
-    setFormData((prev) => ({ ...prev, logoUrl: "" }));
+    setFormData((previous) => ({ ...previous, logoUrl: "" }));
+    updateProfile({ logoUrl: "" });
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -155,6 +201,7 @@ export default function InstitutionSettingsPage() {
       }
 
       updateProfile(formData);
+      await refreshProfile();
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 4000);
     } catch (err: any) {
@@ -185,18 +232,23 @@ export default function InstitutionSettingsPage() {
   };
 
   // Apply a preset theme
-  const applyPreset = (presetKey: string) => {
+  const applyPreset = async (presetKey: string) => {
     const preset = PRESET_THEMES[presetKey];
     if (preset) {
-      setCurrentTheme(preset.theme);
-      updateTheme(preset.theme);
-      setThemeSaveSuccess(true);
-      setTimeout(() => setThemeSaveSuccess(false), 3000);
+      setSaveError(null);
+      try {
+        await updateTheme(preset.theme);
+        setCurrentTheme(preset.theme);
+        setThemeSaveSuccess(true);
+        setTimeout(() => setThemeSaveSuccess(false), 3000);
+      } catch (error) {
+        setSaveError(error instanceof Error ? error.message : "Failed to save institution theme.");
+      }
     }
   };
 
   // Save customized theme
-  const handleSaveTheme = () => {
+  const handleSaveTheme = async () => {
     // Validate all 9 properties
     const keys: (keyof InstitutionThemeConfig)[] = [
       "sidebarBackground",
@@ -235,19 +287,29 @@ export default function InstitutionSettingsPage() {
       accentColor: normalizeHex(currentTheme.accentColor),
     };
 
-    updateTheme(sanitized);
-    setCurrentTheme(sanitized);
-    setThemeSaveSuccess(true);
-    setTimeout(() => setThemeSaveSuccess(false), 4000);
+    setSaveError(null);
+    try {
+      await updateTheme(sanitized);
+      setCurrentTheme(sanitized);
+      setThemeSaveSuccess(true);
+      setTimeout(() => setThemeSaveSuccess(false), 4000);
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "Failed to save institution theme.");
+    }
   };
 
   // Reset theme to defaults
-  const handleResetTheme = () => {
+  const handleResetTheme = async () => {
     if (confirm("Reset theme back to official SST-ERP defaults (#123B5A Navy & #F5A000 Amber)?")) {
-      resetThemeToDefaults();
-      setCurrentTheme(DEFAULT_INSTITUTION_THEME);
-      setThemeSaveSuccess(true);
-      setTimeout(() => setThemeSaveSuccess(false), 3000);
+      setSaveError(null);
+      try {
+        await resetThemeToDefaults();
+        setCurrentTheme(DEFAULT_INSTITUTION_THEME);
+        setThemeSaveSuccess(true);
+        setTimeout(() => setThemeSaveSuccess(false), 3000);
+      } catch (error) {
+        setSaveError(error instanceof Error ? error.message : "Failed to reset institution theme.");
+      }
     }
   };
 
@@ -373,6 +435,11 @@ export default function InstitutionSettingsPage() {
             <Alert variant="success" className="animate-in fade-in duration-300">
               <Check className="w-4 h-4 mr-2" />
               Theme settings saved and applied dynamically across the portal!
+            </Alert>
+          )}
+          {saveError && (
+            <Alert variant="error">
+              <span>{saveError}</span>
             </Alert>
           )}
 
@@ -932,19 +999,22 @@ export default function InstitutionSettingsPage() {
                   <div className="flex flex-col items-center justify-center p-4 border-2 border-dashed border-[#CBD5E1] rounded-xl bg-[#F8FAFC]">
                     {logoPreview ? (
                       <div className="relative text-center space-y-2">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={logoPreview}
-                          alt="Logo"
-                          className="w-20 h-20 object-contain rounded-lg border border-[#E2E8F0] bg-white p-1 mx-auto"
-                        />
+                        <div className="w-20 h-20 rounded-lg border border-[#E2E8F0] bg-white p-1 mx-auto flex items-center justify-center">
+                          <InstitutionLogo
+                            logoUrl={logoPreview}
+                            institutionName={formData.name || "Institution"}
+                            className="w-full h-full object-contain"
+                            fallback={<ImageIcon className="w-6 h-6 text-[#64748B]" />}
+                          />
+                        </div>
                         <Button
                           type="button"
                           variant="danger"
                           size="xs"
+                          disabled={isUploadingLogo}
                           onClick={handleRemoveLogo}
                         >
-                          Remove Logo
+                          {isUploadingLogo ? "Updating..." : "Remove Logo"}
                         </Button>
                       </div>
                     ) : (
@@ -956,7 +1026,7 @@ export default function InstitutionSettingsPage() {
                           <ImageIcon className="w-6 h-6" />
                         </div>
                         <div className="text-xs text-[#1E293B] font-semibold">No logo uploaded</div>
-                        <p className="text-[10px] text-[#64748B]">PNG, JPG or SVG (Max 1MB)</p>
+                        <p className="text-[10px] text-[#64748B]">PNG, JPG or WebP (Max 2 MB)</p>
                       </div>
                     )}
 
@@ -965,16 +1035,18 @@ export default function InstitutionSettingsPage() {
                         type="button"
                         variant="outline"
                         size="xs"
+                        disabled={isUploadingLogo}
                         leftIcon={<Upload className="w-3.5 h-3.5" />}
                         onClick={() => document.getElementById("logo-file-input")?.click()}
                       >
-                        Browse Image
+                        {isUploadingLogo ? "Uploading..." : "Browse Image"}
                       </Button>
                       <input
                         id="logo-file-input"
                         type="file"
-                        accept="image/*"
+                        accept="image/png,image/jpeg,image/webp"
                         className="hidden"
+                        disabled={isUploadingLogo}
                         onChange={handleLogoUpload}
                       />
                     </label>

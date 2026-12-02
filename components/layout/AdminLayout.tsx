@@ -8,7 +8,10 @@ import {
   fetchClientSession,
   getClientSessionIdentityFromResponse,
 } from "@/lib/auth/client-session";
-import { DEFAULT_INSTITUTION_THEME } from "@/lib/theme-utils";
+import {
+  DEFAULT_INSTITUTION_THEME,
+  getContrastingTextColor,
+} from "@/lib/theme-utils";
 import { AdminHeader } from "./AdminHeader";
 import { AdminSidebar } from "./AdminSidebar";
 import { MustChangePasswordBanner } from "@/components/shared/MustChangePasswordBanner";
@@ -68,6 +71,9 @@ const AdminLayoutInner: React.FC<{
           "--admin-text-primary": activeTheme.primaryTextColor,
           "--admin-text-secondary": activeTheme.secondaryTextColor,
           "--admin-accent": activeTheme.accentColor,
+          "--admin-sidebar-text": getContrastingTextColor(activeTheme.sidebarBackground),
+          "--admin-active-nav-text": getContrastingTextColor(activeTheme.activeSidebarNav),
+          "--admin-primary-btn-text": getContrastingTextColor(activeTheme.primaryButtonColor),
           "--admin-chart-1": activeTheme.chartPalette?.[0] || "#123B5A",
           "--admin-chart-2": activeTheme.chartPalette?.[1] || "#F5A000",
           "--admin-chart-3": activeTheme.chartPalette?.[2] || "#14B8A6",
