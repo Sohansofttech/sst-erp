@@ -47,6 +47,7 @@ import {
 import { getClientIp } from "@/lib/security/client-ip";
 import { LoginSchema } from "@/lib/validation/auth.schema";
 import { getSecureCookieOptions } from "@/lib/auth/cookies";
+import { apiErrorResponse, isInternalDatabaseError } from "@/lib/api/response";
 
 export async function POST(req: NextRequest) {
   try {
@@ -797,9 +798,15 @@ export async function POST(req: NextRequest) {
     return response;
   } catch (error: any) {
     console.error("Login error:", error);
-    return NextResponse.json(
-      { success: false, error: error.message || "Internal server error" },
-      { status: 500 }
-    );
+    if (isInternalDatabaseError(error)) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Authentication service could not connect to the database. Verify your database configuration and try again.",
+        },
+        { status: 503 }
+      );
+    }
+    return apiErrorResponse(error, "Authentication failed due to an unexpected error.", 500);
   }
 }

@@ -389,6 +389,33 @@ async function main() {
       );
       assert.strictEqual(reLoginRes.status, 200);
     });
+
+    await check("10. Database connectivity failure (ECONNREFUSED) returns clean 503 without leaking Prisma details", async () => {
+      const prevInstFindMany = (db.institution as any).findMany;
+      try {
+        (db.institution as any).findMany = async () => {
+          const err: any = new Error("Invalid `prisma.institution.findMany()` invocation: ECONNREFUSED 127.0.0.1:5432");
+          err.code = "ECONNREFUSED";
+          err.name = "PrismaClientKnownRequestError";
+          throw err;
+        };
+        const res = await loginPost(
+          makeLoginReq({
+            institutionCode: "AIT2026",
+            email: "ait.admin@ait2026.test",
+            password: VALID_PW,
+            portalRole: "ADMIN",
+          })
+        );
+        assert.strictEqual(res.status, 503);
+        const json = await res.json();
+        assert.strictEqual(json.success, false);
+        assert.ok(!String(json.error).includes("prisma.institution"), "Must not expose raw Prisma trace");
+        assert.ok(!String(json.error).includes("5432"), "Must not expose connection port");
+      } finally {
+        (db.institution as any).findMany = prevInstFindMany;
+      }
+    });
   } finally {
     (db.institution as any).findMany = orig.instFindMany;
     (db.institution as any).findUnique = orig.instFindUnique;

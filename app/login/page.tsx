@@ -21,6 +21,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import OtpLogin from "@/components/OtpLogin";
+import { resolveSafeAdminRedirectTarget } from "@/lib/security/rbac";
 
 type PortalRole = "STUDENT" | "TEACHER" | "ADMIN" | "SUPER_ADMIN";
 
@@ -294,7 +295,16 @@ function LoginForm() {
         }
       }
 
-      const destination = json.data?.redirectUrl || "/dashboard";
+      const rawFallback = json.data?.redirectUrl || "/dashboard";
+      const fromParam = searchParams.get("from");
+      const userRole = String(json.data?.user?.role || "");
+      const userPerms: string[] = Array.isArray(json.data?.user?.permissions)
+        ? json.data.user.permissions
+        : [];
+      const destination =
+        fromParam && fromParam.startsWith("/admin")
+          ? resolveSafeAdminRedirectTarget(fromParam, userRole, userPerms, rawFallback)
+          : rawFallback;
       setSuccessMessage("Authentication successful. Redirecting to your portal...");
 
       // Hard navigation ensures all session cookies and layout states initialize freshly
