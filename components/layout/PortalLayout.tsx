@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { Sidebar } from "./Sidebar";
 import { Header } from "./Header";
 import { MustChangePasswordBanner } from "@/components/shared/MustChangePasswordBanner";
@@ -14,7 +14,68 @@ interface PortalLayoutProps {
   onSelectChild?: (childId: string) => void;
 }
 
-export const PortalLayout: React.FC<PortalLayoutProps> = ({
+interface PortalShellProps {
+  children: React.ReactNode;
+  portalType?: PortalLayoutProps["portalType"];
+}
+
+interface PortalPageContextValue {
+  registerPage: (pageTitle: string | undefined, selectedChildId: string | undefined) => void;
+}
+
+const PortalPageContext = React.createContext<PortalPageContextValue | null>(null);
+
+export const PortalShell: React.FC<PortalShellProps> = ({
+  children,
+  portalType = "STUDENT",
+}) => {
+  const [pageTitle, setPageTitle] = useState<string | undefined>();
+  const [selectedChildId, setSelectedChildId] = useState<string | undefined>();
+
+  const registerPage = useCallback<PortalPageContextValue["registerPage"]>(
+    (nextPageTitle, nextSelectedChildId) => {
+      setPageTitle((current) => current === nextPageTitle ? current : nextPageTitle);
+      setSelectedChildId((current) =>
+        current === nextSelectedChildId ? current : nextSelectedChildId
+      );
+    },
+    []
+  );
+  const pageContext = useMemo(() => ({ registerPage }), [registerPage]);
+
+  return (
+    <PortalPageContext.Provider value={pageContext}>
+      <PortalLayoutFrame
+        portalType={portalType}
+        pageTitle={pageTitle}
+        selectedChildId={selectedChildId}
+      >
+        {children}
+      </PortalLayoutFrame>
+    </PortalPageContext.Provider>
+  );
+};
+
+export const PortalLayout: React.FC<PortalLayoutProps> = (props) => {
+  const pageContext = useContext(PortalPageContext);
+
+  useEffect(() => {
+    if (pageContext) {
+      pageContext.registerPage(
+        props.pageTitle,
+        props.selectedChildId
+      );
+    }
+  }, [pageContext, props.pageTitle, props.selectedChildId]);
+
+  if (pageContext) {
+    return <>{props.children}</>;
+  }
+
+  return <PortalLayoutFrame {...props} />;
+};
+
+const PortalLayoutFrame: React.FC<PortalLayoutProps> = ({
   children,
   portalType = "STUDENT",
   pageTitle,
