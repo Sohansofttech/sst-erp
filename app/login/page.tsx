@@ -21,6 +21,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import OtpLogin from "@/components/OtpLogin";
+import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
 
 type PortalRole = "STUDENT" | "TEACHER" | "ADMIN" | "SUPER_ADMIN";
 
@@ -116,105 +117,98 @@ function LoginForm() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [institutionName, setInstitutionName] = useState<string>("Campus Portal");
-  const [institutionLogo, setInstitutionLogo] = useState<string | null>(null);
+  const [institutionBranding, setInstitutionBranding] = useState<{
+    key: string;
+    name: string;
+    logo: string | null;
+  } | null>(null);
   const [authMode, setAuthMode] = useState<"PASSWORD" | "OTP">("PASSWORD");
+  const brandingRequestGeneration = React.useRef(0);
+  const trimmedCode = institutionCode.trim();
+  const trimmedEmail = email.trim().toLowerCase();
+  const requestedSlug = searchParams.get("slug")?.trim().toLowerCase() || "";
+  const brandingKey = JSON.stringify([trimmedCode, trimmedEmail, requestedSlug]);
+  const institutionName =
+    institutionBranding?.key === brandingKey
+      ? institutionBranding.name
+      : "Campus Portal";
+  const institutionLogo =
+    institutionBranding?.key === brandingKey
+      ? institutionBranding.logo
+      : null;
 
-  // Dynamically load the live institution name configured by Super Admin / Admin
+  // Process login redirects without restoring branding from a previous tenant's browser storage.
   React.useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const googleError = params.get("google_error");
+    const googleError = searchParams.get("google_error");
     if (googleError) {
       setError(decodeURIComponent(googleError));
+      const params = new URLSearchParams(window.location.search);
       params.delete("google_error");
       const cleanUrl = `${window.location.pathname}${params.size ? `?${params.toString()}` : ""}`;
       window.history.replaceState({}, "", cleanUrl);
     }
+  }, [searchParams]);
 
-    if (typeof window !== "undefined") {
+  // Resolve the logo and name together for the current login tenant, ignoring stale responses.
+  React.useEffect(() => {
+    const isValidEmail =
+      trimmedEmail.includes("@") && trimmedEmail.split("@")[1]?.includes(".");
+    const lookup = trimmedCode.length >= 3
+      ? ["code", trimmedCode] as const
+      : isValidEmail
+        ? ["email", trimmedEmail] as const
+        : !trimmedCode && !trimmedEmail && requestedSlug
+          ? ["slug", requestedSlug] as const
+          : null;
+    const generation = ++brandingRequestGeneration.current;
+    let active = true;
+
+    if ((trimmedCode || trimmedEmail) && !lookup) {
+      return () => {
+        active = false;
+        if (brandingRequestGeneration.current === generation) {
+          brandingRequestGeneration.current += 1;
+        }
+      };
+    }
+
+    const params = new URLSearchParams();
+    if (lookup) params.set(lookup[0], lookup[1]);
+    const delay = lookup && lookup[0] !== "slug" ? 350 : 0;
+    const timer = window.setTimeout(async () => {
       try {
-        const storedName = localStorage.getItem("erp_institution_name");
-        if (storedName && (storedName.includes("Apex") || storedName.includes("E2E"))) {
-          localStorage.removeItem("erp_institution_name");
+        const query = params.size ? `?${params.toString()}` : "";
+        const response = await fetch(`/api/public/institution${query}`, {
+          cache: "no-store",
+        });
+        const data = await response.json();
+        if (!active || brandingRequestGeneration.current !== generation) return;
+        if (response.ok && data.success) {
+          setInstitutionBranding({
+            key: brandingKey,
+            name: data.name || "Campus Portal",
+            logo: data.logo || null,
+          });
         }
-        const storedUser = localStorage.getItem("erp_user");
-        if (storedUser) {
-          const parsed = JSON.parse(storedUser);
-          const name = parsed.institution?.name || parsed.institutionName;
-          const logo = parsed.institution?.logo || null;
-          if (name && !name.includes("Apex") && !name.includes("E2E")) {
-            setInstitutionName(name);
-            if (logo) setInstitutionLogo(logo);
-          }
-        } else {
-          const stored = localStorage.getItem("erp_institution_name");
-          if (stored && !stored.includes("Apex") && !stored.includes("E2E")) {
-            setInstitutionName(stored);
-          }
+      } catch {
+        if (active && brandingRequestGeneration.current === generation) {
+          setInstitutionBranding({
+            key: brandingKey,
+            name: "Campus Portal",
+            logo: null,
+          });
         }
-      } catch {}
-    }
+      }
+    }, delay);
 
-    fetch("/api/public/institution")
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.success && data.name) {
-          setInstitutionName(data.name);
-          if (data.logo) setInstitutionLogo(data.logo);
-          if (typeof window !== "undefined") {
-            const storedUser = localStorage.getItem("erp_user");
-            if (!storedUser) {
-              localStorage.setItem("erp_institution_name", data.name);
-            }
-          }
-        }
-      })
-      .catch(() => {});
-  }, []);
-
-  // Dynamically resolve institution name when user enters college code
-  React.useEffect(() => {
-    const trimmedCode = institutionCode.trim();
-    if (trimmedCode.length >= 3) {
-      const timer = setTimeout(() => {
-        fetch(`/api/public/institution?code=${encodeURIComponent(trimmedCode)}`)
-          .then((res) => res.json())
-          .then((data) => {
-            if (data.success && data.name) {
-              setInstitutionName(data.name);
-              setInstitutionLogo(data.logo || null);
-              if (typeof window !== "undefined") {
-                localStorage.setItem("erp_institution_name", data.name);
-              }
-            }
-          })
-          .catch(() => {});
-      }, 350);
-      return () => clearTimeout(timer);
-    }
-  }, [institutionCode]);
-
-  // Dynamically resolve institution name when user enters email address
-  React.useEffect(() => {
-    const trimmedEmail = email.trim().toLowerCase();
-    if (trimmedEmail.includes("@") && trimmedEmail.split("@")[1]?.includes(".")) {
-      const timer = setTimeout(() => {
-        fetch(`/api/public/institution?email=${encodeURIComponent(trimmedEmail)}`)
-          .then((res) => res.json())
-          .then((data) => {
-            if (data.success && data.name) {
-              setInstitutionName(data.name);
-              setInstitutionLogo(data.logo || null);
-              if (typeof window !== "undefined") {
-                localStorage.setItem("erp_institution_name", data.name);
-              }
-            }
-          })
-          .catch(() => {});
-      }, 350);
-      return () => clearTimeout(timer);
-    }
-  }, [email]);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      if (brandingRequestGeneration.current === generation) {
+        brandingRequestGeneration.current += 1;
+      }
+    };
+  }, [brandingKey, email, institutionCode, requestedSlug, trimmedCode, trimmedEmail]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -273,14 +267,9 @@ function LoginForm() {
       if (json.data?.user) {
         const u = json.data.user;
         const actualInstName = u.institution?.name || u.institutionName || "";
-        const actualLogo = u.institution?.logo || null;
         localStorage.setItem("erp_user", JSON.stringify(u));
         if (actualInstName) {
-          setInstitutionName(actualInstName);
           localStorage.setItem("erp_institution_name", actualInstName);
-        }
-        if (actualLogo) {
-          setInstitutionLogo(actualLogo);
         }
         if (u.institution) {
           localStorage.setItem("erp_institution", JSON.stringify(u.institution));
@@ -329,10 +318,13 @@ function LoginForm() {
           <div className="w-12 h-12 rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 flex items-center justify-center shadow-lg shrink-0 overflow-hidden">
             {selectedRole === "SUPER_ADMIN" ? (
               <Image src="/sohan_logo.png" alt="Sohan Soft Tech" width={38} height={38} priority className="w-9 h-9 object-contain rounded-xl" />
-            ) : institutionLogo ? (
-              <img src={institutionLogo} alt={institutionName} className="w-9 h-9 object-contain rounded-xl" />
             ) : (
-              <School className="w-6 h-6 text-white" />
+              <InstitutionLogo
+                logoUrl={institutionLogo}
+                institutionName={institutionName}
+                className="w-9 h-9 object-contain rounded-xl"
+                fallback={<School className="w-6 h-6 text-white" />}
+              />
             )}
           </div>
           <div className="min-w-0">
@@ -563,7 +555,11 @@ function LoginForm() {
                     type="email"
                     autoComplete="username"
                     required
-                    defaultValue={email}
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (error) setError(null);
+                    }}
                     placeholder={portal.emailPlaceholder}
                     className="w-full pl-10 pr-3.5 py-2.5 text-xs sm:text-sm bg-[#F8FAFC] focus:bg-white border border-[#E5E9EF] rounded-xl text-[#202936] placeholder-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#123B5A] focus:border-transparent transition-all"
                   />

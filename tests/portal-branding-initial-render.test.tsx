@@ -15,13 +15,23 @@ import {
 } from "../components/layout/PortalBrandingProvider";
 import type { ClientSessionResponse } from "../lib/auth/client-session";
 import { InstitutionProvider, useInstitution } from "../lib/store";
-import { DEFAULT_INSTITUTION_THEME } from "../lib/theme-utils";
+import {
+  DEFAULT_INSTITUTION_THEME,
+  getContrastingTextColor,
+} from "../lib/theme-utils";
+import { InstitutionLogo } from "../components/shared/InstitutionLogo";
+import {
+  extractBrandingStorageObjectPath,
+  validateBrandingLogoBuffer,
+} from "../lib/services/institution-branding.service";
 
 function sessionResponse(
   tenantId: string,
   displayName: string,
   logoUrl: string,
   sidebarBackground: string,
+  secondaryColor = "#F5A000",
+  sessionRole = "STUDENT",
 ): ClientSessionResponse {
   return {
     success: true,
@@ -29,7 +39,7 @@ function sessionResponse(
       session: {
         userId: "student-1",
         email: "student@example.test",
-        role: "STUDENT",
+        role: sessionRole,
         fullName: "Test Student",
         institutionName: displayName,
         institutionId: tenantId,
@@ -39,9 +49,13 @@ function sessionResponse(
         displayName,
         logoUrl,
         primaryColor: sidebarBackground,
+        secondaryColor,
         themeConfig: {
           ...DEFAULT_INSTITUTION_THEME,
           sidebarBackground,
+          primaryButtonColor: secondaryColor,
+          activeSidebarNav: secondaryColor,
+          accentColor: secondaryColor,
         },
       },
     },
@@ -130,6 +144,118 @@ test("server-seeded admin profile and theme avoid default branding on the first 
   assert.match(markup, /beta-logo\.png/);
   assert.match(markup, /#1E3A8A/);
   assert.doesNotMatch(markup, /Campus Portal/);
+});
+
+test("institution secondary color is mapped to portal accents and varies by tenant", () => {
+  const first = getPortalBrandingSnapshot(
+    sessionResponse(
+      "tenant-a",
+      "Alpha Institute",
+      "https://cdn.example.test/alpha-logo.png",
+      "#123B5A",
+      "#0F766E",
+    ),
+  );
+  const second = getPortalBrandingSnapshot(
+    sessionResponse(
+      "tenant-b",
+      "Beta Institute",
+      "https://cdn.example.test/beta-logo.png",
+      "#1E3A8A",
+      "#7C3AED",
+    ),
+  );
+
+  assert.equal(first?.themeConfig.sidebarBackground, "#123B5A");
+  assert.equal(first?.themeConfig.activeSidebarNav, "#0F766E");
+  assert.equal(first?.themeConfig.accentColor, "#0F766E");
+  assert.equal(second?.themeConfig.sidebarBackground, "#1E3A8A");
+  assert.equal(second?.themeConfig.activeSidebarNav, "#7C3AED");
+  assert.notEqual(first?.institutionId, second?.institutionId);
+});
+
+test("guardian sessions use the parent portal branding snapshot", () => {
+  const branding = getPortalBrandingSnapshot(
+    sessionResponse(
+      "tenant-guardian",
+      "Guardian Institute",
+      "",
+      "#123B5A",
+      "#0F766E",
+      "GUARDIAN",
+    ),
+  );
+
+  assert.equal(branding?.role, "PARENT");
+  assert.equal(branding?.institutionId, "tenant-guardian");
+});
+
+test("an explicitly cleared logo does not fall back to a stale session logo", () => {
+  const response = sessionResponse(
+    "tenant-cleared",
+    "Cleared Institute",
+    "",
+    "#123B5A",
+  );
+  if (!response.success || !response.data?.branding) {
+    throw new Error("Expected successful test session with branding.");
+  }
+  response.data.branding.logoUrl = null;
+  response.data.session!.institution = {
+    id: "tenant-cleared",
+    name: "Cleared Institute",
+    logoUrl: "https://cdn.example.test/old-logo.png",
+  };
+
+  assert.equal(getPortalBrandingSnapshot(response)?.institutionLogo, null);
+});
+
+test("logo fallback renders when the institution has no logo", () => {
+  const markup = renderToStaticMarkup(
+    <InstitutionLogo
+      logoUrl={null}
+      institutionName="Beta Institute"
+      fallback={<span>Institution mark</span>}
+    />,
+  );
+
+  assert.match(markup, /Institution mark/);
+  assert.equal(getContrastingTextColor("#F5A000"), "#1E293B");
+  assert.equal(getContrastingTextColor("#123B5A"), "#FFFFFF");
+});
+
+test("branding upload validation accepts supported image signatures only", () => {
+  const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.deepEqual(validateBrandingLogoBuffer(pngSignature), {
+    ext: "png",
+    contentType: "image/png",
+  });
+  assert.throws(
+    () => validateBrandingLogoBuffer(Buffer.from("not an image")),
+    /Unsupported or invalid image file/,
+  );
+});
+
+test("logo storage object paths cannot be reused across institutions", () => {
+  const logoUrl =
+    "https://storage.example.test/storage/v1/object/public/course-materials/tenant-a/branding/logo.png";
+
+  assert.equal(
+    extractBrandingStorageObjectPath(logoUrl, "tenant-a", "course-materials"),
+    "tenant-a/branding/logo.png",
+  );
+  assert.equal(
+    extractBrandingStorageObjectPath(logoUrl, "tenant-b", "course-materials"),
+    null,
+  );
+  assert.equal(
+    extractBrandingStorageObjectPath(
+      "https://storage.example.test/storage/v1/object/public/course-materials/tenant-a/branding/%ZZ.png",
+      "tenant-a",
+      "course-materials",
+    ),
+    null,
+  );
 });
 
 test("session refresh maps branding atomically and rejects tenant mismatches", () => {

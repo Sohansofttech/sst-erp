@@ -18,6 +18,7 @@ import {
   KeyRound,
 } from "lucide-react";
 import { NotificationDropdown } from "@/components/shared/NotificationDropdown";
+import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
 import { ChangePasswordModal } from "../shared/ChangePasswordModal";
 import { ROLE_LABELS } from "@/lib/security/rbac";
 import { DivisionSwitcher } from "@/components/layout/DivisionSwitcher";
@@ -114,13 +115,13 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
         </button>
 
         <div className="flex items-center gap-2.5">
-          <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-[#123B5A] text-white font-bold shadow-xs">
-            {profile.logoUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={profile.logoUrl} alt="Logo" className="w-9 h-9 rounded-lg object-cover" />
-            ) : (
-              <Building2 className="w-5 h-5 text-white" />
-            )}
+          <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-[var(--admin-sidebar-bg,#123B5A)] text-[var(--admin-sidebar-text,#FFFFFF)] font-bold shadow-xs overflow-hidden">
+            <InstitutionLogo
+              logoUrl={profile.logoUrl}
+              institutionName={profile.name || "Institution"}
+              className="w-full h-full rounded-lg object-contain p-1"
+              fallback={<Building2 className="w-5 h-5" />}
+            />
           </div>
           <div>
             <h1 className="text-sm md:text-base font-bold text-[#1E293B] leading-tight truncate max-w-[200px] sm:max-w-xs md:max-w-md">

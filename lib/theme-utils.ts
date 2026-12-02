@@ -14,6 +14,8 @@ export interface InstitutionThemeConfig {
   accentColor: string;            // 9. Institution branding / accent
 }
 
+export const MAX_INSTITUTION_LOGO_BYTES = 2 * 1024 * 1024;
+
 export const DEFAULT_INSTITUTION_THEME: InstitutionThemeConfig = {
   sidebarBackground: "#123B5A",
   primaryButtonColor: "#F5A000",
@@ -143,6 +145,14 @@ export function getContrastRatio(hex1: string, hex2: string): number {
   const darker = Math.min(l1, l2);
   const ratio = (lighter + 0.05) / (darker + 0.05);
   return Math.round(ratio * 100) / 100;
+}
+
+export function getContrastingTextColor(backgroundColor: string): string {
+  const white = "#FFFFFF";
+  const dark = "#1E293B";
+  return getContrastRatio(white, backgroundColor) >= getContrastRatio(dark, backgroundColor)
+    ? white
+    : dark;
 }
 
 export interface ContrastWarning {

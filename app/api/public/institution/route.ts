@@ -2,20 +2,22 @@ import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
 import { resolveInstitutionDomain } from "@/lib/institution-domain";
 import { getRequestHostname, isMainErpHostname } from "@/lib/tenant-hostname";
+import { resolveInstitutionBranding } from "@/lib/services/institution-branding.service";
 
 async function resolveLogo(instId?: string | null): Promise<string | null> {
   if (!instId) return null;
-  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(instId);
-  if (!isUuid) return null;
   try {
-    const branding = await db.institutionBranding.findUnique({
-      where: { institutionId: instId },
-      select: { logoUrl: true },
-    });
-    return branding?.logoUrl || null;
+    return (await resolveInstitutionBranding(instId)).logoUrl;
   } catch {
     return null;
   }
+}
+
+function noStoreJson(body: unknown, status = 200) {
+  return NextResponse.json(body, {
+    status,
+    headers: { "Cache-Control": "no-store, max-age=0, must-revalidate" },
+  });
 }
 
 export async function GET(req: NextRequest) {
@@ -29,7 +31,7 @@ export async function GET(req: NextRequest) {
     if (hostname && !isMainErpHostname(hostname) && !code && !slug && !email) {
       const tenant = await resolveInstitutionDomain(hostname);
       if (tenant.status === "ACTIVE") {
-        return NextResponse.json({
+        return noStoreJson({
           success: true,
           tenantScoped: true,
           id: tenant.institutionId,
@@ -37,7 +39,7 @@ export async function GET(req: NextRequest) {
           code: tenant.institutionCode,
           slug: tenant.institutionSlug,
           type: tenant.institutionType,
-          logo: tenant.logo,
+          logo: await resolveLogo(tenant.institutionId),
         });
       }
 
@@ -50,14 +52,14 @@ export async function GET(req: NextRequest) {
         UNKNOWN: "This domain is not registered to an institution.",
       };
 
-      return NextResponse.json(
+      return noStoreJson(
         {
           success: false,
           tenantScoped: true,
           status: tenant.status,
           error: messages[tenant.status] || "This institution domain is not available.",
         },
-        { status: tenant.status === "UNKNOWN" ? 404 : 403 }
+        tenant.status === "UNKNOWN" ? 404 : 403
       );
     }
 
@@ -76,7 +78,7 @@ export async function GET(req: NextRequest) {
       });
 
       if (match?.name) {
-        return NextResponse.json({
+        return noStoreJson({
           success: true,
           id: match.id,
           name: match.name,
@@ -100,7 +102,7 @@ export async function GET(req: NextRequest) {
       });
 
       if (platMatch?.name) {
-        return NextResponse.json({
+        return noStoreJson({
           success: true,
           id: platMatch.id,
           name: platMatch.name,
@@ -122,7 +124,7 @@ export async function GET(req: NextRequest) {
       });
 
       if (userMatch?.institution?.name) {
-        return NextResponse.json({
+        return noStoreJson({
           success: true,
           id: userMatch.institution.id,
           name: userMatch.institution.name,
@@ -138,7 +140,7 @@ export async function GET(req: NextRequest) {
           select: { id: true, name: true, code: true, slug: true },
         });
         if (platInst?.name) {
-          return NextResponse.json({
+          return noStoreJson({
             success: true,
             id: platInst.id,
             name: platInst.name,
@@ -170,7 +172,7 @@ export async function GET(req: NextRequest) {
           }));
 
         if (inst?.name) {
-          return NextResponse.json({
+          return noStoreJson({
             success: true,
             id: inst.id,
             name: inst.name,
@@ -182,7 +184,7 @@ export async function GET(req: NextRequest) {
       }
 
       if (nameSetting && typeof nameSetting.value === "string") {
-        return NextResponse.json({
+        return noStoreJson({
           success: true,
           name: nameSetting.value,
           logo: null,
@@ -203,7 +205,7 @@ export async function GET(req: NextRequest) {
     });
 
     if (latestRealInst?.name) {
-      return NextResponse.json({
+      return noStoreJson({
         success: true,
         id: latestRealInst.id,
         name: latestRealInst.name,
@@ -226,7 +228,7 @@ export async function GET(req: NextRequest) {
     });
 
     if (latestPlatInst?.name) {
-      return NextResponse.json({
+      return noStoreJson({
         success: true,
         id: latestPlatInst.id,
         name: latestPlatInst.name,
@@ -244,7 +246,7 @@ export async function GET(req: NextRequest) {
     });
 
     if (anyActive?.name) {
-      return NextResponse.json({
+      return noStoreJson({
         success: true,
         id: anyActive.id,
         name: anyActive.name,
@@ -254,12 +256,12 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    return NextResponse.json({
+    return noStoreJson({
       success: true,
       name: "Campus Portal",
     });
   } catch {
-    return NextResponse.json({
+    return noStoreJson({
       success: true,
       name: "Campus Portal",
     });
