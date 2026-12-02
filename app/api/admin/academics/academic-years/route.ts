@@ -22,7 +22,16 @@ class ApiError extends Error {
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId } = await resolveAdminContext(req, {
+      allowedRoles: [
+        "ADMIN",
+        "INSTITUTION_ADMIN",
+        "ADMISSIONS_OFFICER",
+        "ACCOUNTANT",
+        "HOSTEL_WARDEN",
+        "TRANSPORT_OFFICER",
+      ],
+    });
     await requireReadReq(req, institutionId);
     const academicYears = await getAcademicYears(institutionId);
 

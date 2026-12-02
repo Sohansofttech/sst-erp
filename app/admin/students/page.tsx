@@ -557,12 +557,12 @@ export default function StudentsPage() {
 
       {/* KPI Cards Grid */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
-        <Card className="border-l-4 border-l-[#F5A000]">
+        <Card className="border-l-4 border-l-[#123B5A]">
           <CardContent className="p-4">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#123B5A]">
               Total Enrolled Students
             </span>
-            <h3 className="text-2xl font-black text-[#1E293B] mt-1">{stats.total}</h3>
+            <h3 className="text-2xl font-black text-[#123B5A] mt-1">{stats.total}</h3>
             <p className="text-[11px] text-[#64748B] mt-0.5">Across All Programs & Semesters</p>
           </CardContent>
         </Card>
