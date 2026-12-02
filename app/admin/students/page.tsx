@@ -1279,7 +1279,7 @@ export default function StudentsPage() {
                   </div>
                   <div>
                     <span className="text-[#64748B] font-medium block">Portal Destination:</span>
-                    <span className="font-semibold text-[#1E293B]">/dashboard (Student Dashboard via /login)</span>
+                    <span className="font-semibold text-[#1E293B]">/student/dashboard (via /login?role=student)</span>
                   </div>
                 </div>
 

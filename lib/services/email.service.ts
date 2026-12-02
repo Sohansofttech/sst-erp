@@ -93,7 +93,7 @@ export function getRolePortalLoginUrl(
 
   switch (normRole) {
     case "STUDENT":
-      return `${appUrl}/student/dashboard`;
+      return `${appUrl}/login?role=student`;
     case "PARENT":
     case "GUARDIAN":
       return `${appUrl}/parent/dashboard`;

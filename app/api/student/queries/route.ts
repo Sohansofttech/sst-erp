@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/session";
+import { assertStudentPasswordChanged } from "@/lib/security/authorize";
 import { submitQuery, getQueries } from "@/lib/services/query-management.service";
 import db from "@/lib/db";
 
@@ -10,6 +11,7 @@ export async function GET(req: NextRequest) {
     if (session.role !== "STUDENT") {
       return NextResponse.json({ success: false, error: "Only students may access student queries." }, { status: 403 });
     }
+    assertStudentPasswordChanged(session);
 
     const queries = await getQueries({
       institutionId: session.institutionId,
@@ -36,6 +38,7 @@ export async function POST(req: NextRequest) {
     if (session.role !== "STUDENT") {
       return NextResponse.json({ success: false, error: "Only students may submit student queries." }, { status: 403 });
     }
+    assertStudentPasswordChanged(session);
 
     const body = await req.json();
     const { category, subject, description, priority } = body;

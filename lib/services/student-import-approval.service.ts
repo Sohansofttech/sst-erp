@@ -5,6 +5,7 @@ import db from "@/lib/db";
 import { signPasswordSetupToken } from "@/lib/auth/jwt";
 import {
   getAppBaseUrl,
+  getRolePortalLoginUrl,
   sendDirectEmail,
   sendRoleCredentialInvitation,
   type EmailSendResult,
@@ -1008,10 +1009,11 @@ export async function dispatchEmailOutboxJobs(params: {
 
   const institution = await db.institution.findUnique({
     where: { id: institutionId },
-    select: { name: true },
+    select: { name: true, slug: true },
   });
   const institutionName = institution?.name || "Campus Administration";
   const appUrl = getAppBaseUrl();
+  const studentPortalLoginUrl = getRolePortalLoginUrl("STUDENT", institution?.slug, appUrl);
 
   let attempted = 0;
   let sent = 0;
@@ -1079,7 +1081,7 @@ export async function dispatchEmailOutboxJobs(params: {
               message: `Your student record (${String(payload.rollNumber || "")}) at ${institutionName} has been approved. Your existing portal account remains active.`,
               institutionName,
               actionLabel: "Open Student Portal",
-              actionUrl: `${appUrl}/student/dashboard`,
+              actionUrl: studentPortalLoginUrl,
               institutionId,
             },
           );
@@ -1099,6 +1101,7 @@ export async function dispatchEmailOutboxJobs(params: {
               institutionName,
               expiresIn: "24 hours",
               role: "STUDENT",
+              loginUrl: studentPortalLoginUrl,
               username: job.recipientEmail,
               institutionId,
             },
