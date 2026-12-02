@@ -143,6 +143,9 @@ export function DivisionProvider({ children }: { children: React.ReactNode }) {
         // Wide admin with no active divisions — go to "All" view
         setActiveDivisionId(ALL_DIVISIONS_ID);
         writeCookie(COOKIE_NAME, ALL_DIVISIONS_ID);
+      } else if (typeof document !== "undefined") {
+        setActiveDivisionId(undefined);
+        document.cookie = `${COOKIE_NAME}=; path=/; max-age=0; SameSite=Lax`;
       }
     } catch (err: any) {
       setDivisionsError(err.message || "Failed to load divisions.");

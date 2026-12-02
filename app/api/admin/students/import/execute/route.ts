@@ -7,14 +7,14 @@ import {
   pauseImportJob,
   processStudentImportBatch,
   resumeImportJob,
+  submitImportJobForApproval,
 } from "@/lib/services/student-import.service";
-import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
-
+import { requireWriteReq } from "@/lib/security/support-access";
 
 export async function POST(req: NextRequest) {
   try {
     const { institutionId, userId } = await requireActiveSubscription(req, {
-      requiredPermission: PERMISSIONS.ADMIN_ALL,
+      requiredPermission: PERMISSIONS.STUDENTS_IMPORT,
     });
     await requireWriteReq(req, institutionId);
     const actorUserId = userId || "system";
@@ -83,8 +83,23 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, data: finalized });
     }
 
+    if (action === "submit_for_approval") {
+      if (!body.jobId) {
+        return NextResponse.json({ success: false, error: "jobId is required." }, { status: 400 });
+      }
+      const submitted = await submitImportJobForApproval({
+        institutionId,
+        jobId: String(body.jobId),
+        actorUserId,
+      });
+      return NextResponse.json({ success: true, data: submitted });
+    }
+
     return NextResponse.json(
-      { success: false, error: "Invalid action. Expected 'start', 'batch', 'pause', 'resume', or 'finalize'." },
+      {
+        success: false,
+        error: "Invalid action. Expected 'start', 'batch', 'pause', 'resume', 'finalize', or 'submit_for_approval'.",
+      },
       { status: 400 }
     );
   } catch (error) {

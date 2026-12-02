@@ -6,7 +6,7 @@ import { requireReadReq } from "@/lib/security/support-access";
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, { requiredPermission: PERMISSIONS.ADMIN_ALL });
+    const { institutionId } = await resolveAdminContext(req, { requiredPermission: PERMISSIONS.STUDENTS_IMPORT });
     await requireReadReq(req, institutionId);
     const format = (req.nextUrl.searchParams.get("format") || "csv").toLowerCase();
 

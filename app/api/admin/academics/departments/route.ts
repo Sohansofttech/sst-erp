@@ -49,10 +49,29 @@ export async function PUT(req: NextRequest) {
     const { institutionId } = await resolveAdminContext(req);
     await requireWriteReq(req, institutionId);
     const body = await req.json();
-    const { id, name, code, description } = body;
+    const { id, name, code, description, divisionId } = body;
 
     if (!id) {
       return NextResponse.json({ success: false, error: "Department ID required." }, { status: 400 });
+    }
+
+    let validatedDivisionId: string | null | undefined = undefined;
+    if (divisionId !== undefined) {
+      if (divisionId === null || divisionId === "") {
+        validatedDivisionId = null;
+      } else {
+        const div = await db.institutionDivision.findFirst({
+          where: { id: String(divisionId), institutionId },
+          select: { id: true, status: true },
+        });
+        if (!div || div.status === "ARCHIVED") {
+          return NextResponse.json(
+            { success: false, error: "Requested educational division does not exist or has been archived." },
+            { status: 403 }
+          );
+        }
+        validatedDivisionId = div.id;
+      }
     }
 
     const updated = await db.department.updateMany({
@@ -61,6 +80,7 @@ export async function PUT(req: NextRequest) {
         ...(name ? { name } : {}),
         ...(code ? { code: code.toUpperCase() } : {}),
         ...(description !== undefined ? { description } : {}),
+        ...(validatedDivisionId !== undefined ? { divisionId: validatedDivisionId } : {}),
       },
     });
 
@@ -114,6 +134,10 @@ export async function DELETE(req: NextRequest) {
         },
         { status: 409 }
       );
+    }
+
+    if (id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+      await db.department.deleteMany({ where: { id, institutionId } });
     }
 
     adminDepartmentsCache.delete(institutionId);

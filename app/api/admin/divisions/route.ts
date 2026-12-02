@@ -42,18 +42,30 @@ export async function GET(req: NextRequest) {
         status: statusParam && Object.values(DivisionStatus).includes(statusParam) ? statusParam : undefined,
         type: typeParam && Object.values(DivisionType).includes(typeParam) ? typeParam : undefined,
         search: searchParam,
-        includeCounts: false,
+        includeCounts: true,
       }),
       getDivisionSubscriptionEntitlements(context.institutionId),
     ]);
 
-    return NextResponse.json({
+    const response = NextResponse.json({
       success: true,
       data: divisions,
       entitlements,
       activeDivisionId: context.activeDivisionId,
       isInstitutionWideAdmin: context.isInstitutionWideAdmin,
     });
+
+    // Clear stale division cookie if it no longer points to an active division for this institution
+    const cookieDiv = req.cookies.get("sst_active_division")?.value || req.cookies.get("erp_active_division")?.value;
+    if (cookieDiv && cookieDiv !== "__ALL__") {
+      const stillValid = divisions.some((d) => d.id === cookieDiv && d.status === "ACTIVE");
+      if (!stillValid) {
+        response.cookies.set({ name: "sst_active_division", value: "", path: "/", maxAge: 0 });
+        response.cookies.set({ name: "erp_active_division", value: "", path: "/", maxAge: 0 });
+      }
+    }
+
+    return response;
   } catch (error) {
     return handleAdminApiError(error);
   }

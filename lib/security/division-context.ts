@@ -35,25 +35,23 @@ export interface DivisionContextOptions extends AdminContextOptions {
   allowUnscoped?: boolean;
 }
 
-/**
- * Extracts the requested division ID from the incoming HTTP request.
- * Checks (in priority order):
- * 1. Header: 'x-division-id' or 'x-active-division'
- * 2. Query parameter: '?divisionId='
- * 3. Cookie: 'sst_active_division' or 'erp_active_division'
- */
-export function extractRequestedDivisionId(req: NextRequest): string | undefined {
+export interface ExtractedDivisionSelection {
+  divisionId?: string;
+  source: "header" | "query" | "cookie" | "none";
+}
+
+export function extractRequestedDivisionWithSource(req: NextRequest): ExtractedDivisionSelection {
   // 1. Header check
   const headerDiv = req.headers.get("x-division-id") || req.headers.get("x-active-division");
   if (headerDiv && headerDiv.trim() !== "") {
-    return headerDiv.trim();
+    return { divisionId: headerDiv.trim(), source: "header" };
   }
 
   // 2. Query parameter check
   try {
     const searchParam = req.nextUrl?.searchParams?.get("divisionId");
     if (searchParam && searchParam.trim() !== "") {
-      return searchParam.trim();
+      return { divisionId: searchParam.trim(), source: "query" };
     }
   } catch {
     // In case nextUrl is not fully constructed in test harnesses
@@ -62,7 +60,7 @@ export function extractRequestedDivisionId(req: NextRequest): string | undefined
   // 3. Cookie store check
   const cookieDiv = req.cookies.get("sst_active_division")?.value || req.cookies.get("erp_active_division")?.value;
   if (cookieDiv && cookieDiv.trim() !== "") {
-    return cookieDiv.trim();
+    return { divisionId: cookieDiv.trim(), source: "cookie" };
   }
 
   // 4. Raw cookie header fallback
@@ -70,11 +68,22 @@ export function extractRequestedDivisionId(req: NextRequest): string | undefined
   if (rawCookie) {
     const match = rawCookie.match(/(?:^|; )(?:sst_active_division|erp_active_division)=([^;]*)/);
     if (match && match[1]) {
-      return decodeURIComponent(match[1].trim());
+      return { divisionId: decodeURIComponent(match[1].trim()), source: "cookie" };
     }
   }
 
-  return undefined;
+  return { source: "none" };
+}
+
+/**
+ * Extracts the requested division ID from the incoming HTTP request.
+ * Checks (in priority order):
+ * 1. Header: 'x-division-id' or 'x-active-division'
+ * 2. Query parameter: '?divisionId='
+ * 3. Cookie: 'sst_active_division' or 'erp_active_division'
+ */
+export function extractRequestedDivisionId(req: NextRequest): string | undefined {
+  return extractRequestedDivisionWithSource(req).divisionId;
 }
 
 export const ALL_DIVISIONS_SENTINEL = "__ALL__";
@@ -106,11 +115,17 @@ export async function resolveDivisionContext(
   const institutionId = adminContext.institutionId;
 
   // Determine requested division ID, treating "__ALL__" as unscoped sentinel
-  const rawDivisionId = (requestedDivisionId || extractRequestedDivisionId(req))?.trim();
-  const targetDivisionId = normalizeDivisionSelection(rawDivisionId);
+  const selection = extractRequestedDivisionWithSource(req);
+  const hasExplicitParam = Boolean(requestedDivisionId && requestedDivisionId.trim() !== "");
+  const isExplicitRequest = hasExplicitParam || selection.source === "header" || selection.source === "query";
+  const rawDivisionId = (hasExplicitParam ? requestedDivisionId : selection.divisionId)?.trim();
+  let targetDivisionId = normalizeDivisionSelection(rawDivisionId);
 
   if (targetDivisionId && !isValidUuid(targetDivisionId)) {
-    throw new ForbiddenError("Invalid educational division identifier.");
+    if (isExplicitRequest || !options?.allowUnscoped) {
+      throw new ForbiddenError("Invalid educational division identifier.");
+    }
+    targetDivisionId = undefined;
   }
 
   // 2. Check if user is Institution Owner or Global Admin
@@ -136,22 +151,26 @@ export async function resolveDivisionContext(
 
     const permittedIds = allDivisions.map((d) => d.id);
 
-    // If a specific division was requested, verify it belongs strictly to this institution
+    // If a specific division was requested, verify it belongs strictly to this institution and is active
     let activeDivision = allDivisions.find((d) => d.id === targetDivisionId);
 
     if (targetDivisionId && !activeDivision) {
-      // Query DB directly to check if division exists in another institution (Cross-Tenant Security Violation)
-      const foreignDivision = await db.institutionDivision.findUnique({
+      const targetDiv = await db.institutionDivision.findUnique({
         where: { id: targetDivisionId },
-        select: { institutionId: true, name: true },
+        select: { institutionId: true, name: true, status: true },
       });
 
-      if (foreignDivision) {
-        if (foreignDivision.institutionId !== institutionId) {
+      if (targetDiv && targetDiv.institutionId !== institutionId) {
+        if (isExplicitRequest || !options?.allowUnscoped) {
           throw new ForbiddenError("Security Violation: Division does not belong to the verified institution.");
         }
-      } else {
+        // Ambient stale cookie from a prior institution on an unscoped/management endpoint -> ignore cookie
+        targetDivisionId = undefined;
+      } else if (isExplicitRequest || !options?.allowUnscoped) {
         throw new ForbiddenError("Requested educational division does not exist or has been archived.");
+      } else {
+        // Stale or archived ambient UI cookie on an allowUnscoped management endpoint (/api/admin/divisions)
+        targetDivisionId = undefined;
       }
     }
 

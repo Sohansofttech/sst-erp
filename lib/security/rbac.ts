@@ -35,6 +35,7 @@ export const PERMISSIONS = {
   TRANSPORT_READ: "transport:read",
   TRANSPORT_WRITE: "transport:write",
   STUDENTS_READ: "students:read",
+  STUDENTS_IMPORT: "students:import",
 } as const;
 
 export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
@@ -46,6 +47,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
     PERMISSIONS.ADMISSIONS_WRITE,
     PERMISSIONS.ADMISSIONS_APPROVE,
     PERMISSIONS.STUDENTS_READ,
+    PERMISSIONS.STUDENTS_IMPORT,
   ],
   ACCOUNTANT: [
     PERMISSIONS.FEES_READ,
@@ -231,6 +233,9 @@ export function canAccessAdminPage(
   }
   if (pathname.startsWith("/admin/transport")) {
     return hasPermission(permissions, PERMISSIONS.TRANSPORT_READ, role);
+  }
+  if (pathname.startsWith("/admin/students/import")) {
+    return hasPermission(permissions, PERMISSIONS.STUDENTS_IMPORT, role);
   }
   if (pathname === "/admin/students" || pathname.startsWith("/admin/students/")) {
     return hasPermission(permissions, PERMISSIONS.STUDENTS_READ, role);

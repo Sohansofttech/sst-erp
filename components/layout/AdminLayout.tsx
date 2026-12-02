@@ -22,9 +22,14 @@ import {
 import { isAdminPathAllowed, isGatedAdminPath } from "@/lib/institution-type-config";
 
 const AdminRoleContext = React.createContext<string | undefined>(undefined);
+const AdminPermissionsContext = React.createContext<string[]>([]);
 
 export function useAdminRole(): string | undefined {
   return React.useContext(AdminRoleContext);
+}
+
+export function useAdminPermissions(): string[] {
+  return React.useContext(AdminPermissionsContext);
 }
 
 const AdminLayoutInner: React.FC<{
@@ -254,6 +259,7 @@ export const AdminLayout: React.FC<{
 
   return (
     <AdminRoleContext.Provider value={userRole}>
+      <AdminPermissionsContext.Provider value={userPermissions}>
       <InstitutionProvider
         key={initialAuth?.sessionIdentity || "anonymous"}
         initialProfile={
@@ -284,6 +290,7 @@ export const AdminLayout: React.FC<{
           </AdminLayoutInner>
         </DivisionProvider>
       </InstitutionProvider>
+      </AdminPermissionsContext.Provider>
     </AdminRoleContext.Provider>
   );
 };
