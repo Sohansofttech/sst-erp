@@ -11,6 +11,12 @@ import {
   addOrUpdatePersistedFeedback,
   updatePersistedFeedbackStatus,
 } from "./feedback-storage";
+import {
+  StudentProfileUpdateError,
+  normalizeStudentEmail,
+  normalizeStudentGender,
+  normalizeStudentStatus,
+} from "./student-profile-update";
 
 // ============================================================================
 // SST-ERP INSTITUTION ADMIN BACKEND SERVICE
@@ -1689,17 +1695,70 @@ export async function updateStudent(
     phone: string;
     gender: any;
     status: any;
-  }>
+  }>,
+  actorUserId?: string,
 ) {
-  const result = await db.student.updateMany({
-    where: { id: studentId, institutionId },
-    data,
-  });
-  if (result.count === 0) {
-    throw new Error("Student not found or access denied.");
-  }
-  return await db.student.findFirst({
-    where: { id: studentId, institutionId },
+  const normalizedEmail = data.email === undefined ? undefined : normalizeStudentEmail(data.email);
+  const normalizedGender = normalizeStudentGender(data.gender);
+  const normalizedStatus = normalizeStudentStatus(data.status);
+
+  return db.$transaction(async (tx: any) => {
+    const current = await tx.student.findFirst({
+      where: { id: studentId, institutionId },
+      include: { user: { select: { id: true, email: true, institutionId: true, role: true } } },
+    });
+    if (!current) throw new StudentProfileUpdateError("Student not found or access denied.", 404);
+
+    let linkedUserId: string | null = null;
+    if (current.userId) {
+      const linkedUser = current.user;
+      if (!linkedUser || linkedUser.institutionId !== institutionId || linkedUser.role !== "STUDENT") {
+        throw new StudentProfileUpdateError("Linked student account is invalid for this institution.", 409);
+      }
+      linkedUserId = linkedUser.id;
+    }
+    if (normalizedEmail) {
+      const conflictingUser = await tx.user.findFirst({
+        where: {
+          email: { equals: normalizedEmail, mode: "insensitive" },
+          ...(linkedUserId ? { id: { not: linkedUserId } } : {}),
+        },
+        select: { id: true },
+      });
+      if (conflictingUser) throw new StudentProfileUpdateError("This email address is already used by another account.", 409);
+    }
+
+    const studentData: Record<string, unknown> = {};
+    if (data.fullName !== undefined) studentData.fullName = data.fullName;
+    if (normalizedEmail !== undefined) studentData.email = normalizedEmail;
+    if (data.phone !== undefined) studentData.phone = data.phone;
+    if (normalizedGender !== undefined) studentData.gender = normalizedGender;
+    if (normalizedStatus !== undefined) studentData.status = normalizedStatus;
+
+    await tx.student.update({ where: { id: studentId }, data: studentData });
+    if (normalizedEmail && linkedUserId) {
+      await tx.user.update({ where: { id: linkedUserId }, data: { email: normalizedEmail } });
+    }
+
+    await recordAuditLog(tx, {
+      institutionId,
+      actorUserId: actorUserId || null,
+      userId: linkedUserId,
+      action: "STUDENT_PROFILE_UPDATED",
+      entityType: "STUDENT",
+      entityId: studentId,
+      oldValuesJson: normalizedEmail && current.email !== normalizedEmail
+        ? JSON.stringify({ email: current.email || null })
+        : null,
+      newValuesJson: normalizedEmail && current.email !== normalizedEmail
+        ? JSON.stringify({ email: normalizedEmail })
+        : JSON.stringify({ updated: true }),
+    });
+
+    return tx.student.findFirst({
+      where: { id: studentId, institutionId },
+      include: { user: { select: { id: true, email: true, role: true, institutionId: true } } },
+    });
   });
 }
 

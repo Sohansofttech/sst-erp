@@ -68,6 +68,69 @@ async function runTests() {
     assert.equal(guardSource.includes('return "/student/dashboard"'), true);
   });
 
+  await test("Admin dashboard instant-validation opt-out is on a Server Component and retains layout authorization", () => {
+    const adminPage = fs.readFileSync(path.resolve(process.cwd(), "app/admin/page.tsx"), "utf8");
+    const dashboard = fs.readFileSync(path.resolve(process.cwd(), "components/admin/AdminDashboard.tsx"), "utf8");
+    const adminLayout = fs.readFileSync(path.resolve(process.cwd(), "app/admin/layout.tsx"), "utf8");
+    const studentDashboard = fs.readFileSync(path.resolve(process.cwd(), "app/student/dashboard/page.tsx"), "utf8");
+
+    assert.equal(adminPage.includes('"use client"'), false);
+    assert.match(adminPage, /export const instant = false/);
+    assert.match(adminPage, /@\/components\/admin\/AdminDashboard/);
+    assert.match(dashboard, /^"use client"/);
+    assert.match(adminLayout, /verifyAdminPageAccess\(\)/);
+    assert.match(adminLayout, /<AdminAccessGuard>\{children\}<\/AdminAccessGuard>/);
+    assert.match(studentDashboard, /StudentParentDashboard/);
+  });
+
+  await test("Student login, admin denial, first-password change and dashboard refresh retain the student route", () => {
+    const source = (relativePath: string) =>
+      fs.readFileSync(path.resolve(process.cwd(), relativePath), "utf8");
+    const loginApi = source("app/api/auth/login/route.ts");
+    const loginPage = source("app/login/page.tsx");
+    const session = source("lib/auth/session.ts");
+    const studentGuard = source("lib/security/portal-page-guard.ts");
+    const studentLayout = source("app/student/layout.tsx");
+    const dashboard = source("app/student/dashboard/page.tsx");
+    const adminLayout = source("app/admin/layout.tsx");
+    const adminGuard = source("lib/security/admin-page-guard.ts");
+    const changePasswordApi = source("app/api/auth/change-password/route.ts");
+    const changePasswordModal = source("components/shared/ChangePasswordModal.tsx");
+
+    assert.equal(getRoleLandingRoute("STUDENT"), "/student/dashboard");
+    assert.equal(isAdminPortalRole("STUDENT"), false);
+    assert.equal(
+      resolveSafeAdminRedirectTarget("/admin/admissions", "STUDENT", [], "/student/dashboard"),
+      "/student/dashboard"
+    );
+
+    assert.match(loginApi, /if \(userRole === "STUDENT"\)[\s\S]{0,80}redirectUrl = "\/student\/dashboard"/);
+    assert.match(loginApi, /where:\s*\{\s*userId: user\.id/);
+    assert.match(loginApi, /studentId,([\s\S]{0,80})permissions/);
+    assert.match(loginApi, /name: AUTH_COOKIE_NAME,[\s\S]{0,100}sessionCookieOpts/);
+    assert.match(loginApi, /name: "sst_session",[\s\S]{0,100}sessionCookieOpts/);
+    assert.match(loginPage, /json\.data\?\.redirectUrl/);
+    assert.match(loginPage, /window\.location\.href = destination/);
+
+    assert.match(studentLayout, /verifyPortalPageAccess\("STUDENT"\)/);
+    assert.match(dashboard, /StudentParentDashboard/);
+    assert.match(studentGuard, /await connection\(\)/);
+    assert.match(studentGuard, /getSession\(\)/);
+    assert.match(studentGuard, /db\.user\.findUnique/);
+    assert.match(studentGuard, /session\.passwordSig !== currentSig/);
+    assert.match(session, /req\.cookies\.get\(AUTH_COOKIE_NAME\)\?\.value \|\| req\.cookies\.get\("sst_session"\)\?\.value/);
+    assert.match(session, /session = await verifyToken\(token\)/);
+    assert.match(session, /pathname\.startsWith\("\/api\/auth\/change-password"\)/);
+
+    assert.match(adminLayout, /verifyAdminPageAccess\(\)/);
+    assert.match(adminGuard, /if \(!isAdminPortalRole\(liveRole\)\)/);
+    assert.match(adminGuard, /if \(!isAdminPortalRole\(liveRole\)\)[\s\S]{0,100}redirect\("\/login\?error=forbidden"\)/);
+    assert.match(changePasswordApi, /mustChangePassword: false/);
+    assert.match(changePasswordApi, /name: AUTH_COOKIE_NAME,[\s\S]{0,100}sessionCookieOpts/);
+    assert.match(changePasswordApi, /name: "sst_session",[\s\S]{0,100}sessionCookieOpts/);
+    assert.match(changePasswordModal, /window\.location\.reload\(\)/);
+  });
+
   await test("MustChangePasswordBanner enforces mandatory modal in local and production environments", () => {
     const bannerSource = fs.readFileSync(
       path.resolve(process.cwd(), "components/shared/MustChangePasswordBanner.tsx"),
@@ -100,6 +163,7 @@ async function runTests() {
     const createdUserId = "11111111-2222-4333-8444-555555555555";
     let persistedPasswordHash = "";
     let persistedInstitutionId = "";
+    let persistedUserEmail = "";
     let linkedUserId = "";
     let auditAction = "";
 
@@ -116,7 +180,7 @@ async function runTests() {
           lastName: "Student",
           fullName: "Demo Student",
           email: "demo.ait26cs101@example.edu",
-          institutionalEmail: null,
+          institutionalEmail: "generated.placeholder@example.invalid",
           user: null,
         };
       };
@@ -127,6 +191,7 @@ async function runTests() {
             create: async ({ data }: any) => {
               persistedPasswordHash = data.passwordHash;
               persistedInstitutionId = data.institutionId;
+              persistedUserEmail = data.email;
               assert.equal(data.role, "STUDENT");
               assert.equal(data.lastLoginAt, null);
               return { id: createdUserId, ...data };
@@ -156,6 +221,7 @@ async function runTests() {
       assert.equal(res.success, true);
       assert.equal(res.role, "STUDENT");
       assert.equal(persistedInstitutionId, instId);
+      assert.equal(persistedUserEmail, "demo.ait26cs101@example.edu");
       assert.equal(linkedUserId, createdUserId);
       assert.equal(auditAction, "CREDENTIAL_ISSUED");
       assert.ok(res.temporaryPassword && res.temporaryPassword.length >= 12);

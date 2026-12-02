@@ -155,7 +155,7 @@ export const CredentialManagementModal: React.FC<CredentialManagementModalProps>
       )}&designation=${encodeURIComponent(entity.designation || "")}&role=${encodeURIComponent(
         entity.role || ""
       )}`,
-      { signal: controller.signal }
+      { signal: controller.signal, cache: "no-store" }
     )
       .then(async (res) => {
         if (!res.ok) {

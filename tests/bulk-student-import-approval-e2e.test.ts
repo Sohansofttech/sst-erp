@@ -533,6 +533,33 @@ async function createBulkImportPgHarness() {
         findFirst: async (args: { where: Record<string, unknown> }) => {
           const w = args.where;
           if (w.id) {
+            if (w.userId) {
+              const res = await runner.query(
+                `SELECT s.*, u."id" AS "linkedUserId", u."email" AS "linkedUserEmail",
+                        u."fullName" AS "linkedUserFullName", u."institutionId" AS "linkedUserInstitutionId",
+                        u."role" AS "linkedUserRole", u."isActive" AS "linkedUserIsActive",
+                        u."passwordHash" AS "linkedUserPasswordHash"
+                 FROM "students" s
+                 JOIN "users" u ON u."id" = s."userId"
+                 WHERE s."id" = $1::uuid AND s."institutionId" = $2::uuid AND s."userId" = $3::uuid
+                 LIMIT 1`,
+                [w.id, w.institutionId, w.userId],
+              );
+              const row = res.rows[0] as Record<string, unknown> | undefined;
+              if (!row) return null;
+              return {
+                ...row,
+                user: {
+                  id: row.linkedUserId,
+                  email: row.linkedUserEmail,
+                  fullName: row.linkedUserFullName,
+                  institutionId: row.linkedUserInstitutionId,
+                  role: row.linkedUserRole,
+                  isActive: row.linkedUserIsActive,
+                  passwordHash: row.linkedUserPasswordHash,
+                },
+              };
+            }
             const res = await runner.query(
               `SELECT * FROM "students" WHERE "id" = $1::uuid AND "institutionId" = $2::uuid LIMIT 1`,
               [w.id, w.institutionId],
@@ -1435,7 +1462,7 @@ test("Full E2E Bulk Student Import -> Create/Update -> Submit -> Bulk Approve/Re
   assert.equal(retryRes.status, 200);
   const retryJson = await retryRes.json();
   assert.ok(retryJson.data.sent >= 1);
-  assert.equal(retryJson.data.failed, 0);
+  assert.equal(retryJson.data.failed, 0, JSON.stringify(retryJson.data));
 
   // Confirm delivered email contains activation link for Meera (and not stored in DB outbox payload / history API!)
   const meeraEmail = smtpSink.receivedMessages.find((m) => m.to.some((rcpt) => rcpt.includes("meera.nair@alpha.test")));
