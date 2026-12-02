@@ -3337,25 +3337,111 @@ model UserRoleAssignment {
 }
 
 model StudentImportJob {
-  id              String    @id @default(uuid()) @db.Uuid
-  institutionId   String    @db.Uuid
-  actorUserId     String
-  fileName        String
-  fileType        String
-  status          String    @default("PENDING")
-  totalRows       Int       @default(0)
-  processedRows   Int       @default(0)
-  successCount    Int       @default(0)
-  skippedCount    Int       @default(0)
-  failedCount     Int       @default(0)
-  errorReportJson String?
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
-  completedAt     DateTime?
+  id                     String    @id @default(uuid()) @db.Uuid
+  institutionId          String    @db.Uuid
+  actorUserId            String
+  fileName               String
+  fileType               String
+  status                 String    @default("PENDING")
+  totalRows              Int       @default(0)
+  processedRows          Int       @default(0)
+  successCount           Int       @default(0)
+  skippedCount           Int       @default(0)
+  failedCount            Int       @default(0)
+  errorReportJson        String?
+  submittedForApprovalAt DateTime?
+  submittedByUserId      String?
+  approvalSummaryStatus  String    @default("NOT_SUBMITTED")
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+  completedAt            DateTime?
+
+  records StudentImportRecord[]
 
   @@index([institutionId, createdAt])
   @@index([institutionId, status])
+  @@index([institutionId, approvalSummaryStatus])
   @@map("student_import_jobs")
+}
+
+model StudentImportRecord {
+  id                     String    @id @default(uuid()) @db.Uuid
+  institutionId          String    @db.Uuid
+  importJobId            String    @db.Uuid
+  rowNumber              Int
+  operation              String
+  approvalStatus         String    @default("DRAFT")
+  studentId              String?   @db.Uuid
+  fullName               String
+  rollNumber             String
+  admissionNumber        String
+  email                  String?
+  phone                  String?
+  gender                 String?
+  dateOfBirth            DateTime?
+  academicYearId         String?   @db.Uuid
+  academicYearName       String?
+  courseId               String?   @db.Uuid
+  courseCode             String?
+  departmentId           String?   @db.Uuid
+  departmentName         String?
+  semester               Int       @default(1)
+  section                String    @default("A")
+  batch                  String?
+  addressLine            String?
+  city                   String?
+  state                  String?
+  postalCode             String?
+  changedFieldsJson      String?
+  submittedAt            DateTime?
+  submittedByUserId      String?
+  reviewedByUserId       String?
+  reviewedByName         String?
+  reviewedAt             DateTime?
+  rejectionReason        String?
+  accountProvisionStatus String?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+
+  importJob StudentImportJob @relation(fields: [importJobId], references: [id], onDelete: Cascade)
+  emailJobs EmailOutboxJob[]
+
+  @@unique([institutionId, importJobId, rowNumber])
+  @@index([institutionId, approvalStatus, createdAt])
+  @@index([institutionId, importJobId, approvalStatus])
+  @@index([institutionId, studentId])
+  @@map("student_import_records")
+}
+
+model EmailOutboxJob {
+  id                    String    @id @default(uuid()) @db.Uuid
+  institutionId         String    @db.Uuid
+  studentImportRecordId String?   @db.Uuid
+  studentId             String?   @db.Uuid
+  userId                String?   @db.Uuid
+  recipientEmail        String
+  recipientName         String?
+  purpose               String
+  subject               String
+  payloadJson           String
+  status                String    @default("PENDING")
+  attempts              Int       @default(0)
+  maxAttempts           Int       @default(5)
+  providerUsed          String?
+  providerMessageId     String?
+  lastError             String?
+  lastAttemptAt         DateTime?
+  sentAt                DateTime?
+  nextRetryAt           DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  studentImportRecord StudentImportRecord? @relation(fields: [studentImportRecordId], references: [id], onDelete: SetNull)
+
+  @@index([institutionId, status, createdAt])
+  @@index([institutionId, studentImportRecordId])
+  @@index([status, nextRetryAt])
+  @@map("email_outbox_jobs")
 }
 
 model PlatformAuditLog {

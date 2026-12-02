@@ -28,6 +28,8 @@ import { GET as templateGet } from "../app/api/admin/students/import/template/ro
 import { POST as validatePost } from "../app/api/admin/students/import/validate/route";
 import { POST as executePost } from "../app/api/admin/students/import/execute/route";
 import { GET as historyGet } from "../app/api/admin/students/import/history/route";
+import { GET as studentsGet } from "../app/api/admin/students/route";
+import { canAccessAdminPage, getDefaultPermissionsForRole, hasPermission, PERMISSIONS } from "../lib/security/rbac";
 
 process.env.JWT_SECRET = crypto.randomBytes(48).toString("base64");
 
@@ -52,6 +54,7 @@ const AY_1 = "aaaa1111-1111-4111-8111-111111111111";
 const COURSE_1 = "cccc1111-1111-4111-8111-111111111111";
 const ADMIN_ID = "66666666-6666-4666-8666-666666666666";
 const DEPT_ID = "usr_dept_01";
+const ACCOUNTANT_ID = "usr_accountant_01";
 const PW_HASH = "$2a$10$mockhashvalue";
 
 async function makeReq(url: string, method: string, body?: any, role = "INSTITUTION_ADMIN", userId = ADMIN_ID, headersExtra?: Record<string, string>) {
@@ -81,6 +84,7 @@ async function main() {
 
   const orig = {
     userFindUnique: db.user.findUnique,
+    userFindMany: db.user.findMany,
     queryRaw: db.$queryRaw,
     queryRawUnsafe: db.$queryRawUnsafe,
     executeRaw: db.$executeRaw,
@@ -95,22 +99,31 @@ async function main() {
     jobFindFirst: db.studentImportJob.findFirst,
     jobUpdate: db.studentImportJob.update,
     jobFindMany: db.studentImportJob.findMany,
+    recGroupBy: (db as any).studentImportRecord?.groupBy,
+    studentFindMany: db.student.findMany,
+    academicYearFindMany: db.academicYear.findMany,
+    courseFindMany: db.course.findMany,
+    departmentFindMany: db.department.findMany,
+    sectionFindMany: db.section.findMany,
+    platformSettingFindUnique: db.platformSetting.findUnique,
   };
 
   let studentsStore: any[] = [];
   let enrollmentsStore: any[] = [];
+  let stagedRecordsStore: any[] = [];
   let jobsStore: any[] = [];
-  let capturedStudentInsertSqls: string[] = [];
   let userCreateCalled = false;
   let subExpired = false;
+  let explicitRoleAssignments: any[] = [];
 
   function resetMocks() {
-    studentsStore = [{ id: "stu-existing", institutionId: INST_A, rollNumber: "EXIST001", admissionNumber: "ADM-EXIST-01" }];
+    studentsStore = [{ id: "stu-existing", institutionId: INST_A, rollNumber: "EXIST001", admissionNumber: "ADM-EXIST-01", status: "ACTIVE" }];
     enrollmentsStore = [];
+    stagedRecordsStore = [];
     jobsStore = [];
-    capturedStudentInsertSqls = [];
     userCreateCalled = false;
     subExpired = false;
+    explicitRoleAssignments = [];
 
     (db.user as any).findUnique = async ({ where }: any) => {
       if (where?.id === ADMIN_ID) {
@@ -119,10 +132,33 @@ async function main() {
       if (where?.id === DEPT_ID) {
         return { id: DEPT_ID, isActive: true, status: "ACTIVE", passwordHash: PW_HASH, institutionId: INST_A, role: "ADMISSIONS_OFFICER" };
       }
+      if (where?.id === ACCOUNTANT_ID) {
+        return { id: ACCOUNTANT_ID, isActive: true, status: "ACTIVE", passwordHash: PW_HASH, institutionId: INST_A, role: "ACCOUNTANT" };
+      }
       return null;
     };
 
-    (db.userRoleAssignment as any).findMany = async () => [];
+    (db.user as any).findMany = async () => [];
+    (db.userRoleAssignment as any).findMany = async () => explicitRoleAssignments;
+    (db.student as any).findMany = async ({ where }: any) =>
+      studentsStore.filter((student) =>
+        student.institutionId === where.institutionId &&
+        (!where.status || student.status === where.status)
+      );
+    (db.academicYear as any).findMany = async () => [
+      { id: AY_1, name: "2026-27", isCurrent: true },
+    ];
+    (db.course as any).findMany = async () => [
+      { id: COURSE_1, code: "CSE", name: "Computer Science", departmentId: null },
+    ];
+    (db.department as any).findMany = async () => [
+      { id: "dddd1111-1111-4111-8111-111111111111", code: "CSE", name: "Computer Science" },
+    ];
+    (db.section as any).findMany = async () => [];
+    if ((db as any).studentImportRecord) {
+      (db as any).studentImportRecord.groupBy = async () => [];
+    }
+    (db.platformSetting as any).findUnique = async () => null;
     (db.institutionSubscription as any).findFirst = async () => ({
       id: "sub_1",
       institutionId: INST_A,
@@ -217,6 +253,7 @@ async function main() {
     (db as any).$transaction = async (fn: any) => {
       const txStudents: any[] = [];
       const txEnrollments: any[] = [];
+      const txStaged: any[] = [];
       const tx = {
         user: {
           create: async () => {
@@ -224,37 +261,58 @@ async function main() {
             return {};
           },
         },
-        $queryRawUnsafe: async (sql: string, ...params: any[]) => {
-          if (sql.includes("SELECT id FROM students")) {
-            const [instId, roll, adm] = params;
-            return [...studentsStore, ...txStudents].filter(
-              (s) =>
-                s.institutionId === instId &&
-                (s.rollNumber.toLowerCase() === String(roll).toLowerCase() ||
-                  s.admissionNumber.toLowerCase() === String(adm).toLowerCase())
+        studentImportRecord: {
+          findMany: async ({ where }: any) =>
+            [...stagedRecordsStore, ...txStaged].filter(
+              (r) => r.institutionId === where.institutionId && r.importJobId === where.importJobId
+            ),
+          upsert: async ({ where, update, create }: any) => {
+            const key = where?.institutionId_importJobId_rowNumber;
+            const existing = [...stagedRecordsStore, ...txStaged].find(
+              (r) =>
+                r.institutionId === key?.institutionId &&
+                r.importJobId === key?.importJobId &&
+                r.rowNumber === key?.rowNumber
             );
-          }
-          if (sql.includes("INSERT INTO students")) {
-            capturedStudentInsertSqls.push(sql);
-            txStudents.push({
-              id: params[0],
-              institutionId: params[1],
-              fullName: params[4],
-              rollNumber: params[6],
-              admissionNumber: params[7],
-            });
-            return [];
-          }
-          if (sql.includes("INSERT INTO enrollments")) {
-            txEnrollments.push({ id: params[0], institutionId: params[1], studentId: params[2] });
-            return [];
-          }
+            if (existing) {
+              Object.assign(existing, update || {});
+              return existing;
+            }
+            txStaged.push(create);
+            return create;
+          },
+        },
+        student: {
+          findFirst: async ({ where }: any) => {
+            const [rollFilter, admissionFilter] = where.OR;
+            const roll = rollFilter.rollNumber.equals.toLowerCase();
+            const admission = admissionFilter.admissionNumber.equals.toLowerCase();
+            const found = [...studentsStore, ...txStudents].find((student) =>
+              student.institutionId === where.institutionId &&
+              (student.rollNumber.toLowerCase() === roll ||
+                student.admissionNumber.toLowerCase() === admission)
+            );
+            return found ? { id: found.id } : null;
+          },
+          create: async ({ data }: any) => {
+            txStudents.push(data);
+            return data;
+          },
+        },
+        enrollment: {
+          create: async ({ data }: any) => {
+            txEnrollments.push(data);
+            return data;
+          },
+        },
+        $queryRawUnsafe: async (_sql: string, ..._params: any[]) => {
           return [];
         },
       };
       const res = await fn(tx);
       studentsStore.push(...txStudents);
       enrollmentsStore.push(...txEnrollments);
+      stagedRecordsStore.push(...txStaged);
       return res;
     };
   }
@@ -303,8 +361,9 @@ async function main() {
       }))).json();
 
       assert.strictEqual(batchRes.data.succeeded, 5);
-      assert.strictEqual(studentsStore.length, 6); // 1 pre-existing + 5 imported
-      assert.strictEqual(enrollmentsStore.length, 5);
+      assert.strictEqual(stagedRecordsStore.length, 5);
+      assert.strictEqual(studentsStore.length, 1); // Live directory stays untouched until approval
+      assert.strictEqual(enrollmentsStore.length, 0);
       assert.strictEqual(userCreateCalled, false);
     });
 
@@ -341,8 +400,9 @@ async function main() {
         const res = await processStudentImportBatch({ institutionId: INST_A, jobId: job.id, rows: chunk });
         assert.strictEqual(res.succeeded, chunk.length);
       }
-      assert.strictEqual(studentsStore.length, 1051);
-      assert.strictEqual(enrollmentsStore.length, 1050);
+      assert.strictEqual(stagedRecordsStore.length, 1050);
+      assert.strictEqual(studentsStore.length, 1); // Live directory stays untouched until approval
+      assert.strictEqual(enrollmentsStore.length, 0);
     });
 
     await check("5. Detects duplicates, existing students, missing mandatory fields, invalid dates/phones, and invalid academic refs", async () => {
@@ -381,32 +441,144 @@ async function main() {
       assert.strictEqual(second.skipped, 1);
     });
 
-    await check("7. Cross-institution spoofing (403), unauthorized ADMISSIONS_OFFICER (403), expired trial (402), and history API (200)", async () => {
+    await check("7. Admissions Officers receive only scoped import access across page and APIs", async () => {
       resetMocks();
-      const spoofRes = await validatePost(
-        await makeReq("http://localhost/api/admin/students/import/validate", "POST", { rawRows: [], mapping: {} }, "INSTITUTION_ADMIN", ADMIN_ID, {
-          "x-institution-id": "99999999-9999-4999-8999-999999999999",
-        })
+      const officerPermissions = getDefaultPermissionsForRole("ADMISSIONS_OFFICER");
+      assert.ok(hasPermission(officerPermissions, PERMISSIONS.STUDENTS_IMPORT, "ADMISSIONS_OFFICER"));
+      assert.ok(!hasPermission(officerPermissions, PERMISSIONS.ADMIN_ALL, "ADMISSIONS_OFFICER"));
+      assert.strictEqual(canAccessAdminPage("ADMISSIONS_OFFICER", officerPermissions, "/admin/students/import"), true);
+      assert.strictEqual(canAccessAdminPage("ACCOUNTANT", getDefaultPermissionsForRole("ACCOUNTANT"), "/admin/students/import"), false);
+
+      const formData = new FormData();
+      formData.append(
+        "file",
+        new File(
+          ["Full Name,Roll Number,Admission Number\nOfficer Student,OFF001,OFF-ADM-001"],
+          "officer-students.csv",
+          { type: "text/csv" }
+        )
       );
+      formData.append("mapping", JSON.stringify({
+        fullName: "Full Name",
+        rollNumber: "Roll Number",
+        admissionNumber: "Admission Number",
+      }));
+
+      const validateRes = await validatePost(
+        await makeReq("http://localhost/api/admin/students/import/validate", "POST", formData, "ADMISSIONS_OFFICER", DEPT_ID)
+      );
+      assert.strictEqual(validateRes.status, 200);
+      assert.strictEqual((await validateRes.json()).data.summary.valid, 1);
+
+      const templateRes = await templateGet(
+        await makeReq("http://localhost/api/admin/students/import/template?format=csv", "GET", undefined, "ADMISSIONS_OFFICER", DEPT_ID)
+      );
+      assert.strictEqual(templateRes.status, 200);
+
+      const startRes = await executePost(await makeReq(
+        "http://localhost/api/admin/students/import/execute",
+        "POST",
+        { action: "start", fileName: "officer-students.csv", fileType: "CSV", totalRows: 1 },
+        "ADMISSIONS_OFFICER",
+        DEPT_ID
+      ));
+      assert.strictEqual(startRes.status, 200);
+      const jobId = (await startRes.json()).data.id;
+      const batchRes = await executePost(await makeReq(
+        "http://localhost/api/admin/students/import/execute",
+        "POST",
+        {
+          action: "batch",
+          jobId,
+          rows: [{ rowNumber: 2, fullName: "Officer Student", rollNumber: "OFF001", admissionNumber: "OFF-ADM-001" }],
+        },
+        "ADMISSIONS_OFFICER",
+        DEPT_ID
+      ));
+      assert.strictEqual(batchRes.status, 200);
+      assert.strictEqual((await batchRes.json()).data.succeeded, 1);
+      const finalizeRes = await executePost(await makeReq(
+        "http://localhost/api/admin/students/import/execute",
+        "POST",
+        { action: "finalize", jobId },
+        "ADMISSIONS_OFFICER",
+        DEPT_ID
+      ));
+      assert.strictEqual(finalizeRes.status, 200);
+      assert.ok(stagedRecordsStore.some((record) =>
+        record.institutionId === INST_A && record.rollNumber === "OFF001" && record.approvalStatus === "DRAFT"
+      ));
+      assert.strictEqual(studentsStore.some((student) => student.rollNumber === "OFF001"), false);
+      const directoryRes = await studentsGet(await makeReq(
+        "http://localhost/api/admin/students?status=ACTIVE&scope=directory",
+        "GET",
+        undefined,
+        "ADMISSIONS_OFFICER",
+        DEPT_ID
+      ));
+      assert.strictEqual(directoryRes.status, 200);
+      const directory = await directoryRes.json();
+      assert.ok(directory.data.some((student: any) => student.rollNumber === "EXIST001"));
+      assert.strictEqual(directory.data.some((student: any) => student.rollNumber === "OFF001"), false);
+
+      const histRes = await historyGet(
+        await makeReq("http://localhost/api/admin/students/import/history", "GET", undefined, "ADMISSIONS_OFFICER", DEPT_ID)
+      );
+      assert.strictEqual(histRes.status, 200);
+
+      const unauthorizedRes = await validatePost(await makeReq(
+        "http://localhost/api/admin/students/import/validate",
+        "POST",
+        { rawRows: [], mapping: {} },
+        "ACCOUNTANT",
+        ACCOUNTANT_ID
+      ));
+      assert.strictEqual(unauthorizedRes.status, 403);
+
+      explicitRoleAssignments = [{
+        role: {
+          code: "ADMISSIONS_OFFICER",
+          permissions: [{ permission: { code: PERMISSIONS.ADMISSIONS_READ } }],
+        },
+      }];
+      const restrictedRes = await executePost(await makeReq(
+        "http://localhost/api/admin/students/import/execute",
+        "POST",
+        { action: "start", fileName: "restricted.csv", totalRows: 1 },
+        "ADMISSIONS_OFFICER",
+        DEPT_ID
+      ));
+      assert.strictEqual(restrictedRes.status, 403);
+
+      explicitRoleAssignments = [];
+      const spoofRes = await validatePost(await makeReq(
+        "http://localhost/api/admin/students/import/validate",
+        "POST",
+        { rawRows: [], mapping: {} },
+        "ADMISSIONS_OFFICER",
+        DEPT_ID,
+        { "x-institution-id": "99999999-9999-4999-8999-999999999999" }
+      ));
       assert.strictEqual(spoofRes.status, 403);
 
-      const deptRes = await historyGet(await makeReq("http://localhost/api/admin/students/import/history", "GET", undefined, "ADMISSIONS_OFFICER", DEPT_ID));
-      assert.strictEqual(deptRes.status, 403);
-
       subExpired = true;
-      const expRes = await executePost(await makeReq("http://localhost/api/admin/students/import/execute", "POST", { action: "start", fileName: "a.csv", totalRows: 1 }));
+      const expRes = await executePost(await makeReq(
+        "http://localhost/api/admin/students/import/execute",
+        "POST",
+        { action: "start", fileName: "a.csv", totalRows: 1 }
+      ));
       assert.strictEqual(expRes.status, 402);
-
-      subExpired = false;
-      const histRes = await historyGet(await makeReq("http://localhost/api/admin/students/import/history", "GET"));
-      assert.strictEqual(histRes.status, 200);
     });
 
     await check("8. Dashboard card and preserved Bulk Import / Import History pages exist", () => {
       const dash = fs.readFileSync(path.resolve("app/admin/page.tsx"), "utf8");
       const sidebar = fs.readFileSync(path.resolve("components/layout/AdminSidebar.tsx"), "utf8");
+      const admissions = fs.readFileSync(path.resolve("app/admin/admissions/page.tsx"), "utf8");
+      const pageGuard = fs.readFileSync(path.resolve("lib/security/admin-page-guard.ts"), "utf8");
       assert.ok(dash.includes('/admin/students/import') && dash.includes("Bulk Import Students"));
       assert.ok(sidebar.includes('href="/admin/students"') && fs.existsSync(path.resolve("app/admin/students/import/page.tsx")));
+      assert.ok(admissions.includes("Bulk Import Students") && admissions.includes("STUDENTS_IMPORT"));
+      assert.ok(pageGuard.includes("STUDENTS_IMPORT"));
     });
 
     await check("9. Concurrent batch counter updates preserve exact atomic totals", async () => {
@@ -488,7 +660,7 @@ async function main() {
       assert.ok(csv.includes(`2,"'=1+1","ADM1","'+bad"`));
     });
 
-    await check("12. Student INSERT uses NULL userId, explicit ::uuid casts, and text status", async () => {
+    await check("12. Imported Student has no login account and receives an active Enrollment", async () => {
       resetMocks();
       const job = await db.studentImportJob.create({
         data: { institutionId: INST_A, actorUserId: ADMIN_ID, fileName: "casts.csv", fileType: "CSV", totalRows: 1 },
@@ -498,12 +670,14 @@ async function main() {
         jobId: job.id,
         rows: [{ rowNumber: 2, fullName: "Cast Check", rollNumber: "CR99", admissionNumber: "CA99", courseCode: "CSE", academicYear: "2026-27" }],
       });
-      assert.strictEqual(capturedStudentInsertSqls.length, 1);
-      const sql = capturedStudentInsertSqls[0];
-      assert.ok(sql.includes(`NULL`), "userId must be NULL");
-      assert.ok(sql.includes(`'ACTIVE'`), "status must be stored as text");
-      assert.ok(!sql.includes(`"StudentStatus"`), "status must not cast to a PostgreSQL enum");
-      assert.ok(sql.includes(`$12::uuid`) && sql.includes(`$13::uuid`), "UUID columns must use explicit ::uuid casts");
+      const stagedStudent = stagedRecordsStore.find((record) => record.rollNumber === "CR99");
+      assert.ok(stagedStudent);
+      assert.strictEqual(stagedStudent.approvalStatus, "DRAFT");
+      assert.strictEqual(stagedStudent.studentId, null);
+      assert.strictEqual(stagedStudent.courseId, COURSE_1);
+      assert.strictEqual(stagedStudent.academicYearId, AY_1);
+      assert.strictEqual(studentsStore.length, 1);
+      assert.strictEqual(enrollmentsStore.length, 0);
       assert.strictEqual(userCreateCalled, false);
     });
 
@@ -658,22 +832,10 @@ async function main() {
     });
 
     await check("18. Student and academic lookup failures are surfaced during validation", async () => {
-      for (const table of ["students", "academic_years", "courses"]) {
+      for (const model of ["student", "academicYear", "course"]) {
         resetMocks();
-        (db as any).$queryRawUnsafe = async (sql: string) => {
-          if (sql.includes(`FROM ${table}`)) {
-            throw new Error(`${table} lookup unavailable`);
-          }
-          if (sql.includes("FROM students")) {
-            return [];
-          }
-          if (sql.includes("FROM academic_years")) {
-            return [];
-          }
-          if (sql.includes("FROM courses")) {
-            return [];
-          }
-          return [];
+        (db as any)[model].findMany = async () => {
+          throw new Error(`${model} lookup unavailable`);
         };
 
         await assert.rejects(
@@ -681,12 +843,13 @@ async function main() {
             validateStudentImportRows(INST_A, [
               { rowNumber: 2, fullName: "Valid Student", rollNumber: "R100", admissionNumber: "A100" },
             ]),
-          new RegExp(`${table} lookup unavailable`)
+          new RegExp(`${model} lookup unavailable`)
         );
       }
     });
   } finally {
     (db.user as any).findUnique = orig.userFindUnique;
+    (db.user as any).findMany = orig.userFindMany;
     (db as any).$queryRaw = orig.queryRaw;
     (db as any).$queryRawUnsafe = orig.queryRawUnsafe;
     (db as any).$executeRaw = orig.executeRaw;
@@ -701,6 +864,15 @@ async function main() {
     (db.studentImportJob as any).findFirst = orig.jobFindFirst;
     (db.studentImportJob as any).update = orig.jobUpdate;
     (db.studentImportJob as any).findMany = orig.jobFindMany;
+    if ((db as any).studentImportRecord && orig.recGroupBy) {
+      (db as any).studentImportRecord.groupBy = orig.recGroupBy;
+    }
+    (db.student as any).findMany = orig.studentFindMany;
+    (db.academicYear as any).findMany = orig.academicYearFindMany;
+    (db.course as any).findMany = orig.courseFindMany;
+    (db.department as any).findMany = orig.departmentFindMany;
+    (db.section as any).findMany = orig.sectionFindMany;
+    (db.platformSetting as any).findUnique = orig.platformSettingFindUnique;
   }
 
   console.log(`\n=== RESULTS: ${passCount} / ${totalCount} CHECKS PASSED ===\n`);

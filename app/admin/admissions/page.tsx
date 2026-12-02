@@ -2,6 +2,8 @@
 
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import Link from "next/link";
+import { useAdminPermissions, useAdminRole } from "@/components/layout/AdminLayout";
+import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
 import { DepartmentStaffPanel } from "@/components/admin/DepartmentStaffPanel";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -32,6 +34,7 @@ import {
   Phone,
   Mail,
   MapPin,
+  Upload,
   Check,
   X,
   History,
@@ -120,6 +123,9 @@ function mapApiAdmission(item: any): AdmissionApplication {
 }
 
 export default function AdmissionsPage() {
+  const adminRole = useAdminRole();
+  const adminPermissions = useAdminPermissions();
+  const canImportStudents = hasPermission(adminPermissions, PERMISSIONS.STUDENTS_IMPORT, adminRole);
   const [admissions, setAdmissions] = useState<AdmissionApplication[]>([]);
   const [departments, setDepartments] = useState<any[]>([]);
   const [courses, setCourses] = useState<any[]>([]);
@@ -632,14 +638,24 @@ export default function AdmissionsPage() {
             Process candidate applications, track verification checklists, and register approved applicants.
           </p>
         </div>
-        <Button
-          variant="primary"
-          size="sm"
-          onClick={handleOpenAddModal}
-          leftIcon={<Plus className="w-4 h-4" />}
-        >
-          New Application
-        </Button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {canImportStudents && (
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/admin/students/import">
+                <Upload aria-hidden="true" />
+                Bulk Import Students
+              </Link>
+            </Button>
+          )}
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={handleOpenAddModal}
+            leftIcon={<Plus className="w-4 h-4" />}
+          >
+            New Application
+          </Button>
+        </div>
       </div>
 
       {/* Portal Tabs */}

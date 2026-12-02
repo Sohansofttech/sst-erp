@@ -8,7 +8,7 @@ import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 export async function GET(req: NextRequest) {
   try {
     const { institutionId } = await resolveAdminContext(req, {
-      requiredPermission: PERMISSIONS.ADMIN_ALL,
+      requiredPermission: PERMISSIONS.STUDENTS_IMPORT,
     });
     await requireReadReq(req, institutionId);
     const take = Math.min(100, Math.max(1, parseInt(req.nextUrl.searchParams.get("take") || "25", 10) || 25));

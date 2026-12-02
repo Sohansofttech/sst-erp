@@ -58,6 +58,9 @@ export function isAdminPageAuthorized(
   if (cleanPath.startsWith("/admin/transport")) {
     return hasPermission(permissions, PERMISSIONS.TRANSPORT_READ, roleUpper);
   }
+  if (cleanPath.startsWith("/admin/students/import")) {
+    return hasPermission(permissions, PERMISSIONS.STUDENTS_IMPORT, roleUpper);
+  }
   if (cleanPath === "/admin/students") {
     return hasPermission(permissions, PERMISSIONS.STUDENTS_READ, roleUpper);
   }

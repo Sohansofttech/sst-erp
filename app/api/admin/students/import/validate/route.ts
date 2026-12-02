@@ -3,17 +3,20 @@ import { requireActiveSubscription, handleAdminApiError } from "@/lib/security/a
 import { PERMISSIONS } from "@/lib/security/rbac";
 import {
   applyColumnMapping,
+  normalizeMappedImportRows,
   parseImportFileBuffer,
   validateStudentImportRows,
   type ImportTargetField,
+  type MappedStudentRow,
 } from "@/lib/services/student-import.service";
-import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
+import { requireWriteReq } from "@/lib/security/support-access";
+import { MAX_IMPORT_ROWS } from "@/lib/constants/student-import";
 
 
 export async function POST(req: NextRequest) {
   try {
     const { institutionId } = await requireActiveSubscription(req, {
-      requiredPermission: PERMISSIONS.ADMIN_ALL,
+      requiredPermission: PERMISSIONS.STUDENTS_IMPORT,
     });
     await requireWriteReq(req, institutionId);
 
@@ -21,7 +24,7 @@ export async function POST(req: NextRequest) {
     let fileType: "CSV" | "XLSX" = "CSV";
     let fileName = "upload.csv";
     let headers: string[] = [];
-    let rawRows: Record<string, string>[] = [];
+    let mapped: MappedStudentRow[] = [];
     let mapping: Partial<Record<ImportTargetField, string>> = {};
 
     if (contentType.includes("multipart/form-data")) {
@@ -35,7 +38,6 @@ export async function POST(req: NextRequest) {
       const parsed = await parseImportFileBuffer(fileName, file.type || "", Buffer.from(arrayBuf));
       fileType = parsed.fileType;
       headers = parsed.headers;
-      rawRows = parsed.rows;
       mapping = parsed.suggestedMapping;
 
       const customMappingRaw = formData.get("mapping");
@@ -46,22 +48,39 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ success: false, error: "Invalid column mapping JSON." }, { status: 400 });
         }
       }
+      mapped = applyColumnMapping(parsed.rows, mapping);
     } else {
       const body = await req.json();
-      if (!Array.isArray(body.rawRows) || !body.mapping) {
+      fileName = body.fileName || "upload.csv";
+      fileType = body.fileType === "XLSX" ? "XLSX" : "CSV";
+      mapping = body.mapping && typeof body.mapping === "object" ? body.mapping : {};
+
+      if (Array.isArray(body.mappedRows)) {
+        if (body.mappedRows.length > MAX_IMPORT_ROWS) {
+          return NextResponse.json(
+            { success: false, error: `Maximum ${MAX_IMPORT_ROWS.toLocaleString()} rows supported per validation request.` },
+            { status: 400 }
+          );
+        }
+        headers = Array.isArray(body.headers) ? body.headers : [];
+        mapped = normalizeMappedImportRows(body.mappedRows);
+      } else if (Array.isArray(body.rawRows) && body.mapping) {
+        if (body.rawRows.length > MAX_IMPORT_ROWS) {
+          return NextResponse.json(
+            { success: false, error: `Maximum ${MAX_IMPORT_ROWS.toLocaleString()} rows supported per validation request.` },
+            { status: 400 }
+          );
+        }
+        headers = Array.isArray(body.headers) ? body.headers : Object.keys(body.rawRows[0] || {});
+        mapped = applyColumnMapping(body.rawRows, mapping);
+      } else {
         return NextResponse.json(
-          { success: false, error: "Either multipart file upload or { rawRows, mapping } is required." },
+          { success: false, error: "Either multipart file upload, mappedRows, or { rawRows, mapping } is required." },
           { status: 400 }
         );
       }
-      rawRows = body.rawRows;
-      headers = Array.isArray(body.headers) ? body.headers : Object.keys(rawRows[0] || {});
-      mapping = body.mapping;
-      fileName = body.fileName || "upload.csv";
-      fileType = body.fileType === "XLSX" ? "XLSX" : "CSV";
     }
 
-    const mapped = applyColumnMapping(rawRows, mapping);
     const validation = await validateStudentImportRows(institutionId, mapped);
 
     return NextResponse.json({

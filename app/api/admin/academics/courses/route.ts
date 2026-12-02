@@ -50,6 +50,7 @@ export async function POST(req: NextRequest) {
       code: body.code.trim().toUpperCase(),
       departmentId: body.departmentId || null,
       department: body.departmentName || body.department || undefined,
+      divisionId: body.divisionId || null,
       degreeType: normalizeDegreeType(body.degreeType),
       durationYears: parseInt(body.durationYears || "4", 10),
       totalSemesters: parseInt(body.totalSemesters || "8", 10),
@@ -79,7 +80,7 @@ export async function PUT(req: NextRequest) {
     const { institutionId } = await resolveAdminContext(req);
     await requireWriteReq(req, institutionId);
     const body = await req.json();
-    const { id, name, code, departmentId, departmentName, degreeType, durationYears, totalSemesters, totalCredits, description, status } = body;
+    const { id, name, code, departmentId, departmentName, divisionId, degreeType, durationYears, totalSemesters, totalCredits, description, status } = body;
 
     if (!id) {
       return NextResponse.json(
@@ -93,6 +94,7 @@ export async function PUT(req: NextRequest) {
       code: code ? code.trim().toUpperCase() : undefined,
       departmentId: departmentId !== undefined ? departmentId : undefined,
       department: departmentName !== undefined ? departmentName : undefined,
+      divisionId: divisionId !== undefined ? divisionId : undefined,
       degreeType: degreeType ? normalizeDegreeType(degreeType) : undefined,
       durationYears: durationYears !== undefined ? parseInt(durationYears, 10) : undefined,
       totalSemesters: totalSemesters !== undefined ? parseInt(totalSemesters, 10) : undefined,

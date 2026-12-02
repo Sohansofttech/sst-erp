@@ -453,12 +453,15 @@ export async function POST(req: NextRequest) {
       redirectUrl = "/student/dashboard";
       let studentRecord: any = null;
       try {
-        const students = await db.$queryRaw<any[]>`
-          SELECT id, "institutionId" FROM students WHERE "userId" = ${user.id} LIMIT 1
-        `;
-        studentRecord = students[0] || null;
+        studentRecord = await db.student.findFirst({
+          where: {
+            userId: user.id,
+            ...(user.institutionId ? { institutionId: user.institutionId } : {}),
+          },
+          select: { id: true, institutionId: true },
+        });
       } catch (err) {
-        console.warn("Raw student lookup error:", err);
+        console.warn("Student lookup error:", err);
       }
 
       if (studentRecord) {
@@ -768,12 +771,14 @@ export async function POST(req: NextRequest) {
       ...sessionCookieOpts,
     });
 
-    // A normal login must never inherit a Super Admin support context.
+    // A normal login must never inherit a Super Admin support context or stale division cookie.
     response.cookies.set({
       name: SUPPORT_ACCESS_COOKIE_NAME,
       value: "",
       ...getSecureCookieOptions(req, { expires: new Date(0) }),
     });
+    response.cookies.set({ name: "sst_active_division", value: "", path: "/", maxAge: 0 });
+    response.cookies.set({ name: "erp_active_division", value: "", path: "/", maxAge: 0 });
 
     if (teacherToken) {
       response.cookies.set({

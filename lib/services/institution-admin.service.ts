@@ -460,23 +460,30 @@ export async function getAdmissions(institutionId: string, status?: string) {
           .filter((id): id is string => Boolean(id));
         const studentMap = new Map<string, { id: string; rollNumber: string; status: string; hasActiveEnrollment: boolean }>();
         if (convertedIds.length > 0) {
-          const studentRows = await db
-            .$queryRaw<any[]>`
-              SELECT s.id, s."rollNumber", s.status::text as status,
-                      EXISTS (
-                        SELECT 1 FROM enrollments e
-                        WHERE e."studentId" = s.id AND e."institutionId" = ${institutionId} AND e.status = 'ACTIVE'
-                      ) as "hasActiveEnrollment"
-               FROM students s
-               WHERE s."institutionId" = ${institutionId} AND s.id = ANY(${convertedIds}::text[])
-            `
+          const studentRows = await db.student
+            .findMany({
+              where: {
+                institutionId,
+                id: { in: convertedIds },
+              },
+              select: {
+                id: true,
+                rollNumber: true,
+                status: true,
+                enrollments: {
+                  where: { institutionId, status: "ACTIVE" },
+                  select: { id: true },
+                  take: 1,
+                },
+              },
+            })
             .catch(() => []);
           for (const sr of studentRows || []) {
             studentMap.set(sr.id, {
               id: sr.id,
               rollNumber: sr.rollNumber || "",
-              status: sr.status || "ACTIVE",
-              hasActiveEnrollment: Boolean(sr.hasActiveEnrollment),
+              status: String(sr.status || "ACTIVE"),
+              hasActiveEnrollment: Array.isArray(sr.enrollments) && sr.enrollments.length > 0,
             });
           }
         }
@@ -680,25 +687,38 @@ export async function updateAdmissionStatus(
 }
 
 export async function getAdmissionMeta(institutionId: string) {
-  const [courses, academicYears, departments] = await Promise.all([
+  const [courses, academicYears, dbDepartments] = await Promise.all([
     db.course.findMany({
       where: { institutionId },
       orderBy: { name: "asc" },
-      select: { id: true, name: true, code: true, department: true },
+      select: { id: true, name: true, code: true, department: true, departmentId: true, divisionId: true },
     }),
     db.academicYear.findMany({
       where: { institutionId },
       orderBy: { startDate: "desc" },
       select: { id: true, name: true, startDate: true, endDate: true, isCurrent: true },
     }),
-    db.$queryRaw<any[]>`
-      SELECT DISTINCT department as name FROM courses WHERE "institutionId" = ${institutionId} AND department IS NOT NULL AND department != '' ORDER BY department ASC
-    `.catch(() => []),
+    db.department.findMany({
+      where: { institutionId },
+      orderBy: { name: "asc" },
+      select: { id: true, name: true, code: true, divisionId: true },
+    }),
   ]);
+
+  const deptList = [...dbDepartments];
+  const seenNames = new Set(deptList.map((d) => d.name.trim().toLowerCase()));
+  for (const c of courses) {
+    const legacyDept = c.department?.trim();
+    if (legacyDept && !seenNames.has(legacyDept.toLowerCase())) {
+      seenNames.add(legacyDept.toLowerCase());
+      deptList.push({ id: legacyDept, name: legacyDept, code: legacyDept, divisionId: c.divisionId ?? null });
+    }
+  }
+
   return {
     courses,
     academicYears,
-    departments: (departments || []).map((d: any) => ({ id: d.name, name: d.name, code: d.name })),
+    departments: deptList,
   };
 }
 
@@ -1181,30 +1201,10 @@ export async function getStudents(institutionId: string, options?: { search?: st
   };
 
   try {
-    // If status filter is passed, since PostgreSQL column may be text/enum, query via raw SQL safely
-    if (options?.status) {
-      const status = options.status.toUpperCase();
-      const search = options?.search ? `%${options.search.trim().toLowerCase()}%` : null;
-      const rows: any = await db.$queryRaw`
-        SELECT s.*,
-               c.name as "courseName",
-               c.code as "courseCode",
-               ay.name as "academicYearName"
-        FROM students s
-        LEFT JOIN courses c ON s."currentCourseId"::text = c.id
-        LEFT JOIN academic_years ay ON s."currentAcademicYearId"::text = ay.id
-        WHERE s."institutionId" = ${institutionId}
-          AND s.status::text = ${status}
-          AND (${search}::text IS NULL OR LOWER(s."fullName") LIKE ${search} OR LOWER(s."rollNumber") LIKE ${search} OR LOWER(s.email) LIKE ${search})
-        ORDER BY s."createdAt" DESC
-        LIMIT ${options?.take || 100};
-      `;
-      return await attachArchiveFlags(rows);
-    }
-
     const students = await db.student.findMany({
       where: {
         institutionId,
+        ...(options?.status ? { status: options.status.toUpperCase() } : {}),
         ...(options?.search
           ? {
               OR: [
@@ -1226,7 +1226,12 @@ export async function getStudents(institutionId: string, options?: { search?: st
       orderBy: { createdAt: "desc" },
       take: options?.take || 100,
     });
-    return await attachArchiveFlags(students);
+    return await attachArchiveFlags(students.map((student) => ({
+      ...student,
+      courseName: student.currentCourse?.name || null,
+      courseCode: student.currentCourse?.code || null,
+      academicYearName: student.currentAcademicYear?.name || null,
+    })));
   } catch (err: any) {
     console.warn("getStudents query fallback to raw SQL:", err.message);
     try {
@@ -1235,9 +1240,9 @@ export async function getStudents(institutionId: string, options?: { search?: st
                c.name as "courseName",
                c.code as "courseCode",
                ay.name as "academicYearName"
-        FROM students s
-        LEFT JOIN courses c ON s."currentCourseId"::text = c.id
-        LEFT JOIN academic_years ay ON s."currentAcademicYearId"::text = ay.id
+        FROM "Student" s
+        LEFT JOIN "Course" c ON s."currentCourseId"::text = c.id::text
+        LEFT JOIN academic_years ay ON s."currentAcademicYearId"::text = ay.id::text
         WHERE s."institutionId" = ${institutionId}
         ORDER BY s."createdAt" DESC
         LIMIT ${options?.take || 100};
@@ -2888,11 +2893,18 @@ export async function getDepartments(institutionId: string) {
     return cached.data;
   }
   try {
-    // Derive active departments dynamically from live courses and teachers tables
-    const [courseDepts, teacherDepts] = await Promise.all([
+    const [persistedDepts, courseDepts, teacherDepts] = await Promise.all([
+      db.department.findMany({
+        where: { institutionId },
+        include: {
+          division: { select: { id: true, name: true, code: true, status: true } },
+          courses: { select: { id: true, name: true, code: true, department: true, departmentId: true, divisionId: true } },
+        },
+        orderBy: { name: "asc" },
+      }),
       db.course.findMany({
         where: { institutionId },
-        select: { id: true, name: true, code: true, department: true },
+        select: { id: true, name: true, code: true, department: true, departmentId: true, divisionId: true },
       }),
       db.teacher.findMany({
         where: { institutionId },
@@ -2912,36 +2924,68 @@ export async function getDepartments(institutionId: string) {
       }),
     ]);
 
-    // Aggregate distinct non-empty department names
-    const deptNames = Array.from(
+    const result: any[] = [];
+    const seenKeys = new Set<string>();
+
+    for (const dept of persistedDepts) {
+      const nameLower = dept.name.trim().toLowerCase();
+      seenKeys.add(nameLower);
+      seenKeys.add(dept.code.trim().toLowerCase());
+      const matchingTeachers = teacherDepts.filter((t) => {
+        const td = t.department?.trim().toLowerCase();
+        return td === nameLower || td === dept.code.trim().toLowerCase();
+      });
+      const hod =
+        matchingTeachers.find(
+          (t) => t.designation?.toUpperCase().includes("HOD") || t.designation?.toUpperCase().includes("HEAD OF")
+        ) || matchingTeachers[0];
+      const combinedCourses = dept.courses.length
+        ? dept.courses
+        : courseDepts.filter((c) => c.departmentId === dept.id || c.department?.trim().toLowerCase() === nameLower);
+
+      result.push({
+        id: dept.id,
+        institutionId,
+        divisionId: dept.divisionId,
+        division: dept.division || null,
+        name: dept.name,
+        code: dept.code,
+        status: dept.status,
+        headOfDepartment: hod?.user?.fullName || "Unassigned",
+        email: hod?.user?.email || "",
+        phone: hod?.user?.phone || "",
+        facultyCount: matchingTeachers.length,
+        studentCapacity: combinedCourses.length > 0 ? combinedCourses.length * 60 : 120,
+        description: dept.description || `${dept.name} Department`,
+        courses: combinedCourses,
+        staff: matchingTeachers,
+      });
+    }
+
+    const extraNames = Array.from(
       new Set([
         ...courseDepts.map((c) => c.department?.trim()),
         ...teacherDepts.map((t) => t.department?.trim()),
       ])
-    ).filter((d): d is string => Boolean(d));
+    ).filter((d): d is string => Boolean(d) && !seenKeys.has(d!.toLowerCase()));
 
-    const result = deptNames.map((name, idx) => {
-      const matchingTeachers = teacherDepts.filter(
-        (t) => t.department?.trim().toLowerCase() === name.toLowerCase()
-      );
-      const matchingCourses = courseDepts.filter(
-        (c) => c.department?.trim().toLowerCase() === name.toLowerCase()
-      );
-      const hod = matchingTeachers.find(
-        (t) =>
-          t.designation?.toUpperCase().includes("HOD") ||
-          t.designation?.toUpperCase().includes("HEAD OF")
-      ) || matchingTeachers[0];
+    extraNames.forEach((name, idx) => {
+      const matchingTeachers = teacherDepts.filter((t) => t.department?.trim().toLowerCase() === name.toLowerCase());
+      const matchingCourses = courseDepts.filter((c) => c.department?.trim().toLowerCase() === name.toLowerCase());
+      const hod =
+        matchingTeachers.find(
+          (t) => t.designation?.toUpperCase().includes("HOD") || t.designation?.toUpperCase().includes("HEAD OF")
+        ) || matchingTeachers[0];
 
-      const cleanCode =
-        name.replace(/[^a-zA-Z0-9]/g, "").substring(0, 4).toUpperCase() ||
-        `D${idx + 1}`;
-
-      return {
+      const cleanCode = name.replace(/[^a-zA-Z0-9]/g, "").substring(0, 4).toUpperCase() || `D${idx + 1}`;
+      result.push({
         id: `dept_${cleanCode.toLowerCase()}`,
         institutionId,
+        divisionId: matchingCourses[0]?.divisionId || null,
+        division: null,
         name,
         code: cleanCode,
+        status: "ACTIVE",
         headOfDepartment: hod?.user?.fullName || "Unassigned",
         email: hod?.user?.email || "",
         phone: hod?.user?.phone || "",
@@ -2950,8 +2994,9 @@ export async function getDepartments(institutionId: string) {
         description: `${name} Department`,
         courses: matchingCourses,
         staff: matchingTeachers,
-      };
+      });
     });
+
     adminDepartmentsCache.set(institutionId, { data: result, timestamp: Date.now() });
     return result;
   } catch (err: any) {
@@ -2966,6 +3011,7 @@ export async function createDepartment(
     name: string;
     code: string;
     description?: string;
+    divisionId?: string | null;
     hodName?: string;
     hodEmail?: string;
   }
@@ -2973,9 +3019,45 @@ export async function createDepartment(
   adminDepartmentsCache.delete(institutionId);
   const cleanCode = data.code.trim().toUpperCase();
   const cleanName = data.name.trim();
+  let divisionId: string | null = null;
+  if (data.divisionId && isUuid(data.divisionId)) {
+    const div = await db.institutionDivision.findFirst({
+      where: { id: data.divisionId, institutionId },
+      select: { id: true, status: true },
+    });
+    if (!div || div.status === "ARCHIVED") {
+      const err: any = new Error("Requested educational division does not exist or has been archived.");
+      err.statusCode = 403;
+      throw err;
+    }
+    divisionId = div.id;
+  }
 
-  // If HOD details are provided during department creation, provision and invite HOD
-  // This automatically anchors the department in the teachers table
+  const existing = await db.department.findFirst({
+    where: { institutionId, code: cleanCode },
+    select: { id: true },
+  });
+  if (existing) {
+    const err: any = new Error(`Department with code "${cleanCode}" already exists.`);
+    err.statusCode = 409;
+    throw err;
+  }
+
+  const created = await db.department.create({
+    data: {
+      id: crypto.randomUUID(),
+      institutionId,
+      divisionId,
+      name: cleanName,
+      code: cleanCode,
+      description: data.description?.trim() || `${cleanName} Department`,
+      status: "ACTIVE",
+    },
+    include: {
+      division: { select: { id: true, name: true, code: true, status: true } },
+    },
+  });
+
   if (data.hodEmail && data.hodEmail.includes("@")) {
     try {
       await createStaff(institutionId, {
@@ -2991,16 +3073,19 @@ export async function createDepartment(
   }
 
   return {
-    id: `dept_${cleanCode.toLowerCase()}`,
+    id: created.id,
     institutionId,
-    name: cleanName,
-    code: cleanCode,
+    divisionId: created.divisionId,
+    division: created.division || null,
+    name: created.name,
+    code: created.code,
+    status: created.status,
     headOfDepartment: data.hodName?.trim() || "Unassigned",
     email: data.hodEmail?.trim() || "",
     phone: "",
     facultyCount: data.hodEmail ? 1 : 0,
     studentCapacity: 120,
-    description: data.description || `${cleanName} Department`,
+    description: created.description || `${cleanName} Department`,
     courses: [],
     staff: [],
   };
@@ -3036,6 +3121,7 @@ export async function createCourse(
     code: string;
     departmentId?: string | null;
     department?: string | null;
+    divisionId?: string | null;
     degreeType?: any;
     durationYears: number;
     totalSemesters: number;
@@ -3045,6 +3131,7 @@ export async function createCourse(
   }
 ) {
   adminCoursesCache.delete(institutionId);
+  adminDepartmentsCache.delete(institutionId);
 
   const existing = await db.course.findFirst({
     where: { institutionId, code: data.code.toUpperCase() },
@@ -3055,15 +3142,39 @@ export async function createCourse(
     throw err;
   }
 
+  let divisionId: string | null = null;
+  if (data.divisionId && isUuid(data.divisionId)) {
+    const div = await db.institutionDivision.findFirst({
+      where: { id: data.divisionId, institutionId },
+      select: { id: true, status: true },
+    });
+    if (!div || div.status === "ARCHIVED") {
+      const err: any = new Error("Requested educational division does not exist or has been archived.");
+      err.statusCode = 403;
+      throw err;
+    }
+    divisionId = div.id;
+  }
+
   const deptId = isUuid(data.departmentId) ? data.departmentId : null;
   let deptName = data.department || (data.departmentId && !isUuid(data.departmentId) ? data.departmentId : null);
-  if (!deptName && deptId) {
-    try {
-      const dept = await db.department.findUnique({ where: { id: deptId } });
-      deptName = dept?.name || "General";
-    } catch {
-      deptName = "General";
+  if (deptId) {
+    const dept = await db.department.findFirst({
+      where: { id: deptId, institutionId },
+      select: { id: true, name: true, divisionId: true },
+    });
+    if (!dept) {
+      const err: any = new Error("Department not found in this institution.");
+      err.statusCode = 404;
+      throw err;
     }
+    if (divisionId && dept.divisionId && divisionId !== dept.divisionId) {
+      const err: any = new Error("Department belongs to a different educational division.");
+      err.statusCode = 409;
+      throw err;
+    }
+    if (!deptName) deptName = dept.name;
+    if (!divisionId && dept.divisionId) divisionId = dept.divisionId;
   }
   if (!deptName) {
     deptName = "General";
@@ -3076,55 +3187,23 @@ export async function createCourse(
   const statusStr = data.status || "ACTIVE";
   const credits = data.totalCredits ?? 160;
 
-  try {
-    return await db.course.create({
-      data: {
-        id,
-        institutionId,
-        name: data.name,
-        code: data.code.toUpperCase(),
-        departmentId: deptId,
-        department: deptName,
-        degreeType: degreeTypeStr as any,
-        durationYears: data.durationYears,
-        totalSemesters: data.totalSemesters,
-        totalCredits: credits,
-        description: data.description || null,
-        status: statusStr as any,
-      },
-    });
-  } catch (error: any) {
-    if (
-      error?.code === "42704" ||
-      error?.message?.includes("DegreeType") ||
-      error?.message?.includes('type "public.DegreeType" does not exist')
-    ) {
-      const result: any = await db.$queryRaw`
-        INSERT INTO courses (
-          "id", "institutionId", "name", "code", "departmentId", "department",
-          "degreeType", "durationYears", "totalSemesters", "totalCredits",
-          "description", "status", "createdAt", "updatedAt"
-        ) VALUES (
-          ${id},
-          ${institutionId},
-          ${data.name},
-          ${data.code.toUpperCase()},
-          ${deptId},
-          ${deptName},
-          ${degreeTypeStr},
-          ${data.durationYears},
-          ${data.totalSemesters},
-          ${credits},
-          ${data.description || null},
-          ${statusStr},
-          NOW(), NOW()
-        ) RETURNING *
-      `;
-
-      return result[0];
-    }
-    throw error;
-  }
+  return await db.course.create({
+    data: {
+      id,
+      institutionId,
+      divisionId,
+      name: data.name,
+      code: data.code.toUpperCase(),
+      departmentId: deptId,
+      department: deptName,
+      degreeType: degreeTypeStr as any,
+      durationYears: data.durationYears,
+      totalSemesters: data.totalSemesters,
+      totalCredits: credits,
+      description: data.description || null,
+      status: statusStr as any,
+    },
+  });
 }
 
 export async function updateCourse(
@@ -3135,6 +3214,7 @@ export async function updateCourse(
     code: string;
     departmentId: string | null;
     department: string | null;
+    divisionId: string | null;
     degreeType: any;
     durationYears: number;
     totalSemesters: number;
@@ -3144,6 +3224,17 @@ export async function updateCourse(
   }>
 ) {
   adminCoursesCache.delete(institutionId);
+  adminDepartmentsCache.delete(institutionId);
+
+  const currentCourse = await db.course.findFirst({
+    where: { id: courseId, institutionId },
+    select: { id: true, divisionId: true, departmentId: true },
+  });
+  if (!currentCourse) {
+    const err: any = new Error("Course not found or access denied.");
+    err.statusCode = 404;
+    throw err;
+  }
 
   if (data.code) {
     const existing = await db.course.findFirst({
@@ -3160,18 +3251,67 @@ export async function updateCourse(
     }
   }
 
+  let validatedDivisionId: string | null | undefined = undefined;
+  if (data.divisionId !== undefined) {
+    if (data.divisionId === null || data.divisionId === "") {
+      validatedDivisionId = null;
+    } else if (isUuid(data.divisionId)) {
+      const div = await db.institutionDivision.findFirst({
+        where: { id: data.divisionId, institutionId },
+        select: { id: true, status: true },
+      });
+      if (!div || div.status === "ARCHIVED") {
+        const err: any = new Error("Requested educational division does not exist or has been archived.");
+        err.statusCode = 403;
+        throw err;
+      }
+      validatedDivisionId = div.id;
+    }
+  }
+
   const deptId = data.departmentId !== undefined
     ? (isUuid(data.departmentId) ? data.departmentId : null)
     : undefined;
-  const deptName = data.department !== undefined
+  let deptName = data.department !== undefined
     ? data.department
     : (data.departmentId && !isUuid(data.departmentId) ? data.departmentId : undefined);
+
+  const effectiveDepartmentId = deptId !== undefined ? deptId : currentCourse.departmentId;
+  if (effectiveDepartmentId) {
+    const dept = await db.department.findFirst({
+      where: { id: effectiveDepartmentId, institutionId },
+      select: { id: true, name: true, divisionId: true },
+    });
+    if (!dept) {
+      const err: any = new Error("Department not found in this institution.");
+      err.statusCode = 404;
+      throw err;
+    }
+    const effectiveDivisionId = validatedDivisionId !== undefined
+      ? validatedDivisionId
+      : currentCourse.divisionId;
+    if (effectiveDivisionId && dept.divisionId && effectiveDivisionId !== dept.divisionId) {
+      const err: any = new Error("Department belongs to a different educational division.");
+      err.statusCode = 409;
+      throw err;
+    }
+    if (!effectiveDivisionId && dept.divisionId) {
+      if (data.divisionId === null || data.divisionId === "") {
+        const err: any = new Error("A division-scoped department cannot be linked to a course without its division.");
+        err.statusCode = 409;
+        throw err;
+      }
+      validatedDivisionId = dept.divisionId;
+    }
+    if (deptId !== undefined && deptName === undefined) deptName = dept.name;
+  }
 
   const result = await db.course.updateMany({
     where: { id: courseId, institutionId },
     data: {
       ...(data.name ? { name: data.name } : {}),
       ...(data.code ? { code: data.code.toUpperCase() } : {}),
+      ...(validatedDivisionId !== undefined ? { divisionId: validatedDivisionId } : {}),
       ...(deptId !== undefined ? { departmentId: deptId } : {}),
       ...(deptName !== undefined ? { department: deptName } : {}),
       ...(data.degreeType ? { degreeType: data.degreeType } : {}),
@@ -3263,45 +3403,67 @@ export async function createClass(
     divisionId?: string | null;
   }
 ) {
-  const code = data.code || `CLS-${data.gradeLevel || data.semester || "GEN"}-${Date.now().toString().slice(-4)}`;
-  try {
-    const created = await db.class.create({
-      data: {
-        institutionId,
-        name: data.name,
-        code,
-        courseId: data.courseId || null,
-        academicYearId: data.academicYearId,
-        semester: data.semester !== undefined && data.semester !== null ? data.semester : null,
-        gradeLevel: data.gradeLevel || null,
-        stream: data.stream || null,
-        divisionId: data.divisionId || null,
-        sections: {
-          create: [{ name: "Section A" }],
-        },
-      },
-      include: {
-        sections: true,
-        course: true,
-        division: true,
-      },
+  const ay = await db.academicYear.findFirst({
+    where: { id: data.academicYearId, institutionId },
+    select: { id: true },
+  });
+  if (!ay) {
+    const err: any = new Error("Academic year does not belong to this institution.");
+    err.statusCode = 403;
+    throw err;
+  }
+
+  let courseDivisionId: string | null = null;
+  if (data.courseId) {
+    const course = await db.course.findFirst({
+      where: { id: data.courseId, institutionId },
+      select: { id: true, divisionId: true },
     });
-    return created;
-  } catch {
-    return {
-      id: crypto.randomUUID(),
+    if (!course) {
+      const err: any = new Error("Course does not belong to this institution.");
+      err.statusCode = 403;
+      throw err;
+    }
+    courseDivisionId = course.divisionId;
+  }
+
+  let validatedDivisionId = data.divisionId || courseDivisionId || null;
+  if (validatedDivisionId) {
+    const div = await db.institutionDivision.findFirst({
+      where: { id: validatedDivisionId, institutionId },
+      select: { id: true, status: true },
+    });
+    if (!div || div.status === "ARCHIVED") {
+      const err: any = new Error("Requested educational division does not exist or has been archived.");
+      err.statusCode = 403;
+      throw err;
+    }
+    validatedDivisionId = div.id;
+  }
+
+  const code = data.code || `CLS-${data.gradeLevel || data.semester || "GEN"}-${Date.now().toString().slice(-4)}`;
+  const created = await db.class.create({
+    data: {
       institutionId,
       name: data.name,
       code,
       courseId: data.courseId || null,
       academicYearId: data.academicYearId,
-      semester: data.semester ?? null,
+      semester: data.semester !== undefined && data.semester !== null ? data.semester : null,
       gradeLevel: data.gradeLevel || null,
       stream: data.stream || null,
-      divisionId: data.divisionId || null,
-      sections: [{ id: crypto.randomUUID(), name: "Section A" }],
-    };
-  }
+      divisionId: validatedDivisionId,
+      sections: {
+        create: [{ name: "Section A" }],
+      },
+    },
+    include: {
+      sections: true,
+      course: true,
+      division: true,
+    },
+  });
+  return created;
 }
 
 export async function getSubjects(institutionId: string, courseId?: string) {
@@ -7732,26 +7894,26 @@ export async function getAuditLogs(institutionId: string, take = 50) {
   try {
     const rawList: any = await db.$queryRaw`
       SELECT
-        id,
+        id::text as id,
         action,
         "entityType" as "tableName",
         "entityId" as "recordId",
         "createdAt",
-        "actorUserId" as "userId",
-        "oldValuesJson",
-        "newValuesJson",
+        "actorUserId"::text as "userId",
+        "oldValuesJson"::text as "oldValuesJson",
+        "newValuesJson"::text as "newValuesJson",
         "ipAddress"
       FROM audit_logs
-      WHERE "institutionId" = ${institutionId}
+      WHERE "institutionId"::text = ${institutionId}
       UNION ALL
       SELECT
-        id::text,
+        id::text as id,
         action,
         entity as "tableName",
         "entityId" as "recordId",
         "createdAt",
         "userId"::text as "userId",
-        NULL as "oldValuesJson",
+        NULL::text as "oldValuesJson",
         metadata::text as "newValuesJson",
         "ipAddress"
       FROM "AuditLog"
@@ -7793,7 +7955,7 @@ export async function createAuditLog(data: {
     const newId = crypto.randomUUID();
     await db.$executeRaw`
       INSERT INTO audit_logs (id, "institutionId", "actorUserId", action, "entityType", "entityId", "oldValuesJson", "newValuesJson", "createdAt")
-      VALUES (${newId}, ${data.institutionId}, ${data.userId || null}, ${data.action}, ${data.tableName}, ${data.recordId}, ${JSON.stringify(data.oldValues || null)}, ${JSON.stringify(data.newValues || null)}, NOW())
+      VALUES (${newId}, ${data.institutionId}::uuid, ${data.userId || null}::uuid, ${data.action}, ${data.tableName}, ${data.recordId}, ${JSON.stringify(data.oldValues || null)}, ${JSON.stringify(data.newValues || null)}, NOW())
     `;
     return { id: newId, ...data, createdAt: new Date() };
   } catch (err: any) {
