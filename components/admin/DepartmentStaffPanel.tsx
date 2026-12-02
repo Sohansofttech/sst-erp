@@ -95,7 +95,18 @@ export function DepartmentStaffPanel({ departmentRole, departmentLabel }: Depart
   }, [loadData]);
 
   if (!authorized) {
-    return null;
+    return (
+      <Card className="border-[#E2E8F0]">
+        <CardContent className="p-6 text-center space-y-1.5">
+          <p className="text-sm font-bold text-[#1E293B]">
+            {departmentLabel} Team Management
+          </p>
+          <p className="text-xs text-[#64748B]">
+            Viewing or provisioning department staff accounts requires Institution Administrator privileges.
+          </p>
+        </CardContent>
+      </Card>
+    );
   }
 
   const handleSaveEmployee = async (e: React.FormEvent) => {

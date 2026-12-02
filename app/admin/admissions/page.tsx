@@ -3,6 +3,9 @@
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { DepartmentStaffPanel } from "@/components/admin/DepartmentStaffPanel";
+import { TabParamSync } from "@/components/shared/TabParamSync";
+
+const ADMISSIONS_TABS = ["overview", "applications", "documents", "followups", "history", "team"] as const;
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -643,7 +646,8 @@ export default function AdmissionsPage() {
       </div>
 
       {/* Portal Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-[#E2E8F0] pb-2">
+      <TabParamSync allowedTabs={ADMISSIONS_TABS} onTabChange={(tab) => setActiveTab(tab as any)} />
+      <div className="inline-flex flex-wrap items-center gap-1.5 rounded-xl bg-[#F1F5F9] p-1.5 border border-[#E2E8F0]">
         {[
           { id: "overview", label: "Overview" },
           { id: "applications", label: `Applications (${stats.total})` },
@@ -656,10 +660,10 @@ export default function AdmissionsPage() {
             key={tab.id}
             type="button"
             onClick={() => setActiveTab(tab.id as any)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
               activeTab === tab.id
-                ? "bg-[#123B5A] text-white"
-                : "bg-white text-[#64748B] border border-[#E2E8F0] hover:text-[#1E293B]"
+                ? "bg-[#123B5A] text-white shadow-xs"
+                : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
             }`}
           >
             {tab.label}
@@ -669,12 +673,12 @@ export default function AdmissionsPage() {
 
       {/* KPI Cards Grid */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 md:gap-4">
-        <Card className="border-l-4 border-l-[#F5A000]">
+        <Card className="border-l-4 border-l-[#123B5A]">
           <CardContent className="p-4">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#123B5A]">
               Total Applications
             </span>
-            <h3 className="text-2xl font-black text-[#1E293B] mt-1">{stats.total}</h3>
+            <h3 className="text-2xl font-black text-[#123B5A] mt-1">{stats.total}</h3>
             <p className="text-[11px] text-[#64748B] mt-0.5">{stats.submitted} New Submissions</p>
           </CardContent>
         </Card>
@@ -1017,7 +1021,7 @@ export default function AdmissionsPage() {
                     />
                   </div>
                 </div>
-                <Button type="submit" size="sm" variant="primary">
+                <Button type="submit" size="sm" variant="primary" className="h-[34px] w-full">
                   Save Follow-up
                 </Button>
               </form>

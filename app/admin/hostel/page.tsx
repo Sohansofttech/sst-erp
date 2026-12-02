@@ -10,6 +10,9 @@ import { Badge } from "@/components/ui/badge";
 import { Plus, Trash2, Phone, User, Bed, Building2, Wrench, CheckCircle2, Clock } from "lucide-react";
 import { useInstitution } from "@/lib/store";
 import { DepartmentStaffPanel } from "@/components/admin/DepartmentStaffPanel";
+import { TabParamSync } from "@/components/shared/TabParamSync";
+
+const HOSTEL_TABS = ["overview", "allocations", "matrix", "maintenance", "team"] as const;
 
 export default function HostelPage() {
   const { students } = useInstitution();
@@ -121,6 +124,7 @@ export default function HostelPage() {
 
   return (
     <div className="space-y-6">
+      <TabParamSync allowedTabs={HOSTEL_TABS} onTabChange={(tab) => setActiveTab(tab as any)} />
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
         <div>
           <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight">
@@ -147,7 +151,7 @@ export default function HostelPage() {
           <CardContent className="p-4 flex items-center justify-between">
             <div>
               <p className="text-xs font-semibold text-[#64748B] uppercase">Resident Students</p>
-              <h3 className="text-2xl font-bold text-[#1E293B] mt-1">{allocations.length} Active</h3>
+              <h3 className="text-lg font-bold text-[#1E293B] mt-1">{allocations.length} Active</h3>
               <p className="text-[11px] text-[#64748B] mt-0.5">Capacity: 160 beds</p>
             </div>
             <div className="w-10 h-10 rounded-lg bg-[#F5A000]/10 flex items-center justify-center text-[#F5A000]">
@@ -160,7 +164,7 @@ export default function HostelPage() {
           <CardContent className="p-4 flex items-center justify-between">
             <div>
               <p className="text-xs font-semibold text-[#64748B] uppercase">Kaveri Block A (Boys)</p>
-              <h3 className="text-2xl font-bold text-[#123B5A] mt-1">92% Full</h3>
+              <h3 className="text-lg font-bold text-[#123B5A] mt-1">92% Full</h3>
               <p className="text-[11px] text-[#16A34A] mt-0.5 font-medium">74 / 80 Beds Occupied</p>
             </div>
             <div className="w-10 h-10 rounded-lg bg-[#123B5A]/10 flex items-center justify-center text-[#123B5A]">
@@ -173,7 +177,7 @@ export default function HostelPage() {
           <CardContent className="p-4 flex items-center justify-between">
             <div>
               <p className="text-xs font-semibold text-[#64748B] uppercase">Sharavathi Block B (Girls)</p>
-              <h3 className="text-2xl font-bold text-[#F5A000] mt-1">88% Full</h3>
+              <h3 className="text-lg font-bold text-[#F5A000] mt-1">88% Full</h3>
               <p className="text-[11px] text-[#F5A000] mt-0.5 font-medium">70 / 80 Beds Occupied</p>
             </div>
             <div className="w-10 h-10 rounded-lg bg-[#FEF3C7] flex items-center justify-center text-[#F5A000]">
@@ -186,7 +190,7 @@ export default function HostelPage() {
           <CardContent className="p-4 flex items-center justify-between">
             <div>
               <p className="text-xs font-semibold text-[#64748B] uppercase">Maintenance Requests</p>
-              <h3 className="text-2xl font-bold text-[#F59E0B] mt-1">2 Pending</h3>
+              <h3 className="text-lg font-bold text-[#F59E0B] mt-1">2 Pending</h3>
               <p className="text-[11px] text-[#64748B] mt-0.5">Plumbing & Electrical</p>
             </div>
             <div className="w-10 h-10 rounded-lg bg-[#FEF3C7] flex items-center justify-center text-[#F59E0B]">
@@ -197,13 +201,13 @@ export default function HostelPage() {
       </div>
 
       {/* Module Navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-[#E2E8F0]">
+      <div className="inline-flex flex-wrap items-center gap-1.5 rounded-xl bg-[#F1F5F9] p-1.5 border border-[#E2E8F0]">
         <button
           onClick={() => setActiveTab("overview")}
-          className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
             activeTab === "overview"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
+              ? "bg-[#123B5A] text-white shadow-xs"
+              : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
           }`}
         >
           <Building2 className="w-4 h-4" />
@@ -211,10 +215,10 @@ export default function HostelPage() {
         </button>
         <button
           onClick={() => setActiveTab("allocations")}
-          className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
             activeTab === "allocations"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
+              ? "bg-[#123B5A] text-white shadow-xs"
+              : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
           }`}
         >
           <Bed className="w-4 h-4" />
@@ -222,10 +226,10 @@ export default function HostelPage() {
         </button>
         <button
           onClick={() => setActiveTab("matrix")}
-          className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
             activeTab === "matrix"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
+              ? "bg-[#123B5A] text-white shadow-xs"
+              : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
           }`}
         >
           <Building2 className="w-4 h-4" />
@@ -233,10 +237,10 @@ export default function HostelPage() {
         </button>
         <button
           onClick={() => setActiveTab("maintenance")}
-          className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
             activeTab === "maintenance"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
+              ? "bg-[#123B5A] text-white shadow-xs"
+              : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
           }`}
         >
           <Wrench className="w-4 h-4" />
@@ -244,10 +248,10 @@ export default function HostelPage() {
         </button>
         <button
           onClick={() => setActiveTab("team")}
-          className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
+          className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
             activeTab === "team"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
+              ? "bg-[#123B5A] text-white shadow-xs"
+              : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
           }`}
         >
           <User className="w-4 h-4" />
@@ -614,7 +618,7 @@ export default function HostelPage() {
                   <label className="block text-[11px] font-bold text-[#64748B] mb-1">Summary / Notes *</label>
                   <Input value={opSummary} onChange={(e) => setOpSummary(e.target.value)} placeholder="Evening roll call / Repair detail" required />
                 </div>
-                <Button type="submit" size="sm" variant="primary">
+                <Button type="submit" size="sm" variant="primary" className="h-[34px] w-full">
                   Save Record
                 </Button>
               </form>
