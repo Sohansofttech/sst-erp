@@ -1,6 +1,15 @@
 "use server"
 
 import { AsyncLocalStorage } from "async_hooks"
+import crypto from "node:crypto"
+
+function deterministicApprovalUuid(prefix: string, rawId: string): string {
+  const hash = crypto.createHash("sha256").update(`${prefix}:${rawId}`).digest()
+  hash[6] = (hash[6] & 0x0f) | 0x40
+  hash[8] = (hash[8] & 0x3f) | 0x80
+  const hex = hash.subarray(0, 16).toString("hex")
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
 import type {
   AcademicYear,
   ApprovalStatus,
@@ -2057,6 +2066,12 @@ export async function getInternalAssessments(filters?: {
   const approvalMap = new Map<string, any>()
   for (const apr of dbApprovalRequests) {
     approvalMap.set(apr.id.replace("apr-ia-", ""), apr)
+    if (apr.requestedDataJson) {
+      try {
+        const parsed = JSON.parse(apr.requestedDataJson)
+        if (parsed?.assessmentId) approvalMap.set(String(parsed.assessmentId), apr)
+      } catch {}
+    }
     if (apr.title) {
       approvalMap.set(apr.title.toLowerCase().trim(), apr)
     }
@@ -2300,7 +2315,7 @@ export async function saveIAMarks(
     // Update approval requests workflow state
     if (nextStatus === "submitted") {
       await tx.approval_requests.upsert({
-        where: { id: `apr-ia-${input.assessmentId}` },
+        where: { id: deterministicApprovalUuid("apr-ia", input.assessmentId) },
         update: {
           status: "PENDING",
           requestedDataJson: JSON.stringify({
@@ -2311,7 +2326,7 @@ export async function saveIAMarks(
           }),
         },
         create: {
-          id: `apr-ia-${input.assessmentId}`,
+          id: deterministicApprovalUuid("apr-ia", input.assessmentId),
           institutionId: activeTenantId,
           userId: user.id,
           requestType: "INTERNAL_ASSESSMENT",
@@ -2486,14 +2501,14 @@ export async function publishInternalAssessment(
   // Persist publication and audit log inside transaction
   await prisma.$transaction(async (tx: any) => {
     await tx.approval_requests.upsert({
-      where: { id: `apr-ia-${assessmentId}` },
+      where: { id: deterministicApprovalUuid("apr-ia", assessmentId) },
       update: {
         status: "APPROVED",
         adminRemarks: "Published to students by faculty.",
         reviewedAt: new Date(),
       },
       create: {
-        id: `apr-ia-${assessmentId}`,
+        id: deterministicApprovalUuid("apr-ia", assessmentId),
         institutionId: activeTenantId,
         userId: user.id,
         requestType: "INTERNAL_ASSESSMENT",
@@ -2563,14 +2578,14 @@ export async function requestIACorrection(
   // Persist correction request and audit log inside transaction
   await prisma.$transaction(async (tx: any) => {
     await tx.approval_requests.upsert({
-      where: { id: `apr-ia-${assessmentId}` },
+      where: { id: deterministicApprovalUuid("apr-ia", assessmentId) },
       update: {
         status: "RETURNED",
         adminRemarks: correctionNote,
         reviewedAt: new Date(),
       },
       create: {
-        id: `apr-ia-${assessmentId}`,
+        id: deterministicApprovalUuid("apr-ia", assessmentId),
         institutionId: activeTenantId,
         userId: user.id,
         requestType: "INTERNAL_ASSESSMENT",
@@ -3861,14 +3876,14 @@ export async function saveExamHallLog(
   }
 
   await prisma.approval_requests.upsert({
-    where: { id: `apr-hall-${dutyId}` },
+    where: { id: deterministicApprovalUuid("apr-hall", dutyId) },
     update: {
       status: "APPROVED",
       requestedDataJson: JSON.stringify({ dutyId, log }),
       reviewedAt: new Date(),
     },
     create: {
-      id: `apr-hall-${dutyId}`,
+      id: deterministicApprovalUuid("apr-hall", dutyId),
       institutionId: activeTenantId,
       userId: user.id,
       requestType: "EXAM_HALL_LOG",
@@ -4271,7 +4286,7 @@ export async function saveResultMarks(
     }
 
     await tx.approval_requests.upsert({
-      where: { id: `apr-res-${input.resultEntryId}` },
+      where: { id: deterministicApprovalUuid("apr-res", input.resultEntryId) },
       update: {
         status: input.entryStatus ? input.entryStatus.toUpperCase() : "PENDING",
         requestedDataJson: JSON.stringify({
@@ -4282,7 +4297,7 @@ export async function saveResultMarks(
         }),
       },
       create: {
-        id: `apr-res-${input.resultEntryId}`,
+        id: deterministicApprovalUuid("apr-res", input.resultEntryId),
         institutionId: activeTenantId,
         userId: user.id,
         requestType: "RESULT_MODERATION",
@@ -4349,13 +4364,13 @@ export async function publishResultEntry(
   }
 
   await prisma.approval_requests.upsert({
-    where: { id: `apr-pub-${resultEntryId}` },
+    where: { id: deterministicApprovalUuid("apr-pub", resultEntryId) },
     update: {
       status: entryStatus ? entryStatus.toUpperCase() : "APPROVED",
       reviewedAt: new Date(),
     },
     create: {
-      id: `apr-pub-${resultEntryId}`,
+      id: deterministicApprovalUuid("apr-pub", resultEntryId),
       institutionId: activeTenantId,
       userId: user.id,
       requestType: "RESULT_PUBLICATION",

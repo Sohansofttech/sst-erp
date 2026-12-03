@@ -6,6 +6,11 @@ import { signPasswordSetupToken } from "@/lib/auth/jwt";
 import { isValidUuid } from "@/lib/utils/credential-helpers";
 import { setBoundedMap } from "@/lib/cache/bounded-cache";
 import { assertStudentRegistrationCapacity } from "@/lib/billing/student-capacity";
+import {
+  acquireInstitutionAdvisoryLock,
+  lockAdmissionForUpdate,
+  lockFeeInvoiceForUpdate,
+} from "@/lib/db/concurrency";
 import { assertUserRegistrationCapacity } from "@/lib/billing/user-capacity";
 import {
   loadAllPersistedFeedbacks,
@@ -52,8 +57,8 @@ export async function recordAuditLog(
 ) {
   try {
     const id = crypto.randomUUID();
-    let effectiveActorUserId = data.actorUserId || null;
-    let effectiveUserId = data.userId || null;
+    let effectiveActorUserId = data.actorUserId && isValidUuid(data.actorUserId) ? data.actorUserId : null;
+    let effectiveUserId = data.userId && isValidUuid(data.userId) ? data.userId : null;
 
     // Verify foreign keys concurrently to prevent constraint violations that abort transactions
     if (client.user && (effectiveActorUserId || effectiveUserId)) {
@@ -881,6 +886,9 @@ export async function convertAdmissionApplicationToStudent(
   options?: { classId?: string; sectionId?: string; rollNumber?: string; actorUserId?: string }
 ) {
   return await db.$transaction(async (tx) => {
+    await lockAdmissionForUpdate(tx, applicationId, institutionId);
+    await acquireInstitutionAdvisoryLock(tx, institutionId, "student_number");
+
     const application = await tx.admissionApplication.findFirst({
       where: { id: applicationId, institutionId },
     });
@@ -901,6 +909,8 @@ export async function convertAdmissionApplicationToStudent(
     if (application.status === "REJECTED" || application.status === "CANCELLED") {
       throw new Error(`Cannot convert a ${application.status.toLowerCase()} admission application.`);
     }
+
+    await assertStudentRegistrationCapacity(tx, institutionId);
 
     // Collision-safe roll number & admission number generation (no User account or invite email created)
     let studentCount = 0;
@@ -954,9 +964,9 @@ export async function convertAdmissionApplicationToStudent(
         "addressLine", "city", "state", "postalCode", "batch",
         "currentSemester", "currentSection", "createdAt", "updatedAt"
       ) VALUES (
-        ${studentId}::uuid, ${institutionId}::uuid, NULL, ${application.firstName}, ${application.lastName}, ${application.fullName},
-        ${application.email.toLowerCase().trim()}, ${rollNumber}, ${admissionNumber}, ${application.phone || null}, ${application.gender || "OTHER"}::"Gender", 'ACTIVE'::"StudentStatus",
-        ${application.dob || new Date("2005-01-01")}, ${resolvedCourseId}::uuid, ${resolvedAcademicYearId}::uuid,
+        ${studentId}, ${institutionId}, NULL, ${application.firstName}, ${application.lastName}, ${application.fullName},
+        ${application.email.toLowerCase().trim()}, ${rollNumber}, ${admissionNumber}, ${application.phone || null}, ${application.gender || "OTHER"}, 'ACTIVE',
+        ${application.dob || new Date("2005-01-01")}, ${resolvedCourseId}, ${resolvedAcademicYearId},
         ${application.addressLine || null}, ${application.city || null}, ${application.state || null}, ${application.postalCode || null}, ${String(year)},
         1, ${options?.sectionId || "A"}, NOW(), NOW()
       )
@@ -967,7 +977,7 @@ export async function convertAdmissionApplicationToStudent(
         "id", "institutionId", "studentId", "academicYearId", "courseId",
         "semester", "section", "status", "enrolledDate"
       ) VALUES (
-        ${crypto.randomUUID()}::uuid, ${institutionId}::uuid, ${studentId}::uuid, ${resolvedAcademicYearId}::uuid, ${resolvedCourseId}::uuid,
+        ${crypto.randomUUID()}, ${institutionId}, ${studentId}, ${resolvedAcademicYearId}, ${resolvedCourseId},
         1, ${options?.sectionId || "A"}, 'ACTIVE', NOW()
       )
     `;
@@ -1518,8 +1528,8 @@ export async function createStudent(
     if (!effectiveAyId) {
       const newAyId = crypto.randomUUID();
       await tx.$executeRaw`
-        INSERT INTO academic_years (id, "institutionId", name, "startDate", "endDate", "isCurrent", "createdAt", status)
-        VALUES (${newAyId}, ${institutionId}, '2026-27', ${new Date("2026-06-01")}, ${new Date("2027-05-31")}, true, NOW(), 'ACTIVE')
+        INSERT INTO academic_years (id, "institutionId", name, "startDate", "endDate", "isCurrent", "createdAt", "updatedAt", status)
+        VALUES (${newAyId}, ${institutionId}, '2026-27', ${new Date("2026-06-01")}, ${new Date("2027-05-31")}, true, NOW(), NOW(), 'ACTIVE')
       `;
       effectiveAyId = newAyId;
     }
@@ -1536,8 +1546,8 @@ export async function createStudent(
     if (!effectiveCourseId) {
       const newCourseId = crypto.randomUUID();
       await tx.$executeRaw`
-        INSERT INTO courses (id, "institutionId", code, name, department, "totalSemesters", "createdAt", status)
-        VALUES (${newCourseId}, ${institutionId}, 'GEN-01', 'General Studies', 'Academics', 8, NOW(), 'ACTIVE')
+        INSERT INTO courses (id, "institutionId", code, name, department, "totalSemesters", "createdAt", "updatedAt", status)
+        VALUES (${newCourseId}, ${institutionId}, 'GEN-01', 'General Studies', 'Academics', 8, NOW(), NOW(), 'ACTIVE')
       `;
       effectiveCourseId = newCourseId;
     }
@@ -5167,27 +5177,36 @@ export async function createFeeInvoice(
     items: { description: string; amount: number }[];
   }
 ) {
-  const count = await db.feeInvoice.count({ where: { institutionId } });
-  const invoiceNumber = `INV-${new Date().getFullYear()}-${String(count + 1).padStart(5, "0")}`;
+  const invoice = await db.$transaction(async (tx) => {
+    await acquireInstitutionAdvisoryLock(tx, institutionId, "fee_invoice_number");
+    const count = await tx.feeInvoice.count({ where: { institutionId } });
+    const year = new Date().getFullYear();
+    let seq = count + 1;
+    let invoiceNumber = `INV-${year}-${String(seq).padStart(5, "0")}`;
+    while (await tx.feeInvoice.findFirst({ where: { institutionId, invoiceNumber }, select: { id: true } })) {
+      seq++;
+      invoiceNumber = `INV-${year}-${String(seq).padStart(5, "0")}`;
+    }
 
-  const invoice = await db.feeInvoice.create({
-    data: {
-      institutionId,
-      studentId: data.studentId,
-      invoiceNumber,
-      title: data.title,
-      totalAmount: data.totalAmount,
-      outstandingAmount: data.totalAmount,
-      dueDate: data.dueDate,
-      status: "UNPAID",
-      items: {
-        create: data.items.map((item) => ({
-          description: item.description,
-          amount: item.amount,
-        })),
+    return tx.feeInvoice.create({
+      data: {
+        institutionId,
+        studentId: data.studentId,
+        invoiceNumber,
+        title: data.title,
+        totalAmount: data.totalAmount,
+        outstandingAmount: data.totalAmount,
+        dueDate: data.dueDate,
+        status: "UNPAID",
+        items: {
+          create: data.items.map((item) => ({
+            description: item.description,
+            amount: item.amount,
+          })),
+        },
       },
-    },
-    include: { items: true },
+      include: { items: true },
+    });
   });
 
   await notifyStudentAndParents({
@@ -5222,6 +5241,7 @@ export async function recordFeePayment(
   }
 
   return await db.$transaction(async (tx) => {
+    await lockFeeInvoiceForUpdate(tx, data.invoiceId, institutionId);
     const invoice = await tx.feeInvoice.findFirst({
       where: { id: data.invoiceId, institutionId },
     });
@@ -5254,7 +5274,7 @@ export async function recordFeePayment(
         studentId: data.studentId || invoice.studentId,
         amount: data.amount,
         paymentMethod: data.paymentMethod,
-        transactionRef: data.transactionRef || `TXN-${Date.now()}`,
+        transactionRef: data.transactionRef || `TXN-${Date.now()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`,
         status: "SUCCESS",
         backendVerified: true,
         verifiedAt: new Date(),
@@ -5360,10 +5380,11 @@ export async function assignFeeStructure(
     ? data.items
     : [{ description: data.title, amount: data.totalAmount }];
 
-  const currentCount = await db.feeInvoice.count({ where: { institutionId } });
   const year = new Date().getFullYear();
 
   const createdInvoices = await db.$transaction(async (tx) => {
+    await acquireInstitutionAdvisoryLock(tx, institutionId, "fee_invoice_number");
+    const currentCount = await tx.feeInvoice.count({ where: { institutionId } });
     const list = [];
     let idx = 1;
     for (const student of targetStudents) {
@@ -5444,6 +5465,7 @@ export async function applyFeeConcession(
   }
 
   return await db.$transaction(async (tx) => {
+    await lockFeeInvoiceForUpdate(tx, data.invoiceId, institutionId);
     const invoice = await tx.feeInvoice.findFirst({
       where: { id: data.invoiceId, institutionId },
     });
@@ -5843,6 +5865,7 @@ export async function processFeeRefund(
   if (!data.reason?.trim()) throw new Error("Refund reason is required.");
 
   return await db.$transaction(async (tx) => {
+    await acquireInstitutionAdvisoryLock(tx, institutionId, "fee_refund");
     const payment = await tx.feePayment.findFirst({
       where: { id: data.paymentId, institutionId },
       include: { invoice: true, student: true },
@@ -5855,6 +5878,14 @@ export async function processFeeRefund(
     }
     if (data.amount > payment.amount) {
       throw new Error(`Refund amount (₹${data.amount}) exceeds original payment (₹${payment.amount}).`);
+    }
+
+    await lockFeeInvoiceForUpdate(tx, payment.invoiceId, institutionId);
+    const lockedInvoice = await tx.feeInvoice.findFirst({
+      where: { id: payment.invoiceId, institutionId },
+    });
+    if (!lockedInvoice) {
+      throw new Error("Fee invoice not found or does not belong to this institution.");
     }
 
     const key = `fee_refunds:${institutionId}`;
@@ -5870,7 +5901,7 @@ export async function processFeeRefund(
       );
     }
 
-    const invoice = payment.invoice;
+    const invoice = lockedInvoice;
     const newPaid = Math.max(0, invoice.paidAmount - data.amount);
     const newOutstanding = Math.min(invoice.totalAmount, invoice.outstandingAmount + data.amount);
     const newStatus = newOutstanding === 0 ? "PAID" : newPaid > 0 ? "PARTIAL" : "UNPAID";
@@ -6837,9 +6868,12 @@ export async function processApprovalRequest(
 
     // Status is APPROVED: Execute Atomic Student & User Provisioning
     const result = await db.$transaction(async (tx) => {
+      await lockAdmissionForUpdate(tx, requestId, institutionId);
+      await acquireInstitutionAdvisoryLock(tx, institutionId, "student_number");
+
       // Re-validate and ensure exclusive processing
-      const app = await tx.admissionApplication.findUnique({
-        where: { id: requestId },
+      const app = await tx.admissionApplication.findFirst({
+        where: { id: requestId, institutionId },
       });
       if (!app || (app.status !== "SUBMITTED" && app.status !== "UNDER_REVIEW")) {
         if (app?.status === "APPROVED") {
@@ -6922,8 +6956,9 @@ export async function processApprovalRequest(
         });
       }
 
-      // If student profile does not exist yet, generate collision-free rollNumber & admissionNumber
+      // If student profile does not exist yet, enforce capacity and generate collision-free rollNumber & admissionNumber
       if (!student) {
+        await assertStudentRegistrationCapacity(tx, institutionId);
         const existingStudentCount = await tx.student.count({
           where: { institutionId },
         });
@@ -7159,9 +7194,15 @@ export async function processApprovalRequest(
         }
       }
 
-      await tx.$executeRaw`
-        UPDATE admission_applications SET remarks = ${adminRemarks || "Application approved. Student enrolled."}, "reviewedByUserId" = ${effectiveReviewerUserId}, "reviewedAt" = NOW() WHERE id = ${requestId}
-      `;
+      try {
+        await tx.$executeRaw`
+          UPDATE admission_applications
+          SET remarks = ${adminRemarks || "Application approved. Student enrolled."}, "reviewedByUserId" = ${effectiveReviewerUserId}, "reviewedAt" = NOW()
+          WHERE id = ${requestId} AND "institutionId" = ${institutionId}
+        `;
+      } catch (err: any) {
+        console.warn("[processApprovalRequest] Non-blocking remarks/reviewer metadata sync:", err?.message || err);
+      }
 
       // Audit log
       await recordAuditLog(tx, {

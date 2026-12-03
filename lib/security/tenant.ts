@@ -19,7 +19,9 @@ export interface DivisionContextLike {
 export function assertTenant(session: SessionUser, targetInstitutionId: string): void {
   if (session.role === "SUPER_ADMIN") return; // Super admin cross-tenant bypass permitted only for system audits
 
-  if (session.institutionId !== targetInstitutionId) {
+  const userInst = typeof session.institutionId === "string" ? session.institutionId.trim() : "";
+  const targetInst = typeof targetInstitutionId === "string" ? targetInstitutionId.trim() : "";
+  if (!userInst || !targetInst || userInst !== targetInst) {
     throw new ForbiddenError("Tenant violation: cross-institution access is strictly forbidden.");
   }
 }
@@ -48,9 +50,17 @@ export function assertDivisionTenant(
   resourceDivisionId: string | null | undefined,
   resourceInstitutionId?: string
 ): void {
+  const ctxInst = typeof context.institutionId === "string" ? context.institutionId.trim() : "";
+  if (!ctxInst) {
+    throw new ForbiddenError("Tenant violation: authenticated institutionId is required.");
+  }
+
   // Tier 1: Root Tenant Boundary
-  if (resourceInstitutionId && resourceInstitutionId !== context.institutionId) {
-    throw new ForbiddenError("Cross-tenant access violation: Resource belongs to a different institution.");
+  if (resourceInstitutionId !== undefined) {
+    const resInst = typeof resourceInstitutionId === "string" ? resourceInstitutionId.trim() : "";
+    if (!resInst || resInst !== ctxInst) {
+      throw new ForbiddenError("Cross-tenant access violation: Resource belongs to a different institution.");
+    }
   }
 
   // Tier 2: Division Scope (unscoped resources e.g. shared facilities are allowed)

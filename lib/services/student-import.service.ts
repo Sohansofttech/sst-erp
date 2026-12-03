@@ -591,7 +591,7 @@ export async function validateStudentImportRows(
       : Promise.resolve([]),
     candidateEmails.length > 0 && typeof (db as any).user?.findMany === "function"
       ? (db as any).user.findMany({
-          where: { email: { in: candidateEmails } },
+          where: { institutionId, email: { in: candidateEmails } },
           select: { id: true, email: true, institutionId: true, role: true },
         })
       : Promise.resolve([]),

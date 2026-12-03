@@ -137,6 +137,14 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, error: "Assignment ID required" }, { status: 400 });
       }
 
+      const assignment = await db.assignment.findFirst({
+        where: { id: assignmentId, institutionId: session.institutionId },
+        select: { id: true },
+      });
+      if (!assignment) {
+        return NextResponse.json({ success: false, error: "Assignment not found" }, { status: 404 });
+      }
+
       const submission = await db.assignmentSubmission.upsert({
         where: {
           assignmentId_studentId: {
@@ -172,9 +180,9 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: false, error: "Quiz ID and answers required" }, { status: 400 });
       }
 
-      // Grade the quiz
-      const quiz = await db.quiz.findUnique({
-        where: { id: quizId },
+      // Grade the quiz (strictly scoped to student's institution)
+      const quiz = await db.quiz.findFirst({
+        where: { id: quizId, institutionId: session.institutionId },
         include: { questions: true },
       });
 

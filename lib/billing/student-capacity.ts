@@ -15,7 +15,7 @@ export async function assertStudentRegistrationCapacity(
   const lockedInstitutions = await tx.$queryRaw<Array<{ id: string }>>`
     SELECT id
     FROM institutions
-    WHERE id = ${institutionId}::uuid
+    WHERE id::text = ${institutionId}
     FOR UPDATE
   `;
   if (lockedInstitutions.length === 0) {

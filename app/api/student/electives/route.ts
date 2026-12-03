@@ -72,6 +72,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Elective course ID required" }, { status: 400 });
     }
 
+    const electiveCourse = await db.electiveCourse.findFirst({
+      where: { id: electiveCourseId, institutionId: session.institutionId },
+      select: { id: true },
+    });
+    if (!electiveCourse) {
+      return NextResponse.json({ success: false, error: "Elective course not found" }, { status: 404 });
+    }
+
     const selection = await db.electiveSelection.upsert({
       where: {
         studentId_electiveCourseId: {

@@ -144,10 +144,22 @@ export async function addLibraryBook(
     description: data.description?.trim(),
   };
 
+  let resolvedActorUserId = actorUserId;
+  if (!resolvedActorUserId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(resolvedActorUserId)) {
+    const fallbackAdmin = await db.user.findFirst({
+      where: { institutionId, isActive: true, role: { in: ["ADMIN", "INSTITUTION_ADMIN"] } },
+      select: { id: true },
+    });
+    if (!fallbackAdmin) {
+      throw new Error("A valid institution administrator userId is required to create a library record.");
+    }
+    resolvedActorUserId = fallbackAdmin.id;
+  }
+
   const record = await db.approvalRequest.create({
     data: {
       institutionId,
-      userId: actorUserId || "admin",
+      userId: resolvedActorUserId,
       requestType: "LIBRARY_BOOK",
       title: data.title.trim(),
       requestedDataJson: JSON.stringify(payload),

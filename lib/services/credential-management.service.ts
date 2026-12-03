@@ -1604,10 +1604,16 @@ export async function resendInvitation(options: {
 
   // 3. Security: Invalidate previous setup token by cycling the setup marker on the user record
   const freshMarker = `INVITED_${Date.now()}_${crypto.randomUUID()}`;
-  await db.user.update({
-    where: { id: statusRes.userId },
+  const markerUpdate = await db.user.updateMany({
+    where: { id: statusRes.userId, institutionId },
     data: { passwordHash: freshMarker },
   });
+  if (markerUpdate.count === 0) {
+    return {
+      success: false,
+      message: "Account does not belong to the active institution.",
+    };
+  }
 
   // 4. Generate secure single-use token tied to the fresh marker
   const setupToken = await signPasswordSetupToken({
