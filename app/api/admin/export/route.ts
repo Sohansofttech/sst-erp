@@ -31,6 +31,8 @@ export async function GET(req: NextRequest) {
     await requireReadReq(req, institutionId);
     const type = (req.nextUrl.searchParams.get("type") || "students").toLowerCase();
     const format = (req.nextUrl.searchParams.get("format") || "json").toLowerCase();
+    const limitParam = Number(req.nextUrl.searchParams.get("limit"));
+    const exportLimit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(Math.floor(limitParam), 5000) : 5000;
 
     let rows: Record<string, any>[] = [];
 
@@ -38,11 +40,27 @@ export async function GET(req: NextRequest) {
       case "students": {
         const students = await db.student.findMany({
           where: { institutionId },
-          include: {
+          select: {
+            id: true,
+            admissionNumber: true,
+            rollNumber: true,
+            fullName: true,
+            firstName: true,
+            lastName: true,
+            email: true,
+            institutionalEmail: true,
+            phone: true,
+            gender: true,
+            bloodGroup: true,
+            status: true,
+            currentSemester: true,
+            currentSection: true,
+            createdAt: true,
             currentCourse: { select: { name: true } },
             currentDepartment: { select: { name: true } },
           },
           orderBy: { createdAt: "desc" },
+          take: exportLimit,
         });
 
         rows = students.map((s) => ({
@@ -109,10 +127,18 @@ export async function GET(req: NextRequest) {
       case "fees": {
         const invoices = await db.feeInvoice.findMany({
           where: { institutionId },
-          include: {
+          select: {
+            invoiceNumber: true,
+            totalAmount: true,
+            paidAmount: true,
+            outstandingAmount: true,
+            status: true,
+            dueDate: true,
+            createdAt: true,
             student: { select: { fullName: true, rollNumber: true, admissionNumber: true } },
           },
           orderBy: { createdAt: "desc" },
+          take: exportLimit,
         });
 
         rows = invoices.map((inv) => ({
@@ -148,11 +174,18 @@ export async function GET(req: NextRequest) {
       case "exams": {
         const results = await db.examResult.findMany({
           where: { institutionId },
-          include: {
+          select: {
+            id: true,
+            totalMarks: true,
+            maxMarks: true,
+            grade: true,
+            isPassed: true,
+            publishedAt: true,
             student: { select: { fullName: true, rollNumber: true, admissionNumber: true } },
             subject: { select: { name: true, code: true } },
           },
           orderBy: { publishedAt: "desc" },
+          take: exportLimit,
         });
 
         rows = results.map((r) => ({

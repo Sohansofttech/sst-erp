@@ -4,6 +4,7 @@ import { sendAnnouncementNotification, sendPasswordSetupInvitation, sendRoleCred
 import { sendNotification, notifyStudentAndParents } from "./notification.service";
 import { signPasswordSetupToken } from "@/lib/auth/jwt";
 import { isValidUuid } from "@/lib/utils/credential-helpers";
+import { setBoundedMap } from "@/lib/cache/bounded-cache";
 import { assertStudentRegistrationCapacity } from "@/lib/billing/student-capacity";
 import { assertUserRegistrationCapacity } from "@/lib/billing/user-capacity";
 import {
@@ -1770,13 +1771,45 @@ export async function getGuardians(institutionId: string) {
     const [accounts, archivedSetting] = await Promise.all([
       db.guardianAccount.findMany({
         where: { institutionId },
-        include: {
+        select: {
+          id: true,
+          userId: true,
+          fullName: true,
+          phone: true,
+          relationship: true,
+          occupation: true,
+          address: true,
+          createdAt: true,
           guardianLinks: {
-            include: { student: true },
+            select: {
+              id: true,
+              studentId: true,
+              isVerified: true,
+              canAccessPortal: true,
+              relationship: true,
+              student: {
+                select: {
+                  id: true,
+                  fullName: true,
+                  rollNumber: true,
+                  admissionNumber: true,
+                },
+              },
+            },
           },
-          user: true,
+          user: {
+            select: {
+              id: true,
+              email: true,
+              isActive: true,
+              status: true,
+              passwordHash: true,
+              lastLoginAt: true,
+            },
+          },
         },
         orderBy: { createdAt: "desc" },
+        take: 500,
       }),
       db.platformSetting
         .findUnique({
@@ -2307,10 +2340,20 @@ export async function getStaff(institutionId: string) {
             ],
           },
         },
-        include: {
+        select: {
+          id: true,
+          institutionId: true,
+          fullName: true,
+          email: true,
+          phone: true,
+          role: true,
+          isActive: true,
+          status: true,
+          createdAt: true,
           teacherProfile: true,
         },
         orderBy: { createdAt: "desc" },
+        take: 500,
       }),
       db.platformSetting
         .findUnique({
@@ -2792,7 +2835,7 @@ export async function getAcademicYears(institutionId: string) {
     ...ay,
     terms: termsByYearId[ay.id] || [],
   }));
-  adminAcademicYearsCache.set(institutionId, { data: result, timestamp: Date.now() });
+  setBoundedMap(adminAcademicYearsCache, institutionId, { data: result, timestamp: Date.now() }, 500, (v, now) => now - v.timestamp >= 30_000);
   return result;
 }
 
@@ -3056,7 +3099,7 @@ export async function getDepartments(institutionId: string) {
       });
     });
 
-    adminDepartmentsCache.set(institutionId, { data: result, timestamp: Date.now() });
+    setBoundedMap(adminDepartmentsCache, institutionId, { data: result, timestamp: Date.now() }, 500, (v, now) => now - v.timestamp >= 30_000);
     return result;
   } catch (err: any) {
     console.warn("[getDepartments] Error deriving departments:", err?.message);
@@ -3169,7 +3212,7 @@ export async function getCourses(institutionId: string) {
     ...c,
     departmentName: c.department || undefined,
   }));
-  adminCoursesCache.set(institutionId, { data: result, timestamp: Date.now() });
+  setBoundedMap(adminCoursesCache, institutionId, { data: result, timestamp: Date.now() }, 500, (v, now) => now - v.timestamp >= 30_000);
   return result;
 }
 
@@ -3870,67 +3913,124 @@ export async function markStudentAttendance(
   }
 
   return await db.$transaction(async (tx) => {
-    const results = [];
-    for (const r of records) {
-      // Find or create enrollment for student
-      let enrollment = await tx.enrollment.findFirst({
-        where: { institutionId, studentId: r.studentId },
-      });
+    const studentIds = Array.from(new Set(records.map((r) => r.studentId)));
+    const subjectIds = Array.from(new Set(records.map((r) => r.subjectId)));
+    const dates = Array.from(new Set(records.map((r) => r.date)));
 
-      if (!enrollment) {
-        const student = await tx.student.findFirst({
-          where: { id: r.studentId, institutionId },
-        });
-        const ay = await tx.academicYear.findFirst({
-          where: { institutionId, isCurrent: true },
-        });
-        if (student && ay && student.currentCourseId) {
-          enrollment = await tx.enrollment.create({
-            data: {
+    const [existingEnrollments, studentsList, currentAy, existingAttendance] = await Promise.all([
+      studentIds.length > 0
+        ? tx.enrollment.findMany({
+            where: { institutionId, studentId: { in: studentIds } },
+            select: { id: true, studentId: true },
+          })
+        : Promise.resolve([]),
+      studentIds.length > 0
+        ? tx.student.findMany({
+            where: { institutionId, id: { in: studentIds } },
+            select: { id: true, currentCourseId: true, currentSemester: true },
+          })
+        : Promise.resolve([]),
+      tx.academicYear.findFirst({
+        where: { institutionId, isCurrent: true },
+        select: { id: true },
+      }),
+      studentIds.length > 0
+        ? tx.attendanceRecord.findMany({
+            where: {
               institutionId,
-              studentId: r.studentId,
-              academicYearId: ay.id,
-              courseId: student.currentCourseId,
-              semester: student.currentSemester || 1,
-              status: "ACTIVE",
+              studentId: { in: studentIds },
+              subjectId: { in: subjectIds },
+              date: { in: dates },
             },
-          });
+            select: { id: true, studentId: true, subjectId: true, date: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const enrollmentByStudent = new Map<string, string>();
+    for (const enr of existingEnrollments) {
+      if (!enrollmentByStudent.has(enr.studentId)) {
+        enrollmentByStudent.set(enr.studentId, enr.id);
+      }
+    }
+    const studentById = new Map(studentsList.map((s) => [s.id, s]));
+    const existingAttMap = new Map<string, string>();
+    for (const att of existingAttendance) {
+      existingAttMap.set(`${att.studentId}|${att.subjectId}|${att.date.getTime()}`, att.id);
+    }
+
+    const enrollmentsToCreate: Array<{
+      id: string;
+      institutionId: string;
+      studentId: string;
+      academicYearId: string;
+      courseId: string;
+      semester: number;
+      status: string;
+    }> = [];
+    if (currentAy) {
+      for (const sid of studentIds) {
+        if (!enrollmentByStudent.has(sid)) {
+          const st = studentById.get(sid);
+          if (st && st.currentCourseId) {
+            const enrId = crypto.randomUUID();
+            enrollmentByStudent.set(sid, enrId);
+            enrollmentsToCreate.push({
+              id: enrId,
+              institutionId,
+              studentId: sid,
+              academicYearId: currentAy.id,
+              courseId: st.currentCourseId,
+              semester: st.currentSemester || 1,
+              status: "ACTIVE",
+            });
+          }
         }
       }
+    }
+    if (enrollmentsToCreate.length > 0) {
+      await tx.enrollment.createMany({ data: enrollmentsToCreate, skipDuplicates: true });
+    }
 
-      if (enrollment) {
-        const existing = await tx.attendanceRecord.findFirst({
-          where: {
-            institutionId,
-            studentId: r.studentId,
-            subjectId: r.subjectId,
-            date: r.date,
-          },
+    const toCreate: Array<{
+      institutionId: string;
+      studentId: string;
+      enrollmentId: string;
+      subjectId: string;
+      date: Date;
+      status: string;
+      remarks?: string;
+    }> = [];
+    const results: any[] = [];
+
+    for (const r of records) {
+      const enrollmentId = enrollmentByStudent.get(r.studentId);
+      if (!enrollmentId) continue;
+
+      const existingId = existingAttMap.get(`${r.studentId}|${r.subjectId}|${r.date.getTime()}`);
+      if (existingId) {
+        results.push(
+          await tx.attendanceRecord.update({
+            where: { id: existingId },
+            data: { status: r.status, remarks: r.remarks },
+          })
+        );
+      } else {
+        toCreate.push({
+          institutionId,
+          studentId: r.studentId,
+          enrollmentId,
+          subjectId: r.subjectId,
+          date: r.date,
+          status: r.status,
+          remarks: r.remarks,
         });
-
-        if (existing) {
-          results.push(
-            await tx.attendanceRecord.update({
-              where: { id: existing.id },
-              data: { status: r.status, remarks: r.remarks },
-            })
-          );
-        } else {
-          results.push(
-            await tx.attendanceRecord.create({
-              data: {
-                institutionId,
-                studentId: r.studentId,
-                enrollmentId: enrollment.id,
-                subjectId: r.subjectId,
-                date: r.date,
-                status: r.status,
-                remarks: r.remarks,
-              },
-            })
-          );
-        }
       }
+    }
+
+    if (toCreate.length > 0) {
+      await tx.attendanceRecord.createMany({ data: toCreate });
+      results.push(...toCreate);
     }
     return results;
   });
@@ -4441,27 +4541,24 @@ export async function createIAAssessment(
   const conductedDate = data.assessmentDate ? new Date(data.assessmentDate) : new Date();
   const assessmentName = data.name.trim();
 
-  // Insert assessment records for all enrolled students
-  const createdRecords: any[] = [];
+  // Insert assessment records for all enrolled students in one batch
+  const recordsToInsert = activeEnrollments.map((enr) => ({
+    id: crypto.randomUUID(),
+    institutionId,
+    studentId: enr.studentId,
+    enrollmentId: enr.id,
+    subjectId,
+    assessmentName,
+    maxMarks: data.maxMarks,
+    marksObtained: 0,
+    weightage: data.weightagePercentage,
+    conductedDate,
+    remarks: null,
+  }));
+
   await db.$transaction(async (tx) => {
-    for (const enr of activeEnrollments) {
-      const recordId = crypto.randomUUID();
-      const rec = await tx.assessmentRecord.create({
-        data: {
-          id: recordId,
-          institutionId,
-          studentId: enr.studentId,
-          enrollmentId: enr.id,
-          subjectId,
-          assessmentName,
-          maxMarks: data.maxMarks,
-          marksObtained: 0,
-          weightage: data.weightagePercentage,
-          conductedDate,
-          remarks: null,
-        },
-      });
-      createdRecords.push(rec);
+    if (recordsToInsert.length > 0) {
+      await tx.assessmentRecord.createMany({ data: recordsToInsert });
     }
 
     // Create approval request tracking record
@@ -4512,7 +4609,7 @@ export async function createIAAssessment(
   });
 
   return {
-    id: createdRecords[0]?.id || crypto.randomUUID(),
+    id: recordsToInsert[0]?.id || crypto.randomUUID(),
     institutionId,
     name: assessmentName,
     title: assessmentName,
@@ -4555,22 +4652,35 @@ export async function saveIAAssessmentMarks(
     }
   }
 
-  await db.$transaction(async (tx) => {
-    for (const item of marks) {
-      const isAbsent = Boolean(item.isAbsent);
-      const marksObtained = isAbsent ? 0 : (item.marksObtained ?? 0);
-      const remarks = isAbsent ? "ABSENT" : (item.remarks ?? null);
+  const groupedMarks = new Map<
+    string,
+    { marksObtained: number; remarks: string | null; studentIds: string[] }
+  >();
+  for (const item of marks) {
+    const isAbsent = Boolean(item.isAbsent);
+    const marksObtained = isAbsent ? 0 : (item.marksObtained ?? 0);
+    const remarks = isAbsent ? "ABSENT" : (item.remarks ?? null);
+    const key = `${marksObtained}\0${remarks ?? ""}`;
+    const existing = groupedMarks.get(key);
+    if (existing) {
+      existing.studentIds.push(item.studentId);
+    } else {
+      groupedMarks.set(key, { marksObtained, remarks, studentIds: [item.studentId] });
+    }
+  }
 
+  await db.$transaction(async (tx) => {
+    for (const group of groupedMarks.values()) {
       await tx.assessmentRecord.updateMany({
         where: {
           institutionId,
           assessmentName,
           subjectId,
-          studentId: item.studentId,
+          studentId: { in: group.studentIds },
         },
         data: {
-          marksObtained,
-          remarks,
+          marksObtained: group.marksObtained,
+          remarks: group.remarks,
         },
       });
     }
@@ -4611,15 +4721,33 @@ export async function getResultBatches(institutionId: string) {
     const schedules = await db.examSchedule.findMany({
       where: { institutionId },
       include: {
-        academicYear: true,
+        academicYear: { select: { id: true, name: true } },
         results: {
           include: {
-            student: true,
-            subject: true,
+            student: {
+              select: {
+                id: true,
+                firstName: true,
+                lastName: true,
+                fullName: true,
+                rollNumber: true,
+                currentSemester: true,
+                currentSection: true,
+              },
+            },
+            subject: {
+              select: {
+                id: true,
+                code: true,
+                name: true,
+                credits: true,
+              },
+            },
           },
         },
       },
       orderBy: { startDate: "desc" },
+      take: 50,
     });
 
     return schedules.map((s) => {
@@ -4825,7 +4953,7 @@ export async function saveExamResults(
   };
 
   await db.$transaction(async (tx) => {
-    for (const res of results) {
+    const computedRows = results.map((res) => {
       const maxMarks = res.maxMarks || 100;
       const totalMarks = (res.internalMarks || 0) + (res.externalMarks || 0);
 
@@ -4839,37 +4967,67 @@ export async function saveExamResults(
       const { grade, gradePoint, isPassed } = resolveGrade(percent);
       const credits = res.credits || 4;
 
-      const recordId = `res-${examScheduleId}-${res.studentId}-${subjectId}`;
+      return {
+        id: `res-${examScheduleId}-${res.studentId}-${subjectId}`,
+        studentId: res.studentId,
+        internalMarks: res.internalMarks,
+        externalMarks: res.externalMarks,
+        totalMarks,
+        maxMarks,
+        grade,
+        gradePoint,
+        credits,
+        isPassed,
+      };
+    });
 
-      await tx.examResult.upsert({
-        where: { id: recordId },
-        update: {
-          internalMarks: res.internalMarks,
-          externalMarks: res.externalMarks,
-          totalMarks,
-          maxMarks,
-          grade,
-          gradePoint,
-          credits,
-          isPassed,
-        },
-        create: {
-          id: recordId,
-          institutionId,
-          examScheduleId,
-          studentId: res.studentId,
-          subjectId,
-          internalMarks: res.internalMarks,
-          externalMarks: res.externalMarks,
-          totalMarks,
-          maxMarks,
-          grade,
-          gradePoint,
-          credits,
-          isPassed,
-          isSupplementary: !isPassed,
-          attemptNumber: 1,
-          publishedAt: new Date(),
+    const recordIds = computedRows.map((r) => r.id);
+    const existingRows = recordIds.length > 0
+      ? await tx.examResult.findMany({
+          where: { id: { in: recordIds } },
+          select: { id: true },
+        })
+      : [];
+    const existingIdSet = new Set(existingRows.map((r) => r.id));
+
+    const toCreate = computedRows
+      .filter((r) => !existingIdSet.has(r.id))
+      .map((r) => ({
+        id: r.id,
+        institutionId,
+        examScheduleId,
+        studentId: r.studentId,
+        subjectId,
+        internalMarks: r.internalMarks,
+        externalMarks: r.externalMarks,
+        totalMarks: r.totalMarks,
+        maxMarks: r.maxMarks,
+        grade: r.grade,
+        gradePoint: r.gradePoint,
+        credits: r.credits,
+        isPassed: r.isPassed,
+        isSupplementary: !r.isPassed,
+        attemptNumber: 1,
+        publishedAt: new Date(),
+      }));
+
+    if (toCreate.length > 0) {
+      await tx.examResult.createMany({ data: toCreate });
+    }
+
+    for (const r of computedRows) {
+      if (!existingIdSet.has(r.id)) continue;
+      await tx.examResult.update({
+        where: { id: r.id },
+        data: {
+          internalMarks: r.internalMarks,
+          externalMarks: r.externalMarks,
+          totalMarks: r.totalMarks,
+          maxMarks: r.maxMarks,
+          grade: r.grade,
+          gradePoint: r.gradePoint,
+          credits: r.credits,
+          isPassed: r.isPassed,
         },
       });
     }
@@ -4990,6 +5148,7 @@ export async function getFeeInvoices(institutionId: string, studentId?: string) 
         },
       },
       orderBy: { dueDate: "asc" },
+      ...(studentId ? {} : { take: 200 }),
     });
     return invoices || [];
   } catch (err: any) {
@@ -6262,32 +6421,48 @@ export async function getNotifications(institutionId: string) {
   try {
     const list = await db.notification.findMany({
       where: { institutionId },
-      include: {
-        recipients: {
-          select: {
-            id: true,
-            userId: true,
-            isRead: true,
-            readAt: true,
-            user: { select: { fullName: true, name: true, email: true, role: true } },
-          },
-        },
+      select: {
+        id: true,
+        institutionId: true,
+        title: true,
+        message: true,
+        category: true,
+        audienceRole: true,
+        createdAt: true,
       },
       orderBy: { createdAt: "desc" },
+      take: 100,
     });
     if (list && list.length > 0) {
-      return list.map((n) => ({
-        id: n.id,
-        institutionId: n.institutionId,
-        title: n.title,
-        message: n.message,
-        category: n.category,
-        audienceRole: n.audienceRole,
-        createdAt: n.createdAt,
-        totalRecipients: n.recipients.length,
-        readCount: n.recipients.filter((r) => r.isRead).length,
-        recipients: n.recipients,
-      }));
+      const notificationIds = list.map((n) => n.id);
+      const counts = await db.notificationRecipient.groupBy({
+        by: ["notificationId", "isRead"],
+        where: { notificationId: { in: notificationIds } },
+        _count: { _all: true },
+      });
+      const statsMap = new Map<string, { total: number; read: number }>();
+      for (const c of counts) {
+        const entry = statsMap.get(c.notificationId) || { total: 0, read: 0 };
+        const n = c._count?._all ?? 0;
+        entry.total += n;
+        if (c.isRead) entry.read += n;
+        statsMap.set(c.notificationId, entry);
+      }
+      return list.map((n) => {
+        const s = statsMap.get(n.id) || { total: 0, read: 0 };
+        return {
+          id: n.id,
+          institutionId: n.institutionId,
+          title: n.title,
+          message: n.message,
+          category: n.category,
+          audienceRole: n.audienceRole,
+          createdAt: n.createdAt,
+          totalRecipients: s.total,
+          readCount: s.read,
+          recipients: [],
+        };
+      });
     }
     return [];
   } catch (err: any) {
@@ -7899,22 +8074,36 @@ export async function restoreGuardian(
 }
 
 export async function getCampusServicesOverview(institutionId: string) {
-  const [hostelAllocations, transportAllocations, resourceBookings, serviceRequests] = await Promise.all([
+  const [
+    hostelAllocations,
+    totalHostelAllocations,
+    transportAllocations,
+    totalTransportAllocations,
+    resourceBookings,
+    totalResourceBookings,
+    serviceRequests,
+  ] = await Promise.all([
     db.hostelAllocation.findMany({
       where: { institutionId },
       include: { student: { select: { fullName: true, rollNumber: true } } },
       orderBy: { allocatedDate: "desc" },
+      take: 100,
     }),
+    db.hostelAllocation.count({ where: { institutionId } }),
     db.transportAllocation.findMany({
       where: { institutionId },
       include: { student: { select: { fullName: true, rollNumber: true } } },
       orderBy: { routeNumber: "asc" },
+      take: 100,
     }),
+    db.transportAllocation.count({ where: { institutionId } }),
     db.resourceBooking.findMany({
       where: { institutionId },
       include: { student: { select: { fullName: true, rollNumber: true } } },
       orderBy: { bookingDate: "desc" },
+      take: 100,
     }),
+    db.resourceBooking.count({ where: { institutionId } }),
     db.approvalRequest.findMany({
       where: {
         institutionId,
@@ -7928,10 +8117,15 @@ export async function getCampusServicesOverview(institutionId: string) {
 
   return {
     hostel: {
-      totalAllocations: hostelAllocations.length,
+      totalAllocations: totalHostelAllocations,
       allocations: hostelAllocations,
     },
     transport: {
+      totalAllocations: totalTransportAllocations,
+      allocations: transportAllocations,
+    },
+    bookings: {
+      totalBookings: totalResourceBookings,
       totalAllocations: transportAllocations.length,
       allocations: transportAllocations,
     },
@@ -8124,7 +8318,7 @@ export async function getVisitorPasses(institutionId: string, take = 50) {
         issuedBy: "Officer Ramesh (Goods Gate)",
       },
     ];
-    globalVisitorPassRegistry.set(institutionId, list);
+    setBoundedMap(globalVisitorPassRegistry, institutionId, list, 200);
   }
   return list.slice(0, take);
 }
@@ -8165,7 +8359,7 @@ export async function createVisitorPass(
     status: "CHECKED_IN",
     issuedBy: data.issuedBy || "Security Desk",
   };
-  globalVisitorPassRegistry.set(institutionId, [newPass, ...current]);
+  setBoundedMap(globalVisitorPassRegistry, institutionId, [newPass, ...current], 200);
   return newPass;
 }
 
@@ -8184,7 +8378,7 @@ export async function checkoutVisitorPass(institutionId: string, passId: string)
       ? { ...p, status: "CHECKED_OUT", checkOutTime: new Date().toISOString() }
       : p
   );
-  globalVisitorPassRegistry.set(institutionId, updated);
+  setBoundedMap(globalVisitorPassRegistry, institutionId, updated, 200);
   return updated.find((p) => p.id === passId || p.passNumber === passId);
 }
 
@@ -8474,27 +8668,43 @@ export async function updateStudentFeedback(
 // ----------------------------------------------------------------------------
 export async function getAdminAssignments(institutionId: string) {
   try {
-    const list = await db.assignment.findMany({
-      where: { institutionId },
-      include: {
-        subject: { include: { course: true } },
-        submissions: { include: { student: true } },
-      },
-      orderBy: { createdAt: "desc" },
-    });
-
-    let activeStudentsCount = 0;
-    try {
-      const countRes: any = await db.$queryRaw`
-        SELECT COUNT(*)::int as count
-        FROM students
-        WHERE "institutionId" = ${institutionId}
-          AND (status = 'ACTIVE' OR status IS NULL)
-      `;
-      activeStudentsCount = Number(countRes[0]?.count || 0);
-    } catch {
-      activeStudentsCount = 0;
-    }
+    const [list, activeStudentsCount] = await Promise.all([
+      db.assignment.findMany({
+        where: { institutionId },
+        include: {
+          subject: { include: { course: true } },
+          submissions: {
+            select: {
+              id: true,
+              studentId: true,
+              submittedAt: true,
+              score: true,
+              feedback: true,
+              status: true,
+              fileUrl: true,
+              textContent: true,
+              student: {
+                select: {
+                  rollNumber: true,
+                  firstName: true,
+                  lastName: true,
+                },
+              },
+            },
+          },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 100,
+      }),
+      db.student
+        .count({
+          where: {
+            institutionId,
+            status: "ACTIVE",
+          },
+        })
+        .catch(() => 0),
+    ]);
 
     return list.map((a) => {
       const submissions = a.submissions || [];

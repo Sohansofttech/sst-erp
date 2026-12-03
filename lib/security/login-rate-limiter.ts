@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import db from "@/lib/db";
+import { setBoundedMap } from "@/lib/cache/bounded-cache";
 
 export interface RateLimitCheckResult {
   allowed: boolean;
@@ -19,6 +20,12 @@ interface MemoryBucket {
   lockedUntil: number | null;
 }
 const memoryBuckets = new Map<string, MemoryBucket>();
+const MAX_MEMORY_BUCKETS = 10_000;
+
+function isMemoryBucketExpired(bucket: MemoryBucket, now: number): boolean {
+  if (bucket.lockedUntil && now < bucket.lockedUntil) return false;
+  return now - bucket.windowStart >= WINDOW_MS;
+}
 
 function normalizeIdentifierKey(identifier?: string | null): string | null {
   if (!identifier) return null;
@@ -67,7 +74,7 @@ function recordMemoryFailure(key: string, maxFailures: number, now: number): voi
       bucket.lockedUntil = now + LOCKOUT_MS;
     }
   }
-  memoryBuckets.set(key, bucket);
+  setBoundedMap(memoryBuckets, key, bucket, MAX_MEMORY_BUCKETS, isMemoryBucketExpired);
 }
 
 function resetMemoryBucket(key: string): void {

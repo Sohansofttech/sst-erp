@@ -121,6 +121,7 @@ export async function POST(req: NextRequest) {
     const branding = await saveInstitutionBranding({
       institutionId,
       themeConfig: sanitizedTheme,
+      currentBranding,
     });
 
     return NextResponse.json({

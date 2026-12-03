@@ -1,5 +1,6 @@
 import { ForbiddenError } from "@/lib/auth/errors";
 import { getRoleLandingRoute, isAdminPortalRole } from "@/lib/security/rbac";
+import type { PortalBrandingSnapshot } from "@/components/layout/PortalBrandingProvider";
 
 export type PortalRole = "STUDENT" | "PARENT";
 
@@ -9,6 +10,7 @@ export interface PortalAuthContext {
   institutionId: string;
   fullName: string;
   email: string;
+  branding: PortalBrandingSnapshot | null;
 }
 
 export interface PortalGuardUserRecord {
@@ -27,7 +29,11 @@ export interface PortalGuardSession {
   role?: string | null;
   fullName?: string | null;
   email?: string | null;
+  institutionName?: string | null;
   passwordSig?: string | null;
+  jti?: string;
+  iat?: number;
+  exp?: number;
 }
 
 export interface PortalPageGuardDeps {
@@ -36,6 +42,17 @@ export interface PortalPageGuardDeps {
   findUserById: (userId: string) => Promise<PortalGuardUserRecord | null>;
   computePasswordSignature: (passwordHash: string) => string;
   redirect: (url: string) => never;
+  resolveBranding?: (params: {
+    userId: string;
+    fullName: string;
+    email: string;
+    role: string;
+    institutionId?: string | null;
+    fallbackName?: string | null;
+    jti?: string;
+    iat?: number;
+    exp?: number;
+  }) => Promise<PortalBrandingSnapshot | null>;
 }
 
 export function getPortalLoginPath(requiredRole: PortalRole, errorCode?: string): string {
@@ -137,11 +154,28 @@ export async function verifyPortalPageAccessWithDeps(
     deps.redirect(redirectTarget);
   }
 
+  const fullName = dbUser.fullName || session.fullName || "";
+  const email = dbUser.email || session.email || "";
+  const branding = deps.resolveBranding
+    ? await deps.resolveBranding({
+        userId: dbUser.id,
+        fullName,
+        email,
+        role: liveRole,
+        institutionId: dbUser.institutionId,
+        fallbackName: session.institutionName,
+        jti: session.jti,
+        iat: session.iat,
+        exp: session.exp,
+      })
+    : null;
+
   return {
     userId: dbUser.id,
     role: requiredRole,
     institutionId: dbUser.institutionId,
-    fullName: dbUser.fullName || session.fullName || "",
-    email: dbUser.email || session.email || "",
+    fullName,
+    email,
+    branding,
   };
 }

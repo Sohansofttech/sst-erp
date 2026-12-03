@@ -3,6 +3,9 @@ import { connection } from "next/server";
 import db from "@/lib/db";
 import { getSession } from "@/lib/auth/session";
 import { computePasswordSignature } from "@/lib/auth/jwt";
+import { getClientSessionIdentity } from "@/lib/auth/client-session";
+import { resolveInstitutionBranding } from "@/lib/services/institution-branding.service";
+import type { PortalBrandingSnapshot } from "@/components/layout/PortalBrandingProvider";
 import {
   getPortalLoginPath,
   getPortalRedirectTarget,
@@ -24,6 +27,54 @@ export {
   type PortalPageGuardDeps,
   type PortalRole,
 };
+
+export async function resolveServerPortalBranding(params: {
+  userId: string;
+  fullName: string;
+  email: string;
+  role: string;
+  institutionId?: string | null;
+  fallbackName?: string | null;
+  jti?: string;
+  iat?: number;
+  exp?: number;
+}): Promise<PortalBrandingSnapshot | null> {
+  if (!params.institutionId) return null;
+  const rawRole = (params.role || "").toUpperCase();
+  if (rawRole !== "STUDENT" && rawRole !== "PARENT" && rawRole !== "GUARDIAN") {
+    return null;
+  }
+
+  try {
+    const resolved = await resolveInstitutionBranding(
+      params.institutionId,
+      params.fallbackName
+    );
+    const portalRole: PortalRole = rawRole === "STUDENT" ? "STUDENT" : "PARENT";
+    return {
+      institutionId: resolved.institutionId,
+      fullName: params.fullName,
+      email: params.email,
+      role: portalRole,
+      institutionName: resolved.displayName,
+      institutionCode: resolved.code,
+      institutionLogo: resolved.logoUrl,
+      themeConfig: resolved.themeConfig,
+      sessionIdentity: getClientSessionIdentity({
+        userId: params.userId,
+        email: params.email,
+        jti: params.jti,
+        iat: params.iat,
+        exp: params.exp,
+        institutionId: resolved.institutionId,
+        role: rawRole,
+      }),
+    };
+  } catch (err) {
+    console.warn("[PortalPageGuard] Branding resolution fallback:", err);
+    return null;
+  }
+}
 
 /**
  * Server-side session, live DB account, password signature, and role guard
@@ -51,5 +102,6 @@ export async function verifyPortalPageAccess(
       }),
     computePasswordSignature,
     redirect,
+    resolveBranding: resolveServerPortalBranding,
   });
 }

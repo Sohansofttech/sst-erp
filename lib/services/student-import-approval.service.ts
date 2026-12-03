@@ -130,21 +130,44 @@ function normalizeGender(value?: string | null): "MALE" | "FEMALE" | "OTHER" {
 }
 
 async function recalculateJobApprovalSummary(
-  tx: Prisma.TransactionClient,
+  tx: Prisma.TransactionClient | typeof db,
   institutionId: string,
   importJobId: string,
 ) {
-  const rows = await tx.studentImportRecord.findMany({
-    where: { institutionId, importJobId },
-    select: { approvalStatus: true },
-  });
-  if (rows.length === 0) return;
+  let hasDraft = false;
+  let hasPending = false;
+  let hasDecided = false;
+  let totalCount = 0;
 
-  const hasDraft = rows.some((r) => r.approvalStatus === "DRAFT");
-  const hasPending = rows.some((r) => r.approvalStatus === "PENDING_APPROVAL");
-  const hasDecided = rows.some(
-    (r) => r.approvalStatus === "APPROVED" || r.approvalStatus === "REJECTED",
-  );
+  if (typeof (tx as any).studentImportRecord?.groupBy === "function") {
+    const groups = await (tx as any).studentImportRecord.groupBy({
+      by: ["approvalStatus"],
+      where: { institutionId, importJobId },
+      _count: { _all: true },
+    });
+    for (const g of groups || []) {
+      const count = g?._count?._all ?? 0;
+      totalCount += count;
+      if (count > 0) {
+        if (g.approvalStatus === "DRAFT") hasDraft = true;
+        else if (g.approvalStatus === "PENDING_APPROVAL") hasPending = true;
+        else if (g.approvalStatus === "APPROVED" || g.approvalStatus === "REJECTED") hasDecided = true;
+      }
+    }
+  } else {
+    const rows = await tx.studentImportRecord.findMany({
+      where: { institutionId, importJobId },
+      select: { approvalStatus: true },
+    });
+    totalCount = rows.length;
+    hasDraft = rows.some((r) => r.approvalStatus === "DRAFT");
+    hasPending = rows.some((r) => r.approvalStatus === "PENDING_APPROVAL");
+    hasDecided = rows.some(
+      (r) => r.approvalStatus === "APPROVED" || r.approvalStatus === "REJECTED",
+    );
+  }
+
+  if (totalCount === 0) return;
 
   let nextStatus = "NOT_SUBMITTED";
   if (hasPending && hasDecided) {
@@ -464,6 +487,7 @@ export async function adjudicateImportedStudentRecords(params: {
 
   const results: AdjudicateResultItem[] = [];
   const enqueuedOutboxIds: string[] = [];
+  const touchedJobIds = new Set<string>();
   let approvedCount = 0;
   let rejectedCount = 0;
   let skippedCount = 0;
@@ -546,8 +570,6 @@ export async function adjudicateImportedStudentRecords(params: {
               },
             });
 
-            await recalculateJobApprovalSummary(tx, institutionId, rec.importJobId);
-
             await recordAuditLog(tx, {
               institutionId,
               actorUserId,
@@ -563,6 +585,7 @@ export async function adjudicateImportedStudentRecords(params: {
 
             return {
               kind: "REJECTED" as const,
+              importJobId: rec.importJobId,
               rollNumber: rec.rollNumber,
               admissionNumber: rec.admissionNumber,
               accountProvisionStatus: "NOT_REQUIRED_REJECTED",
@@ -888,8 +911,6 @@ export async function adjudicateImportedStudentRecords(params: {
             },
           });
 
-          await recalculateJobApprovalSummary(tx, institutionId, rec.importJobId);
-
           await recordAuditLog(tx, {
             institutionId,
             userId: linkedUserId,
@@ -908,6 +929,7 @@ export async function adjudicateImportedStudentRecords(params: {
 
           return {
             kind: "APPROVED" as const,
+            importJobId: rec.importJobId,
             rollNumber: rec.rollNumber,
             admissionNumber: rec.admissionNumber,
             accountProvisionStatus,
@@ -916,6 +938,10 @@ export async function adjudicateImportedStudentRecords(params: {
         },
         { maxWait: 10000, timeout: 25000 },
       );
+
+      if ("importJobId" in outcome && outcome.importJobId) {
+        touchedJobIds.add(outcome.importJobId);
+      }
 
       if (outcome.kind === "APPROVED") {
         approvedCount++;
@@ -966,6 +992,14 @@ export async function adjudicateImportedStudentRecords(params: {
         error: err instanceof Error ? err.message : "Failed to adjudicate student record.",
       });
     }
+  }
+
+  if (touchedJobIds.size > 0) {
+    await Promise.all(
+      Array.from(touchedJobIds).map((jobId) =>
+        recalculateJobApprovalSummary(db, institutionId, jobId)
+      )
+    );
   }
 
   let emailDispatch = { attempted: 0, sent: 0, failed: 0 };

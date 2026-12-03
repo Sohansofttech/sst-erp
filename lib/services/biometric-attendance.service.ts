@@ -287,6 +287,111 @@ export async function processBiometricBatch(
 ): Promise<IngestionResultItem[]> {
   const results: IngestionResultItem[] = [];
 
+  // Skip batch preload if a test harness partially monkeypatched findUnique/findFirst without findMany
+  const receiptPartialMock =
+    Object.prototype.hasOwnProperty.call((prisma as any).biometricEventReceipt, "findUnique") &&
+    !Object.prototype.hasOwnProperty.call((prisma as any).biometricEventReceipt, "findMany");
+  const credPartialMock =
+    Object.prototype.hasOwnProperty.call((prisma as any).studentBiometricCredential, "findFirst") &&
+    !Object.prototype.hasOwnProperty.call((prisma as any).studentBiometricCredential, "findMany");
+
+  let canBatchPreload =
+    events.length > 1 &&
+    !receiptPartialMock &&
+    !credPartialMock &&
+    typeof (prisma as any).biometricEventReceipt?.findMany === "function" &&
+    typeof (prisma as any).studentBiometricCredential?.findMany === "function" &&
+    typeof (prisma as any).student?.findMany === "function";
+
+  const preloadedReceiptSet = new Set<string>();
+  const preloadedCredMap = new Map<string, any>();
+  const preloadedLegacyStudentMap = new Map<string, any>();
+
+  if (canBatchPreload) {
+    try {
+      const validEventIds = Array.from(
+        new Set(events.map((e) => e.eventId).filter((id): id is string => Boolean(id)))
+      );
+      const validIdentifiers = Array.from(
+        new Set(
+          events
+            .map((e) => (e.identifier || "").trim().toUpperCase())
+            .filter(Boolean)
+        )
+      );
+
+      const [existingReceipts, credentials, legacyStudents] = await Promise.all([
+        validEventIds.length > 0
+          ? (prisma as any).biometricEventReceipt.findMany({
+              where: { institutionId, eventId: { in: validEventIds } },
+              select: { eventId: true },
+            })
+          : Promise.resolve([]),
+        validIdentifiers.length > 0
+          ? (prisma as any).studentBiometricCredential.findMany({
+              where: {
+                institutionId,
+                credentialValue: { in: validIdentifiers },
+                status: "ACTIVE",
+              },
+              include: {
+                student: {
+                  select: {
+                    id: true,
+                    institutionId: true,
+                    fullName: true,
+                    rollNumber: true,
+                    admissionNumber: true,
+                    currentSemester: true,
+                    currentSection: true,
+                    studentUniqueId: true,
+                  },
+                },
+              },
+            })
+          : Promise.resolve([]),
+        validIdentifiers.length > 0
+          ? (prisma as any).student.findMany({
+              where: {
+                institutionId,
+                studentUniqueId: { in: validIdentifiers },
+                status: "ACTIVE",
+              },
+              select: {
+                id: true,
+                institutionId: true,
+                fullName: true,
+                rollNumber: true,
+                admissionNumber: true,
+                currentSemester: true,
+                currentSection: true,
+                studentUniqueId: true,
+              },
+            })
+          : Promise.resolve([]),
+      ]);
+
+      for (const r of existingReceipts || []) {
+        if (r?.eventId) preloadedReceiptSet.add(r.eventId);
+      }
+      for (const c of credentials || []) {
+        if (c?.student && c?.credentialValue) {
+          preloadedCredMap.set(`${c.credentialType}:${c.credentialValue}`, c.student);
+          if (!preloadedCredMap.has(`*:${c.credentialValue}`)) {
+            preloadedCredMap.set(`*:${c.credentialValue}`, c.student);
+          }
+        }
+      }
+      for (const s of legacyStudents || []) {
+        if (s?.studentUniqueId) {
+          preloadedLegacyStudentMap.set(String(s.studentUniqueId).trim().toUpperCase(), s);
+        }
+      }
+    } catch {
+      canBatchPreload = false;
+    }
+  }
+
   for (const ev of events) {
     try {
       if (!ev.eventId || !ev.identifier) {
@@ -300,16 +405,20 @@ export async function processBiometricBatch(
       }
 
       // 1. Idempotency Check: Verify if an event receipt already exists in the database
-      const existingReceipt = await prisma.biometricEventReceipt.findUnique({
-        where: {
-          institutionId_eventId: {
-            institutionId,
-            eventId: ev.eventId,
-          },
-        },
-      });
+      const isExistingReceipt = canBatchPreload
+        ? preloadedReceiptSet.has(ev.eventId)
+        : Boolean(
+            await prisma.biometricEventReceipt.findUnique({
+              where: {
+                institutionId_eventId: {
+                  institutionId,
+                  eventId: ev.eventId,
+                },
+              },
+            })
+          );
 
-      if (existingReceipt) {
+      if (isExistingReceipt) {
         results.push({
           eventId: ev.eventId,
           status: "DUPLICATE_IGNORED",
@@ -325,7 +434,15 @@ export async function processBiometricBatch(
         : new Date();
 
       // 3. Resolve student by RFID UID or Biometric ID
-      const student = await resolveStudentByCredential(institutionId, ev.identifier, ev.authMethod);
+      const normId = ev.identifier.trim().toUpperCase();
+      const student = canBatchPreload
+        ? (ev.authMethod
+            ? preloadedCredMap.get(`${ev.authMethod}:${normId}`)
+            : preloadedCredMap.get(`*:${normId}`)) ??
+          (ev.authMethod === "RFID" || !ev.authMethod
+            ? preloadedLegacyStudentMap.get(normId) ?? null
+            : null)
+        : await resolveStudentByCredential(institutionId, ev.identifier, ev.authMethod);
 
       // 4. Handle UNKNOWN_CREDENTIAL: Record durably in BiometricUnknownScan before returning acknowledged=true
       if (!student) {
@@ -356,6 +473,7 @@ export async function processBiometricBatch(
               },
             });
           });
+          preloadedReceiptSet.add(ev.eventId);
 
           results.push({
             eventId: ev.eventId,
@@ -458,6 +576,7 @@ export async function processBiometricBatch(
             },
           });
         });
+        preloadedReceiptSet.add(ev.eventId);
 
         results.push({
           eventId: ev.eventId,

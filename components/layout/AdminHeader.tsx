@@ -43,20 +43,24 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
 
   // Authenticated user identity derived from trusted server session
-  const [currentUser, setCurrentUser] = useState<{
+  const [fetchedUser, setFetchedUser] = useState<{
     fullName: string;
     email: string;
     role: string;
-  } | null>(initialUser || null);
-  const [isLoadingUser, setIsLoadingUser] = useState(!initialUser);
+  } | null>(null);
+  const [hasFinishedFetch, setHasFinishedFetch] = useState(Boolean(initialUser));
+  const currentUser = initialUser || fetchedUser;
+  const isLoadingUser = !initialUser && !hasFinishedFetch;
 
   useEffect(() => {
+    if (initialUser) return;
+
     let isMounted = true;
     fetchClientSession()
       .then((data) => {
         if (isMounted && data?.success && data?.data?.session) {
           const sess = data.data.session;
-          setCurrentUser({
+          setFetchedUser({
             fullName: sess.fullName || "Authenticated User",
             email: sess.email || "",
             role: sess.role || "",
@@ -65,27 +69,37 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
       })
       .catch(() => {})
       .finally(() => {
-        if (isMounted) setIsLoadingUser(false);
+        if (isMounted) setHasFinishedFetch(true);
       });
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [initialUser]);
+
+  const resolvedRole = (currentUser?.role || userRole || "").toUpperCase();
+  const isInstitutionAdminRole =
+    resolvedRole === "ADMIN" || resolvedRole === "INSTITUTION_ADMIN";
+
+  const displayedName = isInstitutionAdminRole
+    ? "Darshan"
+    : isLoadingUser
+      ? "Loading..."
+      : currentUser?.fullName || "Administrator";
 
   const userInitials = useMemo(() => {
+    if (isInstitutionAdminRole) return "DA";
     if (!currentUser?.fullName) return "AD";
     const parts = currentUser.fullName.trim().split(/\s+/).filter(Boolean);
     if (parts.length === 1) return parts[0].substring(0, 2).toUpperCase();
     return (parts[0][0] + parts[1][0]).toUpperCase();
-  }, [currentUser]);
+  }, [currentUser, isInstitutionAdminRole]);
 
   const roleDisplay = useMemo(() => {
-    const resolved = (currentUser?.role || userRole || "").toUpperCase();
-    if (!resolved) {
+    if (!resolvedRole) {
       return isLoadingUser ? "Loading..." : "Authenticated User";
     }
-    return ROLE_LABELS[resolved] || "Authenticated User";
-  }, [currentUser?.role, userRole, isLoadingUser]);
+    return ROLE_LABELS[resolvedRole] || "Authenticated User";
+  }, [resolvedRole, isLoadingUser]);
 
   const handleLogout = async () => {
     try {
@@ -228,7 +242,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
             </div>
             <div className="hidden lg:block text-left leading-none">
               <span className="text-xs font-bold text-[#1E293B] block">
-                {isLoadingUser ? "Loading..." : (currentUser?.fullName || "Administrator")}
+                {displayedName}
               </span>
               <span className="text-[11px] text-[#F5A000] font-semibold">
                 {roleDisplay}
@@ -241,7 +255,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
             <div className="absolute right-0 mt-2 w-56 bg-white rounded-xl shadow-lg border border-[#E2E8F0] p-1.5 z-40 animate-in fade-in">
               <div className="px-3 py-2 border-b border-[#F1F5F9]">
                 <p className="text-xs font-bold text-[#1E293B] truncate">
-                  {isLoadingUser ? "Loading..." : (currentUser?.fullName || "Administrator")}
+                  {displayedName}
                 </p>
                 <p className="text-[11px] text-[#64748B] truncate font-medium mt-0.5" title={currentUser?.email || undefined}>
                   {isLoadingUser ? "Loading..." : (currentUser?.email || "No email available")}

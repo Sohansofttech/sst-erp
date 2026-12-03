@@ -26,6 +26,7 @@
 import crypto from "crypto";
 import type { Prisma } from "@prisma/client";
 import db from "@/lib/db";
+import { setBoundedMap } from "@/lib/cache/bounded-cache";
 import {
   DEFAULT_INSTITUTION_THEME,
   InstitutionThemeConfig,
@@ -38,6 +39,49 @@ export const BRANDING_STORAGE_BUCKET =
   process.env.SUPABASE_BRANDING_BUCKET || "course-materials";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PUBLIC_INSTITUTION_CACHE_TTL_MS = 30_000;
+const publicInstitutionCache = new Map<
+  string,
+  { payload: Record<string, unknown>; institutionId?: string | null; timestamp: number }
+>();
+
+export function getCachedPublicInstitution(
+  cacheKey: string
+): Record<string, unknown> | null {
+  const entry = publicInstitutionCache.get(cacheKey);
+  if (!entry) return null;
+  if (Date.now() - entry.timestamp >= PUBLIC_INSTITUTION_CACHE_TTL_MS) {
+    publicInstitutionCache.delete(cacheKey);
+    return null;
+  }
+  return entry.payload;
+}
+
+export function setCachedPublicInstitution(
+  cacheKey: string,
+  payload: Record<string, unknown>,
+  institutionId?: string | null
+): void {
+  setBoundedMap(
+    publicInstitutionCache,
+    cacheKey,
+    { payload, institutionId, timestamp: Date.now() },
+    500,
+    (v, now) => now - v.timestamp >= PUBLIC_INSTITUTION_CACHE_TTL_MS
+  );
+}
+
+export function invalidatePublicInstitutionCache(institutionId?: string): void {
+  if (!institutionId) {
+    publicInstitutionCache.clear();
+    return;
+  }
+  for (const [key, entry] of publicInstitutionCache.entries()) {
+    if (key === "default" || entry.institutionId === institutionId) {
+      publicInstitutionCache.delete(key);
+    }
+  }
+}
 
 export interface ResolvedInstitutionBranding {
   institutionId: string;
@@ -88,31 +132,62 @@ function mergeValidatedTheme(
   };
 }
 
+export interface PreloadedBrandingRecords {
+  institution?: {
+    name?: string | null;
+    code?: string | null;
+    slug?: string | null;
+    logoUrl?: string | null;
+  } | null;
+  branding?: {
+    displayName?: string | null;
+    logoUrl?: string | null;
+    primaryColor?: string | null;
+    secondaryColor?: string | null;
+  } | null;
+}
+
 export async function resolveInstitutionBranding(
   institutionId: string,
-  fallbackName?: string | null
+  fallbackName?: string | null,
+  preloaded?: PreloadedBrandingRecords
 ): Promise<ResolvedInstitutionBranding> {
   const isUuid = UUID_REGEX.test(institutionId);
+  const settingKey = `theme:${institutionId}`;
 
-  let instName: string | null = null;
-  let instCode: string | null = null;
-  let instSlug: string | null = null;
-  let instLogoUrl: string | null = null;
+  const [inst, branding, themeRows] = await Promise.all([
+    preloaded && "institution" in preloaded
+      ? Promise.resolve(preloaded.institution ?? null)
+      : db.institution
+          .findUnique({
+            where: { id: institutionId },
+            select: { name: true, code: true, slug: true, logoUrl: true },
+          })
+          .catch(() => null),
+    preloaded && "branding" in preloaded
+      ? Promise.resolve(preloaded.branding ?? null)
+      : isUuid
+        ? db.institutionBranding
+            .findUnique({
+              where: { institutionId },
+              select: {
+                displayName: true,
+                logoUrl: true,
+                primaryColor: true,
+                secondaryColor: true,
+              },
+            })
+            .catch(() => null)
+        : Promise.resolve(null),
+    db.$queryRaw<Array<{ value: unknown }>>`
+      SELECT value FROM "PlatformSetting" WHERE key = ${settingKey} LIMIT 1
+    `.catch(() => [] as Array<{ value: unknown }>),
+  ]);
 
-  try {
-    const inst = await db.institution.findUnique({
-      where: { id: institutionId },
-      select: { name: true, code: true, slug: true, logoUrl: true },
-    });
-    if (inst) {
-      instName = nonEmpty(inst.name);
-      instCode = nonEmpty(inst.code);
-      instSlug = nonEmpty(inst.slug);
-      instLogoUrl = nonEmpty(inst.logoUrl);
-    }
-  } catch {
-    // Non-fatal fallback
-  }
+  let instName: string | null = nonEmpty(inst?.name);
+  let instCode: string | null = nonEmpty(inst?.code);
+  let instSlug: string | null = nonEmpty(inst?.slug);
+  const instLogoUrl: string | null = nonEmpty(inst?.logoUrl);
 
   if (!instName || !instCode || !instSlug) {
     try {
@@ -135,32 +210,17 @@ export async function resolveInstitutionBranding(
   let brandingPrimary: string | null = null;
   let brandingSecondary: string | null = null;
 
-  if (isUuid) {
-    try {
-      const branding = await db.institutionBranding.findUnique({
-        where: { institutionId },
-        select: {
-          displayName: true,
-          logoUrl: true,
-          primaryColor: true,
-          secondaryColor: true,
-        },
-      });
-      if (branding) {
-        brandingDisplayName = nonEmpty(branding.displayName);
-        brandingLogoUrl = nonEmpty(branding.logoUrl);
-        brandingPrimary =
-          typeof branding.primaryColor === "string" && isValidHex(branding.primaryColor)
-            ? branding.primaryColor
-            : null;
-        brandingSecondary =
-          typeof branding.secondaryColor === "string" && isValidHex(branding.secondaryColor)
-            ? branding.secondaryColor
-            : null;
-      }
-    } catch {
-      // Non-fatal fallback
-    }
+  if (branding) {
+    brandingDisplayName = nonEmpty(branding.displayName);
+    brandingLogoUrl = nonEmpty(branding.logoUrl);
+    brandingPrimary =
+      typeof branding.primaryColor === "string" && isValidHex(branding.primaryColor)
+        ? branding.primaryColor
+        : null;
+    brandingSecondary =
+      typeof branding.secondaryColor === "string" && isValidHex(branding.secondaryColor)
+        ? branding.secondaryColor
+        : null;
   }
 
   let themeConfig: InstitutionThemeConfig = {
@@ -175,16 +235,8 @@ export async function resolveInstitutionBranding(
       : {}),
   };
 
-  try {
-    const settingKey = `theme:${institutionId}`;
-    const rows = await db.$queryRaw<Array<{ value: unknown }>>`
-      SELECT value FROM "PlatformSetting" WHERE key = ${settingKey} LIMIT 1
-    `;
-    if (rows && rows.length > 0 && rows[0]?.value) {
-      themeConfig = mergeValidatedTheme(themeConfig, rows[0].value);
-    }
-  } catch {
-    // Non-fatal fallback when PlatformSetting is unavailable
+  if (themeRows && themeRows.length > 0 && themeRows[0]?.value) {
+    themeConfig = mergeValidatedTheme(themeConfig, themeRows[0].value);
   }
 
   const displayName =
@@ -295,6 +347,7 @@ export interface SaveInstitutionBrandingInput {
   primaryColor?: string | null;
   secondaryColor?: string | null;
   themeConfig?: InstitutionThemeConfig | null;
+  currentBranding?: ResolvedInstitutionBranding;
 }
 
 export function validateBrandingLogoUrl(raw?: string | null): string | null {
@@ -374,7 +427,7 @@ export async function saveInstitutionBranding(
 ): Promise<ResolvedInstitutionBranding> {
   const { institutionId } = input;
   const isUuid = UUID_REGEX.test(institutionId);
-  const current = await resolveInstitutionBranding(institutionId);
+  const current = input.currentBranding || (await resolveInstitutionBranding(institutionId));
 
   const nextDisplayName =
     input.displayName !== undefined
@@ -476,7 +529,17 @@ export async function saveInstitutionBranding(
     }
   });
 
-  return resolveInstitutionBranding(institutionId);
+  invalidatePublicInstitutionCache(institutionId);
+  return {
+    institutionId,
+    displayName: nextDisplayName,
+    code: current.code,
+    slug: current.slug,
+    logoUrl: nextLogoUrl,
+    primaryColor: nextPrimary,
+    secondaryColor: nextSecondary,
+    themeConfig: nextTheme,
+  };
 }
 
 export async function resetInstitutionBrandingTheme(
@@ -507,7 +570,17 @@ export async function resetInstitutionBrandingTheme(
     }
   });
 
-  return resolveInstitutionBranding(institutionId);
+  invalidatePublicInstitutionCache(institutionId);
+  return {
+    institutionId,
+    displayName: current.displayName,
+    code: current.code,
+    slug: current.slug,
+    logoUrl: current.logoUrl,
+    primaryColor: DEFAULT_INSTITUTION_THEME.sidebarBackground,
+    secondaryColor: DEFAULT_INSTITUTION_THEME.primaryButtonColor,
+    themeConfig: { ...DEFAULT_INSTITUTION_THEME },
+  };
 }
 
 export async function uploadAndSaveInstitutionLogo(params: {
@@ -553,6 +626,7 @@ export async function uploadAndSaveInstitutionLogo(params: {
     saved = await saveInstitutionBranding({
       institutionId,
       logoUrl: publicUrl,
+      currentBranding: previousBranding,
     });
   } catch (err) {
     await tryRemoveStorageObject(storageClient, objectPath, "orphaned-upload");
@@ -579,6 +653,7 @@ export async function deleteInstitutionLogo(params: {
   const saved = await saveInstitutionBranding({
     institutionId,
     logoUrl: null,
+    currentBranding: previousBranding,
   });
 
   const previousObjectPath = extractBrandingStorageObjectPath(

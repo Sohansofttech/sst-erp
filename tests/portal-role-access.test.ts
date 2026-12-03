@@ -84,6 +84,7 @@ test("verifyPortalPageAccess allows a valid Student session", async () => {
     institutionId: "inst-1",
     fullName: "Test Student",
     email: "student@example.edu",
+    branding: null,
   });
 });
 
@@ -116,6 +117,7 @@ test("verifyPortalPageAccess allows a valid Parent session", async () => {
     institutionId: "inst-1",
     fullName: "Test Parent",
     email: "parent@example.edu",
+    branding: null,
   });
 });
 

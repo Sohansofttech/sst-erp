@@ -13,7 +13,9 @@ export async function GET(_request: NextRequest, { params }: Context) {
     const id = z.string().uuid().safeParse((await params).id);
     if (!id.success) return NextResponse.json({ error: "Invalid plan ID." }, { status: 400 });
     const plan = (await getPlanCatalogue()).plans.find((item) => item.id === id.data);
-    return plan ? NextResponse.json(plan) : NextResponse.json({ error: "Plan not found." }, { status: 404 });
+    return plan
+      ? NextResponse.json(plan, { headers: { "Cache-Control": "private, max-age=30, stale-while-revalidate=60" } })
+      : NextResponse.json({ error: "Plan not found." }, { status: 404 });
   } catch (error) { return subscriptionApiError(error); }
 }
 

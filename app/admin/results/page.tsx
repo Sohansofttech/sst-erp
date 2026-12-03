@@ -3,7 +3,7 @@
 import React, { useState, useMemo, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { initialGradingScaleConfig } from "@/lib/mock-data";
+import { initialGradingScaleConfig } from "@/lib/defaults/institution-defaults";
 import {
   ResultBatchItem,
   ResultBatchStatus,
@@ -200,6 +200,16 @@ function ResultsManagementContent() {
   const currentBatch = useMemo(() => {
     return resultBatches.find((b) => b.id === selectedBatchId) || resultBatches[0];
   }, [resultBatches, selectedBatchId]);
+
+  const RESULTS_PAGE_SIZE = 50;
+  const [resultsPage, setResultsPage] = useState(1);
+  const currentBatchStudentCount = currentBatch?.studentResults?.length || 0;
+  const resultsTotalPages = Math.max(1, Math.ceil(currentBatchStudentCount / RESULTS_PAGE_SIZE));
+  const safeResultsPage = Math.min(resultsPage, resultsTotalPages);
+  const paginatedBatchResults = useMemo(() => {
+    const list = currentBatch?.studentResults || [];
+    return list.slice((safeResultsPage - 1) * RESULTS_PAGE_SIZE, safeResultsPage * RESULTS_PAGE_SIZE);
+  }, [currentBatch, safeResultsPage]);
 
   // Filtered Batches for Table
   const filteredBatches = useMemo(() => {
@@ -1236,7 +1246,7 @@ function ResultsManagementContent() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {currentBatch.studentResults.map((stu) => {
+                      {paginatedBatchResults.map((stu) => {
                         return (
                           <TableRow key={stu.studentId} className="hover:bg-[#F8FAFC]">
                             <TableCell>
@@ -1331,6 +1341,18 @@ function ResultsManagementContent() {
                     </TableBody>
                   </Table>
                 </div>
+                {currentBatchStudentCount > RESULTS_PAGE_SIZE && (
+                  <div className="flex items-center justify-between px-4 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC] text-xs text-[#64748B]">
+                    <span>
+                      Showing {(safeResultsPage - 1) * RESULTS_PAGE_SIZE + 1}–{Math.min(safeResultsPage * RESULTS_PAGE_SIZE, currentBatchStudentCount)} of {currentBatchStudentCount} students
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button type="button" size="sm" variant="outline" disabled={safeResultsPage <= 1} onClick={() => setResultsPage((p) => Math.max(1, p - 1))}>Previous</Button>
+                      <span className="font-semibold text-[#1E293B]">Page {safeResultsPage} / {resultsTotalPages}</span>
+                      <Button type="button" size="sm" variant="outline" disabled={safeResultsPage >= resultsTotalPages} onClick={() => setResultsPage((p) => Math.min(resultsTotalPages, p + 1))}>Next</Button>
+                    </div>
+                  </div>
+                )}
               </Card>
             </div>
           ) : (

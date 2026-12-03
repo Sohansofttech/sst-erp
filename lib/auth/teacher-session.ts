@@ -18,6 +18,7 @@ import {
 } from "./roles"
 import { resolveTeacherAssignmentsFromDb } from "@/lib/security/tenant-context"
 import { isInstitutionOperational } from "@/lib/services/institution-lifecycle"
+import { setBoundedMap } from "@/lib/cache/bounded-cache"
 
 type institutions = Institution
 type academic_years = AcademicYear
@@ -336,10 +337,11 @@ export async function resolveInstitution(slug: string): Promise<institutions | n
       })
       if (inst) {
         const entry = { inst, timestamp: Date.now() }
-        institutionCache.set(lower, entry)
-        institutionCache.set(inst.id.toLowerCase(), entry)
-        if (inst.code) institutionCache.set(inst.code.toLowerCase(), entry)
-        if (inst.slug) institutionCache.set(inst.slug.toLowerCase(), entry)
+        const isExpiredInst = (v: { timestamp: number }, now: number) => now - v.timestamp >= 300_000
+        setBoundedMap(institutionCache, lower, entry, 500, isExpiredInst)
+        setBoundedMap(institutionCache, inst.id.toLowerCase(), entry, 500, isExpiredInst)
+        if (inst.code) setBoundedMap(institutionCache, inst.code.toLowerCase(), entry, 500, isExpiredInst)
+        if (inst.slug) setBoundedMap(institutionCache, inst.slug.toLowerCase(), entry, 500, isExpiredInst)
       }
       return inst
     } catch (err) {
@@ -378,7 +380,7 @@ export async function getTenantContext(slug: string): Promise<TenantContext> {
         where: { institutionId: institution.id },
         orderBy: { startDate: "desc" },
       })
-      academicYearsCache.set(institution.id, { years: dbYears, timestamp: Date.now() })
+      setBoundedMap(academicYearsCache, institution.id, { years: dbYears, timestamp: Date.now() }, 500, (v, now) => now - v.timestamp >= 300_000)
     } catch (err) {
       console.warn("[getTenantContext] AY query error:", err)
       dbYears = cachedAY?.years ?? []
@@ -461,7 +463,7 @@ export async function getTeacherSession(
         where: { institutionId: institution.id },
         orderBy: { startDate: "desc" },
       })
-      academicYearsCache.set(institution.id, { years: dbYears, timestamp: Date.now() })
+      setBoundedMap(academicYearsCache, institution.id, { years: dbYears, timestamp: Date.now() }, 500, (v, now) => now - v.timestamp >= 300_000)
     } catch (err) {
       console.warn("[getTeacherSession] AY query error:", err)
       dbYears = cachedAY?.years ?? []
@@ -642,7 +644,7 @@ export async function getTeacherSession(
           availableRoles,
           sessionPayload: payload,
         }
-        teacherSessionCache.set(sessionCacheKey, { session: resolvedSession, timestamp: Date.now() })
+        setBoundedMap(teacherSessionCache, sessionCacheKey, { session: resolvedSession, timestamp: Date.now() }, 2000, (v, now) => now - v.timestamp >= 15_000)
         return resolvedSession
       }
     }

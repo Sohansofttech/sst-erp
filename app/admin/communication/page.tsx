@@ -236,7 +236,7 @@ export default function CommunicationPage() {
                       <TableCell className="text-xs font-semibold text-[#1E293B]">
                         <div className="flex items-center gap-1">
                           <Users className="w-3.5 h-3.5 text-[#14B8A6]" />
-                          <span>{n.recipients?.length || "Target Cohort"} users</span>
+                          <span>{n.totalRecipients ?? n.recipients?.length ?? "Target Cohort"} users</span>
                         </div>
                       </TableCell>
                     </TableRow>

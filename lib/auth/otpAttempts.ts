@@ -1,12 +1,15 @@
-// Simple in‑memory tracking of OTP verification attempts per mobile number.
+// Simple in-memory tracking of OTP verification attempts per mobile number.
 // Used to enforce a maximum number of verification tries before requiring a new OTP.
 
+import { setBoundedMap } from "@/lib/cache/bounded-cache";
+
+const MAX_ATTEMPT_ENTRIES = 5_000;
 const attempts = new Map<string, { count: number; expiresAt: number }>();
 
 /** Initialize attempt tracking for a mobile number when an OTP is sent. */
 export function initAttempts(mobile: string, ttlMinutes = 15) {
   const expiresAt = Date.now() + ttlMinutes * 60 * 1000;
-  attempts.set(mobile, { count: 0, expiresAt });
+  setBoundedMap(attempts, mobile, { count: 0, expiresAt }, MAX_ATTEMPT_ENTRIES, (v, now) => now > v.expiresAt);
 }
 
 /** Increment attempt counter and return the new count. Throws if limit exceeded. */
