@@ -5537,10 +5537,13 @@ const ALLOCATION_STUDENT_SELECT = {
   currentSection: true,
 } as const;
 
-export async function getHostelAllocations(institutionId: string) {
+export async function getHostelAllocations(institutionId: string, divisionId?: string) {
   try {
     const list = await db.hostelAllocation.findMany({
-      where: { institutionId },
+      where: {
+        institutionId,
+        ...(divisionId ? { student: { currentDivisionId: divisionId } } : {}),
+      },
       include: { student: { select: ALLOCATION_STUDENT_SELECT } },
       orderBy: { allocatedDate: "desc" },
     });
@@ -5684,10 +5687,13 @@ export async function vacateHostelBed(institutionId: string, id: string, adminUs
 // 20. TRANSPORT
 // ----------------------------------------------------------------------------
 
-export async function getTransportAllocations(institutionId: string) {
+export async function getTransportAllocations(institutionId: string, divisionId?: string) {
   try {
     const list = await db.transportAllocation.findMany({
-      where: { institutionId },
+      where: {
+        institutionId,
+        ...(divisionId ? { student: { currentDivisionId: divisionId } } : {}),
+      },
       include: { student: { select: ALLOCATION_STUDENT_SELECT } },
       orderBy: { routeNumber: "asc" },
     });
