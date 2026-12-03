@@ -1,0 +1,29 @@
+import type { InstitutionThemeConfig } from "@/lib/theme-utils";
+
+export interface PortalBrandingSnapshot {
+  institutionId: string;
+  fullName: string;
+  email: string;
+  role: "STUDENT" | "PARENT";
+  institutionName: string;
+  institutionCode: string | null;
+  institutionLogo: string | null;
+  themeConfig: InstitutionThemeConfig;
+  sessionIdentity: string | null;
+}
+
+export function getPortalBrandingProviderKey(
+  branding: PortalBrandingSnapshot | null
+): string {
+  return JSON.stringify([
+    branding?.sessionIdentity ?? null,
+    branding?.institutionId ?? null,
+    branding?.fullName ?? null,
+    branding?.email ?? null,
+    branding?.role ?? null,
+    branding?.institutionName ?? null,
+    branding?.institutionCode ?? null,
+    branding?.institutionLogo ?? null,
+    branding?.themeConfig ?? null,
+  ]);
+}
