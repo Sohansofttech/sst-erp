@@ -666,7 +666,7 @@ model Subject {
 
   institution Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   department  Department? @relation(fields: [departmentId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  course      Course?     @relation(fields: [courseId, institutionId], references: [id, institutionId], onDelete: SetNull)
+  course      Course?     @relation(fields: [courseId, institutionId], references: [id, institutionId], onDelete: Restrict)
 
   facultySubjectAssignments FacultySubjectAssignment[]
   timetableSlots            TimetableSlot[]
