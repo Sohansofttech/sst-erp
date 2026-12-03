@@ -510,11 +510,40 @@ export async function validateStudentImportRows(
         .filter((e) => EMAIL_REGEX.test(e))
     )
   );
+  const candidateRolls = Array.from(
+    new Set(
+      mappedRows
+        .map((r) => (r.rollNumber || "").trim())
+        .filter(Boolean)
+        .flatMap((v) => [v, v.toUpperCase(), v.toLowerCase()])
+    )
+  );
+  const candidateAdmissions = Array.from(
+    new Set(
+      mappedRows
+        .map((r) => (r.admissionNumber || "").trim())
+        .filter(Boolean)
+        .flatMap((v) => [v, v.toUpperCase(), v.toLowerCase()])
+    )
+  );
+  const candidateEmailVariants = Array.from(
+    new Set(candidateEmails.flatMap((v) => [v, v.toUpperCase()]))
+  );
+
+  const studentBatchOrFilters: any[] = [];
+  if (mappedRows.length <= 500) {
+    if (candidateRolls.length > 0) studentBatchOrFilters.push({ rollNumber: { in: candidateRolls } });
+    if (candidateAdmissions.length > 0) studentBatchOrFilters.push({ admissionNumber: { in: candidateAdmissions } });
+    if (candidateEmailVariants.length > 0) studentBatchOrFilters.push({ email: { in: candidateEmailVariants } });
+  }
 
   // Preload institution-scoped existing identifiers & academic references
   const [existingStudents, academicYears, courses, departments, sections, matchedUsers] = await Promise.all([
     db.student.findMany({
-      where: { institutionId },
+      where: {
+        institutionId,
+        ...(studentBatchOrFilters.length > 0 ? { OR: studentBatchOrFilters } : {}),
+      },
       select: {
         id: true,
         userId: true,
@@ -939,14 +968,66 @@ export async function processStudentImportBatch(params: {
 
       const existingStagedRowSet = new Set<number>();
       if (typeof (tx as any).studentImportRecord?.findMany === "function") {
+        const rowNumbers = validation.results.map((item) => item.data.rowNumber);
         const existingStaged = await (tx as any).studentImportRecord.findMany({
-          where: { institutionId, importJobId: job.id },
+          where: {
+            institutionId,
+            importJobId: job.id,
+            ...(rowNumbers.length > 0 ? { rowNumber: { in: rowNumbers } } : {}),
+          },
           select: { rowNumber: true },
         });
         for (const s of existingStaged || []) {
           if (typeof s?.rowNumber === "number") existingStagedRowSet.add(s.rowNumber);
         }
       }
+
+      // Batch-preload existing students inside the transaction when tx.student.findMany is available
+      const canBatchStudentLookup = typeof (tx as any).student?.findMany === "function";
+      const txStudentsById = new Map<string, any>();
+      const txStudentsByRollOrAdm = new Set<string>();
+      if (canBatchStudentLookup) {
+        const updateIds: string[] = [];
+        const createRolls: string[] = [];
+        const createAdms: string[] = [];
+        for (const item of validation.results) {
+          const r = item.data;
+          const act: ImportRowAction = r.action || (item.status === "EXISTING_STUDENT" ? "SKIP" : "CREATE");
+          if (act === "UPDATE" && item.status === "EXISTING_STUDENT" && item.existingStudent?.id) {
+            updateIds.push(item.existingStudent.id);
+          } else if (act === "CREATE" && item.status === "VALID") {
+            const rn = r.rollNumber.trim();
+            const an = r.admissionNumber.trim();
+            if (rn) createRolls.push(rn, rn.toUpperCase(), rn.toLowerCase());
+            if (an) createAdms.push(an, an.toUpperCase(), an.toLowerCase());
+          }
+        }
+        const txOrFilters: any[] = [];
+        if (updateIds.length > 0) txOrFilters.push({ id: { in: Array.from(new Set(updateIds)) } });
+        if (createRolls.length > 0) txOrFilters.push({ rollNumber: { in: Array.from(new Set(createRolls)) } });
+        if (createAdms.length > 0) txOrFilters.push({ admissionNumber: { in: Array.from(new Set(createAdms)) } });
+        if (txOrFilters.length > 0) {
+          const txFound = await (tx as any).student.findMany({
+            where: { institutionId, OR: txOrFilters },
+            select: {
+              id: true,
+              userId: true,
+              rollNumber: true,
+              admissionNumber: true,
+              currentAcademicYearId: true,
+              currentCourseId: true,
+            },
+          });
+          for (const st of txFound || []) {
+            txStudentsById.set(st.id, st);
+            if (st.rollNumber) txStudentsByRollOrAdm.add(`r:${String(st.rollNumber).trim().toLowerCase()}`);
+            if (st.admissionNumber) txStudentsByRollOrAdm.add(`a:${String(st.admissionNumber).trim().toLowerCase()}`);
+          }
+        }
+      }
+
+      const canBatchCreateImportRecords = typeof (tx as any).studentImportRecord?.createMany === "function";
+      const stagedRecordsToCreate: any[] = [];
 
       for (const item of validation.results) {
         const r = item.data;
@@ -990,17 +1071,19 @@ export async function processStudentImportBatch(params: {
           }
 
           // Re-verify existing student ownership inside transaction
-          const targetStudent = await tx.student.findFirst({
-            where: { id: item.existingStudent.id, institutionId },
-            select: {
-              id: true,
-              userId: true,
-              rollNumber: true,
-              admissionNumber: true,
-              currentAcademicYearId: true,
-              currentCourseId: true,
-            },
-          });
+          const targetStudent = canBatchStudentLookup
+            ? txStudentsById.get(item.existingStudent.id) || null
+            : await tx.student.findFirst({
+                where: { id: item.existingStudent.id, institutionId },
+                select: {
+                  id: true,
+                  userId: true,
+                  rollNumber: true,
+                  admissionNumber: true,
+                  currentAcademicYearId: true,
+                  currentCourseId: true,
+                },
+              });
           if (!targetStudent) {
             failed++;
             batchErrors.push({
@@ -1015,7 +1098,40 @@ export async function processStudentImportBatch(params: {
           const finalAyId = item.resolvedAcademicYearId || targetStudent.currentAcademicYearId;
           const finalCourseId = item.resolvedCourseId || targetStudent.currentCourseId;
 
-          if (typeof (tx as any).studentImportRecord?.upsert === "function") {
+          const updateStagedPayload = {
+            id: crypto.randomUUID(),
+            institutionId,
+            importJobId: job.id,
+            rowNumber: r.rowNumber,
+            operation: "UPDATE",
+            approvalStatus: "DRAFT",
+            studentId: targetStudent.id,
+            fullName,
+            rollNumber: targetStudent.rollNumber,
+            admissionNumber: targetStudent.admissionNumber,
+            email: r.email ? r.email.trim().toLowerCase() : null,
+            phone: r.phone ? r.phone.trim() : null,
+            gender: r.gender ? genderStr : null,
+            dateOfBirth: r.dateOfBirth ? new Date(r.dateOfBirth) : null,
+            academicYearId: finalAyId || null,
+            academicYearName: item.resolvedAcademicYearName || null,
+            courseId: finalCourseId || null,
+            courseCode: item.resolvedCourseCode || r.courseCode || null,
+            departmentId: item.resolvedDepartmentId || null,
+            departmentName: item.resolvedDepartmentName || r.department || null,
+            semester: semesterInt,
+            section: sectionStr,
+            batch: r.batch ? r.batch.trim() : null,
+            addressLine: r.addressLine ? r.addressLine.trim() : null,
+            city: r.city ? r.city.trim() : null,
+            state: r.state ? r.state.trim() : null,
+            postalCode: r.postalCode ? r.postalCode.trim() : null,
+            changedFieldsJson: JSON.stringify(item.existingStudent.changedFields || []),
+          };
+
+          if (canBatchCreateImportRecords) {
+            stagedRecordsToCreate.push(updateStagedPayload);
+          } else if (typeof (tx as any).studentImportRecord?.upsert === "function") {
             await (tx as any).studentImportRecord.upsert({
               where: {
                 institutionId_importJobId_rowNumber: {
@@ -1025,36 +1141,7 @@ export async function processStudentImportBatch(params: {
                 },
               },
               update: {},
-              create: {
-                id: crypto.randomUUID(),
-                institutionId,
-                importJobId: job.id,
-                rowNumber: r.rowNumber,
-                operation: "UPDATE",
-                approvalStatus: "DRAFT",
-                studentId: targetStudent.id,
-                fullName,
-                rollNumber: targetStudent.rollNumber,
-                admissionNumber: targetStudent.admissionNumber,
-                email: r.email ? r.email.trim().toLowerCase() : null,
-                phone: r.phone ? r.phone.trim() : null,
-                gender: r.gender ? genderStr : null,
-                dateOfBirth: r.dateOfBirth ? new Date(r.dateOfBirth) : null,
-                academicYearId: finalAyId || null,
-                academicYearName: item.resolvedAcademicYearName || null,
-                courseId: finalCourseId || null,
-                courseCode: item.resolvedCourseCode || r.courseCode || null,
-                departmentId: item.resolvedDepartmentId || null,
-                departmentName: item.resolvedDepartmentName || r.department || null,
-                semester: semesterInt,
-                section: sectionStr,
-                batch: r.batch ? r.batch.trim() : null,
-                addressLine: r.addressLine ? r.addressLine.trim() : null,
-                city: r.city ? r.city.trim() : null,
-                state: r.state ? r.state.trim() : null,
-                postalCode: r.postalCode ? r.postalCode.trim() : null,
-                changedFieldsJson: JSON.stringify(item.existingStudent.changedFields || []),
-              },
+              create: updateStagedPayload,
             });
           }
           existingStagedRowSet.add(r.rowNumber);
@@ -1069,16 +1156,22 @@ export async function processStudentImportBatch(params: {
         }
 
         // Idempotency guard inside transaction for CREATE
-        const existingInTx = await tx.student.findFirst({
-          where: {
-            institutionId,
-            OR: [
-              { rollNumber: { equals: r.rollNumber.trim(), mode: "insensitive" } },
-              { admissionNumber: { equals: r.admissionNumber.trim(), mode: "insensitive" } },
-            ],
-          },
-          select: { id: true },
-        });
+        const rollKey = `r:${r.rollNumber.trim().toLowerCase()}`;
+        const admKey = `a:${r.admissionNumber.trim().toLowerCase()}`;
+        const existingInTx = canBatchStudentLookup
+          ? txStudentsByRollOrAdm.has(rollKey) || txStudentsByRollOrAdm.has(admKey)
+          : Boolean(
+              await tx.student.findFirst({
+                where: {
+                  institutionId,
+                  OR: [
+                    { rollNumber: { equals: r.rollNumber.trim(), mode: "insensitive" } },
+                    { admissionNumber: { equals: r.admissionNumber.trim(), mode: "insensitive" } },
+                  ],
+                },
+                select: { id: true },
+              })
+            );
         if (existingInTx) {
           skipped++;
           continue;
@@ -1086,7 +1179,40 @@ export async function processStudentImportBatch(params: {
 
         const safeDob = r.dateOfBirth ? new Date(r.dateOfBirth) : new Date("2004-01-01");
 
-        if (typeof (tx as any).studentImportRecord?.upsert === "function") {
+        const createStagedPayload = {
+          id: crypto.randomUUID(),
+          institutionId,
+          importJobId: job.id,
+          rowNumber: r.rowNumber,
+          operation: "CREATE",
+          approvalStatus: "DRAFT",
+          studentId: null,
+          fullName,
+          rollNumber: r.rollNumber.trim(),
+          admissionNumber: r.admissionNumber.trim(),
+          email: r.email ? r.email.trim().toLowerCase() : null,
+          phone: r.phone ? r.phone.trim() : null,
+          gender: genderStr,
+          dateOfBirth: safeDob,
+          academicYearId: item.resolvedAcademicYearId || null,
+          academicYearName: item.resolvedAcademicYearName || null,
+          courseId: item.resolvedCourseId || null,
+          courseCode: item.resolvedCourseCode || r.courseCode || null,
+          departmentId: item.resolvedDepartmentId || null,
+          departmentName: item.resolvedDepartmentName || r.department || null,
+          semester: semesterInt,
+          section: sectionStr,
+          batch: r.batch ? r.batch.trim() : null,
+          addressLine: r.addressLine ? r.addressLine.trim() : null,
+          city: r.city ? r.city.trim() : null,
+          state: r.state ? r.state.trim() : null,
+          postalCode: r.postalCode ? r.postalCode.trim() : null,
+          changedFieldsJson: JSON.stringify(["fullName", "rollNumber", "admissionNumber"]),
+        };
+
+        if (canBatchCreateImportRecords) {
+          stagedRecordsToCreate.push(createStagedPayload);
+        } else if (typeof (tx as any).studentImportRecord?.upsert === "function") {
           await (tx as any).studentImportRecord.upsert({
             where: {
               institutionId_importJobId_rowNumber: {
@@ -1096,41 +1222,19 @@ export async function processStudentImportBatch(params: {
               },
             },
             update: {},
-            create: {
-              id: crypto.randomUUID(),
-              institutionId,
-              importJobId: job.id,
-              rowNumber: r.rowNumber,
-              operation: "CREATE",
-              approvalStatus: "DRAFT",
-              studentId: null,
-              fullName,
-              rollNumber: r.rollNumber.trim(),
-              admissionNumber: r.admissionNumber.trim(),
-              email: r.email ? r.email.trim().toLowerCase() : null,
-              phone: r.phone ? r.phone.trim() : null,
-              gender: genderStr,
-              dateOfBirth: safeDob,
-              academicYearId: item.resolvedAcademicYearId || null,
-              academicYearName: item.resolvedAcademicYearName || null,
-              courseId: item.resolvedCourseId || null,
-              courseCode: item.resolvedCourseCode || r.courseCode || null,
-              departmentId: item.resolvedDepartmentId || null,
-              departmentName: item.resolvedDepartmentName || r.department || null,
-              semester: semesterInt,
-              section: sectionStr,
-              batch: r.batch ? r.batch.trim() : null,
-              addressLine: r.addressLine ? r.addressLine.trim() : null,
-              city: r.city ? r.city.trim() : null,
-              state: r.state ? r.state.trim() : null,
-              postalCode: r.postalCode ? r.postalCode.trim() : null,
-              changedFieldsJson: JSON.stringify(["fullName", "rollNumber", "admissionNumber"]),
-            },
+            create: createStagedPayload,
           });
         }
         existingStagedRowSet.add(r.rowNumber);
 
         succeeded++;
+      }
+
+      if (canBatchCreateImportRecords && stagedRecordsToCreate.length > 0) {
+        await (tx as any).studentImportRecord.createMany({
+          data: stagedRecordsToCreate,
+          skipDuplicates: true,
+        });
       }
 
       const rawErrJson = lockedJob ? lockedJob.errorReportJson : job.errorReportJson;

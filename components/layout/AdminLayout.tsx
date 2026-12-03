@@ -149,18 +149,28 @@ export const AdminLayout: React.FC<{
   const [userPermissions, setUserPermissions] = useState<string[]>(initialAuth?.permissions || []);
   const sessionIdentityRef = useRef<string | null>(initialAuth?.sessionIdentity ?? null);
   const hasObservedSessionRef = useRef(Boolean(initialAuth?.sessionIdentity));
-  const [sessionVerified, setSessionVerified] = useState(Boolean(initialAuth?.sessionIdentity));
+  const [sessionVerified, setSessionVerified] = useState(() =>
+    Boolean(initialAuth?.sessionIdentity || initialAuth)
+  );
   const pathname = usePathname();
+  const pathnameRef = useRef(pathname);
   const router = useRouter();
   const isLoginPage = pathname === "/admin/login";
   const initialSessionIdentity = initialAuth?.sessionIdentity;
+  const isRouteAuthorized =
+    !userRole ||
+    (isAdminPortalRole(userRole) &&
+      (!isDepartmentalRole(userRole) ||
+        canAccessAdminPage(userRole, userPermissions, pathname)));
+
+  useEffect(() => {
+    pathnameRef.current = pathname;
+  }, [pathname]);
 
   useEffect(() => {
     if (isLoginPage) {
       sessionIdentityRef.current = null;
       hasObservedSessionRef.current = false;
-      setUserRole(undefined);
-      setUserPermissions([]);
       return;
     }
 
@@ -211,7 +221,11 @@ export const AdminLayout: React.FC<{
         } else if (!isAdminPortalRole(role)) {
           router.replace("/admin/login");
         } else {
-          setSessionVerified(true);
+          if (isDepartmentalRole(role) && !canAccessAdminPage(role, perms, pathnameRef.current)) {
+            router.replace(getRoleLandingRoute(role));
+          } else {
+            setSessionVerified(true);
+          }
         }
       } catch {
         if (cancelled || currentRequestGeneration !== requestGeneration) return;
@@ -226,7 +240,7 @@ export const AdminLayout: React.FC<{
       }
     };
 
-    if (!initialSessionIdentity) {
+    if (!initialSessionIdentity && !hasObservedSessionRef.current) {
       void verifySession();
     }
     const intervalId = window.setInterval(() => {
@@ -269,7 +283,7 @@ export const AdminLayout: React.FC<{
     );
   }
 
-  if (!sessionVerified) {
+  if (!sessionVerified || !isRouteAuthorized) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#EEF1F5] text-sm text-[#64748B]">
         Verifying Institution Admin access…

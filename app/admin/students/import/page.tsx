@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useEffect, useState, useCallback, useRef } from "react";
+import React, { Suspense, useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/shared/Button";
@@ -561,35 +561,55 @@ function BulkStudentImportContent() {
     }
   };
 
-  const actionableRowsData = validationResults
-    .filter((r) => {
-      const d = rowDecisions[r.rowNumber];
-      return (r.status === "VALID" && d === "CREATE") || (r.status === "EXISTING_STUDENT" && d === "UPDATE");
-    })
-    .map((r) => ({ ...r.data, action: rowDecisions[r.rowNumber] }));
+  const actionableRowsData = useMemo(
+    () =>
+      validationResults
+        .filter((r) => {
+          const d = rowDecisions[r.rowNumber];
+          return (r.status === "VALID" && d === "CREATE") || (r.status === "EXISTING_STUDENT" && d === "UPDATE");
+        })
+        .map((r) => ({ ...r.data, action: rowDecisions[r.rowNumber] })),
+    [validationResults, rowDecisions]
+  );
 
-  const selectedCreateCount = actionableRowsData.filter((r) => r.action === "CREATE").length;
-  const selectedUpdateCount = actionableRowsData.filter((r) => r.action === "UPDATE").length;
+  const { selectedCreateCount, selectedUpdateCount } = useMemo(() => {
+    let create = 0;
+    let update = 0;
+    for (const r of actionableRowsData) {
+      if (r.action === "CREATE") create += 1;
+      else if (r.action === "UPDATE") update += 1;
+    }
+    return { selectedCreateCount: create, selectedUpdateCount: update };
+  }, [actionableRowsData]);
+
   const progressPct = progress.total > 0 ? Math.round((progress.processed / progress.total) * 100) : 0;
 
-  const previewValidationErrors = validationResults
-    .filter((r) => r.status === "ERROR" || r.status === "DUPLICATE_IN_FILE")
-    .map((r) => ({
-      rowNumber: r.rowNumber,
-      rollNumber: r.data?.rollNumber || "",
-      admissionNumber: r.data?.admissionNumber || "",
-      error: Array.isArray(r.errors) ? r.errors.join("; ") : r.status,
-    }));
+  const previewValidationErrors = useMemo(
+    () =>
+      validationResults
+        .filter((r) => r.status === "ERROR" || r.status === "DUPLICATE_IN_FILE")
+        .map((r) => ({
+          rowNumber: r.rowNumber,
+          rollNumber: r.data?.rollNumber || "",
+          admissionNumber: r.data?.admissionNumber || "",
+          error: Array.isArray(r.errors) ? r.errors.join("; ") : r.status,
+        })),
+    [validationResults]
+  );
 
-  const filteredPreviewResults = validationResults.filter((r) => {
-    if (previewFilter === "ACTIONABLE") {
-      const d = rowDecisions[r.rowNumber];
-      return (r.status === "VALID" && d === "CREATE") || (r.status === "EXISTING_STUDENT" && d === "UPDATE");
-    }
-    if (previewFilter === "EXISTING") return r.status === "EXISTING_STUDENT";
-    if (previewFilter === "ISSUES") return r.status === "ERROR" || r.status === "DUPLICATE_IN_FILE";
-    return true;
-  });
+  const filteredPreviewResults = useMemo(
+    () =>
+      validationResults.filter((r) => {
+        if (previewFilter === "ACTIONABLE") {
+          const d = rowDecisions[r.rowNumber];
+          return (r.status === "VALID" && d === "CREATE") || (r.status === "EXISTING_STUDENT" && d === "UPDATE");
+        }
+        if (previewFilter === "EXISTING") return r.status === "EXISTING_STUDENT";
+        if (previewFilter === "ISSUES") return r.status === "ERROR" || r.status === "DUPLICATE_IN_FILE";
+        return true;
+      }),
+    [validationResults, previewFilter, rowDecisions]
+  );
 
   const activeStepIndex = WIZARD_STEPS.findIndex((s) => s.id === step);
 

@@ -3,6 +3,7 @@ import bcrypt from "bcryptjs";
 import { SignJWT, jwtVerify } from "jose";
 import db from "@/lib/db";
 import { getAuthJwtKey } from "@/lib/auth/jwt-secret";
+import { setBoundedMap } from "@/lib/cache/bounded-cache";
 
 const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const STEP_SECONDS = 30;
@@ -129,9 +130,15 @@ export function verifyTotpCode(params: {
 // 3. AES-256-GCM Secret Encryption at Rest
 // -----------------------------------------------------------------------------
 
+const encryptionKeyCache = new Map<string, Buffer>();
+
 function getEncryptionKey(): Buffer {
   const secret = process.env.MFA_ENCRYPTION_KEY || process.env.AUTH_JWT_SECRET || "sst-erp-default-mfa-encryption-key-secure";
-  return crypto.scryptSync(secret, "sst-mfa-salt-2026", 32);
+  const cached = encryptionKeyCache.get(secret);
+  if (cached) return cached;
+  const derived = crypto.scryptSync(secret, "sst-mfa-salt-2026", 32);
+  setBoundedMap(encryptionKeyCache, secret, derived, 8);
+  return derived;
 }
 
 export function encryptSecret(plainSecret: string): { encrypted: string; iv: string; tag: string } {
@@ -290,7 +297,7 @@ export async function setupAdminMfa(
     if (failClosed) {
       throw new MfaDatabaseError("Failed to persist MFA setup to database", error);
     }
-    memoryMfaStore.set(userId, {
+    setBoundedMap(memoryMfaStore, userId, {
       encryptedSecret: encrypted,
       secretIv: iv,
       secretTag: tag,
@@ -298,7 +305,7 @@ export async function setupAdminMfa(
       enrolledAt: null,
       lastUsedCounter: BigInt(0),
       backupCodes: hashedEntries,
-    });
+    }, 2000);
   }
 
   const uri = `otpauth://totp/SST-ERP:${encodeURIComponent(email)}?secret=${secretBase32}&issuer=SST-ERP&digits=6&period=30`;

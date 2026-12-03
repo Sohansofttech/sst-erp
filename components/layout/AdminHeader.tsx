@@ -43,20 +43,24 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
 
   // Authenticated user identity derived from trusted server session
-  const [currentUser, setCurrentUser] = useState<{
+  const [fetchedUser, setFetchedUser] = useState<{
     fullName: string;
     email: string;
     role: string;
-  } | null>(initialUser || null);
-  const [isLoadingUser, setIsLoadingUser] = useState(!initialUser);
+  } | null>(null);
+  const [hasFinishedFetch, setHasFinishedFetch] = useState(Boolean(initialUser));
+  const currentUser = initialUser || fetchedUser;
+  const isLoadingUser = !initialUser && !hasFinishedFetch;
 
   useEffect(() => {
+    if (initialUser) return;
+
     let isMounted = true;
     fetchClientSession()
       .then((data) => {
         if (isMounted && data?.success && data?.data?.session) {
           const sess = data.data.session;
-          setCurrentUser({
+          setFetchedUser({
             fullName: sess.fullName || "Authenticated User",
             email: sess.email || "",
             role: sess.role || "",
@@ -65,12 +69,12 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
       })
       .catch(() => {})
       .finally(() => {
-        if (isMounted) setIsLoadingUser(false);
+        if (isMounted) setHasFinishedFetch(true);
       });
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [initialUser]);
 
   const resolvedRole = (currentUser?.role || userRole || "").toUpperCase();
   const isInstitutionAdminRole =

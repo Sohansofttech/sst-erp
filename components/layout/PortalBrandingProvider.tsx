@@ -275,7 +275,9 @@ export function PortalBrandingProvider({
       CLIENT_SESSION_INVALIDATED_EVENT,
       handleSessionInvalidated
     );
-    void refresh();
+    if (!initialBranding) {
+      void refresh();
+    }
     const intervalId = window.setInterval(() => void refresh(), 60_000);
     const handleFocus = () => void refresh();
     const handleVisibility = () => {

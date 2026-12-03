@@ -102,8 +102,9 @@ export async function getConsolidatedInstitutionReport(
           _sum: { totalAmount: true, paidAmount: true, outstandingAmount: true },
           _count: { id: true },
         }),
-        // Sample attendance records for attendance rate
-        db.attendanceRecord.findMany({
+        // Attendance breakdown aggregated at DB level
+        db.attendanceRecord.groupBy({
+          by: ["status"],
           where: {
             institutionId,
             enrollment: { divisionId: div.id },
@@ -116,8 +117,7 @@ export async function getConsolidatedInstitutionReport(
                 }
               : {}),
           },
-          select: { status: true },
-          take: 500,
+          _count: { _all: true },
         }),
         // Class breakdown
         db.class.findMany({
@@ -132,8 +132,15 @@ export async function getConsolidatedInstitutionReport(
       const totalOutstanding = feeAgg._sum.outstandingAmount ? Number(feeAgg._sum.outstandingAmount) : 0;
       const collectionRate = totalBilled > 0 ? Number(((totalCollected / totalBilled) * 100).toFixed(1)) : 0;
 
-      const totalAttendance = attendanceRecords.length;
-      const presentCount = attendanceRecords.filter((r) => r.status === "PRESENT" || r.status === "LATE").length;
+      let totalAttendance = 0;
+      let presentCount = 0;
+      for (const grp of attendanceRecords as Array<{ status: string; _count: { _all: number } }>) {
+        const count = grp._count?._all ?? 0;
+        totalAttendance += count;
+        if (grp.status === "PRESENT" || grp.status === "LATE") {
+          presentCount += count;
+        }
+      }
       const attendanceRate = totalAttendance > 0 ? Number(((presentCount / totalAttendance) * 100).toFixed(1)) : 0;
 
       return {
@@ -232,17 +239,6 @@ export async function getDivisionSpecificReport(
   if (semester) classWhere.semester = semester;
   if (academicYearId) classWhere.academicYearId = academicYearId;
 
-  const classes = await db.class.findMany({
-    where: classWhere,
-    include: {
-      course: { select: { id: true, name: true, code: true } },
-      academicYear: { select: { id: true, name: true } },
-      _count: { select: { students: true, enrollments: true } },
-    },
-    orderBy: [{ gradeLevel: "asc" }, { name: "asc" }],
-  });
-
-  // Build student query
   const studentWhere: Prisma.StudentWhereInput = {
     institutionId,
     currentDivisionId: divisionId,
@@ -250,48 +246,63 @@ export async function getDivisionSpecificReport(
   };
   if (classId) studentWhere.currentClassId = classId;
 
-  const students = await db.student.findMany({
-    where: studentWhere,
-    select: {
-      id: true,
-      fullName: true,
-      rollNumber: true,
-      admissionNumber: true,
-      currentSemester: true,
-      currentSection: true,
-      currentClassId: true,
-    },
-    take: 100,
-  });
+  const invoiceWhere: Prisma.FeeInvoiceWhereInput = {
+    institutionId,
+    divisionId,
+    ...(startDate || endDate
+      ? {
+          createdAt: {
+            ...(startDate ? { gte: startDate } : {}),
+            ...(endDate ? { lte: endDate } : {}),
+          },
+        }
+      : {}),
+  };
 
-  // Query financial invoices for this division
-  const invoices = await db.feeInvoice.findMany({
-    where: {
-      institutionId,
-      divisionId,
-      ...(startDate || endDate
-        ? {
-            createdAt: {
-              ...(startDate ? { gte: startDate } : {}),
-              ...(endDate ? { lte: endDate } : {}),
-            },
-          }
-        : {}),
-    },
-    select: {
-      id: true,
-      invoiceNumber: true,
-      totalAmount: true,
-      paidAmount: true,
-      outstandingAmount: true,
-      status: true,
-    },
-    take: 100,
-  });
+  const [classes, students, invoices, feeAgg] = await Promise.all([
+    db.class.findMany({
+      where: classWhere,
+      include: {
+        course: { select: { id: true, name: true, code: true } },
+        academicYear: { select: { id: true, name: true } },
+        _count: { select: { students: true, enrollments: true } },
+      },
+      orderBy: [{ gradeLevel: "asc" }, { name: "asc" }],
+    }),
+    db.student.findMany({
+      where: studentWhere,
+      select: {
+        id: true,
+        fullName: true,
+        rollNumber: true,
+        admissionNumber: true,
+        currentSemester: true,
+        currentSection: true,
+        currentClassId: true,
+      },
+      take: 100,
+    }),
+    db.feeInvoice.findMany({
+      where: invoiceWhere,
+      select: {
+        id: true,
+        invoiceNumber: true,
+        totalAmount: true,
+        paidAmount: true,
+        outstandingAmount: true,
+        status: true,
+      },
+      take: 100,
+    }),
+    db.feeInvoice.aggregate({
+      where: invoiceWhere,
+      _sum: { totalAmount: true, paidAmount: true, outstandingAmount: true },
+    }),
+  ]);
 
-  const totalBilled = invoices.reduce((sum, inv) => sum + inv.totalAmount, 0);
-  const totalCollected = invoices.reduce((sum, inv) => sum + inv.paidAmount, 0);
-  const totalOutstanding = invoices.reduce((sum, inv) => sum + inv.outstandingAmount, 0);
+  const totalBilled = Number(feeAgg._sum.totalAmount || 0);
+  const totalCollected = Number(feeAgg._sum.paidAmount || 0);
+  const totalOutstanding = Number(feeAgg._sum.outstandingAmount || 0);
   const collectionRate = totalBilled > 0 ? Number(((totalCollected / totalBilled) * 100).toFixed(1)) : 0;
 
   // Build division-type tailored response payload

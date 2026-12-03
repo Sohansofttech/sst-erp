@@ -273,6 +273,22 @@ export async function proxy(request: NextRequest) {
       loginUrl.searchParams.set("error", "forbidden")
       return NextResponse.redirect(loginUrl)
     }
+
+    return NextResponse.next({ request: { headers: requestHeaders } })
+  }
+
+  // ERP custom-JWT API routes and requests without Supabase auth cookies do not
+  // need a Supabase SSR client or getClaims() check on every request.
+  const isSupabaseAuthRoute =
+    pathname.startsWith("/super-admin") ||
+    pathname.startsWith("/api/super-admin") ||
+    pathname.startsWith("/api/auth/google")
+  const hasSupabaseCookie = request.cookies
+    .getAll()
+    .some((cookie) => cookie.name.startsWith("sb-"))
+
+  if (!isSupabaseAuthRoute && (pathname.startsWith("/api/") || !hasSupabaseCookie)) {
+    return NextResponse.next({ request: { headers: requestHeaders } })
   }
 
   let response = NextResponse.next({ request: { headers: requestHeaders } })

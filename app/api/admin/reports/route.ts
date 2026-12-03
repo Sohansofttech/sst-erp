@@ -95,31 +95,55 @@ export async function GET(req: NextRequest) {
 
     // 3. Finance Report (with division filtering)
     if (reportType === "finance") {
-      const invoices = await db.feeInvoice.findMany({
-        where: {
-          institutionId,
-          ...(targetDivisionId ? { divisionId: targetDivisionId } : {}),
-          ...(startDate || endDate
-            ? {
-                createdAt: {
-                  ...(startDate ? { gte: startDate } : {}),
-                  ...(endDate ? { lte: endDate } : {}),
-                },
-              }
-            : {}),
-        },
-        include: {
-          student: { select: { fullName: true, rollNumber: true } },
-          division: { select: { id: true, name: true, code: true, type: true } },
-        },
-      });
-
-      const totalBilled = invoices.reduce((acc, inv) => acc + inv.totalAmount, 0);
-      const totalCollected = invoices.reduce((acc, inv) => acc + inv.paidAmount, 0);
-      const totalOutstanding = invoices.reduce((acc, inv) => acc + inv.outstandingAmount, 0);
+      const financeWhere = {
+        institutionId,
+        ...(targetDivisionId ? { divisionId: targetDivisionId } : {}),
+        ...(startDate || endDate
+          ? {
+              createdAt: {
+                ...(startDate ? { gte: startDate } : {}),
+                ...(endDate ? { lte: endDate } : {}),
+              },
+            }
+          : {}),
+      };
       const now = new Date();
-      const overdueInvoices = invoices.filter((i) => i.outstandingAmount > 0 && new Date(i.dueDate) < now);
-      const totalOverdue = overdueInvoices.reduce((acc, inv) => acc + inv.outstandingAmount, 0);
+
+      const [totalsAgg, overdueAgg, invoices] = await Promise.all([
+        db.feeInvoice.aggregate({
+          where: financeWhere,
+          _count: { _all: true },
+          _sum: { totalAmount: true, paidAmount: true, outstandingAmount: true },
+        }),
+        db.feeInvoice.aggregate({
+          where: {
+            ...financeWhere,
+            outstandingAmount: { gt: 0 },
+            dueDate: { lt: now },
+          },
+          _sum: { outstandingAmount: true },
+        }),
+        db.feeInvoice.findMany({
+          where: financeWhere,
+          select: {
+            invoiceNumber: true,
+            totalAmount: true,
+            paidAmount: true,
+            outstandingAmount: true,
+            status: true,
+            dueDate: true,
+            student: { select: { fullName: true, rollNumber: true } },
+            division: { select: { id: true, name: true, code: true, type: true } },
+          },
+          orderBy: { createdAt: "desc" },
+          take: 500,
+        }),
+      ]);
+
+      const totalBilled = totalsAgg._sum.totalAmount || 0;
+      const totalCollected = totalsAgg._sum.paidAmount || 0;
+      const totalOutstanding = totalsAgg._sum.outstandingAmount || 0;
+      const totalOverdue = overdueAgg._sum.outstandingAmount || 0;
 
       return NextResponse.json({
         success: true,
@@ -127,7 +151,7 @@ export async function GET(req: NextRequest) {
         divisionId: targetDivisionId || "ALL_DIVISIONS",
         data: {
           summary: {
-            totalInvoices: invoices.length,
+            totalInvoices: totalsAgg._count._all,
             totalBilled,
             totalCollected,
             totalOutstanding,
@@ -151,23 +175,21 @@ export async function GET(req: NextRequest) {
 
     // 4. Academic Exams & Results (with division filtering)
     if (reportType === "academics") {
-      const [schedules, results] = await Promise.all([
+      const [schedules, totalResults, passedResults] = await Promise.all([
         db.examSchedule.findMany({
           where: {
             institutionId,
             ...(semester ? { semester } : {}),
           },
           include: { slots: true },
+          take: 100,
         }),
-        db.examResult.findMany({
-          where: { institutionId },
-        }),
+        db.examResult.count({ where: { institutionId } }),
+        db.examResult.count({ where: { institutionId, isPassed: true } }),
       ]);
 
       const totalExams = schedules.length;
       const publishedExams = schedules.filter((s) => s.isPublished).length;
-      const totalResults = results.length;
-      const passedResults = results.filter((r) => r.isPassed).length;
       const overallPassRate = totalResults > 0 ? Number(((passedResults / totalResults) * 100).toFixed(1)) : 0;
 
       return NextResponse.json({

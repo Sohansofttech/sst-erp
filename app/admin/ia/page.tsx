@@ -173,14 +173,26 @@ export default function InternalAssessmentsPage() {
   // Active top-level tab
   const [activeTab, setActiveTab] = useState<ActiveTab>("dashboard");
 
-  // Metrics
+  // Metrics (single pass)
   const metrics = useMemo(() => {
     const totalAssessments = iaAssessments.length;
-    const published = iaAssessments.filter((a) => a.status === "Published").length;
-    const completed = iaAssessments.filter((a) => a.status === "Completed").length;
-    const ongoing = iaAssessments.filter((a) => a.status === "Ongoing").length;
-    const scheduled = iaAssessments.filter((a) => a.status === "Scheduled").length;
-    const draft = iaAssessments.filter((a) => a.status === "Draft").length;
+    let published = 0;
+    let completed = 0;
+    let ongoing = 0;
+    let scheduled = 0;
+    let draft = 0;
+    let multiComponentCount = 0;
+    for (const a of iaAssessments) {
+      if (a.status === "Published") published += 1;
+      else if (a.status === "Completed") completed += 1;
+      else if (a.status === "Ongoing") ongoing += 1;
+      else if (a.status === "Scheduled") scheduled += 1;
+      else if (a.status === "Draft") draft += 1;
+      if (a.hasMultipleComponents) multiComponentCount += 1;
+    }
+    const multiComponentPct = Math.round(
+      (multiComponentCount / (totalAssessments || 1)) * 100
+    );
     return {
       totalAssessments,
       published,
@@ -193,6 +205,7 @@ export default function InternalAssessmentsPage() {
       scheduledAssessments: scheduled,
       draft,
       draftAssessments: draft,
+      multiComponentPct,
       pendingMarksEntry: ongoing + scheduled + draft,
       totalStudentsEvaluated: published * 60,
       marksEntryComplianceRate:
@@ -1106,23 +1119,14 @@ export default function InternalAssessmentsPage() {
                   <div className="flex justify-between text-xs font-semibold mb-1">
                     <span className="text-[#64748B]">Multi-Component Ratio</span>
                     <span className="text-[#123B5A] font-bold">
-                      {Math.round(
-                        (iaAssessments.filter((a) => a.hasMultipleComponents).length /
-                          (iaAssessments.length || 1)) *
-                          100
-                      )}
-                      %
+                      {metrics.multiComponentPct}%
                     </span>
                   </div>
                   <div className="w-full bg-[#E2E8F0] h-2 rounded-full overflow-hidden">
                     <div
                       className="bg-[#F5A000] h-full rounded-full"
                       style={{
-                        width: `${Math.round(
-                          (iaAssessments.filter((a) => a.hasMultipleComponents).length /
-                            (iaAssessments.length || 1)) *
-                            100
-                        )}%`,
+                        width: `${metrics.multiComponentPct}%`,
                       }}
                     />
                   </div>
@@ -1781,6 +1785,7 @@ export default function InternalAssessmentsPage() {
       {/* ----------------------------------------------------------- */}
       {/* MODAL 1: CREATE / EDIT ASSESSMENT FORM */}
       {/* ----------------------------------------------------------- */}
+      {isFormModalOpen && (
       <Modal
         isOpen={isFormModalOpen}
         onClose={() => setIsFormModalOpen(false)}
@@ -2277,10 +2282,12 @@ export default function InternalAssessmentsPage() {
           </div>
         </form>
       </Modal>
+      )}
 
       {/* ----------------------------------------------------------- */}
       {/* MODAL 2: 360° ASSESSMENT DETAIL DRAWER */}
       {/* ----------------------------------------------------------- */}
+      {isDetailModalOpen && (
       <Modal
         isOpen={isDetailModalOpen}
         onClose={() => setIsDetailModalOpen(false)}
@@ -2435,10 +2442,12 @@ export default function InternalAssessmentsPage() {
           </div>
         )}
       </Modal>
+      )}
 
       {/* ----------------------------------------------------------- */}
       {/* MODAL 3: STATUS TRANSITION MODAL */}
       {/* ----------------------------------------------------------- */}
+      {isStatusModalOpen && (
       <Modal
         isOpen={isStatusModalOpen}
         onClose={() => setIsStatusModalOpen(false)}
@@ -2498,10 +2507,12 @@ export default function InternalAssessmentsPage() {
           </Alert>
         </div>
       </Modal>
+      )}
 
       {/* ----------------------------------------------------------- */}
       {/* MODAL 4: DELETE CONFIRMATION MODAL */}
       {/* ----------------------------------------------------------- */}
+      {isDeleteModalOpen && (
       <Modal
         isOpen={isDeleteModalOpen}
         onClose={() => setIsDeleteModalOpen(false)}
@@ -2535,6 +2546,7 @@ export default function InternalAssessmentsPage() {
           </Alert>
         </div>
       </Modal>
+      )}
     </div>
   );
 }

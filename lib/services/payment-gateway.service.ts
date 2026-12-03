@@ -19,6 +19,11 @@ import {
 import { RazorpayAdapter } from "./payments/razorpay.adapter";
 import { CashfreeAdapter } from "./payments/cashfree.adapter";
 import { recordAudit } from "./audit.service";
+import { addBoundedSet, setBoundedMap } from "../cache/bounded-cache";
+
+const MAX_PROCESSED_WEBHOOK_EVENTS = 5_000;
+const MAX_GATEWAY_CACHE_ENTRIES = 500;
+const MAX_WEBHOOK_TOKEN_ENTRIES = 1_000;
 
 // In-memory cache for fast lookups and resilient offline/test fallback
 const gatewayCache = new Map<string, Record<PaymentGatewayProvider, DecryptedGatewayConfig>>();
@@ -184,12 +189,12 @@ async function loadStoredConfigs(
   }
 
   // Populate cache and webhook index
-  gatewayCache.set(institutionId, result);
+  setBoundedMap(gatewayCache, institutionId, result, MAX_GATEWAY_CACHE_ENTRIES);
   if (result.RAZORPAY.webhookEndpointToken) {
-    webhookTokenIndex.set(result.RAZORPAY.webhookEndpointToken, { institutionId, provider: "RAZORPAY" });
+    setBoundedMap(webhookTokenIndex, result.RAZORPAY.webhookEndpointToken, { institutionId, provider: "RAZORPAY" }, MAX_WEBHOOK_TOKEN_ENTRIES);
   }
   if (result.CASHFREE.webhookEndpointToken) {
-    webhookTokenIndex.set(result.CASHFREE.webhookEndpointToken, { institutionId, provider: "CASHFREE" });
+    setBoundedMap(webhookTokenIndex, result.CASHFREE.webhookEndpointToken, { institutionId, provider: "CASHFREE" }, MAX_WEBHOOK_TOKEN_ENTRIES);
   }
 
   return result;
@@ -202,14 +207,14 @@ async function persistConfigs(
   institutionId: string,
   configs: Record<PaymentGatewayProvider, DecryptedGatewayConfig>
 ) {
-  gatewayCache.set(institutionId, configs);
+  setBoundedMap(gatewayCache, institutionId, configs, MAX_GATEWAY_CACHE_ENTRIES);
 
   // Update webhook token index
   if (configs.RAZORPAY.webhookEndpointToken) {
-    webhookTokenIndex.set(configs.RAZORPAY.webhookEndpointToken, { institutionId, provider: "RAZORPAY" });
+    setBoundedMap(webhookTokenIndex, configs.RAZORPAY.webhookEndpointToken, { institutionId, provider: "RAZORPAY" }, MAX_WEBHOOK_TOKEN_ENTRIES);
   }
   if (configs.CASHFREE.webhookEndpointToken) {
-    webhookTokenIndex.set(configs.CASHFREE.webhookEndpointToken, { institutionId, provider: "CASHFREE" });
+    setBoundedMap(webhookTokenIndex, configs.CASHFREE.webhookEndpointToken, { institutionId, provider: "CASHFREE" }, MAX_WEBHOOK_TOKEN_ENTRIES);
   }
 
   // Prepare encrypted record for storage
@@ -568,7 +573,7 @@ export class PaymentGatewayService {
       }
     } catch {}
 
-    preferencesCache.set(institutionId, prefs);
+    setBoundedMap(preferencesCache, institutionId, prefs, MAX_GATEWAY_CACHE_ENTRIES);
     return prefs;
   }
 
@@ -585,7 +590,7 @@ export class PaymentGatewayService {
       ...updates,
     };
 
-    preferencesCache.set(institutionId, updated);
+    setBoundedMap(preferencesCache, institutionId, updated, MAX_GATEWAY_CACHE_ENTRIES);
 
     try {
       await db.platformSetting.upsert({
@@ -709,7 +714,7 @@ export class PaymentGatewayService {
       `;
       const existing = Array.isArray(existingRows) ? existingRows[0] : undefined;
       if (existing && isProcessedWebhookValue(existing.value)) {
-        processedWebhookEvents.add(normalizedEventId);
+        addBoundedSet(processedWebhookEvents, normalizedEventId, MAX_PROCESSED_WEBHOOK_EVENTS);
         return { status: "DUPLICATE" };
       }
       return { status: "IN_PROGRESS" };
@@ -772,7 +777,7 @@ export class PaymentGatewayService {
       `;
 
       if (Array.isArray(updatedRows) && updatedRows.length === 1) {
-        processedWebhookEvents.add(normalizedEventId);
+        addBoundedSet(processedWebhookEvents, normalizedEventId, MAX_PROCESSED_WEBHOOK_EVENTS);
         return { completed: true };
       }
 
@@ -781,7 +786,7 @@ export class PaymentGatewayService {
       if (options?.requirePersistence) {
         throw error;
       }
-      processedWebhookEvents.add(normalizedEventId);
+      addBoundedSet(processedWebhookEvents, normalizedEventId, MAX_PROCESSED_WEBHOOK_EVENTS);
       return { completed: true };
     }
   }
@@ -852,7 +857,7 @@ export class PaymentGatewayService {
       });
 
       if (existing) {
-        processedWebhookEvents.add(normalizedEventId);
+        addBoundedSet(processedWebhookEvents, normalizedEventId, MAX_PROCESSED_WEBHOOK_EVENTS);
         return false;
       }
 
@@ -870,17 +875,17 @@ export class PaymentGatewayService {
         },
       });
 
-      processedWebhookEvents.add(normalizedEventId);
+      addBoundedSet(processedWebhookEvents, normalizedEventId, MAX_PROCESSED_WEBHOOK_EVENTS);
       return true;
     } catch (error: any) {
       if (error?.code === "P2002") {
-        processedWebhookEvents.add(normalizedEventId);
+        addBoundedSet(processedWebhookEvents, normalizedEventId, MAX_PROCESSED_WEBHOOK_EVENTS);
         return false;
       }
       if (options?.requirePersistence) {
         throw error;
       }
-      processedWebhookEvents.add(normalizedEventId);
+      addBoundedSet(processedWebhookEvents, normalizedEventId, MAX_PROCESSED_WEBHOOK_EVENTS);
       return true;
     }
   }

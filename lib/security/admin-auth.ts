@@ -114,24 +114,6 @@ export async function resolveAdminContext(
     throw new ForbiddenError("Access denied: Institution Admin account is no longer authorized.");
   }
 
-  // Server-side mandatory password change enforcement (authoritative DB check prevents stale-JWT traps)
-  if (session.mustChangePassword) {
-    const stillTemporary = session.userId ? await isTemporaryPasswordActive(session.userId) : true;
-    if (stillTemporary) {
-      const pathname = req.nextUrl?.pathname || "";
-      const isAllowed =
-        pathname.startsWith("/api/auth/change-password") ||
-        pathname.startsWith("/api/auth/me") ||
-        pathname.startsWith("/api/auth/logout");
-
-      if (!isAllowed) {
-        throw new ForbiddenError(
-          "Password change required: You must change your temporary password before accessing admin features."
-        );
-      }
-    }
-  }
-
   const liveRoleUpper = ((dbUser?.role || roleUpper) as string).toUpperCase();
   if (!isAdminPortalRole(liveRoleUpper)) {
     throw new ForbiddenError("Forbidden: Account role is no longer authorized for administrative access.");
@@ -164,22 +146,63 @@ export async function resolveAdminContext(
     if (!institutionId) {
       throw new ForbiddenError("Forbidden: Account has no associated institution.");
     }
-
-    // Verify active InstitutionMembership ONLY for full-admin roles (ADMIN / INSTITUTION_ADMIN);
-    // departmental staff are provisioned in `users` and authorized via `UserRoleAssignment`.
-    if (isFullAdminRole(liveRoleUpper)) {
-      await assertInstitutionAdminMembership(
-        { email: dbUser.email || session.email, userInstitutionId: dbUser.institutionId },
-        institutionId
-      );
-    }
   }
 
-  const { assignedRoles, permissions } = await resolveUserPermissionsFromDb(
+  const pathname = req.nextUrl?.pathname || "";
+  const isPasswordExemptPath =
+    pathname.startsWith("/api/auth/change-password") ||
+    pathname.startsWith("/api/auth/me") ||
+    pathname.startsWith("/api/auth/logout");
+
+  const checkTempPasswordPromise =
+    session.mustChangePassword && !isPasswordExemptPath
+      ? (session.userId ? isTemporaryPasswordActive(session.userId) : Promise.resolve(true))
+      : Promise.resolve(false);
+
+  const checkMembershipPromise =
+    liveRoleUpper !== "SUPER_ADMIN" && isFullAdminRole(liveRoleUpper)
+      ? assertInstitutionAdminMembership(
+          { email: dbUser.email || session.email, userInstitutionId: dbUser.institutionId },
+          institutionId
+        )
+      : Promise.resolve();
+
+  const permissionsPromise = resolveUserPermissionsFromDb(
     session.userId,
     institutionId,
     liveRoleUpper
   );
+
+  const enforceSubscription = shouldEnforceActiveSubscription(req, options);
+  const subscriptionPromise = enforceSubscription
+    ? assertActiveSubscription(institutionId, liveRoleUpper)
+    : Promise.resolve();
+
+  const [tempPwdOutcome, membershipOutcome, permissionsOutcome, subscriptionOutcome] =
+    await Promise.allSettled([
+      checkTempPasswordPromise,
+      checkMembershipPromise,
+      permissionsPromise,
+      subscriptionPromise,
+    ]);
+
+  if (tempPwdOutcome.status === "rejected") {
+    throw tempPwdOutcome.reason;
+  }
+  if (tempPwdOutcome.value) {
+    throw new ForbiddenError(
+      "Password change required: You must change your temporary password before accessing admin features."
+    );
+  }
+
+  if (membershipOutcome.status === "rejected") {
+    throw membershipOutcome.reason;
+  }
+
+  if (permissionsOutcome.status === "rejected") {
+    throw permissionsOutcome.reason;
+  }
+  const { assignedRoles, permissions } = permissionsOutcome.value;
 
   // Departmental RBAC enforcement: full admins pass; departmental roles require explicit permission or role match
   if (!isFullAdminRole(liveRoleUpper)) {
@@ -197,6 +220,10 @@ export async function resolveAdminContext(
     }
   }
 
+  if (subscriptionOutcome.status === "rejected") {
+    throw subscriptionOutcome.reason;
+  }
+
   const resolvedContext: ResolvedAdminContext = {
     institutionId,
     institutionName: session.institutionName,
@@ -206,10 +233,6 @@ export async function resolveAdminContext(
     permissions,
     isDevFallback: false,
   };
-
-  if (shouldEnforceActiveSubscription(req, options)) {
-    await assertActiveSubscription(resolvedContext.institutionId, resolvedContext.userRole);
-  }
 
   return resolvedContext;
 }

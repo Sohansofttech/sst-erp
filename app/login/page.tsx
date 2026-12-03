@@ -314,10 +314,13 @@ function LoginForm() {
       <div className="hidden lg:flex lg:w-1/2 xl:w-[52%] relative bg-[#123B5A] text-white flex-col justify-between p-10 xl:p-14 overflow-hidden">
         {/* Background Image with Dark Navy Gradient Overlay */}
         <div className="absolute inset-0 z-0">
-          <img
+          <Image
             src="/images/campus-hero.jpg"
             alt="Institution Campus"
-            className="w-full h-full object-cover object-center filter brightness-[0.88] contrast-[1.05]"
+            fill
+            priority
+            sizes="(min-width: 1024px) 52vw, 0px"
+            className="object-cover object-center filter brightness-[0.88] contrast-[1.05]"
           />
           {/* Multi-layered dark navy overlay for optimal contrast and elegance */}
           <div className="absolute inset-0 bg-gradient-to-t from-[#123B5A] via-[#123B5A]/75 to-[#123B5A]/55" />

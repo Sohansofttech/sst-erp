@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
+import dynamic from "next/dynamic";
 import { useInstitution } from "@/lib/store";
 import { useDebounce } from "@/lib/hooks/use-debounce";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -36,10 +37,17 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { StudentItem, StudentStatus } from "@/types/institution";
-import { CredentialManagementModal } from "@/components/admin/CredentialManagementModal";
-import { EmailDispatchModal } from "@/components/admin/EmailDispatchModal";
 import { PortalAccountStatus } from "@/lib/utils/credential-helpers";
 import { StudentPdfImport } from "@/components/admin/StudentPdfImport";
+
+const CredentialManagementModal = dynamic(
+  () => import("@/components/admin/CredentialManagementModal").then((m) => m.CredentialManagementModal),
+  { ssr: false }
+);
+const EmailDispatchModal = dynamic(
+  () => import("@/components/admin/EmailDispatchModal").then((m) => m.EmailDispatchModal),
+  { ssr: false }
+);
 
 export default function StudentsPage() {
   const {
@@ -155,16 +163,43 @@ export default function StudentsPage() {
     return result;
   }, [students, directoryView, debouncedSearchQuery, deptFilter, courseFilter, classFilter, statusFilter, sortBy]);
 
-  // Statistics
+  // Statistics (single pass)
   const stats = useMemo(() => {
+    let active = 0;
+    let inactive = 0;
+    let archived = 0;
+    let newlyAdmitted = 0;
+    for (const s of students) {
+      if (s.status === "Active") active += 1;
+      else if (s.status === "Inactive" || s.status === "Suspended") inactive += 1;
+      else if (s.status === "Archived") archived += 1;
+      if (s.admissionDate?.startsWith("2026")) newlyAdmitted += 1;
+    }
     return {
       total: students.length,
-      active: students.filter((s) => s.status === "Active").length,
-      inactive: students.filter((s) => s.status === "Inactive" || s.status === "Suspended").length,
-      archived: students.filter((s) => s.status === "Archived").length,
-      newlyAdmitted: students.filter((s) => s.admissionDate?.startsWith("2026")).length,
+      active,
+      inactive,
+      archived,
+      newlyAdmitted,
     };
   }, [students]);
+
+  const guardiansById = useMemo(() => {
+    const map = new Map<string, (typeof guardians)[number]>();
+    for (const g of guardians) {
+      map.set(g.id, g);
+    }
+    return map;
+  }, [guardians]);
+
+  const PAGE_SIZE = 50;
+  const [currentPage, setCurrentPage] = useState(1);
+  const totalPages = Math.max(1, Math.ceil(filteredStudents.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedStudents = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredStudents.slice(start, start + PAGE_SIZE);
+  }, [filteredStudents, safePage]);
 
   // Open Add Student Modal
   const handleOpenAddModal = () => {
@@ -756,16 +791,16 @@ export default function StudentsPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filteredStudents.length === 0 ? (
+              {paginatedStudents.length === 0 ? (
                 <TableEmpty
                   colSpan={8}
                   message="No students found matching your search and filter criteria."
                 />
               ) : (
-                filteredStudents.map((stu) => {
-                  const linkedGuardianList = guardians.filter((g) =>
-                    stu.guardianIds.includes(g.id)
-                  );
+                paginatedStudents.map((stu) => {
+                  const linkedGuardianList = stu.guardianIds
+                    .map((gid) => guardiansById.get(gid))
+                    .filter((g): g is NonNullable<typeof g> => Boolean(g));
 
                   return (
                     <TableRow key={stu.id}>
@@ -944,6 +979,36 @@ export default function StudentsPage() {
               )}
             </TableBody>
           </Table>
+          {filteredStudents.length > PAGE_SIZE && (
+            <div className="flex items-center justify-between px-4 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC] text-xs text-[#64748B]">
+              <span>
+                Showing {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filteredStudents.length)} of {filteredStudents.length} students
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={safePage <= 1}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                >
+                  Previous
+                </Button>
+                <span className="font-semibold text-[#1E293B]">
+                  Page {safePage} / {totalPages}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -1647,48 +1712,52 @@ export default function StudentsPage() {
       {/* ================================================================= */}
       {/* 4. STUDENT PORTAL CREDENTIAL MANAGEMENT MODAL                    */}
       {/* ================================================================= */}
-      <CredentialManagementModal
-        isOpen={isCredentialModalOpen}
-        onClose={() => setIsCredentialModalOpen(false)}
-        entityType="STUDENT"
-        entity={credentialStudent ? {
-          id: credentialStudent.id,
-          fullName: credentialStudent.fullName,
-          email: credentialStudent.email,
-          rollNumber: credentialStudent.rollNumber,
-          admissionNumber: credentialStudent.admissionNumber,
-          departmentName: credentialStudent.departmentName,
-          userId: credentialStudent.portalUserId,
-          portalStatus: credentialStudent.portalStatus,
-          portalAccess: credentialStudent.portalAccess,
-          lastLoginAt: credentialStudent.lastLoginAt,
-        } : null}
-        onStatusUpdated={handleCredentialStatusUpdated}
-      />
+      {isCredentialModalOpen && (
+        <CredentialManagementModal
+          isOpen={isCredentialModalOpen}
+          onClose={() => setIsCredentialModalOpen(false)}
+          entityType="STUDENT"
+          entity={credentialStudent ? {
+            id: credentialStudent.id,
+            fullName: credentialStudent.fullName,
+            email: credentialStudent.email,
+            rollNumber: credentialStudent.rollNumber,
+            admissionNumber: credentialStudent.admissionNumber,
+            departmentName: credentialStudent.departmentName,
+            userId: credentialStudent.portalUserId,
+            portalStatus: credentialStudent.portalStatus,
+            portalAccess: credentialStudent.portalAccess,
+            lastLoginAt: credentialStudent.lastLoginAt,
+          } : null}
+          onStatusUpdated={handleCredentialStatusUpdated}
+        />
+      )}
 
       {/* 5. EMAIL DISPATCH MODAL */}
-      <EmailDispatchModal
-        isOpen={isEmailModalOpen}
-        onClose={() => {
-          setIsEmailModalOpen(false);
-          setEmailStudent(null);
-        }}
-        initialRole="STUDENT"
-        allowedRoles={["STUDENT"]}
-        lockRole={true}
-        preselectedRecipients={
-          emailStudent
-            ? [
-                {
-                  id: emailStudent.portalUserId || emailStudent.id,
-                  name: emailStudent.fullName,
-                  email: emailStudent.email,
-                  role: "STUDENT",
-                },
-              ]
-            : []
-        }
-      />
+      {isEmailModalOpen && (
+        <EmailDispatchModal
+          isOpen={isEmailModalOpen}
+          onClose={() => {
+            setIsEmailModalOpen(false);
+            setEmailStudent(null);
+          }}
+          initialRole="STUDENT"
+          allowedRoles={["STUDENT"]}
+          lockRole={true}
+          preselectedRecipients={
+            emailStudent
+              ? [
+                  {
+                    id: emailStudent.portalUserId || emailStudent.id,
+                    name: emailStudent.fullName,
+                    email: emailStudent.email,
+                    role: "STUDENT",
+                  },
+                ]
+              : []
+          }
+        />
+      )}
     </div>
   );
 }

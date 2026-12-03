@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useMemo, useState, useTransition, type FormEvent, type ReactNode } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -51,8 +52,20 @@ import type {
   PortalTransaction,
 } from "@/lib/subscriptions/portal-data";
 import { useSubscriptionPortalRole } from "@/components/subscriptions/SubscriptionPortalShell";
-import { InstitutionActions, InstitutionAssignment, LegacyReconciliationAction } from "@/components/subscriptions/Management";
 import type { PlanCatalogue } from "@/lib/subscriptions/management-types";
+
+const InstitutionActions = dynamic(
+  () => import("@/components/subscriptions/Management").then((m) => m.InstitutionActions),
+  { ssr: false }
+);
+const InstitutionAssignment = dynamic(
+  () => import("@/components/subscriptions/Management").then((m) => m.InstitutionAssignment),
+  { ssr: false }
+);
+const LegacyReconciliationAction = dynamic(
+  () => import("@/components/subscriptions/Management").then((m) => m.LegacyReconciliationAction),
+  { ssr: false }
+);
 
 export type SubscriptionSectionKey =
   | "overview"
@@ -442,13 +455,20 @@ function LiveOverviewSection({
   reports?: boolean;
 }) {
   const [selectedTransaction, setSelectedTransaction] = useState<PortalTransaction | null>(null);
-  const currencies = Array.from(new Set(data.monthlyRevenue.flatMap((month) => month.values.map((value) => value.currency))));
+  const currencies = useMemo(
+    () => Array.from(new Set(data.monthlyRevenue.flatMap((month) => month.values.map((value) => value.currency)))),
+    [data.monthlyRevenue]
+  );
   const [selectedCurrency, setSelectedCurrency] = useState("");
   const chartCurrency = currencies.includes(selectedCurrency) ? selectedCurrency : currencies[0];
-  const monthlyRevenue = data.monthlyRevenue.map((month) => ({
-    label: month.label,
-    value: month.values.find((item) => item.currency === chartCurrency)?.amount ?? 0,
-  }));
+  const monthlyRevenue = useMemo(
+    () =>
+      data.monthlyRevenue.map((month) => ({
+        label: month.label,
+        value: month.values.find((item) => item.currency === chartCurrency)?.amount ?? 0,
+      })),
+    [data.monthlyRevenue, chartCurrency]
+  );
   const hasRevenue = data.revenueByCurrency.length > 0;
 
   if (isInstitutionAdmin) {

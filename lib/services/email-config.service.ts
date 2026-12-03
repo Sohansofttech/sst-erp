@@ -5,6 +5,7 @@
 
 import db from "../db";
 import nodemailer from "nodemailer";
+import { setBoundedMap } from "../cache/bounded-cache";
 import {
   EmailProviderType,
   EmailVerificationStatus,
@@ -197,14 +198,14 @@ export async function getInstitutionEmailConfig(
         updatedAt: stored.updatedAt || new Date().toISOString(),
       };
 
-      institutionConfigCache.set(institutionId, config);
+      setBoundedMap(institutionConfigCache, institutionId, config, 500);
       return config;
     }
   } catch (err: any) {
     // Database table or record not found; return safe memory fallback
   }
 
-  institutionConfigCache.set(institutionId, fallbackConfig);
+  setBoundedMap(institutionConfigCache, institutionId, fallbackConfig, 500);
   return fallbackConfig;
 }
 
@@ -299,7 +300,7 @@ export async function saveInstitutionEmailConfig(
   });
 
   // Only cache after the database write has durably succeeded.
-  institutionConfigCache.set(institutionId, updatedConfig);
+  setBoundedMap(institutionConfigCache, institutionId, updatedConfig, 500);
 
   // Audit is best-effort (recordAudit swallows its own failures) and must never
   // affect the already-committed persistence result.
@@ -558,7 +559,7 @@ export async function testInstitutionEmailConnection(
   config.lastError = testSuccess ? null : testMessage;
   config.updatedAt = new Date().toISOString();
 
-  institutionConfigCache.set(institutionId, config);
+  setBoundedMap(institutionConfigCache, institutionId, config, 500);
 
   // Persist updated status. Use upsert so verification succeeds even when the
   // setting row does not yet exist (e.g. test before the first save). A failed
@@ -596,7 +597,7 @@ export async function testInstitutionEmailConnection(
     console.error("[EmailConfig] Failed to persist institution email verification status.");
     config.status = "FAILED";
     config.lastError = testMessage;
-    institutionConfigCache.set(institutionId, config);
+    setBoundedMap(institutionConfigCache, institutionId, config, 500);
     return {
       success: false,
       provider: config.provider,

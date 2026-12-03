@@ -124,7 +124,7 @@ function CertificatesContent() {
   const loadStudentsAndCourses = React.useCallback(async () => {
     try {
       const [sRes, cRes] = await Promise.all([
-        fetch("/api/admin/students").then((r) => r.json()).catch(() => ({})),
+        fetch("/api/admin/students?take=200").then((r) => r.json()).catch(() => ({})),
         fetch("/api/admin/academics/courses").then((r) => r.json()).catch(() => ({})),
       ]);
       if (sRes.success) setStudents(sRes.data || []);
@@ -332,6 +332,22 @@ function CertificatesContent() {
       return matchSearch && matchType && matchStatus;
     });
   }, [issuedCertificates, searchTerm, typeFilter, statusFilter]);
+
+  const CERT_PAGE_SIZE = 50;
+  const [appsPage, setAppsPage] = useState(1);
+  const [issuedPage, setIssuedPage] = useState(1);
+  const appsTotalPages = Math.max(1, Math.ceil(filteredApplications.length / CERT_PAGE_SIZE));
+  const issuedTotalPages = Math.max(1, Math.ceil(filteredIssuedCertificates.length / CERT_PAGE_SIZE));
+  const safeAppsPage = Math.min(appsPage, appsTotalPages);
+  const safeIssuedPage = Math.min(issuedPage, issuedTotalPages);
+  const paginatedApplications = useMemo(
+    () => filteredApplications.slice((safeAppsPage - 1) * CERT_PAGE_SIZE, safeAppsPage * CERT_PAGE_SIZE),
+    [filteredApplications, safeAppsPage]
+  );
+  const paginatedIssuedCertificates = useMemo(
+    () => filteredIssuedCertificates.slice((safeIssuedPage - 1) * CERT_PAGE_SIZE, safeIssuedPage * CERT_PAGE_SIZE),
+    [filteredIssuedCertificates, safeIssuedPage]
+  );
 
   // Live Eligibility Preview for New Application Modal
   const previewEligibility = useMemo(() => {
@@ -1160,10 +1176,10 @@ function CertificatesContent() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredApplications.length === 0 ? (
+                {paginatedApplications.length === 0 ? (
                   <TableEmpty colSpan={8} message="No certificate applications match your filter." />
                 ) : (
-                  filteredApplications.map((app) => {
+                  paginatedApplications.map((app) => {
                     const statusBadge = (STATUS_BADGES as any)[app.status] || {
                       label: app.status,
                       bg: "bg-slate-100",
@@ -1251,6 +1267,32 @@ function CertificatesContent() {
               </TableBody>
             </Table>
           </div>
+          {filteredApplications.length > CERT_PAGE_SIZE && (
+            <div className="flex items-center justify-between px-4 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC] text-xs text-[#64748B]">
+              <span>
+                Showing {(safeAppsPage - 1) * CERT_PAGE_SIZE + 1}–{Math.min(safeAppsPage * CERT_PAGE_SIZE, filteredApplications.length)} of {filteredApplications.length}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safeAppsPage <= 1}
+                  onClick={() => setAppsPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1 rounded-md border border-[#CBD5E1] bg-white font-semibold text-[#1E293B] hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  Previous
+                </button>
+                <span className="font-semibold text-[#1E293B]">Page {safeAppsPage} / {appsTotalPages}</span>
+                <button
+                  type="button"
+                  disabled={safeAppsPage >= appsTotalPages}
+                  onClick={() => setAppsPage((p) => Math.min(appsTotalPages, p + 1))}
+                  className="px-2.5 py-1 rounded-md border border-[#CBD5E1] bg-white font-semibold text-[#1E293B] hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1297,10 +1339,10 @@ function CertificatesContent() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredIssuedCertificates.length === 0 ? (
+                {paginatedIssuedCertificates.length === 0 ? (
                   <TableEmpty colSpan={8} message="No issued certificates match your criteria." />
                 ) : (
-                  filteredIssuedCertificates.map((cert) => (
+                  paginatedIssuedCertificates.map((cert) => (
                     <TableRow key={cert.id} className="hover:bg-[#F8FAFC] transition-colors">
                       <TableCell className="font-mono text-xs font-extrabold text-[#1E293B]">
                         {cert.certificateNumber}
@@ -1388,6 +1430,32 @@ function CertificatesContent() {
               </TableBody>
             </Table>
           </div>
+          {filteredIssuedCertificates.length > CERT_PAGE_SIZE && (
+            <div className="flex items-center justify-between px-4 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC] text-xs text-[#64748B]">
+              <span>
+                Showing {(safeIssuedPage - 1) * CERT_PAGE_SIZE + 1}–{Math.min(safeIssuedPage * CERT_PAGE_SIZE, filteredIssuedCertificates.length)} of {filteredIssuedCertificates.length}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safeIssuedPage <= 1}
+                  onClick={() => setIssuedPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1 rounded-md border border-[#CBD5E1] bg-white font-semibold text-[#1E293B] hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  Previous
+                </button>
+                <span className="font-semibold text-[#1E293B]">Page {safeIssuedPage} / {issuedTotalPages}</span>
+                <button
+                  type="button"
+                  disabled={safeIssuedPage >= issuedTotalPages}
+                  onClick={() => setIssuedPage((p) => Math.min(issuedTotalPages, p + 1))}
+                  className="px-2.5 py-1 rounded-md border border-[#CBD5E1] bg-white font-semibold text-[#1E293B] hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

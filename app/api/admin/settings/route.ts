@@ -1,16 +1,18 @@
-﻿import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { DEFAULT_INSTITUTION_THEME } from "@/lib/theme-utils";
 import { InstitutionProfile, InstitutionType } from "@/types/institution";
 import { applyDatabaseAuthority, normalizeInstitutionType } from "@/lib/institution-type-config";
 import db from "@/lib/db";
+import { setBoundedMap } from "@/lib/cache/bounded-cache";
 import {
   resolveInstitutionBranding,
   saveInstitutionBranding,
 } from "@/lib/services/institution-branding.service";
 
 const globalSettingsRegistry = new Map<string, InstitutionProfile>();
+const MAX_SETTINGS_REGISTRY = 500;
 
 /** Fields that always come from the database; the in-memory cache and request body can never override them. */
 const DATABASE_AUTHORITATIVE_KEYS = [
@@ -104,7 +106,7 @@ export async function GET(req: NextRequest) {
         merged.themeConfig = branding.themeConfig;
         merged.primaryColor = branding.primaryColor;
         merged.accentColor = branding.secondaryColor;
-        globalSettingsRegistry.set(institutionId, merged);
+        setBoundedMap(globalSettingsRegistry, institutionId, merged, MAX_SETTINGS_REGISTRY);
 
         return NextResponse.json({
           success: true,
@@ -151,7 +153,7 @@ export async function GET(req: NextRequest) {
         merged.themeConfig = branding.themeConfig;
         merged.primaryColor = branding.primaryColor;
         merged.accentColor = branding.secondaryColor;
-        globalSettingsRegistry.set(institutionId, merged);
+        setBoundedMap(globalSettingsRegistry, institutionId, merged, MAX_SETTINGS_REGISTRY);
 
         return NextResponse.json({
           success: true,
@@ -172,7 +174,7 @@ export async function GET(req: NextRequest) {
     cached.themeConfig = branding.themeConfig;
     cached.primaryColor = branding.primaryColor;
     cached.accentColor = branding.secondaryColor;
-    globalSettingsRegistry.set(institutionId, cached);
+    setBoundedMap(globalSettingsRegistry, institutionId, cached, MAX_SETTINGS_REGISTRY);
 
     return NextResponse.json({
       success: true,
@@ -243,14 +245,10 @@ export async function POST(req: NextRequest) {
       brandingUpdate.displayName = body.name.trim();
     }
     if (typeof logoUrl === "string") brandingUpdate.logoUrl = logoUrl;
-    if (brandingUpdate.displayName !== undefined || brandingUpdate.logoUrl !== undefined) {
-      await saveInstitutionBranding(brandingUpdate);
-    }
-
-    const resolvedBranding = await resolveInstitutionBranding(
-      institutionId,
-      institutionName
-    );
+    const resolvedBranding =
+      brandingUpdate.displayName !== undefined || brandingUpdate.logoUrl !== undefined
+        ? await saveInstitutionBranding(brandingUpdate)
+        : await resolveInstitutionBranding(institutionId, institutionName);
     const updated = {
       ...current,
       ...safeBody,
@@ -260,7 +258,7 @@ export async function POST(req: NextRequest) {
       primaryColor: resolvedBranding.primaryColor,
       accentColor: resolvedBranding.secondaryColor,
     };
-    globalSettingsRegistry.set(institutionId, updated);
+    setBoundedMap(globalSettingsRegistry, institutionId, updated, MAX_SETTINGS_REGISTRY);
 
     // Update table "institutions"
     try {
