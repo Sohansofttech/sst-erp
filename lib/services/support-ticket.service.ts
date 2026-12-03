@@ -10,6 +10,7 @@
 
 import db from "@/lib/db";
 import { sendEmail, getAppBaseUrl } from "@/lib/services/email.service";
+import { clampLimit, clampPage } from "@/lib/pagination";
 
 export type TicketCategory =
   | "Login & Authentication"
@@ -317,6 +318,8 @@ export async function getInstitutionTickets(params: {
   };
 }> {
   const { institutionId, status, category, priority, search, page = 1, limit = 50 } = params;
+  const safePage = clampPage(page, 1);
+  const safeLimit = clampLimit(limit, 50, 100);
 
   // Build where clause
   const baseWhere: any = { institutionId };
@@ -356,9 +359,9 @@ export async function getInstitutionTickets(params: {
             },
           },
         },
-        orderBy: { updatedAt: "desc" },
-        skip: (page - 1) * limit,
-        take: limit,
+        orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+        skip: (safePage - 1) * safeLimit,
+        take: safeLimit,
       }),
       db.supportTicket.count({ where: baseWhere }),
       db.supportTicket.count({ where: { institutionId } }),

@@ -5,6 +5,7 @@ import { sendNotification, notifyStudentAndParents } from "./notification.servic
 import { signPasswordSetupToken } from "@/lib/auth/jwt";
 import { isValidUuid } from "@/lib/utils/credential-helpers";
 import { setBoundedMap } from "@/lib/cache/bounded-cache";
+import { clampLimit, clampPage } from "@/lib/pagination";
 import { assertStudentRegistrationCapacity } from "@/lib/billing/student-capacity";
 import {
   acquireInstitutionAdvisoryLock,
@@ -1195,7 +1196,38 @@ export async function updateAdmissionApplication(
 // ----------------------------------------------------------------------------
 // 2. STUDENTS & ENROLLMENT
 // ----------------------------------------------------------------------------
-export async function getStudents(institutionId: string, options?: { search?: string; status?: string; take?: number }) {
+function buildStudentListWhere(institutionId: string, options?: { search?: string; status?: string }) {
+  return {
+    institutionId,
+    ...(options?.status ? { status: options.status.toUpperCase() } : {}),
+    ...(options?.search
+      ? {
+          OR: [
+            { fullName: { contains: options.search, mode: "insensitive" as const } },
+            { rollNumber: { contains: options.search, mode: "insensitive" as const } },
+            { email: { contains: options.search, mode: "insensitive" as const } },
+          ],
+        }
+      : {}),
+  };
+}
+
+export async function getStudentsCount(institutionId: string, options?: { search?: string; status?: string }): Promise<number> {
+  try {
+    return await db.student.count({
+      where: buildStudentListWhere(institutionId, options),
+    });
+  } catch {
+    return 0;
+  }
+}
+
+export async function getStudents(
+  institutionId: string,
+  options?: { search?: string; status?: string; take?: number; skip?: number }
+) {
+  const safeTake = clampLimit(options?.take, 100, 100);
+  const safeSkip = typeof options?.skip === "number" && Number.isFinite(options.skip) && options.skip >= 0 ? Math.floor(options.skip) : 0;
   const archivedSettingPromise = db.platformSetting
     .findUnique({ where: { key: `archived_students:${institutionId}` } })
     .catch(() => null);
@@ -1219,19 +1251,7 @@ export async function getStudents(institutionId: string, options?: { search?: st
 
   try {
     const students = await db.student.findMany({
-      where: {
-        institutionId,
-        ...(options?.status ? { status: options.status.toUpperCase() } : {}),
-        ...(options?.search
-          ? {
-              OR: [
-                { fullName: { contains: options.search, mode: "insensitive" } },
-                { rollNumber: { contains: options.search, mode: "insensitive" } },
-                { email: { contains: options.search, mode: "insensitive" } },
-              ],
-            }
-          : {}),
-      },
+      where: buildStudentListWhere(institutionId, options),
       include: {
         user: true,
         currentCourse: true,
@@ -1240,8 +1260,9 @@ export async function getStudents(institutionId: string, options?: { search?: st
           include: { guardianAccount: true },
         },
       },
-      orderBy: { createdAt: "desc" },
-      take: options?.take || 100,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      skip: safeSkip,
+      take: safeTake,
     });
     return await attachArchiveFlags(students.map((student) => ({
       ...student,
@@ -1261,8 +1282,9 @@ export async function getStudents(institutionId: string, options?: { search?: st
         LEFT JOIN "Course" c ON s."currentCourseId"::text = c.id::text
         LEFT JOIN academic_years ay ON s."currentAcademicYearId"::text = ay.id::text
         WHERE s."institutionId" = ${institutionId}
-        ORDER BY s."createdAt" DESC
-        LIMIT ${options?.take || 100};
+        ORDER BY s."createdAt" DESC, s.id DESC
+        LIMIT ${safeTake}
+        OFFSET ${safeSkip};
       `;
       return await attachArchiveFlags(fallbackRows);
     } catch {
@@ -8184,7 +8206,24 @@ export async function getCampusServicesOverview(institutionId: string) {
 // 24. ROLES, PERMISSIONS & AUDIT LOGS
 // ----------------------------------------------------------------------------
 
-export async function getAuditLogs(institutionId: string, take = 50) {
+export async function getAuditLogsCount(institutionId: string): Promise<number> {
+  try {
+    const rows: Array<{ total: number }> = await db.$queryRaw`
+      SELECT (
+        (SELECT COUNT(*)::int FROM audit_logs WHERE "institutionId"::text = ${institutionId}) +
+        (SELECT COUNT(*)::int FROM "AuditLog" WHERE "institutionId"::text = ${institutionId})
+      )::int AS total;
+    `;
+    return rows?.[0]?.total ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function getAuditLogs(institutionId: string, take = 50, page = 1) {
+  const safeTake = clampLimit(take, 50, 100);
+  const safePage = clampPage(page, 1);
+  const offset = (safePage - 1) * safeTake;
   try {
     const rawList: any = await db.$queryRaw`
       SELECT
@@ -8212,8 +8251,9 @@ export async function getAuditLogs(institutionId: string, take = 50) {
         "ipAddress"
       FROM "AuditLog"
       WHERE "institutionId"::text = ${institutionId}
-      ORDER BY "createdAt" DESC
-      LIMIT ${take};
+      ORDER BY "createdAt" DESC, id DESC
+      LIMIT ${safeTake}
+      OFFSET ${offset};
     `;
 
     if (rawList && Array.isArray(rawList)) {
@@ -8261,7 +8301,17 @@ export async function createAuditLog(data: {
 // ----------------------------------------------------------------------------
 // 25. GATE MANAGEMENT & CAMPUS SECURITY
 // ----------------------------------------------------------------------------
-export async function getCampusInOutLogs(institutionId: string, take = 50) {
+export async function getCampusInOutLogsCount(institutionId: string): Promise<number> {
+  try {
+    return await db.campusInOutLog.count({ where: { institutionId } });
+  } catch {
+    return 0;
+  }
+}
+
+export async function getCampusInOutLogs(institutionId: string, take = 50, skip = 0) {
+  const safeTake = clampLimit(take, 50, 100);
+  const safeSkip = typeof skip === "number" && Number.isFinite(skip) && skip >= 0 ? Math.floor(skip) : 0;
   try {
     return await db.campusInOutLog.findMany({
       where: { institutionId },
@@ -8270,8 +8320,9 @@ export async function getCampusInOutLogs(institutionId: string, take = 50) {
           select: { id: true, fullName: true, rollNumber: true },
         },
       },
-      orderBy: { timestamp: "desc" },
-      take,
+      orderBy: [{ timestamp: "desc" }, { id: "desc" }],
+      skip: safeSkip,
+      take: safeTake,
     });
   } catch (err: any) {
     console.warn("Campus in-out log query fallback:", err.message);
@@ -8303,7 +8354,7 @@ export async function createCampusInOutLog(
 // Safe registry for visitor passes
 const globalVisitorPassRegistry: Map<string, any[]> = new Map();
 
-export async function getVisitorPasses(institutionId: string, take = 50) {
+function ensureVisitorPassesList(institutionId: string): any[] {
   let list = globalVisitorPassRegistry.get(institutionId);
   if (!list) {
     list = [
@@ -8361,7 +8412,18 @@ export async function getVisitorPasses(institutionId: string, take = 50) {
     ];
     setBoundedMap(globalVisitorPassRegistry, institutionId, list, 200);
   }
-  return list.slice(0, take);
+  return list;
+}
+
+export async function getVisitorPassesCount(institutionId: string): Promise<number> {
+  return ensureVisitorPassesList(institutionId).length;
+}
+
+export async function getVisitorPasses(institutionId: string, take = 50, skip = 0) {
+  const safeTake = clampLimit(take, 50, 100);
+  const safeSkip = typeof skip === "number" && Number.isFinite(skip) && skip >= 0 ? Math.floor(skip) : 0;
+  const list = ensureVisitorPassesList(institutionId);
+  return list.slice(safeSkip, safeSkip + safeTake);
 }
 
 export async function createVisitorPass(

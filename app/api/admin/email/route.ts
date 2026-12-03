@@ -189,39 +189,68 @@ export async function GET(req: NextRequest) {
       return true;
     });
 
-    // Auto-heal guardians who have synthetic internal addresses if a real email was saved in AdmissionApplication
-    for (const u of authorizedUsers) {
-      if ((u.role === "PARENT" || u.role === "GUARDIAN") && (u.email.endsWith(".internal") || u.email.includes("@guardian.internal"))) {
-        try {
-          const studentIds = (u.guardianAccount?.guardianLinks || [])
-            .map((gl: any) => gl.student?.id || gl.studentId)
-            .filter(Boolean);
-
-          if (studentIds.length > 0) {
-            const appWithEmail = await db.admissionApplication.findFirst({
-              where: {
-                institutionId,
-                convertedStudentId: { in: studentIds },
-                guardianEmail: { not: null },
-              },
-              select: { guardianEmail: true },
-            });
+    // Batch auto-heal guardians who have synthetic internal addresses if a real email was saved in AdmissionApplication
+    const internalGuardians = authorizedUsers.filter(
+      (u) =>
+        (u.role === "PARENT" || u.role === "GUARDIAN") &&
+        (u.email.endsWith(".internal") || u.email.includes("@guardian.internal"))
+    );
+    if (internalGuardians.length > 0) {
+      try {
+        const allStudentIds = Array.from(
+          new Set(
+            internalGuardians.flatMap((u) =>
+              (u.guardianAccount?.guardianLinks || [])
+                .map((gl: any) => gl.student?.id || gl.studentId)
+                .filter(Boolean)
+            )
+          )
+        );
+        if (allStudentIds.length > 0) {
+          const apps = await db.admissionApplication.findMany({
+            where: {
+              institutionId,
+              convertedStudentId: { in: allStudentIds },
+              guardianEmail: { not: null },
+            },
+            orderBy: { createdAt: "desc" },
+            select: { convertedStudentId: true, guardianEmail: true },
+          });
+          const emailByStudentId = new Map<string, string>();
+          for (const app of apps) {
+            const rawEmail = app.guardianEmail?.trim();
             if (
-              appWithEmail?.guardianEmail &&
-              !appWithEmail.guardianEmail.endsWith(".internal") &&
-              /^[^\s@]+@[^\s@]+\.[a-zA-Z0-9._-]+$/.test(appWithEmail.guardianEmail.trim())
+              app.convertedStudentId &&
+              !emailByStudentId.has(app.convertedStudentId) &&
+              rawEmail &&
+              !rawEmail.endsWith(".internal") &&
+              /^[^\s@]+@[^\s@]+\.[a-zA-Z0-9._-]+$/.test(rawEmail)
             ) {
-              const healedEmail = appWithEmail.guardianEmail.trim().toLowerCase();
-              u.email = healedEmail;
-              await db.user.update({
-                where: { id: u.id },
-                data: { email: healedEmail },
-              });
+              emailByStudentId.set(app.convertedStudentId, rawEmail.toLowerCase());
             }
           }
-        } catch {
-          // Non-blocking auto-heal fallback
+          const healUpdates: Promise<unknown>[] = [];
+          for (const u of internalGuardians) {
+            const studentIds = (u.guardianAccount?.guardianLinks || [])
+              .map((gl: any) => gl.student?.id || gl.studentId)
+              .filter(Boolean);
+            const healedEmail = studentIds.map((id: string) => emailByStudentId.get(id)).find(Boolean);
+            if (healedEmail) {
+              u.email = healedEmail;
+              healUpdates.push(
+                db.user.updateMany({
+                  where: { id: u.id, institutionId },
+                  data: { email: healedEmail },
+                })
+              );
+            }
+          }
+          if (healUpdates.length > 0) {
+            await Promise.allSettled(healUpdates);
+          }
         }
+      } catch {
+        // Non-blocking auto-heal fallback
       }
     }
 
