@@ -4,6 +4,7 @@ import { notifyStudentAndParents } from "./notification.service";
 import crypto from "crypto";
 import { PaymentGatewayService } from "./payment-gateway.service";
 import { RazorpayAdapter } from "./payments/razorpay.adapter";
+import { lockFeeInvoiceForUpdate } from "@/lib/db/concurrency";
 
 export interface VerifyPaymentInput {
   institutionId: string;
@@ -76,9 +77,9 @@ export async function verifyAndProcessPayment(input: VerifyPaymentInput) {
   }
 
   // 2. Cryptographic/Backend validation
-  // Ensure transactionRef is unique and not previously used
-  const existingTxn = await db.feePayment.findUnique({
-    where: { transactionRef: gatewayTransactionId },
+  // Ensure transactionRef is unique within the institution and not previously used
+  const existingTxn = await db.feePayment.findFirst({
+    where: { institutionId, transactionRef: gatewayTransactionId },
   });
 
   if (existingTxn) {
@@ -133,10 +134,33 @@ export async function verifyAndProcessPayment(input: VerifyPaymentInput) {
     throw new Error("Payment signature verification failed. Untrusted payment attempt rejected.");
   }
 
-  // 3. Process payment and generate receipt in a database transaction
+  // 3. Process payment and generate receipt inside a row-locked transaction
   const receiptNumber = `REC-${new Date().getFullYear()}-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
 
   const result = await db.$transaction(async (tx) => {
+    await lockFeeInvoiceForUpdate(tx, invoiceId, institutionId);
+
+    const lockedInvoice = await tx.feeInvoice.findFirst({
+      where: { id: invoiceId, institutionId, studentId },
+    });
+    if (!lockedInvoice) {
+      throw new Error("Fee invoice not found.");
+    }
+    if (lockedInvoice.outstandingAmount <= 0) {
+      throw new Error("This invoice is already fully settled.");
+    }
+    if (amount > lockedInvoice.outstandingAmount) {
+      throw new Error(`Payment amount (₹${amount}) exceeds remaining balance of ₹${lockedInvoice.outstandingAmount}`);
+    }
+
+    const dupTxn = await tx.feePayment.findFirst({
+      where: { institutionId, transactionRef: gatewayTransactionId },
+      select: { id: true },
+    });
+    if (dupTxn) {
+      throw new Error("Double payment detected: Transaction reference has already been processed.");
+    }
+
     // Record payment
     const payment = await tx.feePayment.create({
       data: {
@@ -154,16 +178,16 @@ export async function verifyAndProcessPayment(input: VerifyPaymentInput) {
       },
     });
 
-    // Update invoice balance
-    const newPaidAmount = invoice.paidAmount + amount;
-    const newOutstanding = invoice.totalAmount - newPaidAmount;
+    // Update invoice balance from locked row
+    const newPaidAmount = Math.min(lockedInvoice.totalAmount, lockedInvoice.paidAmount + amount);
+    const newOutstanding = Math.max(0, lockedInvoice.totalAmount - newPaidAmount);
     const newStatus = newOutstanding <= 0 ? "PAID" : "PARTIAL";
 
     const updatedInvoice = await tx.feeInvoice.update({
       where: { id: invoiceId },
       data: {
         paidAmount: newPaidAmount,
-        outstandingAmount: Math.max(0, newOutstanding),
+        outstandingAmount: newOutstanding,
         status: newStatus,
       },
     });

@@ -119,7 +119,7 @@ export async function POST(req: NextRequest) {
         `INSERT INTO audit_logs (id, "institutionId", "userId", "actorUserId", action, "entityType", "entityId", "newValuesJson", "createdAt")
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())`,
         auditId,
-        user.institutionId || session.institutionId || "",
+        user.institutionId || session.institutionId || null,
         user.id,
         user.id,
         "PASSWORD_CHANGED",

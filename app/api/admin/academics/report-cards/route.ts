@@ -252,6 +252,28 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const subjectIds = Array.from(
+      new Set(
+        subjectScores
+          .map((s: any) => (typeof s?.subjectId === "string" ? s.subjectId.trim() : ""))
+          .filter(Boolean)
+      )
+    );
+    if (subjectIds.length > 0) {
+      const validSubjects = await db.subject.findMany({
+        where: { id: { in: subjectIds }, institutionId },
+        select: { id: true },
+      });
+      const validSet = new Set(validSubjects.map((s) => s.id));
+      const invalidSubjectId = subjectIds.find((id) => !validSet.has(id));
+      if (invalidSubjectId) {
+        return NextResponse.json(
+          { success: false, error: "One or more subjects do not belong to the authenticated institution." },
+          { status: 403 }
+        );
+      }
+    }
+
     const effectiveAssessmentName = `${termName || "Term 1"} Examination`;
 
     // Persist scores using existing AssessmentRecord model

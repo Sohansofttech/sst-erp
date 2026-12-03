@@ -29,7 +29,7 @@ test("manual and verified payments generate distinct receipts without counting e
   };
   const db = {
     feeInvoice: { findUnique: async () => invoice },
-    feePayment: { findUnique: async () => null },
+    feePayment: { findUnique: async () => null, findFirst: async () => null },
     $transaction: async (callback: (client: typeof tx) => Promise<unknown>) => callback(tx),
   };
   Reflect.set(Module, "_load", function (this: unknown, request: string, ...args: unknown[]) {

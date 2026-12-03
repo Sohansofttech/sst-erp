@@ -69,7 +69,9 @@ export async function reviewRequest(params: ReviewApprovalRequestParams) {
   if (params.status === "APPROVED" && existing.requestType === "PROFILE_CORRECTION") {
     try {
       const payload = JSON.parse(existing.requestedDataJson);
-      const student = await db.student.findUnique({ where: { userId: existing.userId } });
+      const student = await db.student.findFirst({
+        where: { userId: existing.userId, institutionId: params.institutionId },
+      });
       if (student) {
         const updateData: any = {};
         if (payload.proposedEmergencyContact) updateData.emergencyContact = payload.proposedEmergencyContact;
@@ -80,8 +82,8 @@ export async function reviewRequest(params: ReviewApprovalRequestParams) {
         if (payload.proposedBloodGroup) updateData.bloodGroup = payload.proposedBloodGroup;
 
         if (Object.keys(updateData).length > 0) {
-          await db.student.update({
-            where: { id: student.id },
+          await db.student.updateMany({
+            where: { id: student.id, institutionId: params.institutionId },
             data: updateData,
           });
 

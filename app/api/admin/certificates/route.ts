@@ -7,6 +7,7 @@ import {
 } from "@/lib/services/institution-admin.service";
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
+import { acquireInstitutionAdvisoryLock, generateSecureHexCode } from "@/lib/db/concurrency";
 
 
 export async function GET(req: NextRequest) {
@@ -140,28 +141,31 @@ export async function POST(req: NextRequest) {
       templateId = tmpl.id;
     }
 
-    const count = await db.issuedCertificate.count({ where: { institutionId } });
-    const certNumber = `CERT-${new Date().getFullYear()}-${String(count + 1).padStart(5, "0")}`;
+    const issued = await db.$transaction(async (tx) => {
+      await acquireInstitutionAdvisoryLock(tx, institutionId, "cert_number");
+      const count = await tx.issuedCertificate.count({ where: { institutionId } });
+      const certNumber = `CERT-${new Date().getFullYear()}-${String(count + 1).padStart(5, "0")}`;
 
-    const issued = await db.issuedCertificate.create({
-      data: {
-        institutionId,
-        templateId,
-        studentId: body.studentId,
-        certificateNumber: certNumber,
-        verificationCode: `VER-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-        title: body.title || "Bonafide Certificate",
-        certificateType: body.certificateType || "BONAFIDE",
-        contentSnapshot: typeof body.contentSnapshot === "string" ? body.contentSnapshot : JSON.stringify(body.certificateData || {}),
-        issuedByUserId: userId || "system",
-        status: "ACTIVE",
-      },
-      include: { template: true },
+      return tx.issuedCertificate.create({
+        data: {
+          institutionId,
+          templateId,
+          studentId: body.studentId,
+          certificateNumber: certNumber,
+          verificationCode: `VER-${Date.now()}-${generateSecureHexCode(4)}`,
+          title: body.title || "Bonafide Certificate",
+          certificateType: body.certificateType || "BONAFIDE",
+          contentSnapshot: typeof body.contentSnapshot === "string" ? body.contentSnapshot : JSON.stringify(body.certificateData || {}),
+          issuedByUserId: userId || "system",
+          status: "ACTIVE",
+        },
+        include: { template: true },
+      });
     });
 
     return NextResponse.json({
       success: true,
-      message: `Certificate ${certNumber} issued successfully.`,
+      message: `Certificate ${issued.certificateNumber} issued successfully.`,
       data: issued,
     });
   } catch (error) {
@@ -170,40 +174,40 @@ export async function POST(req: NextRequest) {
 }
 
 export async function PUT(req: NextRequest) {
-  try {
-    const { institutionId } = await resolveAdminContext(req, {
-      requiredPermission: PERMISSIONS.ADMIN_ALL,
-    });
-    await requireWriteReq(req, institutionId);
-    const body = await req.json();
-    const { id, status, remarks } = body;
+    try {
+      const { institutionId } = await resolveAdminContext(req, {
+        requiredPermission: PERMISSIONS.ADMIN_ALL,
+      });
+      await requireWriteReq(req, institutionId);
+      const body = await req.json();
+      const { id, status, remarks } = body;
 
-    if (!id || !status) {
-      return NextResponse.json(
-        { success: false, error: "Certificate ID and status are required." },
-        { status: 400 }
-      );
+      if (!id || !status) {
+        return NextResponse.json(
+          { success: false, error: "Certificate ID and status are required." },
+          { status: 400 }
+        );
+      }
+
+      const updated = await db.issuedCertificate.updateMany({
+        where: { id, institutionId },
+        data: {
+          status: status.toUpperCase(),
+        },
+      });
+
+      if (updated.count === 0) {
+        return NextResponse.json(
+          { success: false, error: "Certificate not found or access denied." },
+          { status: 404 }
+        );
+      }
+
+      return NextResponse.json({
+        success: true,
+        message: `Certificate status updated to ${status}.`,
+      });
+    } catch (error) {
+      return handleAdminApiError(error);
     }
-
-    const updated = await db.issuedCertificate.updateMany({
-      where: { id, institutionId },
-      data: {
-        status: status.toUpperCase(),
-      },
-    });
-
-    if (updated.count === 0) {
-      return NextResponse.json(
-        { success: false, error: "Certificate not found or access denied." },
-        { status: 404 }
-      );
-    }
-
-    return NextResponse.json({
-      success: true,
-      message: `Certificate status updated to ${status}.`,
-    });
-  } catch (error) {
-    return handleAdminApiError(error);
   }
-}

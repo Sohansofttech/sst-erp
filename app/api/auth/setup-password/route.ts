@@ -333,7 +333,8 @@ export async function POST(req: NextRequest) {
         await db.$executeRaw`
           UPDATE "User"
           SET status = 'ACTIVE'::"UserStatus", "updatedAt" = NOW()
-          WHERE id::text = ${user.id} OR LOWER(email) = LOWER(${user.email})
+          WHERE (id::text = ${user.id} OR LOWER(email) = LOWER(${user.email}))
+            AND "institutionId"::text = ${user.institutionId}
         `;
       } catch (membershipErr) {
         // Platform table update is safe/non-blocking
