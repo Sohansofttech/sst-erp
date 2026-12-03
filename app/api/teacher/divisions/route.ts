@@ -2,11 +2,26 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession, getAuthErrorStatus } from "@/lib/auth/session";
 import db from "@/lib/db";
 
+const TEACHER_DIVISION_ALLOWED_ROLES = new Set([
+  "TEACHER",
+  "FACULTY",
+  "HOD",
+  "ADMIN",
+  "INSTITUTION_ADMIN",
+  "SUPER_ADMIN",
+]);
+
 export async function GET(req: NextRequest) {
   try {
     const session = await getSession(req);
     if (!session || !session.institutionId) {
       return NextResponse.json({ success: false, error: "Unauthorized session" }, { status: 401 });
+    }
+    if (!TEACHER_DIVISION_ALLOWED_ROLES.has((session.role || "").toUpperCase())) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: Faculty or administrator role required." },
+        { status: 403 }
+      );
     }
 
     const institutionId = session.institutionId;
@@ -134,9 +149,15 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const session = await getSession();
+    const session = await getSession(req);
     if (!session || !session.institutionId) {
       return NextResponse.json({ success: false, error: "Unauthorized session" }, { status: 401 });
+    }
+    if (!TEACHER_DIVISION_ALLOWED_ROLES.has((session.role || "").toUpperCase())) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: Faculty or administrator role required." },
+        { status: 403 }
+      );
     }
 
     const { divisionId } = await req.json();

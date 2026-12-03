@@ -242,3 +242,45 @@ export function canAccessAdminPage(
   }
   return false;
 }
+
+/**
+ * Resolves a safe post-login redirect target under /admin, preventing open
+ * redirects and ensuring departmental roles only land on authorized pages.
+ */
+export function resolveSafeAdminRedirectTarget(
+  requestedFrom: string | null | undefined,
+  role?: string | null,
+  permissions: string[] = [],
+  fallback = "/admin"
+): string {
+  const safeFallback =
+    fallback && fallback.startsWith("/") && !fallback.startsWith("//")
+      ? fallback
+      : "/admin";
+
+  if (!requestedFrom || typeof requestedFrom !== "string") {
+    return safeFallback;
+  }
+
+  const trimmed = requestedFrom.trim();
+  if (
+    !trimmed.startsWith("/admin") ||
+    trimmed.startsWith("//") ||
+    trimmed.includes("\\") ||
+    trimmed.includes("\r") ||
+    trimmed.includes("\n")
+  ) {
+    return safeFallback;
+  }
+
+  const pathname = trimmed.split("?")[0].split("#")[0];
+  if (pathname === "/admin/login" || pathname.startsWith("/admin/login/")) {
+    return safeFallback;
+  }
+
+  if (canAccessAdminPage(role, permissions, pathname)) {
+    return trimmed;
+  }
+
+  return safeFallback;
+}

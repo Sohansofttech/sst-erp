@@ -149,27 +149,23 @@ export const AdminLayout: React.FC<{
   const [userPermissions, setUserPermissions] = useState<string[]>(initialAuth?.permissions || []);
   const sessionIdentityRef = useRef<string | null>(initialAuth?.sessionIdentity ?? null);
   const hasObservedSessionRef = useRef(Boolean(initialAuth?.sessionIdentity));
+  const [sessionVerified, setSessionVerified] = useState(() =>
+    Boolean(initialAuth?.sessionIdentity || initialAuth)
+  );
   const pathname = usePathname();
   const pathnameRef = useRef(pathname);
   const router = useRouter();
   const isLoginPage = pathname === "/admin/login";
-  const [sessionVerified, setSessionVerified] = useState(() => Boolean(initialAuth));
+  const initialSessionIdentity = initialAuth?.sessionIdentity;
   const isRouteAuthorized =
     !userRole ||
     (isAdminPortalRole(userRole) &&
       (!isDepartmentalRole(userRole) ||
         canAccessAdminPage(userRole, userPermissions, pathname)));
 
-  // Keep pathnameRef synced and enforce departmental RBAC on route navigation (zero network calls)
   useEffect(() => {
     pathnameRef.current = pathname;
-    if (isLoginPage || !userRole) return;
-    if (!isAdminPortalRole(userRole)) {
-      router.replace("/admin/login");
-    } else if (isDepartmentalRole(userRole) && !canAccessAdminPage(userRole, userPermissions, pathname)) {
-      router.replace(getRoleLandingRoute(userRole));
-    }
-  }, [isLoginPage, pathname, userRole, userPermissions, router]);
+  }, [pathname]);
 
   useEffect(() => {
     if (isLoginPage) {
@@ -191,6 +187,7 @@ export const AdminLayout: React.FC<{
             sessionIdentityRef.current = null;
             hasObservedSessionRef.current = false;
           }
+          setSessionVerified(false);
           setUserRole(undefined);
           setUserPermissions([]);
           router.replace("/admin/login");
@@ -232,6 +229,7 @@ export const AdminLayout: React.FC<{
         }
       } catch {
         if (cancelled || currentRequestGeneration !== requestGeneration) return;
+        setSessionVerified(false);
         router.replace("/admin/login");
       }
     };
@@ -242,7 +240,7 @@ export const AdminLayout: React.FC<{
       }
     };
 
-    if (!hasObservedSessionRef.current) {
+    if (!initialSessionIdentity && !hasObservedSessionRef.current) {
       void verifySession();
     }
     const intervalId = window.setInterval(() => {
@@ -258,7 +256,20 @@ export const AdminLayout: React.FC<{
       window.removeEventListener("focus", refreshVisibleSession);
       document.removeEventListener("visibilitychange", refreshVisibleSession);
     };
-  }, [isLoginPage, router]);
+  }, [initialSessionIdentity, isLoginPage, router]);
+
+  useEffect(() => {
+    if (
+      isLoginPage ||
+      !sessionVerified ||
+      !isDepartmentalRole(userRole) ||
+      canAccessAdminPage(userRole, userPermissions, pathname)
+    ) {
+      return;
+    }
+
+    router.replace(getRoleLandingRoute(userRole));
+  }, [isLoginPage, pathname, router, sessionVerified, userPermissions, userRole]);
 
   if (isLoginPage) {
     return (

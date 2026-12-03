@@ -60,6 +60,15 @@ export interface CredentialManagementModalProps {
   onStatusUpdated?: (entityId: string, updatedStatus: PortalAccountStatus, userId?: string) => void;
 }
 
+function resolveCredentialPortalLoginPath(entityType: "STUDENT" | "TEACHER" | "PARENT", overridePath?: string): string {
+  if (overridePath && overridePath.startsWith("/")) {
+    return overridePath;
+  }
+  if (entityType === "STUDENT") return "/login?role=student";
+  if (entityType === "TEACHER") return "/login?role=teacher";
+  return "/login";
+}
+
 export const CredentialManagementModal: React.FC<CredentialManagementModalProps> = ({
   isOpen,
   onClose,
@@ -81,6 +90,7 @@ export const CredentialManagementModal: React.FC<CredentialManagementModalProps>
     temporaryPassword: string;
     mustChangePassword: boolean;
     role: string;
+    portalLoginUrl?: string;
   } | null>(null);
 
   const [copied, setCopied] = useState(false);
@@ -145,7 +155,7 @@ export const CredentialManagementModal: React.FC<CredentialManagementModalProps>
       )}&designation=${encodeURIComponent(entity.designation || "")}&role=${encodeURIComponent(
         entity.role || ""
       )}`,
-      { signal: controller.signal }
+      { signal: controller.signal, cache: "no-store" }
     )
       .then(async (res) => {
         if (!res.ok) {
@@ -263,9 +273,18 @@ export const CredentialManagementModal: React.FC<CredentialManagementModalProps>
   };
 
   // Copy temporary credentials to clipboard
+  const portalLoginPath = resolveCredentialPortalLoginPath(
+    entityType,
+    issuedCredentials?.portalLoginUrl
+  );
+  const fullPortalLoginUrl =
+    typeof window !== "undefined"
+      ? `${window.location.origin}${portalLoginPath}`
+      : portalLoginPath;
+
   const handleCopyCredentials = () => {
     if (!issuedCredentials) return;
-    const textToCopy = `Portal Login Credentials\nUsername: ${issuedCredentials.email}\nTemporary Password: ${issuedCredentials.temporaryPassword}\nPortal URL: ${window.location.origin}/login\nNote: You will be required to change this password on first login.`;
+    const textToCopy = `Portal Login Credentials\nUsername: ${issuedCredentials.email}\nTemporary Password: ${issuedCredentials.temporaryPassword}\nPortal URL: ${fullPortalLoginUrl}\nNote: You will be required to change this password on first login.`;
     navigator.clipboard.writeText(textToCopy);
     setCopied(true);
     setTimeout(() => setCopied(false), 3000);
@@ -317,6 +336,7 @@ export const CredentialManagementModal: React.FC<CredentialManagementModalProps>
         temporaryPassword: json.data.temporaryPassword,
         mustChangePassword: json.data.mustChangePassword,
         role: json.data.role,
+        portalLoginUrl: json.data.portalLoginUrl,
       });
 
       setLiveData({
@@ -418,6 +438,7 @@ export const CredentialManagementModal: React.FC<CredentialManagementModalProps>
         temporaryPassword: json.data.temporaryPassword,
         mustChangePassword: true,
         role: entityType,
+        portalLoginUrl: json.data.portalLoginUrl,
       });
 
       setConfirmAction(null);
@@ -598,6 +619,17 @@ export const CredentialManagementModal: React.FC<CredentialManagementModalProps>
                   <span className="font-mono text-sm font-black text-[#123B5A] bg-[#FEF3C7] px-2 py-0.5 rounded border border-[#FDE68A]">
                     {issuedCredentials.temporaryPassword}
                   </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 border-t border-[#F1F5F9] pt-2">
+                  <span className="text-[11px] font-semibold text-[#64748B]">Portal Login URL:</span>
+                  <a
+                    href={portalLoginPath}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-mono text-xs font-semibold text-[#123B5A] underline hover:text-[#F5A000] truncate max-w-[260px]"
+                  >
+                    {portalLoginPath}
+                  </a>
                 </div>
               </div>
 

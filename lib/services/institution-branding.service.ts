@@ -592,7 +592,7 @@ export async function uploadAndSaveInstitutionLogo(params: {
   const { ext, contentType } = validateBrandingLogoBuffer(buffer);
 
   const storageClient: BrandingStorageClient =
-    params.storageClient || (await import("@/lib/supabase/storage")).supabaseStorage;
+    params.storageClient || (await import("@/lib/supabase/storage")).getSupabaseStorageClient();
 
   const previousBranding = await resolveInstitutionBranding(institutionId);
   const previousLogoUrl = previousBranding.logoUrl;
@@ -647,7 +647,7 @@ export async function deleteInstitutionLogo(params: {
 }): Promise<ResolvedInstitutionBranding> {
   const { institutionId } = params;
   const storageClient: BrandingStorageClient =
-    params.storageClient || (await import("@/lib/supabase/storage")).supabaseStorage;
+    params.storageClient || (await import("@/lib/supabase/storage")).getSupabaseStorageClient();
 
   const previousBranding = await resolveInstitutionBranding(institutionId);
   const saved = await saveInstitutionBranding({

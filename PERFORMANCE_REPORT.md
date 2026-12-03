@@ -196,3 +196,37 @@ git checkout feature/teacher-portal-security-remediation
 # Option 2: Revert all performance commits on this branch
 git revert --no-edit b226e6b 5a99aa0 ba67b4d
 ```
+
+---
+
+## 9. Navigation Follow-up (2026-12-02)
+
+This follow-up is a local source and production-build audit. No authenticated production browser session or valid database connection was available, so end-user transition times and live API/database timings were not measured.
+
+### Findings and changes
+
+- Student and Parent pages rendered `PortalLayout` inside each page. A sibling-tab navigation therefore unmounted and remounted the shared header/sidebar and repeated the session bootstrap. These pages now share one `PortalShell` in their route layouts; the page-level wrapper only updates the title/selected-child view state. Existing child-selection events and page-local loading/data behavior remain in place.
+- The Institution Admin client layout repeated `/api/auth/me` verification whenever `pathname` changed and blocked the initial shell despite receiving server-verified `initialAuth`. It now trusts that server-verified identity for the initial render, applies cached role/permission checks locally when the path changes, and retains focus/visibility and 60-second session verification. Server page guards and API authorization remain unchanged.
+- Navigation remains on `next/link`; no full-page navigation was found in the audited portal sidebars. The app already enables Cache Components and Partial Prefetching. No new application/API/database cache was added.
+
+### Before/after measurements available locally
+
+| Metric | Before | After |
+|---|---|---|
+| Admin auth verification triggered by a path change | One `fetchClientSession` invocation per pathname change; actual HTTP requests may reuse the existing 15-second response cache | Zero pathname-triggered verification calls; periodic and focus/visibility verification remain |
+| Student/Parent shared shell lifecycle | Shell and `/api/auth/me` bootstrap mounted per page; network response may be reused within the 15-second cache | One shell/bootstrap mount per portal-layout visit; no remount for sibling page tabs |
+| Client tab transition time (ms) | Not measured in an authenticated browser | Not measured in an authenticated browser |
+| Live API/database response time (ms) | Not measured; database credentials were rejected | No API/database query changes in this follow-up |
+
+These are source/lifecycle request-count observations, not production network timings. A production-like desktop/mobile run under throttled network and multiple roles/institutions is still required to establish millisecond targets.
+
+### Verification
+
+- `npx tsc --noEmit`: passed.
+- `npm run lint`: passed with 0 errors; the repository reports 1,942 warnings.
+- `npm run build`: passed; Next.js compiled in 42 seconds, completed TypeScript checking in 22.9 seconds, and generated all 270 static pages. Two subscription data warnings were logged during static generation.
+- `tests/client-session-cache.test.ts`: 2 passed.
+- `tests/portal-branding-initial-render.test.tsx`: 7 passed.
+- `tests/portal-role-access.test.ts`: direct execution is incompatible with the installed React Server Components condition (the server React export lacks `createContext`); this role test was not validated in this run.
+- `npm test`: the standard invocation fails because the repository runner imports `server-only` without the React Server Components condition. Retrying with that condition reaches the suite, but its backend task is deferred because the configured database credentials are invalid.
+- No API endpoint implementation or Prisma query/index/schema was changed. No production database query succeeded and no data was modified.

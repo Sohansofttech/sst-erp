@@ -1,11 +1,12 @@
 import { db } from "@/lib/db";
-import { supabaseStorage, COURSE_MATERIALS_BUCKET } from "@/lib/supabase/storage";
+import { getSupabaseStorageClient, COURSE_MATERIALS_BUCKET } from "@/lib/supabase/storage";
 import { reconcileStorageUsage } from "@/lib/billing/storage-capacity";
 
 export type ObjectExistence = "exists" | "missing" | "unknown";
 
 export async function objectExists(path: string): Promise<ObjectExistence> {
   try {
+    const supabaseStorage = getSupabaseStorageClient();
     const parts = path.split("/");
     const folder = parts.slice(0, -1).join("/");
     const name = parts[parts.length - 1];
@@ -28,6 +29,7 @@ async function listDirectoryContents(
   bucket: string,
   dirPath: string,
 ): Promise<SupabaseObjectEntry[]> {
+  const supabaseStorage = getSupabaseStorageClient();
   const results: SupabaseObjectEntry[] = [];
   let offset = 0;
   const limit = 100;
