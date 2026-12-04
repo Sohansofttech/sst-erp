@@ -69,7 +69,7 @@ enum InvitationStatus {
 }
 
 model Institution {
-  id        String            @id @default(uuid()) @db.Uuid
+  id        String            @id @default(uuid())
   name      String
   slug      String?           @unique
   type      InstitutionType   @default(COLLEGE)
@@ -272,7 +272,7 @@ model PendingRegistration {
 
 model User {
   // Must match the UUID from Supabase Auth.
-  id              String       @id @default(uuid()) @db.Uuid
+  id              String       @id @default(uuid())
   name            String?
   email           String       @unique
   phone           String?
@@ -284,7 +284,7 @@ model User {
 
   auditLogs   AuditLog[]
 
-  institutionId   String?      @db.Uuid
+  institutionId   String?
   institution     Institution? @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   fullName        String?
   passwordHash    String?
@@ -834,9 +834,9 @@ model Staff {
 }
 
 model Student {
-  id                    String        @id @default(uuid()) @db.Uuid
-  institutionId         String        @db.Uuid
-  userId                String?       @unique @db.Uuid
+  id                    String        @id @default(uuid())
+  institutionId         String
+  userId                String?       @unique
   studentUniqueId       String?
   rollNumber            String
   admissionNumber       String
@@ -930,6 +930,7 @@ model Student {
   @@index([currentDepartmentId, institutionId])
   @@index([currentClassId, institutionId])
   @@index([currentSectionId, institutionId])
+  @@map("students")
 }
 
 model StudentEnrollmentHistory {
@@ -2317,7 +2318,7 @@ model CertificateAuditLog {
 // ======================================================================
 model StudentDocument {
   id            String   @id @default(uuid()) @db.Uuid
-  studentId     String @db.Uuid
+  studentId     String
   documentType  String   // AADHAAR, BIRTH_CERTIFICATE, TRANSCRIPT, PASSPORT
   title         String
   fileUrl       String
@@ -2351,9 +2352,9 @@ model GuardianAccount {
 
 model GuardianLink {
   id                String           @id @default(uuid()) @db.Uuid
-  institutionId     String @db.Uuid
+  institutionId     String
   guardianAccountId String @db.Uuid
-  studentId         String @db.Uuid
+  studentId         String
   relationship      String           // FATHER, MOTHER, GUARDIAN
   isVerified        Boolean          @default(true)
   isPrimary         Boolean          @default(false)
@@ -2396,9 +2397,9 @@ model Teacher {
 // -------------------------------------------------------------
 model Enrollment {
   id                 String               @id @default(uuid()) @db.Uuid
-  institutionId      String               @db.Uuid
+  institutionId      String
   divisionId         String?              @db.Uuid
-  studentId          String               @db.Uuid
+  studentId          String
   classId            String?              @db.Uuid
   academicYearId     String               @db.Uuid
   courseId           String?              @db.Uuid
@@ -2434,8 +2435,8 @@ model Enrollment {
 // -------------------------------------------------------------
 model AttendanceRecord {
   id            String           @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  studentId     String @db.Uuid
+  institutionId String
+  studentId     String
   enrollmentId  String @db.Uuid
   subjectId     String @db.Uuid
   date          DateTime
@@ -2455,8 +2456,8 @@ model AttendanceRecord {
 
 model CampusInOutLog {
   id            String    @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  studentId     String @db.Uuid
+  institutionId String
+  studentId     String
   logType       String    // ENTRY, EXIT
   timestamp     DateTime  @default(now())
   gateName      String    // Main Gate, North Gate, Hostel Gate
@@ -2475,8 +2476,8 @@ model CampusInOutLog {
 // -------------------------------------------------------------
 model AssessmentRecord {
   id             String   @id @default(uuid()) @db.Uuid
-  institutionId  String @db.Uuid
-  studentId      String @db.Uuid
+  institutionId  String
+  studentId      String
   enrollmentId   String @db.Uuid
   subjectId      String @db.Uuid
   assessmentName String   // e.g. "IA Test 1", "IA Test 2", "Model Exam", "Assignment 1"
@@ -2539,9 +2540,9 @@ model ExamSlot {
 
 model ExamAdmitCard {
   id             String   @id @default(uuid()) @db.Uuid
-  institutionId  String @db.Uuid
+  institutionId  String
   examScheduleId String @db.Uuid
-  studentId      String @db.Uuid
+  studentId      String
   hallTicketNo   String
   isEligible     Boolean  @default(true)
   qrCodeData     String
@@ -2558,9 +2559,9 @@ model ExamAdmitCard {
 
 model ExamResult {
   id              String       @id @default(uuid()) @db.Uuid
-  institutionId   String @db.Uuid
+  institutionId   String
   examScheduleId  String @db.Uuid
-  studentId       String @db.Uuid
+  studentId       String
   subjectId       String @db.Uuid
   internalMarks   Float
   externalMarks   Float
@@ -2590,9 +2591,9 @@ model ExamResult {
 // -------------------------------------------------------------
 model FeeInvoice {
   id                String               @id @default(uuid()) @db.Uuid
-  institutionId     String               @db.Uuid
+  institutionId     String
   divisionId        String?              @db.Uuid
-  studentId         String               @db.Uuid
+  studentId         String
   enrollmentId      String?              @db.Uuid
   invoiceNumber     String               // e.g. "INV-2025-001"
   title             String               // e.g. "Semester 5 Tuition & Amenities Fee"
@@ -2631,9 +2632,9 @@ model FeeInvoiceItem {
 
 model FeePayment {
   id               String        @id @default(uuid()) @db.Uuid
-  institutionId    String @db.Uuid
+  institutionId    String
   invoiceId        String @db.Uuid
-  studentId        String @db.Uuid
+  studentId        String
   amount           Float
   paymentMethod    String        // "NET_BANKING", "UPI", "CREDIT_CARD", "DEBIT_CARD"
   transactionRef   String        @unique // Gateway transaction ID
@@ -2713,9 +2714,9 @@ model Assignment {
 
 model AssignmentSubmission {
   id            String    @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
+  institutionId String
   assignmentId  String @db.Uuid
-  studentId     String @db.Uuid
+  studentId     String
   fileUrl       String?
   textContent   String?
   submittedAt   DateTime  @default(now())
@@ -2769,9 +2770,9 @@ model QuizQuestion {
 
 model QuizAttempt {
   id            String   @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
+  institutionId String
   quizId        String @db.Uuid
-  studentId     String @db.Uuid
+  studentId     String
   score         Float
   answersJson   String   // Stored user answers as JSON
   submittedAt   DateTime @default(now())
@@ -2809,8 +2810,8 @@ model ElectiveCourse {
 
 model ElectiveSelection {
   id               String         @id @default(uuid()) @db.Uuid
-  institutionId    String @db.Uuid
-  studentId        String @db.Uuid
+  institutionId    String
+  studentId        String
   electiveCourseId String @db.Uuid
   status           String         @default("PENDING") // PENDING, APPROVED, REJECTED
   requestedAt      DateTime       @default(now())
@@ -2829,8 +2830,8 @@ model ElectiveSelection {
 // -------------------------------------------------------------
 model HostelAllocation {
   id            String   @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  studentId     String @db.Uuid   @unique
+  institutionId String
+  studentId     String   @unique
   hostelName    String   // e.g. "Kaveri Hostel Block B"
   roomNumber    String   // e.g. "B-304"
   bedNumber     String   // e.g. "Bed 1"
@@ -2847,8 +2848,8 @@ model HostelAllocation {
 
 model TransportAllocation {
   id            String   @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  studentId     String @db.Uuid   @unique
+  institutionId String
+  studentId     String   @unique
   routeName     String   // e.g. "Route 12 - Airport Road via Indiranagar"
   routeNumber   String   // e.g. "R-12"
   vehicleNumber String   // e.g. "KA-01-F-4921"
@@ -2887,8 +2888,8 @@ model Event {
 
 model ResourceBooking {
   id            String        @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  studentId     String @db.Uuid
+  institutionId String
+  studentId     String
   resourceType  String        // LIBRARY_STUDY_ROOM, LAB_WORKSTATION, AUDITORIUM
   resourceName  String        // e.g. "Advanced Computing Lab System #14"
   bookingDate   DateTime
@@ -2910,8 +2911,8 @@ model ResourceBooking {
 // -------------------------------------------------------------
 model MentoringRecord {
   id                 String   @id @default(uuid()) @db.Uuid
-  institutionId      String @db.Uuid
-  studentId          String @db.Uuid
+  institutionId      String
+  studentId          String
   mentorTeacherId    String @db.Uuid
   sessionDate        DateTime
   topicsDiscussed    String
@@ -2931,8 +2932,8 @@ model MentoringRecord {
 
 model LogBookEntry {
   id            String        @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  studentId     String @db.Uuid
+  institutionId String
+  studentId     String
   activityType  String        // PRACTICAL, PROJECT, RESEARCH, SEMINAR
   title         String
   description   String
@@ -2954,8 +2955,8 @@ model LogBookEntry {
 // -------------------------------------------------------------
 model Feedback {
   id            String   @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  studentId     String @db.Uuid
+  institutionId String
+  studentId     String
   category      String   // ACADEMIC, INFRASTRUCTURE, HOSTEL, GENERAL
   subject       String
   message       String
