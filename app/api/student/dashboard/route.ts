@@ -98,13 +98,13 @@ export async function GET(req: NextRequest) {
     const [
       allAttendance,
       todaySlots,
-      invoices,
+      feeSummary,
       upcomingExams,
       activeAssignments,
       notifications,
       allResults,
     ] = await Promise.all([
-      // 2. Attendance summary
+      // 2. Attendance summary (bounded to latest 500 records)
       db.attendanceRecord.findMany({
         where: { studentId, institutionId: session.institutionId },
         select: {
@@ -118,6 +118,8 @@ export async function GET(req: NextRequest) {
           recordedAt: true,
           subject: { select: { code: true, name: true } },
         },
+        orderBy: { date: "desc" },
+        take: 500,
       }),
       // 3. Timetable for current day
       db.timetableSlot.findMany({
@@ -136,11 +138,12 @@ export async function GET(req: NextRequest) {
           teacher: { select: { user: { select: { fullName: true } } } },
         },
         orderBy: { startTime: "asc" },
+        take: 50,
       }),
-      // 4. Fees summary
-      db.feeInvoice.findMany({
+      // 4. Fees summary (SQL aggregate avoids unbounded row fetch)
+      db.feeInvoice.aggregate({
         where: { studentId, institutionId: session.institutionId },
-        select: { outstandingAmount: true, paidAmount: true },
+        _sum: { outstandingAmount: true, paidAmount: true },
       }),
       // 5. Upcoming Examinations
       db.examSchedule.findMany({
@@ -197,6 +200,7 @@ export async function GET(req: NextRequest) {
           subject: { select: { code: true, name: true } },
         },
         orderBy: { publishedAt: "desc" },
+        take: 200,
       }),
     ]);
 
@@ -216,8 +220,8 @@ export async function GET(req: NextRequest) {
     const attendanceCalc = calculateAttendance(attendanceItems);
     const subjectWiseAttendance = calculateSubjectWiseAttendance(attendanceItems);
 
-    const totalOutstanding = invoices.reduce((acc, inv) => acc + inv.outstandingAmount, 0);
-    const totalPaid = invoices.reduce((acc, inv) => acc + inv.paidAmount, 0);
+    const totalOutstanding = Number(feeSummary?._sum?.outstandingAmount || 0);
+    const totalPaid = Number(feeSummary?._sum?.paidAmount || 0);
 
     const totalCredits = allResults.reduce((sum, r) => sum + r.credits, 0);
     const totalWeightedPoints = allResults.reduce((sum, r) => sum + r.gradePoint * r.credits, 0);

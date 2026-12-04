@@ -55,25 +55,27 @@ export async function reviewRequest(params: ReviewApprovalRequestParams) {
     throw new Error("Request not found or cross-tenant access prevented.");
   }
 
-  const updated = await db.approvalRequest.update({
-    where: { id: params.requestId },
-    data: {
-      status: params.status,
-      adminRemarks: params.adminRemarks,
-      reviewedByUserId: params.adminUserId,
-      reviewedAt: new Date(),
-    },
-  });
+  let profileAuditData: { studentId: string; oldValues: any; newValues: Record<string, unknown> } | null = null;
 
-  // If approved and it's a PROFILE_CORRECTION, apply the requested changes safely
-  if (params.status === "APPROVED" && existing.requestType === "PROFILE_CORRECTION") {
-    try {
+  const updated = await db.$transaction(async (tx) => {
+    const updatedReq = await tx.approvalRequest.update({
+      where: { id: params.requestId },
+      data: {
+        status: params.status,
+        adminRemarks: params.adminRemarks,
+        reviewedByUserId: params.adminUserId,
+        reviewedAt: new Date(),
+      },
+    });
+
+    // If approved and it's a PROFILE_CORRECTION, apply the requested changes atomically
+    if (params.status === "APPROVED" && existing.requestType === "PROFILE_CORRECTION") {
       const payload = JSON.parse(existing.requestedDataJson);
-      const student = await db.student.findFirst({
+      const student = await tx.student.findFirst({
         where: { userId: existing.userId, institutionId: params.institutionId },
       });
       if (student) {
-        const updateData: any = {};
+        const updateData: Record<string, unknown> = {};
         if (payload.proposedEmergencyContact) updateData.emergencyContact = payload.proposedEmergencyContact;
         if (payload.proposedAddressLine) updateData.addressLine = payload.proposedAddressLine;
         if (payload.proposedCity) updateData.city = payload.proposedCity;
@@ -82,25 +84,33 @@ export async function reviewRequest(params: ReviewApprovalRequestParams) {
         if (payload.proposedBloodGroup) updateData.bloodGroup = payload.proposedBloodGroup;
 
         if (Object.keys(updateData).length > 0) {
-          await db.student.updateMany({
+          await tx.student.updateMany({
             where: { id: student.id, institutionId: params.institutionId },
             data: updateData,
           });
-
-          await recordAudit({
-            institutionId: params.institutionId,
-            actorUserId: params.adminUserId,
-            action: "UPDATE",
-            entityType: "STUDENT_PROFILE",
-            entityId: student.id,
+          profileAuditData = {
+            studentId: student.id,
             oldValues: student,
             newValues: updateData,
-          });
+          };
         }
       }
-    } catch (e) {
-      console.error("Failed to apply profile correction upon approval:", e);
     }
+
+    return updatedReq;
+  });
+
+  if (profileAuditData) {
+    const audit = profileAuditData as { studentId: string; oldValues: any; newValues: Record<string, unknown> };
+    await recordAudit({
+      institutionId: params.institutionId,
+      actorUserId: params.adminUserId,
+      action: "UPDATE",
+      entityType: "STUDENT_PROFILE",
+      entityId: audit.studentId,
+      oldValues: audit.oldValues,
+      newValues: audit.newValues,
+    });
   }
 
   // Notify student of decision
