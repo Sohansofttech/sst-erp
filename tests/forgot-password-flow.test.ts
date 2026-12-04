@@ -1,4 +1,4 @@
-import test from "node:test";
+﻿import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -137,17 +137,17 @@ test("Forgot/Reset Password flow: URL, token consumption, base URL safety, reset
       delete process.env.NEXT_PUBLIC_APP_URL;
       delete process.env.NEXT_PUBLIC_SITE_URL;
       delete process.env.APP_BASE_URL;
-      process.env.NODE_ENV = "development";
+      (process.env as any).NODE_ENV = "development";
       assert.equal(getAppBaseUrl(), "http://localhost:3000", "dev falls back to localhost");
 
       process.env.NEXT_PUBLIC_APP_URL = "https://erp.example.com/";
       assert.equal(getAppBaseUrl(), "https://erp.example.com", "valid env trimmed of trailing slash");
 
       delete process.env.NEXT_PUBLIC_APP_URL;
-      process.env.NODE_ENV = "production";
+      (process.env as any).NODE_ENV = "production";
       assert.equal(getAppBaseUrl(), "", "production missing base URL fails safe (empty)");
     } finally {
-      process.env.NODE_ENV = savedEnv.NODE_ENV;
+      (process.env as any).NODE_ENV = savedEnv.NODE_ENV;
       if (savedEnv.NEXT_PUBLIC_APP_URL !== undefined) process.env.NEXT_PUBLIC_APP_URL = savedEnv.NEXT_PUBLIC_APP_URL;
       else delete process.env.NEXT_PUBLIC_APP_URL;
       if (savedEnv.NEXT_PUBLIC_SITE_URL !== undefined) process.env.NEXT_PUBLIC_SITE_URL = savedEnv.NEXT_PUBLIC_SITE_URL;
@@ -169,7 +169,8 @@ test("Forgot/Reset Password flow: URL, token consumption, base URL safety, reset
     assert.equal(okRes.status, 200, "valid reset succeeds");
     assert.equal(okJson.success, true, "success payload");
     const afterFirst = await db.user.findUnique({ where: { id: userAId } });
-    assert.notEqual(afterFirst.passwordHash, oldHash, "password hash changed");
+    assert.ok(afterFirst, "user still exists");
+    assert.notEqual(afterFirst!.passwordHash, oldHash, "password hash changed");
 
     // ---- Reuse after change is rejected (sig no longer matches) ----
     const reuseRes = await resetPost(makeResetReq({ token: validToken, newPassword, confirmPassword: newPassword }));
@@ -185,7 +186,7 @@ test("Forgot/Reset Password flow: URL, token consumption, base URL safety, reset
       userId: userAId,
       email: "reset@dir-alpha.test",
       institutionId: instA,
-      passwordHash: afterFirst.passwordHash,
+      passwordHash: afterFirst!.passwordHash,
     });
     const mismatchRes = await resetPost(makeResetReq({ token: goodToken, newPassword, confirmPassword: "Different@2026" }));
     assert.equal(mismatchRes.status, 400, "password mismatch rejected");
@@ -195,12 +196,12 @@ test("Forgot/Reset Password flow: URL, token consumption, base URL safety, reset
     assert.equal(weakRes.status, 400, "weak password rejected");
 
     // ---- Email mismatch ----
-    const emailMismatch = await craftToken({ email: "other@dir-alpha.test", sig: afterFirst.passwordHash });
+    const emailMismatch = await craftToken({ email: "other@dir-alpha.test", sig: afterFirst!.passwordHash ?? undefined });
     const emailRes = await resetPost(makeResetReq({ token: emailMismatch, newPassword, confirmPassword: newPassword }));
     assert.equal(emailRes.status, 401, "email mismatch rejected");
 
     // ---- Institution mismatch ----
-    const instMismatch = await craftToken({ institutionId: crypto.randomUUID(), sig: afterFirst.passwordHash });
+    const instMismatch = await craftToken({ institutionId: crypto.randomUUID(), sig: afterFirst!.passwordHash ?? undefined });
     const instRes = await resetPost(makeResetReq({ token: instMismatch, newPassword, confirmPassword: newPassword }));
     assert.equal(instRes.status, 401, "institution mismatch rejected");
 
