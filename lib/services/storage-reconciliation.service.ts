@@ -55,8 +55,10 @@ async function listDirectoryContents(
   return results;
 }
 
+const RESERVATION_BATCH_SIZE = 500;
+
 export async function reconcileInstitutionStorage(institutionId: string): Promise<{ usedBytes: bigint; orphans: string[] }> {
-  const orphans: string[] = [];
+  const filePaths: string[] = [];
   let totalBytes = BigInt(0);
 
   async function processDirectory(dirPath: string): Promise<void> {
@@ -67,15 +69,29 @@ export async function reconcileInstitutionStorage(institutionId: string): Promis
         await processDirectory(fullPath);
       } else if (entry.size !== null) {
         totalBytes += BigInt(entry.size);
-        const reservation = await db.storageUploadReservation.findFirst({ where: { institutionId, objectPath: fullPath } });
-        if (!reservation) {
-          orphans.push(fullPath);
-        }
+        filePaths.push(fullPath);
       }
     }
   }
 
   await processDirectory(institutionId);
+
+  const reservedPaths = new Set<string>();
+  for (let i = 0; i < filePaths.length; i += RESERVATION_BATCH_SIZE) {
+    const batch = filePaths.slice(i, i + RESERVATION_BATCH_SIZE);
+    const reservations = await db.storageUploadReservation.findMany({
+      where: {
+        institutionId,
+        objectPath: { in: batch },
+      },
+      select: { objectPath: true },
+    });
+    for (const r of reservations) {
+      reservedPaths.add(r.objectPath);
+    }
+  }
+
+  const orphans = filePaths.filter((p) => !reservedPaths.has(p));
 
   await db.$transaction(async (tx) => {
     await reconcileStorageUsage(tx, institutionId, totalBytes);

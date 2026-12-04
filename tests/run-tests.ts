@@ -2,7 +2,6 @@ import dotenv from "dotenv";
 dotenv.config({ path: ".env.local" });
 dotenv.config();
 
-import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { SignJWT, jwtVerify } from "jose";
@@ -891,4 +890,7 @@ runAllTests()
   })
   .finally(async () => {
     await prisma.$disconnect();
+    if (global.pgPool) {
+      await global.pgPool.end();
+    }
   });
