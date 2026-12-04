@@ -89,6 +89,8 @@ export async function GET(req: NextRequest) {
       include: {
         subject: { select: { id: true, name: true, code: true } },
       },
+      orderBy: { conductedDate: "desc" },
+      take: 1000,
     });
 
     const recordsByStudent = new Map<string, typeof allRecords>();
@@ -105,6 +107,8 @@ export async function GET(req: NextRequest) {
       const allExamResults = await db.examResult.findMany({
         where: { institutionId, studentId: { in: missingRecordStudentIds } },
         include: { subject: { select: { id: true, name: true, code: true } } },
+        orderBy: { publishedAt: "desc" },
+        take: 1000,
       });
       for (const er of allExamResults) {
         const list = examResultsByStudent.get(er.studentId);

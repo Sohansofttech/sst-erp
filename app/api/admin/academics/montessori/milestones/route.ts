@@ -76,6 +76,7 @@ export async function GET(req: NextRequest) {
         assessmentName: { startsWith: "MONTESSORI:" },
       },
       orderBy: { conductedDate: "desc" },
+      take: 1000,
     });
 
     // Parse observations from assessment records

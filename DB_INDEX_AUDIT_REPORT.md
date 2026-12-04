@@ -1,3 +1,6 @@
+> **[SUPERSEDED — 2026-12-04]**  
+> This legacy index report contains outdated model/index counts (126 models / 267 indexes) and unverified assumptions. It is superseded by [docs/PHASE3_STAGE_C_INDEX_OPTIMIZATION_AUDIT.md](docs/PHASE3_STAGE_C_INDEX_OPTIMIZATION_AUDIT.md) (verified 292 live indexes, missing/redundant index analysis, and 87 `::text` cast classifications) and [docs/DB_001_TO_DB_042_POST_PR88_FINAL_AUDIT.md](docs/DB_001_TO_DB_042_POST_PR88_FINAL_AUDIT.md). Live index DDL (`DB-020`) requires explicit database approval.
+
 # Database Index Coverage & Optimization Audit (DB-04)
 
 **Document Version:** 1.0  
