@@ -13,6 +13,11 @@ export async function GET(req: NextRequest) {
     const sectionId = req.nextUrl.searchParams.get("sectionId") || undefined;
     const dayOfWeek = req.nextUrl.searchParams.get("dayOfWeek") || undefined;
     const courseId = req.nextUrl.searchParams.get("courseId") || req.nextUrl.searchParams.get("classId") || undefined;
+    const rawPage = Number.parseInt(req.nextUrl.searchParams.get("page") || "1", 10);
+    const rawLimit = Number.parseInt(req.nextUrl.searchParams.get("limit") || "500", 10);
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 1000) : 500;
+    const skip = (page - 1) * limit;
 
     const isUuid = (val?: string | null) =>
       typeof val === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
@@ -35,24 +40,36 @@ export async function GET(req: NextRequest) {
       where.dayOfWeek = dayOfWeek.toUpperCase() as any;
     }
 
-    const slots = await db.timetableSlot.findMany({
-      where,
-      include: {
-        subject: true,
-        teacher: {
-          include: {
-            user: true,
+    const [slots, total] = await Promise.all([
+      db.timetableSlot.findMany({
+        where,
+        include: {
+          subject: true,
+          teacher: {
+            include: {
+              user: true,
+            },
           },
+          course: true,
         },
-        course: true,
-      },
-      orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
-    });
+        orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+        skip,
+        take: limit,
+      }),
+      db.timetableSlot.count({ where }),
+    ]);
 
     return NextResponse.json({
       success: true,
       institutionId,
       data: slots,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+        hasMore: skip + slots.length < total,
+      },
     });
   } catch (error) {
     return handleAdminApiError(error);

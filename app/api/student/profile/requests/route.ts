@@ -16,6 +16,7 @@ export async function GET(req: NextRequest) {
         requestType: "PROFILE_CORRECTION",
       },
       orderBy: { createdAt: "desc" },
+      take: 100,
     });
 
     return NextResponse.json({

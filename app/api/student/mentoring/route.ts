@@ -32,6 +32,7 @@ export async function GET(req: NextRequest) {
         },
       },
       orderBy: { sessionDate: "desc" },
+      take: 100,
     });
 
     return NextResponse.json({
