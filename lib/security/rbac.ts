@@ -30,6 +30,12 @@ export const PERMISSIONS = {
   FEES_CONCESSION: "fees:concession",
   FEES_REFUND: "fees:refund",
   REPORTS_FINANCE: "reports:finance",
+  EXPENSE_READ: "expense:read",
+  EXPENSE_WRITE: "expense:write",
+  EXPENSE_APPROVE: "expense:approve",
+  EXPENSE_PAY: "expense:pay",
+  EXPENSE_ARCHIVE: "expense:archive",
+  EXPENSE_REPORT: "expense:report",
   HOSTEL_READ: "hostel:read",
   HOSTEL_WRITE: "hostel:write",
   TRANSPORT_READ: "transport:read",
@@ -55,6 +61,12 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
     PERMISSIONS.FEES_CONCESSION,
     PERMISSIONS.FEES_REFUND,
     PERMISSIONS.REPORTS_FINANCE,
+    PERMISSIONS.EXPENSE_READ,
+    PERMISSIONS.EXPENSE_WRITE,
+    PERMISSIONS.EXPENSE_APPROVE,
+    PERMISSIONS.EXPENSE_PAY,
+    PERMISSIONS.EXPENSE_ARCHIVE,
+    PERMISSIONS.EXPENSE_REPORT,
     PERMISSIONS.STUDENTS_READ,
   ],
   HOSTEL_WARDEN: [
@@ -227,6 +239,9 @@ export function canAccessAdminPage(
   }
   if (pathname.startsWith("/admin/fees")) {
     return hasPermission(permissions, PERMISSIONS.FEES_READ, role);
+  }
+  if (pathname.startsWith("/admin/expenses")) {
+    return hasPermission(permissions, PERMISSIONS.EXPENSE_READ, role);
   }
   if (pathname.startsWith("/admin/hostel")) {
     return hasPermission(permissions, PERMISSIONS.HOSTEL_READ, role);

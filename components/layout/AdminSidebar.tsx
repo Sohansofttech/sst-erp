@@ -304,6 +304,35 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                 </div>
               )}
 
+              {hasPermission(userPermissions, PERMISSIONS.EXPENSE_READ, userRole) && (
+                <div className="space-y-0.5">
+                  <Link
+                    href="/admin/expenses"
+                    onClick={onClose}
+                    className={cn(
+                      "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
+                      pathname.startsWith("/admin/expenses")
+                        ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
+                        : "text-white hover:bg-white/10 hover:text-white"
+                    )}
+                  >
+                    <FileText className="w-4 h-4 shrink-0 text-white" />
+                    <span>Expenses</span>
+                  </Link>
+                  {hasPermission(userPermissions, PERMISSIONS.EXPENSE_REPORT, userRole) && (
+                    <div className="ml-4 pl-3 border-l border-white/10 space-y-0.5 py-0.5">
+                      <Link
+                        href="/admin/reports?type=expenses"
+                        onClick={onClose}
+                        className="block px-2.5 py-1 rounded-md text-[11px] text-[#E2E8F0] hover:bg-white/10 hover:text-white transition-colors"
+                      >
+                        Expense Reports
+                      </Link>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {hasPermission(userPermissions, PERMISSIONS.HOSTEL_READ, userRole) && (
                 <div className="space-y-0.5">
                   <Link
