@@ -11,7 +11,6 @@ const origLoad = (Module as any)._load;
 };
 
 process.env.JWT_SECRET = "onboarding_e2e_secret_must_be_at_least_32_characters_long";
-process.env.NODE_ENV = "test";
 
 function installModuleMock(name: string, exportsObj: any) {
   const resolved = require.resolve(name);
