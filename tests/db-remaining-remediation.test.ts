@@ -268,6 +268,7 @@ test("DB-042: fees, attendance, and timetable APIs enforce division scoping and 
         lastTimetableWhere = args.where;
         return [];
       },
+      count: async () => 0,
     },
     platformSetting: {
       findUnique: async () => null,
