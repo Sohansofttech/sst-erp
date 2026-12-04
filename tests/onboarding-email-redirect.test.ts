@@ -30,11 +30,10 @@ function withEnv(env: Record<string, string | undefined>, fn: () => void) {
 test("onboarding email uses canonical domain and role-specific login URLs", () => {
   // Student
   assert.equal(getRolePortalLoginUrl("STUDENT", "pra-gathi", CANONICAL), `${CANONICAL}/login?role=student`);
-  // Teacher
-  assert.equal(
-    getRolePortalLoginUrl("TEACHER", "pra-gathi", CANONICAL),
-    `${CANONICAL}/campus/pra-gathi/teacher`
-  );
+  // Teacher (role-specific login page; login API then lands on /campus/<slug>/teacher)
+  assert.equal(getRolePortalLoginUrl("TEACHER", "pra-gathi", CANONICAL), `${CANONICAL}/login?role=teacher`);
+  // HOD uses the teacher login page
+  assert.equal(getRolePortalLoginUrl("HOD", "pra-gathi", CANONICAL), `${CANONICAL}/login?role=teacher`);
   // Admin
   assert.equal(getRolePortalLoginUrl("ADMIN", "pra-gathi", CANONICAL), `${CANONICAL}/admin/login`);
   // Super admin
@@ -102,6 +101,27 @@ test("rendered invitation email has canonical setup + role login links, no legac
   assert.ok(!html.includes("erpsst.in"));
 });
 
+test("email login URL and post-setup redirect agree for every in-scope role", () => {
+  for (const role of ["STUDENT", "TEACHER", "HOD", "ADMIN", "INSTITUTION_ADMIN", "ACCOUNTANT", "SUPER_ADMIN"]) {
+    const emailUrl = getRolePortalLoginUrl(role, "pra-gathi", CANONICAL);
+    const redirect = resolvePostSetupLoginRedirect(role)!;
+    assert.equal(emailUrl, `${CANONICAL}${redirect}`, `${role} email/redirect mismatch`);
+  }
+});
+
+test("referenced login routes actually exist in the app", () => {
+  const path = require("node:path");
+  const fs = require("node:fs");
+  const root = path.join(__dirname, "..");
+  for (const route of [
+    "app/login/page.tsx",
+    "app/admin/login/page.tsx",
+    "app/super-admin/login/page.tsx",
+  ]) {
+    assert.ok(fs.existsSync(path.join(root, route)), `missing route ${route}`);
+  }
+});
+
 test("teacher invitation email uses teacher login URL", () => {
   const teacherLogin = getRolePortalLoginUrl("TEACHER", "pra-gathi", CANONICAL);
   const html = renderRoleCredentialInvitationEmail({
@@ -111,6 +131,6 @@ test("teacher invitation email uses teacher login URL", () => {
     loginUrl: teacherLogin,
     username: "ravi@example.com",
   }).html;
-  assert.ok(html.includes(`${CANONICAL}/campus/pra-gathi/teacher`));
+  assert.ok(html.includes(`${CANONICAL}/login?role=teacher`));
   assert.ok(!html.includes("erpsst.in"));
 });

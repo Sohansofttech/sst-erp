@@ -86,11 +86,10 @@ function emailErrorDetail(purpose: EmailPurpose | undefined, error: unknown, fal
  */
 export function getRolePortalLoginUrl(
   role: string,
-  institutionSlug?: string | null,
+  _institutionSlug?: string | null,
   appUrl: string = getAppBaseUrl()
 ): string {
   const normRole = (role || "").toUpperCase();
-  const slug = institutionSlug || "demo";
 
   switch (normRole) {
     case "STUDENT":
@@ -100,9 +99,10 @@ export function getRolePortalLoginUrl(
       return `${appUrl}/parent/dashboard`;
     case "TEACHER":
     case "FACULTY":
-      return `${appUrl}/campus/${slug}/teacher`;
     case "HOD":
-      return `${appUrl}/campus/${slug}/teacher/hod`;
+      // The role-specific LOGIN page. After authenticating here, the login API
+      // redirects teachers/HODs to /campus/<slug>/teacher (post-login landing).
+      return `${appUrl}/login?role=teacher`;
     case "ADMIN":
     case "INSTITUTION_ADMIN":
     case "ADMISSIONS_OFFICER":
