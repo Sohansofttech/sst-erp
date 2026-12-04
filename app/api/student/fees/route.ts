@@ -7,6 +7,7 @@ import {
   PaginationValidationError,
   parsePaginationParams,
 } from "@/lib/pagination";
+import { computeFeeTotals } from "@/lib/fee-totals";
 
 export async function GET(req: NextRequest) {
   try {
@@ -94,9 +95,8 @@ export async function GET(req: NextRequest) {
         }).catch(() => null),
       ]);
 
-    const totalFees = Number(invoiceAgg?._sum?.totalAmount || 0);
-    const totalPaid = Number(verifiedPaymentAgg?._sum?.amount || 0);
-    const totalOutstanding = Number(invoiceAgg?._sum?.outstandingAmount || 0);
+    const totals = computeFeeTotals(invoices, payments);
+    const { totalFees, totalPaid, totalOutstanding } = totals;
     const pagination = {
       invoices: buildPaginationMeta(page, take, invoiceTotal),
       payments: buildPaginationMeta(page, take, paymentTotal),

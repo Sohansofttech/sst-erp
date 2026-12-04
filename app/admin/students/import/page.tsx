@@ -897,16 +897,6 @@ function BulkStudentImportContent() {
                   </div>
 
                   <div
-                    role="button"
-                    tabIndex={0}
-                    aria-label="Drop a CSV or XLSX student file here or press Enter to browse"
-                    onClick={() => !loading && fileInputRef.current?.click()}
-                    onKeyDown={(e) => {
-                      if ((e.key === "Enter" || e.key === " ") && !loading) {
-                        e.preventDefault();
-                        fileInputRef.current?.click();
-                      }
-                    }}
                     onDragEnter={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
@@ -930,10 +920,10 @@ function BulkStudentImportContent() {
                       const f = e.dataTransfer.files?.[0];
                       if (f) handleFileUpload(f);
                     }}
-                    className={`flex-1 min-h-[210px] flex flex-col items-center justify-center border-2 border-dashed rounded-xl p-6 text-center cursor-pointer transition-all focus:outline-none focus:ring-2 focus:ring-slate-500 ${
+                    className={`flex-1 min-h-[210px] flex flex-col items-center justify-center border-2 border-dashed rounded-xl p-6 text-center transition-all ${
                       isDragging
                         ? "border-slate-900 bg-slate-100"
-                        : "border-slate-300 bg-slate-50/70 hover:border-slate-500 hover:bg-slate-50"
+                        : "border-slate-300 bg-slate-50/70"
                     }`}
                   >
                     {loading ? (
@@ -948,20 +938,20 @@ function BulkStudentImportContent() {
                         ? loadingStageLabel || "Parsing and validating spreadsheet..."
                         : isDragging
                           ? "Release file to start server-side validation"
-                          : "Drag & drop your .csv or .xlsx roster here, or click to browse"}
+                          : "Drag & drop your student roster here"}
                     </p>
                     <p className="text-xs text-slate-500 mt-1.5 max-w-md">
-                      Supports up to {MAX_IMPORT_FILE_BYTES / (1024 * 1024)} MB and 10,000 rows per upload. Macro-enabled files (.xlsm, .xlsb, .xls) are blocked.
+                      Supported formats: <strong className="text-slate-700">.csv</strong> and{" "}
+                      <strong className="text-slate-700">.xlsx</strong> only. Up to{" "}
+                      {MAX_IMPORT_FILE_BYTES / (1024 * 1024)} MB and 10,000 rows per upload. Macro-enabled
+                      files (.xlsm, .xlsb, .xls) are blocked.
                     </p>
-                    {uploadedFile && !loading && (
-                      <div className="mt-3 px-3 py-1 rounded-full bg-white border border-slate-200 text-[11px] font-medium text-slate-700">
-                        Last selected: {uploadedFile.name} ({Math.max(1, Math.round(uploadedFile.size / 1024))} KB)
-                      </div>
-                    )}
+
                     <input
                       ref={fileInputRef}
                       type="file"
                       accept=".csv,.xlsx"
+                      aria-label="Choose a CSV or XLSX student roster file"
                       className="hidden"
                       disabled={loading}
                       onChange={(e) => {
@@ -970,6 +960,57 @@ function BulkStudentImportContent() {
                         e.target.value = "";
                       }}
                     />
+
+                    {uploadedFile && !loading ? (
+                      <div
+                        aria-live="polite"
+                        className="mt-4 w-full max-w-md flex flex-col sm:flex-row sm:items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2"
+                      >
+                        <FileSpreadsheet className="w-4 h-4 text-emerald-700 shrink-0" />
+                        <div className="min-w-0 flex-1 text-left">
+                          <div className="text-xs font-semibold text-slate-900 truncate">
+                            {uploadedFile.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {Math.max(1, Math.round(uploadedFile.size / 1024))} KB
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 rounded-md border border-slate-300 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-slate-500"
+                          >
+                            Replace
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUploadedFile(null);
+                              setFileName("");
+                              setHeaders([]);
+                              setValidationResults([]);
+                              setErrorMsg(null);
+                              setStep("upload");
+                            }}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-rose-700 rounded-md border border-rose-200 hover:bg-rose-50 focus:outline-none focus:ring-2 focus:ring-rose-400"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      !loading && (
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="mt-4 inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-500 focus:ring-offset-2"
+                        >
+                          <Upload className="w-4 h-4" />
+                          Choose File
+                        </button>
+                      )
+                    )}
                   </div>
                 </CardContent>
               </Card>

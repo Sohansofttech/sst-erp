@@ -3,6 +3,9 @@
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { useAdminPermissions, useAdminRole } from "@/components/layout/AdminLayout";
+import { useInstitution } from "@/lib/store";
+import { isFeatureEnabled } from "@/lib/institution-type-config";
+import { downloadCentralExport } from "@/lib/utils/export-client";
 import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
 import { DepartmentStaffPanel } from "@/components/admin/DepartmentStaffPanel";
 import { TabParamSync } from "@/components/shared/TabParamSync";
@@ -43,6 +46,7 @@ import {
   History,
   ShieldCheck,
   ArrowRight,
+  Download,
 } from "lucide-react";
 import {
   AdmissionApplication,
@@ -128,7 +132,10 @@ function mapApiAdmission(item: any): AdmissionApplication {
 export default function AdmissionsPage() {
   const adminRole = useAdminRole();
   const adminPermissions = useAdminPermissions();
+  const { institutionKind } = useInstitution();
+  const showDepartmentField = isFeatureEnabled(institutionKind, "departments");
   const canImportStudents = hasPermission(adminPermissions, PERMISSIONS.STUDENTS_IMPORT, adminRole);
+  const canApproveAdmissions = hasPermission(adminPermissions, PERMISSIONS.ADMISSIONS_APPROVE, adminRole);
   const [admissions, setAdmissions] = useState<AdmissionApplication[]>([]);
   const [departments, setDepartments] = useState<any[]>([]);
   const [courses, setCourses] = useState<any[]>([]);
@@ -273,6 +280,56 @@ export default function AdmissionsPage() {
       return matchesSearch && matchesStatus && matchesDept && matchesCourse;
     });
   }, [admissions, searchQuery, statusFilter, deptFilter, courseFilter]);
+
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [exporting, setExporting] = useState(false);
+  const [exportMsg, setExportMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const handleExport = async () => {
+    setExporting(true);
+    setExportMsg(null);
+    try {
+      await downloadCentralExport(
+        "admissions",
+        {
+          search: searchQuery || undefined,
+          status: statusFilter !== "ALL" ? statusFilter : undefined,
+          courseId: courseFilter !== "ALL" ? courseFilter : undefined,
+        },
+        "admissions"
+      );
+      setExportMsg({ type: "success", text: "Export downloaded." });
+    } catch (err: any) {
+      setExportMsg({ type: "error", text: err?.message || "Export failed." });
+    } finally {
+      setExporting(false);
+    }
+  };
+  const toggleSelect = (id: string) =>
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  const toggleSelectAll = () => {
+    const allSelected = filteredAdmissions.length > 0 && filteredAdmissions.every((a) => selectedIds.includes(a.id));
+    setSelectedIds(allSelected ? [] : filteredAdmissions.map((a) => a.id));
+  };
+  const handleBulkApprove = async () => {
+    if (selectedIds.length === 0) return;
+    if (!window.confirm(`Approve ${selectedIds.length} selected application(s)? This cannot be undone.`)) return;
+    try {
+      const res = await fetch("/api/admin/admissions/bulk-approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: selectedIds }),
+      });
+      const json = await res.json();
+      if (!json.success) {
+        setAdmissionsError(json.error || "Bulk approval failed.");
+        return;
+      }
+      setSelectedIds([]);
+      await loadAdmissions();
+    } catch (err: any) {
+      setAdmissionsError(err?.message || "Bulk approval failed.");
+    }
+  };
 
   // Statistics
   const stats = useMemo(() => {
@@ -577,6 +634,11 @@ export default function AdmissionsPage() {
         }
       }
 
+      // Clear filters so a newly created/updated application is visible.
+      setStatusFilter("ALL");
+      setSearchQuery("");
+      setDeptFilter("ALL");
+      setCourseFilter("ALL");
       await loadAdmissions();
       setIsFormModalOpen(false);
     } catch (err: any) {
@@ -642,6 +704,16 @@ export default function AdmissionsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-center shrink-0">
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={exporting}
+            onClick={handleExport}
+            className="h-9 px-3.5 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5 whitespace-nowrap"
+          >
+            <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{exporting ? "Exporting…" : "Export CSV"}</span>
+          </Button>
           {canImportStudents && (
             <Button
               variant="outline"
@@ -666,6 +738,11 @@ export default function AdmissionsPage() {
           </Button>
         </div>
       </div>
+      {exportMsg && (
+        <Alert variant={exportMsg.type === "error" ? "error" : "success"} className="mb-3">
+          {exportMsg.text}
+        </Alert>
+      )}
 
       {/* Portal Tabs */}
       <TabParamSync allowedTabs={ADMISSIONS_TABS} onTabChange={(tab) => setActiveTab(tab as any)} />
@@ -1156,11 +1233,30 @@ export default function AdmissionsPage() {
 
       {/* Main Applications Table */}
       {activeTab === "applications" && (
+      <>
+      {canApproveAdmissions && selectedIds.length > 0 && (
+        <div className="mb-3 flex items-center justify-end gap-2">
+          <span className="text-sm text-[#64748B]">{selectedIds.length} selected</span>
+          <Button size="sm" onClick={handleBulkApprove}>
+            Approve Selected
+          </Button>
+        </div>
+      )}
       <Card>
         <CardContent className="p-0">
           <Table>
             <TableHeader>
               <TableRow>
+                {canApproveAdmissions && (
+                  <TableHead className="w-10">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all applications"
+                      checked={filteredAdmissions.length > 0 && filteredAdmissions.every((a) => selectedIds.includes(a.id))}
+                      onChange={toggleSelectAll}
+                    />
+                  </TableHead>
+                )}
                 <TableHead>Application ID</TableHead>
                 <TableHead>Applicant</TableHead>
                 <TableHead>Desired Program</TableHead>
@@ -1174,13 +1270,13 @@ export default function AdmissionsPage() {
             <TableBody>
               {isAdmissionsLoading ? (
                 <TableRow>
-                  <TableCell colSpan={8} className="text-center py-8 text-sm text-[#64748B]">
+                  <TableCell colSpan={canApproveAdmissions ? 9 : 8} className="text-center py-8 text-sm text-[#64748B]">
                     Loading admission applications from database...
                   </TableCell>
                 </TableRow>
               ) : filteredAdmissions.length === 0 ? (
                 <TableEmpty
-                  colSpan={8}
+                  colSpan={canApproveAdmissions ? 9 : 8}
                   message="No admission applications found matching your criteria."
                 />
               ) : (
@@ -1190,6 +1286,16 @@ export default function AdmissionsPage() {
 
                   return (
                     <TableRow key={app.id}>
+                      {canApproveAdmissions && (
+                        <TableCell>
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${app.applicationNumber}`}
+                            checked={selectedIds.includes(app.id)}
+                            onChange={() => toggleSelect(app.id)}
+                          />
+                        </TableCell>
+                      )}
                       {/* Application ID */}
                       <TableCell>
                         <span className="font-mono text-xs font-bold text-[#123B5A] bg-[#EFF6FF] px-2 py-0.5 rounded border border-[#BFDBFE] whitespace-nowrap inline-block">
@@ -1330,6 +1436,7 @@ export default function AdmissionsPage() {
           </Table>
         </CardContent>
       </Card>
+      </>
       )}
 
       {/* ================================================================= */}
@@ -1828,25 +1935,27 @@ export default function AdmissionsPage() {
           {/* Section 3: Desired Program */}
           <div>
             <h4 className="text-xs font-bold text-[#123B5A] uppercase tracking-wider mb-2.5 pb-1 border-b border-[#F1F5F9]">
-              3. Desired Program & Academic Department
+              {showDepartmentField ? "3. Desired Program & Academic Department" : "3. Desired Program"}
             </h4>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-[#1E293B] uppercase tracking-wider mb-1.5">
-                  Department *
-                </label>
-                <select
-                  value={selectedDeptId}
-                  onChange={(e) => setSelectedDeptId(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none"
-                >
-                  {departments.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.code} - {d.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <div className={showDepartmentField ? "grid grid-cols-1 sm:grid-cols-3 gap-3" : "grid grid-cols-1 sm:grid-cols-2 gap-3"}>
+              {showDepartmentField && (
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] uppercase tracking-wider mb-1.5">
+                    Department *
+                  </label>
+                  <select
+                    value={selectedDeptId}
+                    onChange={(e) => setSelectedDeptId(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none"
+                  >
+                    {departments.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.code} - {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-bold text-[#1E293B] uppercase tracking-wider mb-1.5">

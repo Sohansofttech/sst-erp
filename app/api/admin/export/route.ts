@@ -4,6 +4,7 @@ import { recordAuditLog, getStaff } from "@/lib/services/institution-admin.servi
 import { getLibraryBooks } from "@/lib/services/library.service";
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
+import { buildStudentExportWhere, buildAdmissionExportWhere } from "@/lib/services/export-query";
 
 
 function toCsv(rows: Record<string, any>[]): string {
@@ -31,6 +32,7 @@ export async function GET(req: NextRequest) {
     await requireReadReq(req, institutionId);
     const type = (req.nextUrl.searchParams.get("type") || "students").toLowerCase();
     const format = (req.nextUrl.searchParams.get("format") || "json").toLowerCase();
+    const sp = req.nextUrl.searchParams;
     const limitParam = Number(req.nextUrl.searchParams.get("limit"));
     const exportLimit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(Math.floor(limitParam), 5000) : 5000;
 
@@ -38,8 +40,9 @@ export async function GET(req: NextRequest) {
 
     switch (type) {
       case "students": {
+        const where = buildStudentExportWhere(institutionId, sp);
         const students = await db.student.findMany({
-          where: { institutionId },
+          where,
           select: {
             id: true,
             admissionNumber: true,
@@ -78,6 +81,38 @@ export async function GET(req: NextRequest) {
           semester: s.currentSemester ? String(s.currentSemester) : "",
           section: s.currentSection || "",
           createdAt: s.createdAt,
+        }));
+        break;
+      }
+
+      case "admissions": {
+        const where = buildAdmissionExportWhere(institutionId, sp);
+        const apps = await db.admissionApplication.findMany({
+          where,
+          select: {
+            id: true,
+            applicationNumber: true,
+            fullName: true,
+            email: true,
+            phone: true,
+            status: true,
+            createdAt: true,
+            course: { select: { name: true } },
+            academicYear: { select: { name: true } },
+          },
+          orderBy: { createdAt: "desc" },
+          take: exportLimit,
+        });
+        rows = apps.map((a) => ({
+          id: a.id,
+          applicationNumber: a.applicationNumber,
+          fullName: a.fullName || "",
+          email: a.email || "",
+          phone: a.phone || "",
+          course: a.course?.name || "",
+          academicYear: a.academicYear?.name || "",
+          status: a.status,
+          createdAt: a.createdAt,
         }));
         break;
       }

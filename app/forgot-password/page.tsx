@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   KeyRound,
   Mail,
@@ -17,10 +18,13 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/shared/Button";
 
-export default function ForgotPasswordPage() {
-  const [step, setStep] = useState<"request" | "reset">("request");
+function ForgotPasswordContent() {
+  const searchParams = useSearchParams();
+  const initialToken = searchParams.get("token") || "";
+
+  const [step, setStep] = useState<"request" | "reset">(initialToken ? "reset" : "request");
   const [email, setEmail] = useState("");
-  const [token, setToken] = useState("");
+  const [token, setToken] = useState(initialToken);
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
 
@@ -341,6 +345,14 @@ export default function ForgotPasswordPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function ForgotPasswordPage() {
+  return (
+    <React.Suspense fallback={null}>
+      <ForgotPasswordContent />
+    </React.Suspense>
   );
 }
 

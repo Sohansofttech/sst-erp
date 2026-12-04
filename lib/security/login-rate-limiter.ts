@@ -27,16 +27,20 @@ function isMemoryBucketExpired(bucket: MemoryBucket, now: number): boolean {
   return now - bucket.windowStart >= WINDOW_MS;
 }
 
-function normalizeIdentifierKey(identifier?: string | null): string | null {
+function normalizeIdentifierKey(identifier?: string | null, namespace?: string | null): string | null {
   if (!identifier) return null;
   const clean = identifier.trim().toLowerCase();
-  return clean ? `user:${clean}` : null;
+  if (!clean) return null;
+  const base = `user:${clean}`;
+  return namespace ? `${namespace}:${base}` : base;
 }
 
-function normalizeIpKey(ip?: string | null): string | null {
+function normalizeIpKey(ip?: string | null, namespace?: string | null): string | null {
   if (!ip) return null;
   const clean = ip.trim();
-  return clean ? `ip:${clean}` : null;
+  if (!clean) return null;
+  const base = `ip:${clean}`;
+  return namespace ? `${namespace}:${base}` : base;
 }
 
 function checkMemoryBucket(key: string, maxFailures: number, now: number): { allowed: boolean; retryAfter?: number } {
@@ -89,10 +93,13 @@ export async function checkLoginRateLimit(params: {
   ip?: string | null;
   identifier?: string | null;
   failClosedOnDbError?: boolean;
+  /** Optional namespace to isolate buckets (e.g. "forgot-password" keeps
+   *  password-reset throttling independent from login throttling). */
+  namespace?: string | null;
 }): Promise<RateLimitCheckResult> {
   const now = Date.now();
-  const accountKey = normalizeIdentifierKey(params.identifier);
-  const ipKey = normalizeIpKey(params.ip);
+  const accountKey = normalizeIdentifierKey(params.identifier, params.namespace);
+  const ipKey = normalizeIpKey(params.ip, params.namespace);
 
   // 1. In-memory check
   if (accountKey) {
@@ -182,11 +189,12 @@ export async function checkLoginRateLimit(params: {
 export async function recordFailedLogin(params: {
   ip?: string | null;
   identifier?: string | null;
+  namespace?: string | null;
 }): Promise<void> {
   const now = Date.now();
   const nowDate = new Date(now);
-  const accountKey = normalizeIdentifierKey(params.identifier);
-  const ipKey = normalizeIpKey(params.ip);
+  const accountKey = normalizeIdentifierKey(params.identifier, params.namespace);
+  const ipKey = normalizeIpKey(params.ip, params.namespace);
 
   // Update memory
   if (accountKey) recordMemoryFailure(accountKey, ACCOUNT_MAX_FAILURES, now);

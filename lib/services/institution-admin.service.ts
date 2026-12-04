@@ -1,7 +1,7 @@
-import crypto from "crypto";
+﻿import crypto from "crypto";
 import db from "@/lib/db";
 import { sendAnnouncementNotification, sendPasswordSetupInvitation, sendRoleCredentialInvitation, getAppBaseUrl, getRolePortalLoginUrl } from "./email.service";
-import { sendNotification, notifyStudentAndParents } from "./notification.service";
+import { sendNotification, notifyStudentAndParents, notifyAdmissionApplicant, notifyTransportAssignment, notifySubjectAllocation } from "./notification.service";
 import { signPasswordSetupToken } from "@/lib/auth/jwt";
 import { isValidUuid } from "@/lib/utils/credential-helpers";
 import { setBoundedMap } from "@/lib/cache/bounded-cache";
@@ -129,6 +129,8 @@ export async function getDashboardMetrics(institutionId: string) {
       hostelRes,
       transportRes,
       admBreakdownRes,
+      auditRes,
+      subRes,
     ] = await Promise.allSettled([
       db.$queryRaw`
         SELECT COUNT(*)::int as count,
@@ -228,6 +230,16 @@ export async function getDashboardMetrics(institutionId: string) {
         FROM admission_applications
         WHERE "institutionId" = ${institutionId}
       `,
+      getAuditLogs(institutionId, 8).catch((err) => {
+        console.warn("Recent activities fallback:", err?.message);
+        return [] as any[];
+      }),
+      import("@/lib/services/subscription.service")
+        .then((m) => m.getInstitutionSubscriptionStatus(institutionId))
+        .catch((err) => {
+          console.warn("Could not load subscription status for dashboard:", err?.message);
+          return null;
+        }),
     ]);
 
     let studentsCount = 0;
@@ -330,11 +342,10 @@ export async function getDashboardMetrics(institutionId: string) {
       }
     }
 
-    // 10. Live Audit Logs for Recent Activity
+    // 10. Live Audit Logs for Recent Activity (resolved concurrently above)
     let recentActivities: any[] = [];
-    try {
-      const liveLogs = await getAuditLogs(institutionId, 8);
-      recentActivities = liveLogs.map((a: any) => ({
+    if (auditRes.status === "fulfilled" && Array.isArray(auditRes.value)) {
+      recentActivities = (auditRes.value as any[]).map((a: any) => ({
         id: a.id,
         action: a.action,
         tableName: a.tableName || a.entity || "general",
@@ -343,18 +354,10 @@ export async function getDashboardMetrics(institutionId: string) {
         userRole: a.user?.role || "ADMIN",
         timestamp: typeof a.createdAt === "string" ? a.createdAt : a.createdAt?.toISOString?.() || new Date().toISOString(),
       }));
-    } catch (err: any) {
-      console.warn("Recent activities fallback:", err.message);
     }
 
-    // 11. Authoritative 14-Day Free Trial & Subscription Status
-    let subscriptionStatus = null;
-    try {
-      const { getInstitutionSubscriptionStatus } = await import("@/lib/services/subscription.service");
-      subscriptionStatus = await getInstitutionSubscriptionStatus(institutionId);
-    } catch (subErr: any) {
-      console.warn("Could not load subscription status for dashboard:", subErr.message);
-    }
+    // 11. Authoritative 14-Day Free Trial & Subscription Status (concurrent above)
+    const subscriptionStatus = subRes.status === "fulfilled" ? subRes.value : null;
 
     let hostelOccupiedBeds = 0;
     if (hostelRes.status === "fulfilled") {
@@ -661,9 +664,57 @@ export async function updateAdmissionStatus(
     newValuesJson: JSON.stringify({ status, remarks: remarks || null }),
   });
 
+  // Notify the applicant only on a real transition to APPROVED/REJECTED.
+  if ((status === "APPROVED" || status === "REJECTED") && existing.status !== status && existing.email) {
+    await notifyAdmissionApplicant({
+      institutionId,
+      email: existing.email,
+      status,
+      applicationNumber: existing.applicationNumber,
+    });
+  }
+
   return await db.admissionApplication.findFirst({
     where: { id: applicationId, institutionId },
   });
+}
+
+export async function bulkApproveAdmissions(
+  institutionId: string,
+  actorUserId: string | undefined,
+  ids: string[]
+) {
+  const results: { id: string; success: boolean; message: string }[] = [];
+  for (const id of ids) {
+    try {
+      const app = await db.admissionApplication.findFirst({
+        where: { id, institutionId },
+        select: { id: true, status: true, convertedStudentId: true },
+      });
+      if (!app) {
+        results.push({ id, success: false, message: "Application not found in this institution." });
+        continue;
+      }
+      if (app.convertedStudentId || app.status === "ENROLLED") {
+        results.push({ id, success: false, message: "Application is already enrolled." });
+        continue;
+      }
+      if (app.status === "APPROVED") {
+        results.push({ id, success: true, message: "Application is already approved." });
+        continue;
+      }
+      if (app.status === "REJECTED" || app.status === "CANCELLED") {
+        results.push({ id, success: false, message: "Rejected or cancelled applications cannot be approved." });
+        continue;
+      }
+      await updateAdmissionStatus(institutionId, id, "APPROVED", undefined, actorUserId);
+      results.push({ id, success: true, message: "Approved." });
+    } catch (err: any) {
+      results.push({ id, success: false, message: err?.message || "Approval failed." });
+    }
+  }
+  const approved = results.filter((r) => r.success).length;
+  return { total: ids.length, approved, failed: ids.length - approved, results };
 }
 
 export async function getAdmissionMeta(institutionId: string) {
@@ -2531,10 +2582,14 @@ export async function createStaff(
 
     if (userRecord) {
       if (userRecord.institutionId && userRecord.institutionId !== institutionId) {
-        throw new Error("Email is already registered under another institution.");
+        const err: any = new Error("Email is already registered under another institution.");
+        err.statusCode = 409;
+        throw err;
       }
       if (isFacultyRole && userRecord.teacherProfile) {
-        throw new Error("A faculty profile is already linked to this email address.");
+        const err: any = new Error("A faculty profile is already linked to this email address.");
+        err.statusCode = 409;
+        throw err;
       }
       userRecord = await tx.user.update({
         where: { id: userRecord.id },
@@ -2564,6 +2619,16 @@ export async function createStaff(
     }
 
     const employeeId = data.employeeId?.trim() || `FAC-${Date.now().toString().slice(-4)}`;
+
+    const duplicateEmployee = await tx.teacher.findFirst({
+      where: { institutionId, employeeId },
+      select: { id: true },
+    });
+    if (duplicateEmployee) {
+      const err: any = new Error(`Employee ID "${employeeId}" is already in use within this institution.`);
+      err.statusCode = 409;
+      throw err;
+    }
     const parts = fullName.trim().split(/\s+/);
     const firstName = parts[0] || "Faculty";
     const lastName = parts.slice(1).join(" ") || "Member";
@@ -3596,6 +3661,18 @@ export async function getSubjects(institutionId: string, courseId?: string) {
   });
 }
 
+async function resolveTeacherUserId(institutionId: string, teacherName: string): Promise<string | null> {
+  try {
+    const staff: any = await db.staff.findFirst({
+      where: { institutionId, fullName: teacherName },
+      select: { userId: true },
+    });
+    return staff?.userId ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function createSubject(
   institutionId: string,
   data: {
@@ -3638,7 +3715,7 @@ export async function createSubject(
     ? `Teacher: ${data.allocatedTeacherName}${data.description ? ` | ${data.description}` : ""}`
     : data.description;
 
-  return await db.subject.create({
+  const subject = await db.subject.create({
     data: {
       institutionId,
       name: data.name,
@@ -3654,6 +3731,20 @@ export async function createSubject(
     },
     include: { course: true },
   });
+
+  if (data.allocatedTeacherName) {
+    const teacherUserId = await resolveTeacherUserId(institutionId, data.allocatedTeacherName);
+    if (teacherUserId) {
+      await notifySubjectAllocation({
+        institutionId,
+        teacherUserId,
+        subjectName: data.name,
+        subjectCode: data.code.toUpperCase(),
+      });
+    }
+  }
+
+  return subject;
 }
 
 export async function updateSubject(
@@ -3730,6 +3821,22 @@ export async function updateSubject(
     const err: any = new Error("Subject not found or access denied.");
     err.statusCode = 404;
     throw err;
+  }
+
+  if (data.allocatedTeacherName) {
+    const teacherUserId = await resolveTeacherUserId(institutionId, data.allocatedTeacherName);
+    if (teacherUserId) {
+      const subject = await db.subject.findFirst({
+        where: { id: subjectId, institutionId },
+        select: { name: true, code: true },
+      });
+      await notifySubjectAllocation({
+        institutionId,
+        teacherUserId,
+        subjectName: subject?.name ?? data.name ?? "Subject",
+        subjectCode: subject?.code ?? (data.code ? data.code.toUpperCase() : undefined),
+      });
+    }
   }
 
   return await db.subject.findFirst({
@@ -5227,7 +5334,7 @@ export async function createFeeInvoice(
     institutionId,
     studentIds: [data.studentId],
     title: `New Fee Invoice Raised: ${invoice.invoiceNumber}`,
-    message: `A fee invoice for "${data.title}" of ₹${Number(data.totalAmount).toLocaleString("en-IN")} has been raised. Due date: ${new Date(data.dueDate).toLocaleDateString("en-IN")}.`,
+    message: `A fee invoice for "${data.title}" of â‚¹${Number(data.totalAmount).toLocaleString("en-IN")} has been raised. Due date: ${new Date(data.dueDate).toLocaleDateString("en-IN")}.`,
     category: "FEE",
   });
 
@@ -5269,7 +5376,7 @@ export async function recordFeePayment(
     }
 
     if (data.amount > invoice.outstandingAmount) {
-      throw new Error(`Payment amount (₹${data.amount}) exceeds outstanding balance (₹${invoice.outstandingAmount}).`);
+      throw new Error(`Payment amount (â‚¹${data.amount}) exceeds outstanding balance (â‚¹${invoice.outstandingAmount}).`);
     }
 
     if (data.transactionRef) {
@@ -5326,7 +5433,7 @@ export async function recordFeePayment(
       institutionId,
       studentIds: [result.studentId],
       title: `Fee Payment Confirmed: ${result.receipt.receiptNumber}`,
-      message: `Payment of ₹${Number(data.amount).toLocaleString("en-IN")} for ${result.invoiceTitle} (${data.paymentMethod}) has been recorded. Receipt ${result.receipt.receiptNumber} generated.`,
+      message: `Payment of â‚¹${Number(data.amount).toLocaleString("en-IN")} for ${result.invoiceTitle} (${data.paymentMethod}) has been recorded. Receipt ${result.receipt.receiptNumber} generated.`,
       category: "FEE",
     });
     return { payment: result.payment, receipt: result.receipt };
@@ -5452,7 +5559,7 @@ export async function assignFeeStructure(
     institutionId,
     studentIds: targetStudents.map((s) => s.id),
     title: `New Fee Invoice Raised: ${data.title}`,
-    message: `A fee invoice for "${data.title}" of ₹${Number(data.totalAmount).toLocaleString("en-IN")} has been generated for your account. Due date: ${dueDate.toLocaleDateString("en-IN")}.`,
+    message: `A fee invoice for "${data.title}" of â‚¹${Number(data.totalAmount).toLocaleString("en-IN")} has been generated for your account. Due date: ${dueDate.toLocaleDateString("en-IN")}.`,
     category: "FEE",
   });
 
@@ -5497,7 +5604,7 @@ export async function applyFeeConcession(
     }
 
     if (data.concessionAmount > invoice.outstandingAmount) {
-      throw new Error(`Concession amount (₹${data.concessionAmount}) exceeds outstanding balance (₹${invoice.outstandingAmount}).`);
+      throw new Error(`Concession amount (â‚¹${data.concessionAmount}) exceeds outstanding balance (â‚¹${invoice.outstandingAmount}).`);
     }
 
     const newOutstanding = Math.max(0, invoice.outstandingAmount - data.concessionAmount);
@@ -5535,7 +5642,7 @@ export async function applyFeeConcession(
       institutionId,
       studentIds: [updated.studentId],
       title: `Fee Concession Applied: ${updated.invoiceNumber}`,
-      message: `A concession of ₹${Number(data.concessionAmount).toLocaleString("en-IN")} was applied to "${updated.title}". Updated balance due: ₹${Number(updated.outstandingAmount).toLocaleString("en-IN")}.`,
+      message: `A concession of â‚¹${Number(data.concessionAmount).toLocaleString("en-IN")} was applied to "${updated.title}". Updated balance due: â‚¹${Number(updated.outstandingAmount).toLocaleString("en-IN")}.`,
       category: "FEE",
     });
     return updated;
@@ -5606,7 +5713,7 @@ export async function createHostelAllocation(
   );
 
   try {
-    return await db.$transaction(
+    const allocation = await db.$transaction(
       async (tx) => {
         await acquireAllocationLock(tx, "hostel_alloc", institutionId, data.hostelName, data.roomNumber);
 
@@ -5657,6 +5764,18 @@ export async function createHostelAllocation(
       },
       { maxWait: 10000, timeout: 15000 }
     );
+
+    try {
+      await notifyStudentAndParents({
+        institutionId,
+        studentIds: [data.studentId],
+        title: "Hostel Allocation",
+        message: `A hostel bed has been allocated to you: ${data.hostelName}, Room ${data.roomNumber}, Bed ${data.bedNumber}.`,
+        category: "GENERAL",
+      });
+    } catch {}
+
+    return allocation;
   } catch (err: any) {
     if (err?.code === "P2002") {
       throw new Error("Student already has an active hostel allocation. Transfer or vacate first.");
@@ -5666,12 +5785,28 @@ export async function createHostelAllocation(
 }
 
 export async function deleteHostelAllocation(institutionId: string, id: string) {
+  const target = await db.hostelAllocation.findFirst({
+    where: { id, institutionId },
+    select: { id: true, studentId: true, hostelName: true, roomNumber: true, bedNumber: true },
+  });
+  if (!target) {
+    throw new Error("Hostel allocation not found or access denied.");
+  }
   const result = await db.hostelAllocation.deleteMany({
     where: { id, institutionId },
   });
   if (result.count === 0) {
     throw new Error("Hostel allocation not found or access denied.");
   }
+  try {
+    await notifyStudentAndParents({
+      institutionId,
+      studentIds: [target.studentId],
+      title: "Hostel Allocation Removed",
+      message: `Your hostel allocation has been removed: ${target.hostelName}, Room ${target.roomNumber}, Bed ${target.bedNumber}.`,
+      category: "GENERAL",
+    });
+  } catch {}
   return { success: true };
 }
 
@@ -5697,6 +5832,15 @@ export async function vacateHostelBed(institutionId: string, id: string, adminUs
         NOW()
       )
     `;
+  } catch {}
+  try {
+    await notifyStudentAndParents({
+      institutionId,
+      studentIds: [target.studentId],
+      title: "Hostel Bed Vacated",
+      message: `Your hostel bed has been vacated: ${target.hostelName}, Room ${target.roomNumber}, Bed ${target.bedNumber}.`,
+      category: "GENERAL",
+    });
   } catch {}
   return { success: true, message: `Bed ${target.bedNumber} in ${target.hostelName} Room ${target.roomNumber} vacated.` };
 }
@@ -5753,7 +5897,7 @@ export async function createTransportAllocation(
   const capacity = catalogMatch?.capacity || data.vehicleCapacity || 40;
 
   try {
-    return await db.$transaction(
+    const allocation = await db.$transaction(
       async (tx) => {
         await acquireAllocationLock(tx, "transport_alloc", institutionId, data.routeNumber, data.vehicleNumber);
 
@@ -5795,6 +5939,17 @@ export async function createTransportAllocation(
       },
       { maxWait: 10000, timeout: 15000 }
     );
+
+    await notifyTransportAssignment({
+      institutionId,
+      studentIds: [data.studentId],
+      routeName: data.routeName,
+      vehicleNumber: data.vehicleNumber,
+      pickupPoint: data.pickupPoint,
+      pickupTime: data.pickupTime,
+    });
+
+    return allocation;
   } catch (err: any) {
     if (err?.code === "P2002") {
       throw new Error("Student already has an active transport allocation. Revoke existing allocation first.");
@@ -5901,7 +6056,7 @@ export async function processFeeRefund(
       throw new Error("Only successful payments can be refunded.");
     }
     if (data.amount > payment.amount) {
-      throw new Error(`Refund amount (₹${data.amount}) exceeds original payment (₹${payment.amount}).`);
+      throw new Error(`Refund amount (â‚¹${data.amount}) exceeds original payment (â‚¹${payment.amount}).`);
     }
 
     await lockFeeInvoiceForUpdate(tx, payment.invoiceId, institutionId);
@@ -5921,7 +6076,7 @@ export async function processFeeRefund(
 
     if (alreadyRefunded + data.amount > payment.amount) {
       throw new Error(
-        `Total refunded (₹${alreadyRefunded + data.amount}) exceeds payment amount (₹${payment.amount}).`
+        `Total refunded (â‚¹${alreadyRefunded + data.amount}) exceeds payment amount (â‚¹${payment.amount}).`
       );
     }
 
@@ -5975,7 +6130,7 @@ export async function processFeeRefund(
       institutionId,
       studentIds: [refundRecord.studentId],
       title: `Fee Refund Processed: ${refundRecord.invoiceNumber}`,
-      message: `A fee refund of ₹${Number(refundRecord.amount).toLocaleString("en-IN")} for invoice ${refundRecord.invoiceNumber} has been processed (${refundRecord.reason}).`,
+      message: `A fee refund of â‚¹${Number(refundRecord.amount).toLocaleString("en-IN")} for invoice ${refundRecord.invoiceNumber} has been processed (${refundRecord.reason}).`,
       category: "FEE",
     });
     return refundRecord;
@@ -6066,7 +6221,7 @@ export async function transferHostelAllocation(
 
   for (let attempt = 1; attempt <= MAX_TRANSFER_LOCK_ATTEMPTS; attempt++) {
     try {
-      return await db.$transaction(
+      const updated = await db.$transaction(
         async (tx) => {
           const initial = await tx.hostelAllocation.findFirst({
             where: { id: allocationId, institutionId },
@@ -6173,6 +6328,18 @@ export async function transferHostelAllocation(
         },
         { maxWait: 10000, timeout: 15000 }
       );
+
+      try {
+        await notifyStudentAndParents({
+          institutionId,
+          studentIds: [updated.studentId],
+          title: "Hostel Room Changed",
+          message: `You have been moved to ${data.hostelName}, Room ${data.roomNumber}, Bed ${data.bedNumber}.`,
+          category: "GENERAL",
+        });
+      } catch {}
+
+      return updated;
     } catch (err) {
       if (err instanceof SourceRoomChangedError) {
         if (attempt < MAX_TRANSFER_LOCK_ATTEMPTS) {
@@ -6743,7 +6910,7 @@ export async function getApprovalRequests(institutionId: string, status?: string
         requestType: "STUDENT_ADMISSION",
         status: app.status === "SUBMITTED" || app.status === "UNDER_REVIEW" ? "PENDING" : app.status,
         title: `Admission Application: ${app.fullName}`,
-        description: `Application #${app.applicationNumber} • Course: ${app.course?.name || "General"} (${app.academicYear?.name || "Academic Year"})`,
+        description: `Application #${app.applicationNumber} â€¢ Course: ${app.course?.name || "General"} (${app.academicYear?.name || "Academic Year"})`,
         adminRemarks: extra?.remarks || (app as any).remarks || undefined,
         createdAt: app.createdAt,
         reviewedAt: (app as any).reviewedAt || undefined,
@@ -8821,4 +8988,5 @@ export async function getAdminAssignments(institutionId: string) {
     return [];
   }
 }
+
 

@@ -668,14 +668,14 @@ function mapDbStudentToItem(s: any): StudentItem {
     postalCode: s.postalCode || "",
     academicYearId: s.currentAcademicYearId || s.academicYearId || "",
     academicYearName: s.currentAcademicYear?.name || s.academicYearName || "Current",
-    departmentId: s.departmentId || "",
-    departmentName: s.departmentName || s.currentCourse?.department || "General",
+    departmentId: s.currentDepartmentId || s.departmentId || "",
+    departmentName: s.currentDepartment?.name || s.departmentName || s.currentCourse?.department || "General",
     courseId: s.currentCourseId || s.courseId || "",
     courseName: s.currentCourse?.name || s.courseName || "Course",
     classId: s.currentClassId || s.classId || "",
     className: s.currentClass?.name || s.className || "Class",
-    sectionId: s.sectionId || "",
-    sectionName: s.sectionName || "",
+    sectionId: s.currentSectionId || s.sectionId || "",
+    sectionName: s.currentSectionRel?.name || s.currentSection || s.sectionName || "",
     batch: s.batch || "2026-2030",
     admissionDate: s.admissionDate ? String(s.admissionDate).split("T")[0] : (s.createdAt ? String(s.createdAt).split("T")[0] : "2026-01-01"),
     status: (s.isArchived ? "Archived" : s.status === "ACTIVE" ? "Active" : s.status === "INACTIVE" ? "Inactive" : s.status === "SUSPENDED" ? "Suspended" : s.status === "ALUMNI" ? "Alumni" : "Active") as StudentStatus,
@@ -1336,12 +1336,24 @@ export function InstitutionProvider({
     try {
       setIsStudentsLoading(true);
       setStudentsError(null);
-      const res = await fetch("/api/admin/students?take=100&includeArchived=true");
-      const json = await res.json();
-      if (!res.ok || !json.success || !Array.isArray(json.data)) {
-        throw new Error(json.error || "Failed to load students.");
+      const pageSize = 500;
+      let page = 1;
+      let total = Number.POSITIVE_INFINITY;
+      const collected: any[] = [];
+      while (collected.length < total) {
+        const res = await fetch(
+          `/api/admin/students?page=${page}&pageSize=${pageSize}&sort=createdAt&order=desc`
+        );
+        const json = await res.json();
+        if (!res.ok || !json.success || !Array.isArray(json.data)) {
+          throw new Error(json.error || "Failed to load students.");
+        }
+        collected.push(...json.data);
+        total = typeof json.total === "number" ? json.total : collected.length;
+        if (json.data.length < pageSize) break;
+        page += 1;
       }
-      const mapped = json.data.map(mapDbStudentToItem);
+      const mapped = collected.map(mapDbStudentToItem);
       setStudents(mapped);
       return mapped;
     } catch (err: any) {

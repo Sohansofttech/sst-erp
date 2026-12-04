@@ -481,7 +481,7 @@ export default function ApprovalsPage() {
           </TabsTrigger>
           <TabsTrigger
             value="IMPORTED_STUDENTS"
-            icon={<Upload />}
+            icon={<ShieldCheck />}
             count={importedSummary.pending > 0 ? importedSummary.pending : undefined}
             countLabel={importedSummary.pending > 0 ? "pending" : undefined}
           >

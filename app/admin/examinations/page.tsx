@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import Link from "next/link";
@@ -968,7 +968,7 @@ export default function ExaminationsPage() {
               {tab.id === "scheduling" && selectedExam && (
                 <span
                   className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                    isActive ? "bg-white/20 text-white" : "bg-[#EFF6FF] text-[#F5A000]"
+                    isActive ? "bg-white/20 text-white" : "bg-[#F1F5F9] text-[#F5A000]"
                   }`}
                 >
                   {selectedExam.slots.length}
@@ -1026,24 +1026,24 @@ export default function ExaminationsPage() {
               </CardContent>
             </Card>
 
-            <Card className="border-l-4 border-l-[#6366F1]">
+            <Card className="border-l-4 border-l-[#14B8A6]">
               <CardContent className="p-4">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
                   Papers Scheduled
                 </span>
-                <p className="text-2xl font-black text-[#4F46E5] mt-1">
+                <p className="text-2xl font-black text-[#0D9488] mt-1">
                   {metrics.scheduledSubjects}
                 </p>
                 <span className="text-[10px] text-[#64748B] font-medium">Subject Slots</span>
               </CardContent>
             </Card>
 
-            <Card className="border-l-4 border-l-[#0284C7]">
+            <Card className="border-l-4 border-l-[#94A3B8]">
               <CardContent className="p-4">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
                   Exam Halls
                 </span>
-                <p className="text-2xl font-black text-[#0369A1] mt-1">
+                <p className="text-2xl font-black text-[#475569] mt-1">
                   {metrics.availableHalls} / {examHalls.length}
                 </p>
                 <span className="text-[10px] text-[#64748B] font-medium">Halls Ready</span>
@@ -1138,7 +1138,7 @@ export default function ExaminationsPage() {
                   <CardContent className="p-4 space-y-3">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-[#EFF6FF] text-[#F5A000] border border-[#BFDBFE]">
+                        <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-[#F1F5F9] text-[#F5A000] border border-[#E2E8F0]">
                           {exam.code}
                         </span>
                         <h4 className="text-sm font-bold text-[#1E293B] mt-1 line-clamp-1">
@@ -1241,13 +1241,13 @@ export default function ExaminationsPage() {
               {examAudits.slice(0, 5).map((log) => (
                 <div key={log.id} className="p-3.5 flex items-center justify-between gap-4 text-xs">
                   <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-lg bg-[#EFF6FF] text-[#F5A000] flex items-center justify-center shrink-0">
+                    <div className="w-8 h-8 rounded-lg bg-[#F1F5F9] text-[#F5A000] flex items-center justify-center shrink-0">
                       <FileSpreadsheet className="w-4 h-4" />
                     </div>
                     <div>
                       <p className="font-semibold text-[#1E293B]">{log.details}</p>
                       <p className="text-[11px] text-[#64748B]">
-                        Action: <span className="font-medium">{log.action}</span> • By{" "}
+                        Action: <span className="font-medium">{log.action}</span> â€¢ By{" "}
                         {log.performedBy}
                       </p>
                     </div>
@@ -1362,7 +1362,7 @@ export default function ExaminationsPage() {
                     filteredExaminations.map((exam) => (
                       <tr key={exam.id} className="hover:bg-[#F8FAFC] transition-colors">
                         <td className="px-4 py-3 font-medium text-[#1E293B]">
-                          <span className="font-mono text-[11px] font-bold text-[#F5A000] bg-[#EFF6FF] px-1.5 py-0.5 rounded border border-[#BFDBFE] mr-1.5">
+                          <span className="font-mono text-[11px] font-bold text-[#F5A000] bg-[#F1F5F9] px-1.5 py-0.5 rounded border border-[#E2E8F0] mr-1.5">
                             {exam.code}
                           </span>
                           <span className="font-bold">{exam.name}</span>
@@ -1588,7 +1588,7 @@ export default function ExaminationsPage() {
                         <td className="px-4 py-3">
                           <p className="font-bold text-[#1E293B]">{slot.hallName || "Main Hall"}</p>
                           <p className="text-[11px] text-[#64748B]">
-                            Cap: {slot.hallCapacity || 60} • {slot.allocatedStudentCount || 60} Candidates
+                            Cap: {slot.hallCapacity || 60} â€¢ {slot.allocatedStudentCount || 60} Candidates
                           </p>
                         </td>
                         <td className="px-4 py-3">
@@ -1676,12 +1676,12 @@ export default function ExaminationsPage() {
                 <CardContent className="p-4 space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-[#EFF6FF] text-[#F5A000] border border-[#BFDBFE]">
+                      <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-[#F1F5F9] text-[#F5A000] border border-[#E2E8F0]">
                         {hall.code}
                       </span>
                       <h4 className="text-sm font-bold text-[#1E293B] mt-1">{hall.name}</h4>
                       <p className="text-xs text-[#64748B]">
-                        {hall.building} • {hall.floor}
+                        {hall.building} â€¢ {hall.floor}
                       </p>
                     </div>
                     <Badge
@@ -1823,10 +1823,10 @@ export default function ExaminationsPage() {
                               >
                                 <div>
                                   <div className="font-semibold text-[#1E293B]">
-                                    {duty.examDate} • {duty.startTime} - {duty.endTime}
+                                    {duty.examDate} â€¢ {duty.startTime} - {duty.endTime}
                                   </div>
                                   <div className="text-[11px] text-[#64748B]">
-                                    {duty.subjectName} ({duty.subjectCode}) • {duty.hallName || "Hall"}
+                                    {duty.subjectName} ({duty.subjectCode}) â€¢ {duty.hallName || "Hall"}
                                   </div>
                                 </div>
                                 <Badge variant="info" size="sm">
@@ -1908,7 +1908,7 @@ export default function ExaminationsPage() {
               </div>
 
               {/* Threshold Note */}
-              <div className="p-3 bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg flex items-center justify-between text-xs text-[#D98E00]">
+              <div className="p-3 bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg flex items-center justify-between text-xs text-[#D98E00]">
                 <span>
                   Institutional Attendance Rule: Minimum{" "}
                   <strong>{attendanceThreshold.minimumPercentage}%</strong> attendance is mandatory
@@ -1993,7 +1993,7 @@ export default function ExaminationsPage() {
                         <td className="px-4 py-3 font-bold text-[#1E293B]">
                           {item.studentName}
                           <p className="text-[11px] text-[#64748B] font-mono font-normal">
-                            {item.studentId} • Roll: {item.rollNumber || "-"}
+                            {item.studentId} â€¢ Roll: {item.rollNumber || "-"}
                           </p>
                         </td>
                         <td className="px-4 py-3">
@@ -2865,3 +2865,4 @@ export default function ExaminationsPage() {
     </div>
   );
 }
+
