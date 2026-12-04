@@ -3,6 +3,7 @@ import { resolveAdminContext, requireActiveSubscription, handleAdminApiError } f
 import { isFullAdminRole, PERMISSIONS } from "@/lib/security/rbac";
 import {
   getStudents,
+  getStudentsCount,
   createStudent,
   updateStudent,
   archiveOrDeleteStudent,
@@ -11,6 +12,11 @@ import {
 } from "@/lib/services/institution-admin.service";
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
+import {
+  buildPaginationMeta,
+  PaginationValidationError,
+  parsePaginationParams,
+} from "@/lib/pagination";
 
 
 export async function GET(req: NextRequest) {
@@ -21,10 +27,17 @@ export async function GET(req: NextRequest) {
     await requireReadReq(req, institutionId);
     const search = req.nextUrl.searchParams.get("search") || undefined;
     const status = req.nextUrl.searchParams.get("status") || undefined;
-    const take = parseInt(req.nextUrl.searchParams.get("take") || "100", 10);
+    const { page, take, skip } = parsePaginationParams(req.nextUrl.searchParams, {
+      defaultTake: 100,
+      maxTake: 100,
+    });
     const scope = req.nextUrl.searchParams.get("scope");
 
-    const students = await getStudents(institutionId, { search, status, take });
+    const [students, total] = await Promise.all([
+      getStudents(institutionId, { search, status, take, skip }),
+      getStudentsCount(institutionId, { search, status }),
+    ]);
+    const pagination = buildPaginationMeta(page, take, total);
 
     // Departmental staff receive a sanitized read-only directory projection without sensitive personal data
     if (!isFullAdminRole(userRole) || scope === "directory") {
@@ -33,14 +46,19 @@ export async function GET(req: NextRequest) {
         success: true,
         readOnly: true,
         data: directory,
+        pagination,
       });
     }
 
     return NextResponse.json({
       success: true,
       data: students,
+      pagination,
     });
   } catch (error) {
+    if (error instanceof PaginationValidationError) {
+      return NextResponse.json({ success: false, error: error.message }, { status: 400 });
+    }
     return handleAdminApiError(error);
   }
 }

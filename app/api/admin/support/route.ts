@@ -8,6 +8,11 @@ import {
 } from "@/lib/services/support-ticket.service";
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
+import {
+  buildPaginationMeta,
+  PaginationValidationError,
+  parsePaginationParams,
+} from "@/lib/pagination";
 
 
 export async function GET(req: NextRequest) {
@@ -20,8 +25,11 @@ export async function GET(req: NextRequest) {
     const category = searchParams.get("category") || undefined;
     const priority = searchParams.get("priority") || undefined;
     const search = searchParams.get("q") || undefined;
-    const page = parseInt(searchParams.get("page") || "1", 10);
-    const limit = parseInt(searchParams.get("limit") || "50", 10);
+    const { page, take: limit } = parsePaginationParams(searchParams, {
+      defaultTake: 50,
+      maxTake: 100,
+      sizeParam: "limit",
+    });
 
     const result = await getInstitutionTickets({
       institutionId,
@@ -38,8 +46,12 @@ export async function GET(req: NextRequest) {
       data: result.tickets,
       counts: result.counts,
       total: result.total,
+      pagination: buildPaginationMeta(page, limit, result.total),
     });
   } catch (error) {
+    if (error instanceof PaginationValidationError) {
+      return NextResponse.json({ success: false, error: error.message }, { status: 400 });
+    }
     return handleAdminApiError(error);
   }
 }
