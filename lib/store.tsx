@@ -1336,7 +1336,7 @@ export function InstitutionProvider({
     try {
       setIsStudentsLoading(true);
       setStudentsError(null);
-      const res = await fetch("/api/admin/students?take=200");
+      const res = await fetch("/api/admin/students?take=100&includeArchived=true");
       const json = await res.json();
       if (!res.ok || !json.success || !Array.isArray(json.data)) {
         throw new Error(json.error || "Failed to load students.");
@@ -1357,7 +1357,7 @@ export function InstitutionProvider({
     try {
       setIsStaffLoading(true);
       setStaffError(null);
-      const res = await fetch("/api/admin/staff");
+      const res = await fetch("/api/admin/staff?includeArchived=true");
       const json = await res.json();
       if (!res.ok || !json.success || !Array.isArray(json.data)) {
         throw new Error(json.error || "Failed to load staff.");
@@ -1378,7 +1378,7 @@ export function InstitutionProvider({
     try {
       setIsGuardiansLoading(true);
       setGuardiansError(null);
-      const res = await fetch("/api/admin/guardians");
+      const res = await fetch("/api/admin/guardians?includeArchived=true");
       const json = await res.json();
       if (!res.ok || !json.success || !Array.isArray(json.data)) {
         throw new Error(json.error || "Failed to load guardians.");

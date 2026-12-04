@@ -1196,10 +1196,21 @@ export async function updateAdmissionApplication(
 // ----------------------------------------------------------------------------
 // 2. STUDENTS & ENROLLMENT
 // ----------------------------------------------------------------------------
-function buildStudentListWhere(institutionId: string, options?: { search?: string; status?: string }) {
+function buildStudentListWhere(
+  institutionId: string,
+  options?: { search?: string; status?: string; includeArchived?: boolean }
+) {
+  const normalizedStatus = options?.status?.trim().toUpperCase();
+  const statusFilter =
+    normalizedStatus && normalizedStatus !== "ALL"
+      ? { status: normalizedStatus }
+      : options?.includeArchived || normalizedStatus === "ALL"
+        ? {}
+        : { status: "ACTIVE" };
+
   return {
     institutionId,
-    ...(options?.status ? { status: options.status.toUpperCase() } : {}),
+    ...statusFilter,
     ...(options?.search
       ? {
           OR: [
@@ -1212,7 +1223,10 @@ function buildStudentListWhere(institutionId: string, options?: { search?: strin
   };
 }
 
-export async function getStudentsCount(institutionId: string, options?: { search?: string; status?: string }): Promise<number> {
+export async function getStudentsCount(
+  institutionId: string,
+  options?: { search?: string; status?: string; includeArchived?: boolean }
+): Promise<number> {
   try {
     return await db.student.count({
       where: buildStudentListWhere(institutionId, options),
@@ -1224,7 +1238,7 @@ export async function getStudentsCount(institutionId: string, options?: { search
 
 export async function getStudents(
   institutionId: string,
-  options?: { search?: string; status?: string; take?: number; skip?: number }
+  options?: { search?: string; status?: string; includeArchived?: boolean; take?: number; skip?: number }
 ) {
   const safeTake = clampLimit(options?.take, 100, 100);
   const safeSkip = typeof options?.skip === "number" && Number.isFinite(options.skip) && options.skip >= 0 ? Math.floor(options.skip) : 0;
@@ -1798,7 +1812,10 @@ export async function updateStudent(
 // ----------------------------------------------------------------------------
 // 3. GUARDIANS
 // ----------------------------------------------------------------------------
-export async function getGuardians(institutionId: string) {
+export async function getGuardians(
+  institutionId: string,
+  options?: { includeArchived?: boolean }
+) {
   try {
     const [accounts, archivedSetting] = await Promise.all([
       db.guardianAccount.findMany({
@@ -1856,7 +1873,7 @@ export async function getGuardians(institutionId: string) {
     const archivedMap = new Map(archivedList.map((a: any) => [a.id, a]));
 
     if (accounts) {
-      return accounts.map((ga) => {
+      const mapped = accounts.map((ga) => {
         const archiveRecord =
           archivedMap.get(ga.id) ||
           (ga.userId ? archivedMap.get(ga.userId) : null);
@@ -1904,6 +1921,7 @@ export async function getGuardians(institutionId: string) {
           createdAt: ga.createdAt,
         };
       });
+      return options?.includeArchived ? mapped : mapped.filter((row) => !row.isArchived);
     }
   } catch (err: any) {
     console.warn("GuardianAccount lookup error:", err.message);
@@ -2353,7 +2371,10 @@ export async function updateGuardian(
 // ----------------------------------------------------------------------------
 // 4. FACULTY & STAFF
 // ----------------------------------------------------------------------------
-export async function getStaff(institutionId: string) {
+export async function getStaff(
+  institutionId: string,
+  options?: { includeArchived?: boolean }
+) {
   try {
     const [users, archivedSetting, roleAssignments] = await Promise.all([
       db.user.findMany({
@@ -2425,7 +2446,7 @@ export async function getStaff(institutionId: string) {
       : [];
     const archivedMap = new Map(archivedList.map((a: any) => [a.id, a]));
 
-    return users.map((u) => {
+    const staffRows = users.map((u) => {
       let teacherProfile = u.teacherProfile;
       const isTeacherRole = u.role === "TEACHER" || u.role === "HOD";
 
@@ -2491,6 +2512,9 @@ export async function getStaff(institutionId: string) {
         archiveReason: archiveRecord?.reason || null,
       };
     });
+    return options?.includeArchived
+      ? staffRows
+      : staffRows.filter((row) => !row.isArchived && row.isActive !== false);
   } catch (err: any) {
     console.warn("[getStaff] Query failed, returning empty list:", err?.message);
     return [];
@@ -3880,6 +3904,7 @@ export async function getAttendanceRecords(
     academicYearId?: string;
     semester?: number;
     classId?: string;
+    divisionId?: string;
     startDate?: Date;
     endDate?: Date;
     date?: Date;
@@ -3905,6 +3930,18 @@ export async function getAttendanceRecords(
       if (filters.academicYearId) where.enrollment.academicYearId = filters.academicYearId;
       if (filters.semester) where.enrollment.semester = filters.semester;
       if (filters.classId) where.enrollment.courseId = filters.classId;
+    }
+
+    if (filters.divisionId) {
+      where.AND = [
+        ...(Array.isArray(where.AND) ? where.AND : []),
+        {
+          OR: [
+            { enrollment: { divisionId: filters.divisionId } },
+            { enrollment: { divisionId: null }, student: { currentDivisionId: filters.divisionId } },
+          ],
+        },
+      ];
     }
 
     return await db.attendanceRecord.findMany({
@@ -5156,12 +5193,20 @@ export async function getIssuedCertificates(institutionId: string) {
 // 18. FEES & FINANCE
 // ----------------------------------------------------------------------------
 
-export async function getFeeInvoices(institutionId: string, studentId?: string) {
+export async function getFeeInvoices(institutionId: string, studentId?: string, divisionId?: string) {
   try {
     const invoices = await db.feeInvoice.findMany({
       where: {
         institutionId,
         ...(studentId ? { studentId } : {}),
+        ...(divisionId
+          ? {
+              OR: [
+                { divisionId },
+                { divisionId: null, student: { currentDivisionId: divisionId } },
+              ],
+            }
+          : {}),
       },
       include: {
         student: {
@@ -5360,13 +5405,14 @@ export async function assignFeeStructure(
     throw new Error("Fee structure title and a positive total amount are required.");
   }
 
-  // 1. Resolve eligible students
+  // 1. Resolve eligible active students only (exclude ARCHIVED/INACTIVE)
   let targetStudents: { id: string }[] = [];
   if (data.studentIds && data.studentIds.length > 0) {
     targetStudents = await db.student.findMany({
       where: {
         id: { in: data.studentIds },
         institutionId,
+        status: "ACTIVE",
       },
       select: { id: true },
     });
@@ -5374,6 +5420,8 @@ export async function assignFeeStructure(
     const enrollments = await db.enrollment.findMany({
       where: {
         institutionId,
+        status: "ACTIVE",
+        student: { status: "ACTIVE" },
         ...(data.courseId ? { courseId: data.courseId } : {}),
         ...(data.semester !== undefined ? { semester: data.semester } : {}),
         ...(data.sectionId ? { sectionId: data.sectionId } : {}),
@@ -5387,6 +5435,7 @@ export async function assignFeeStructure(
     targetStudents = await db.student.findMany({
       where: {
         institutionId,
+        status: "ACTIVE",
       },
       select: { id: true },
       take: 200,
@@ -7411,60 +7460,26 @@ export async function archiveOrDeleteStudent(
     throw new Error("Student not found or access denied.");
   }
 
-  // Check for tenant-scoped dependent records (attendance, fees, exams)
+  // Check for tenant-scoped dependent records without swallowing errors
+  const dependentChecks: Array<{ label: string; check: () => Promise<number> }> = [
+    { label: "attendance records", check: () => db.attendanceRecord.count({ where: { studentId, institutionId } }) },
+    { label: "fee payment records", check: () => db.feePayment.count({ where: { studentId, institutionId } }) },
+    { label: "fee invoice records", check: () => db.feeInvoice.count({ where: { studentId, institutionId } }) },
+    { label: "examination results", check: () => db.examResult.count({ where: { studentId, institutionId } }) },
+    { label: "enrollment records", check: () => db.enrollment.count({ where: { studentId, institutionId } }) },
+    { label: "assessment records", check: () => db.assessmentRecord.count({ where: { studentId, institutionId } }) },
+  ];
+
   let hasHistoricalRecords = false;
   let dependentReason = "";
 
-  try {
-    let count = 0;
-    try {
-      count = await db.attendanceRecord.count({ where: { studentId, institutionId } });
-    } catch {
-      const attCount: any[] = await db.$queryRaw`
-        SELECT count(*) as count FROM attendance_records WHERE "studentId" = ${studentId} AND "institutionId" = ${institutionId}
-      `;
-      count = parseInt(attCount[0]?.count || "0", 10);
-    }
+  for (const dep of dependentChecks) {
+    const count = await dep.check();
     if (count > 0) {
       hasHistoricalRecords = true;
-      dependentReason = "attendance records";
+      dependentReason = dep.label;
+      break;
     }
-  } catch {}
-
-  if (!hasHistoricalRecords) {
-    try {
-      let count = 0;
-      try {
-        count = await db.feePayment.count({ where: { studentId, institutionId } });
-      } catch {
-        const feeCount: any[] = await db.$queryRaw`
-          SELECT count(*) as count FROM fee_payments WHERE "studentId" = ${studentId} AND "institutionId" = ${institutionId}
-        `;
-        count = parseInt(feeCount[0]?.count || "0", 10);
-      }
-      if (count > 0) {
-        hasHistoricalRecords = true;
-        dependentReason = "fee payment records";
-      }
-    } catch {}
-  }
-
-  if (!hasHistoricalRecords) {
-    try {
-      let count = 0;
-      try {
-        count = await db.examResult.count({ where: { studentId, institutionId } });
-      } catch {
-        const examCount: any[] = await db.$queryRaw`
-          SELECT count(*) as count FROM exam_results WHERE "studentId" = ${studentId} AND "institutionId" = ${institutionId}
-        `;
-        count = parseInt(examCount[0]?.count || "0", 10);
-      }
-      if (count > 0) {
-        hasHistoricalRecords = true;
-        dependentReason = "examination results";
-      }
-    } catch {}
   }
 
   if (hasHistoricalRecords && mode === "DELETE") {

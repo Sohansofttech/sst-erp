@@ -142,8 +142,293 @@ test("DB-031: student/resources POST wraps booking and approval creation in $tra
   }
 });
 
-test("DB-040: prisma/seed.ts uses PrismaPg driver adapter with Pool instead of bare PrismaClient()", () => {
+test("DB-040: prisma/seed.ts and prisma/seed-teacher.ts use PrismaPg adapter with Pool and local guard", () => {
   const seedSrc = fs.readFileSync(path.join(process.cwd(), "prisma/seed.ts"), "utf8");
   assert.match(seedSrc, /from "@prisma\/adapter-pg"/);
   assert.match(seedSrc, /new PrismaClient\(\{ adapter: new PrismaPg\(seedPool\) \}\)/);
+
+  const teacherSeedSrc = fs.readFileSync(path.join(process.cwd(), "prisma/seed-teacher.ts"), "utf8");
+  assert.match(teacherSeedSrc, /from "@prisma\/adapter-pg"/);
+  assert.match(teacherSeedSrc, /new PrismaClient\(\{ adapter: new PrismaPg\(seedPool\) \}\)/);
+  assert.match(teacherSeedSrc, /abortIfNotLocalTestDb\(\)/);
+  assert.match(teacherSeedSrc, /await seedPool\.end\(\)/);
+});
+
+test("DB-041: getStudents defaults to ACTIVE, assignFeeStructure excludes INACTIVE students, and archiveOrDeleteStudent fails closed on DB check error", async () => {
+  const capturedWheres: any[] = [];
+  const dbMock = {
+    platformSetting: {
+      findUnique: async () => null,
+    },
+    student: {
+      findMany: async (args: any) => {
+        capturedWheres.push(args.where);
+        return [];
+      },
+      findFirst: async () => ({
+        id: "stu-1",
+        fullName: "Test Student",
+        rollNumber: "R001",
+        userId: null,
+      }),
+    },
+    attendanceRecord: {
+      count: async () => {
+        throw new Error("Simulated attendance count outage");
+      },
+    },
+  };
+
+  const restore = mockModules({
+    "@/lib/db": { __esModule: true, default: dbMock, db: dbMock },
+  });
+
+  try {
+    const svc = await import(`../lib/services/institution-admin.service?t=${Date.now()}-db041`);
+    await svc.getStudents(INST_ID);
+    assert.equal(capturedWheres[0].status, "ACTIVE");
+
+    await svc.getStudents(INST_ID, { includeArchived: true });
+    assert.equal(capturedWheres[1].status, undefined);
+
+    await assert.rejects(
+      () =>
+        svc.assignFeeStructure(INST_ID, {
+          title: "Term Fee",
+          totalAmount: 1000,
+          dueDate: new Date("2026-12-31"),
+          studentIds: ["stu-inactive"],
+        }),
+      /No eligible students found/
+    );
+    assert.equal(capturedWheres[2].status, "ACTIVE");
+
+    await assert.rejects(
+      () => svc.archiveOrDeleteStudent(INST_ID, "stu-1", "DELETE"),
+      /Simulated attendance count outage/
+    );
+  } finally {
+    restore();
+  }
+});
+
+test("DB-042: fees, attendance, and timetable APIs enforce division scoping and reject unauthorized cross-division access", async () => {
+  const DIV_A = "22222222-2222-4222-8222-222222222222";
+  const DIV_B = "33333333-3333-4333-8333-333333333333";
+
+  let lastFeeWhere: any = null;
+  let lastTimetableWhere: any = null;
+
+  const dbMock = {
+    institutionDivision: {
+      findMany: async () => [{ id: DIV_A, code: "A", name: "Div A", type: "SCHOOL", isDefault: true }],
+      findUnique: async () => ({ institutionId: INST_ID, name: "Div B", status: "ACTIVE" }),
+    },
+    divisionMembership: {
+      findMany: async () => [
+        {
+          divisionId: DIV_A,
+          division: {
+            id: DIV_A,
+            code: "A",
+            name: "Div A",
+            type: "SCHOOL",
+            status: "ACTIVE",
+            institutionId: INST_ID,
+          },
+        },
+      ],
+    },
+    userDivisionMembership: {
+      findMany: async () => [
+        {
+          divisionId: DIV_A,
+          division: {
+            id: DIV_A,
+            code: "A",
+            name: "Div A",
+            type: "SCHOOL",
+            status: "ACTIVE",
+            institutionId: INST_ID,
+          },
+        },
+      ],
+    },
+    feeInvoice: {
+      findMany: async (args: any) => {
+        lastFeeWhere = args.where;
+        return [];
+      },
+    },
+    attendanceRecord: {
+      findMany: async () => [],
+    },
+    timetableSlot: {
+      findMany: async (args: any) => {
+        lastTimetableWhere = args.where;
+        return [];
+      },
+    },
+    platformSetting: {
+      findUnique: async () => null,
+    },
+  };
+
+  const adminAuthMock = {
+    resolveAdminContext: async () => ({
+      institutionId: INST_ID,
+      userId: "u-div",
+      userRole: "PRINCIPAL",
+    }),
+    requireActiveSubscription: async () => {},
+    handleAdminApiError: (err: any) =>
+      new Response(JSON.stringify({ success: false, error: err?.message }), {
+        status: err?.name === "ForbiddenError" ? 403 : 500,
+      }),
+  };
+
+  const restore = mockModules({
+    "@/lib/db": { __esModule: true, default: dbMock, db: dbMock },
+    "../db": { __esModule: true, default: dbMock, db: dbMock },
+    "@/lib/security/support-access": { requireReadReq: async () => {}, requireWriteReq: async () => {} },
+    "@/lib/services/institution-admin.service": {
+      getFeeInvoices: async (institutionId: string, _studentId?: string, divisionId?: string) =>
+        dbMock.feeInvoice.findMany({
+          where: { institutionId, ...(divisionId ? { divisionId } : {}) },
+        }),
+      getFeeStructures: async () => [],
+      getFeeRefunds: async () => [],
+    },
+    "@/lib/security/admin-auth": adminAuthMock,
+    "./admin-auth": adminAuthMock,
+  });
+
+  try {
+    const feesRoute = await import(`../app/api/admin/fees/route?t=${Date.now()}-db042`);
+    const ttRoute = await import(`../app/api/admin/timetable/route?t=${Date.now()}-db042`);
+
+    const feeResOk = await feesRoute.GET(new NextRequest(`http://localhost/api/admin/fees?divisionId=${DIV_A}`));
+    assert.equal(feeResOk.status, 200, await feeResOk.clone().text());
+    assert.ok(JSON.stringify(lastFeeWhere).includes(DIV_A));
+
+    const feeResForbidden = await feesRoute.GET(new NextRequest(`http://localhost/api/admin/fees?divisionId=${DIV_B}`));
+    assert.equal(feeResForbidden.status, 403);
+
+    const ttResAllForbidden = await ttRoute.GET(new NextRequest("http://localhost/api/admin/timetable?divisionId=__ALL__"));
+    assert.equal(ttResAllForbidden.status, 403);
+
+    const ttResOk = await ttRoute.GET(new NextRequest(`http://localhost/api/admin/timetable?divisionId=${DIV_A}`));
+    assert.equal(ttResOk.status, 200);
+    assert.ok(JSON.stringify(lastTimetableWhere).includes(DIV_A));
+
+    for (const uiPath of [
+      "app/admin/fees/page.tsx",
+      "app/admin/attendance/page.tsx",
+      "app/admin/timetable/page.tsx",
+    ]) {
+      const uiSrc = fs.readFileSync(path.join(process.cwd(), uiPath), "utf8");
+      assert.match(uiSrc, /useDivision/);
+      assert.match(uiSrc, /divisionId=/);
+    }
+  } finally {
+    restore();
+  }
+});
+
+test("DB-029: teacher.service.ts getClassAllocations batches student and attendance queries across multiple classes", async () => {
+  let studentFindManyCalls = 0;
+  let attendanceFindManyCalls = 0;
+
+  const prismaMock = {
+    institutions: {
+      findFirst: async () => ({ id: INST_ID, code: "demo", name: "Demo", isActive: true }),
+    },
+    users: {
+      findFirst: async () => ({
+        id: "u-t1",
+        institutionId: INST_ID,
+        role: "TEACHER",
+        isActive: true,
+        status: "ACTIVE",
+        fullName: "Prof. Test",
+        email: "t@demo.edu",
+      }),
+    },
+    teachers: {
+      findFirst: async () => ({ id: "t-1", userId: "u-t1", institutionId: INST_ID }),
+    },
+    academic_years: {
+      findMany: async () => [],
+    },
+    timetable_slots: {
+      findMany: async () => [
+        {
+          courseId: "c-1",
+          semester: 1,
+          section: "A",
+          roomNumber: "101",
+          subjectId: "sub-1",
+          subject: { id: "sub-1", name: "Math", code: "M1" },
+          course: { id: "c-1", name: "Class 10", code: "C10" },
+        },
+        {
+          courseId: "c-1",
+          semester: 1,
+          section: "B",
+          roomNumber: "102",
+          subjectId: "sub-1",
+          subject: { id: "sub-1", name: "Math", code: "M1" },
+          course: { id: "c-1", name: "Class 10", code: "C10" },
+        },
+      ],
+    },
+    students: {
+      findMany: async () => {
+        studentFindManyCalls++;
+        return [
+          { id: "s-1", currentSemester: 1, currentSection: "A" },
+          { id: "s-2", currentSemester: 1, currentSection: "B" },
+        ];
+      },
+    },
+    attendance_records: {
+      findMany: async () => {
+        attendanceFindManyCalls++;
+        return [
+          { studentId: "s-1", status: "PRESENT", date: new Date("2026-12-01"), subjectId: "sub-1" },
+          { studentId: "s-2", status: "ABSENT", date: new Date("2026-12-01"), subjectId: "sub-1" },
+        ];
+      },
+    },
+  };
+
+  const restore = mockModules({
+    "../prisma": { __esModule: true, default: prismaMock, prisma: prismaMock },
+    "@/lib/prisma": { __esModule: true, default: prismaMock, prisma: prismaMock },
+    "@/lib/services/institution-lifecycle": {
+      isInstitutionOperational: async () => true,
+    },
+    "@/lib/auth/session": {
+      getSession: async () => ({
+        userId: "u-t1",
+        institutionId: INST_ID,
+        role: "TEACHER",
+      }),
+      getServerSession: async () => ({
+        userId: "u-t1",
+        institutionId: INST_ID,
+        role: "TEACHER",
+      }),
+    },
+  });
+
+  try {
+    const teacherSvc = await import(`../lib/services/teacher.service?t=${Date.now()}-db029`);
+    const allocations = await teacherSvc.getClassAllocations("t-1", INST_ID);
+    assert.equal(allocations.length, 2);
+    assert.equal(studentFindManyCalls, 1);
+    assert.equal(attendanceFindManyCalls, 1);
+  } finally {
+    restore();
+  }
 });

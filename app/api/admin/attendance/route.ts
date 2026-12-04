@@ -1,6 +1,7 @@
 ﻿import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
+import { resolveAuthorizedDivisionFilter } from "@/lib/security/division-context";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import {
@@ -16,9 +17,10 @@ import {
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, {
+    const { context, divisionId } = await resolveAuthorizedDivisionFilter(req, {
       requiredPermission: PERMISSIONS.ADMIN_ALL,
     });
+    const institutionId = context.institutionId;
     await requireReadReq(req, institutionId);
     const studentId = req.nextUrl.searchParams.get("studentId") || undefined;
     const subjectId = req.nextUrl.searchParams.get("subjectId") || undefined;
@@ -36,6 +38,7 @@ export async function GET(req: NextRequest) {
       academicYearId,
       semester,
       classId,
+      divisionId,
       startDate: startDateStr ? new Date(startDateStr) : undefined,
       endDate: endDateStr ? new Date(endDateStr) : undefined,
       date: dateStr ? new Date(dateStr) : undefined,
