@@ -159,7 +159,7 @@ export async function getDashboardMetrics(institutionId: string) {
       `,
       db.$queryRaw`
         SELECT COUNT(*)::int as count
-        FROM "AdmissionApplication"
+        FROM admission_applications
         WHERE "institutionId" = ${institutionId} AND status = 'SUBMITTED'
       `,
       db.$queryRaw`
@@ -225,7 +225,7 @@ export async function getDashboardMetrics(institutionId: string) {
           COUNT(*) FILTER (WHERE status = 'SUBMITTED')::int as submitted,
           COUNT(*) FILTER (WHERE status = 'APPROVED')::int as approved,
           COUNT(*) FILTER (WHERE status = 'ENROLLED' OR "convertedStudentId" IS NOT NULL)::int as enrolled
-        FROM "AdmissionApplication"
+        FROM admission_applications
         WHERE "institutionId" = ${institutionId}
       `,
     ]);
@@ -439,33 +439,15 @@ export async function getAdmissions(institutionId: string, status?: string) {
 
     if (apps && apps.length > 0) {
       try {
-        const [rawPrimary, rawLegacy] = await Promise.all([
-          db
-            .$queryRaw<any[]>`
-              SELECT id, "documentsJson", "documentStatus", remarks, "guardianOccupation" FROM "AdmissionApplication" WHERE "institutionId" = ${institutionId}
-            `
-            .catch(() => []),
-          db
-            .$queryRaw<any[]>`
-              SELECT id, "documentsJson", "documentStatus", remarks, "guardianOccupation" FROM admission_applications WHERE "institutionId" = ${institutionId}
-            `
-            .catch(() => []),
-        ]);
+        const rawRows = await db
+          .$queryRaw<any[]>`
+            SELECT id, "documentsJson", "documentStatus", remarks, "guardianOccupation" FROM admission_applications WHERE "institutionId" = ${institutionId}
+          `
+          .catch(() => []);
 
         const extrasMap = new Map<string, any>();
-        for (const row of rawLegacy || []) {
+        for (const row of rawRows || []) {
           extrasMap.set(row.id, row);
-        }
-        for (const row of rawPrimary || []) {
-          const prev = extrasMap.get(row.id) || {};
-          extrasMap.set(row.id, {
-            ...prev,
-            ...row,
-            documentsJson: row.documentsJson || prev.documentsJson || null,
-            documentStatus: row.documentStatus || prev.documentStatus || null,
-            remarks: row.remarks ?? prev.remarks ?? null,
-            guardianOccupation: row.guardianOccupation ?? prev.guardianOccupation ?? null,
-          });
         }
 
         const convertedIds = apps
@@ -609,22 +591,12 @@ export async function createAdmissionApplication(
       if (docsJson) {
         try {
           await db.$executeRaw`
-            UPDATE "AdmissionApplication" SET "documentsJson" = ${docsJson}, "documentStatus" = ${docStatus} WHERE id = ${created.id}
-          `;
-        } catch {}
-        try {
-          await db.$executeRaw`
             UPDATE admission_applications SET "documentsJson" = ${docsJson}, "documentStatus" = ${docStatus} WHERE id = ${created.id}
           `;
         } catch {}
       }
       if (data.guardianOccupation) {
         const occ = data.guardianOccupation.trim() || null;
-        try {
-          await db.$executeRaw`
-            UPDATE "AdmissionApplication" SET "guardianOccupation" = ${occ} WHERE id = ${created.id}
-          `;
-        } catch {}
         try {
           await db.$executeRaw`
             UPDATE admission_applications SET "guardianOccupation" = ${occ} WHERE id = ${created.id}
@@ -667,16 +639,11 @@ export async function updateAdmissionStatus(
 
   try {
     await db.$executeRaw`
-      UPDATE "AdmissionApplication" SET "reviewedByUserId" = ${actorUserId || null}, "reviewedAt" = NOW() WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+      UPDATE admission_applications SET "reviewedByUserId" = ${actorUserId || null}, "reviewedAt" = NOW() WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
     `;
   } catch {}
 
   if (remarks !== undefined) {
-    try {
-      await db.$executeRaw`
-        UPDATE "AdmissionApplication" SET remarks = ${remarks} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
-      `;
-    } catch {}
     try {
       await db.$executeRaw`
         UPDATE admission_applications SET remarks = ${remarks} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
@@ -851,22 +818,17 @@ export async function verifyAdmissionDocuments(
   try {
     if (remarks !== undefined) {
       await db.$executeRaw`
-        UPDATE "AdmissionApplication"
+        UPDATE admission_applications
         SET "documentsJson" = ${docsJson}, "documentStatus" = ${documentStatus}, "reviewedByUserId" = ${actorUserId || null}, "reviewedAt" = NOW(), remarks = ${remarks}
         WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
       `;
     } else {
       await db.$executeRaw`
-        UPDATE "AdmissionApplication"
+        UPDATE admission_applications
         SET "documentsJson" = ${docsJson}, "documentStatus" = ${documentStatus}, "reviewedByUserId" = ${actorUserId || null}, "reviewedAt" = NOW()
         WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
       `;
     }
-  } catch {}
-  try {
-    await db.$executeRaw`
-      UPDATE admission_applications SET "documentsJson" = ${docsJson}, "documentStatus" = ${documentStatus} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
-    `;
   } catch {}
 
   await recordAuditLog(db, {
@@ -993,7 +955,7 @@ export async function convertAdmissionApplicationToStudent(
 
     try {
       await tx.$executeRaw`
-        UPDATE "AdmissionApplication" SET "reviewedByUserId" = ${options?.actorUserId || null}, "reviewedAt" = NOW() WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+        UPDATE admission_applications SET "reviewedByUserId" = ${options?.actorUserId || null}, "reviewedAt" = NOW() WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
       `;
     } catch {}
 
@@ -1146,21 +1108,11 @@ export async function updateAdmissionApplication(
 
       try {
         await db.$executeRaw`
-          UPDATE "AdmissionApplication" SET "documentsJson" = ${docsJson}, "documentStatus" = ${docStatus} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
-        `;
-      } catch {}
-      try {
-        await db.$executeRaw`
           UPDATE admission_applications SET "documentsJson" = ${docsJson}, "documentStatus" = ${docStatus} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
         `;
       } catch {}
     }
     if (data.remarks !== undefined) {
-      try {
-        await db.$executeRaw`
-          UPDATE "AdmissionApplication" SET remarks = ${data.remarks} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
-        `;
-      } catch {}
       try {
         await db.$executeRaw`
           UPDATE admission_applications SET remarks = ${data.remarks} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
@@ -1169,11 +1121,6 @@ export async function updateAdmissionApplication(
     }
     if (data.guardianOccupation !== undefined) {
       const occ = data.guardianOccupation.trim() || null;
-      try {
-        await db.$executeRaw`
-          UPDATE "AdmissionApplication" SET "guardianOccupation" = ${occ} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
-        `;
-      } catch {}
       try {
         await db.$executeRaw`
           UPDATE admission_applications SET "guardianOccupation" = ${occ} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
@@ -1292,8 +1239,8 @@ export async function getStudents(
                c.name as "courseName",
                c.code as "courseCode",
                ay.name as "academicYearName"
-        FROM "Student" s
-        LEFT JOIN "Course" c ON s."currentCourseId"::text = c.id::text
+        FROM students s
+        LEFT JOIN courses c ON s."currentCourseId"::text = c.id::text
         LEFT JOIN academic_years ay ON s."currentAcademicYearId"::text = ay.id::text
         WHERE s."institutionId" = ${institutionId}
         ORDER BY s."createdAt" DESC, s.id DESC

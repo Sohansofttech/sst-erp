@@ -21,6 +21,7 @@ export async function GET(req: NextRequest) {
         institutionId: session.institutionId,
       },
       orderBy: { bookingDate: "desc" },
+      take: 100,
     });
 
     return NextResponse.json({

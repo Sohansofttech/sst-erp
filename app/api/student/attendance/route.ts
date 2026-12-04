@@ -64,6 +64,8 @@ export async function GET(req: NextRequest) {
     // Retrieve attendance records scoped by student, tenant and filters
     const records = await db.attendanceRecord.findMany({
       where: whereClause,
+      orderBy: { date: "desc" },
+      take: 500,
       select: {
         id: true,
         studentId: true,
@@ -80,7 +82,6 @@ export async function GET(req: NextRequest) {
           },
         },
       },
-      orderBy: { date: "desc" },
     });
 
     // Map database records to normalized calculation items

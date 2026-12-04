@@ -52,6 +52,7 @@ export async function GET(req: NextRequest) {
           institutionId: effectiveInst,
           studentId: studentId,
         },
+        take: 100,
         include: {
           student: {
             select: {

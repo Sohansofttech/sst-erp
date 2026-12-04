@@ -26,7 +26,12 @@ test("DB-007: stale generated/prisma directory is absent from repository", () =>
 
 test("DB-014: prisma/migrations_draft/README.md classifies all 16 draft SQL files", () => {
   const draftDir = path.join(process.cwd(), "prisma/migrations_draft");
-  const sqlFiles = fs.readdirSync(draftDir).filter((f) => f.endsWith(".sql"));
+  const archivedDir = path.join(draftDir, "archived");
+  const rootSqlFiles = fs.readdirSync(draftDir).filter((f) => f.endsWith(".sql"));
+  const archivedSqlFiles = fs.existsSync(archivedDir)
+    ? fs.readdirSync(archivedDir).filter((f) => f.endsWith(".sql"))
+    : [];
+  const sqlFiles = [...rootSqlFiles, ...archivedSqlFiles];
   assert.equal(sqlFiles.length, 16);
 
   const readme = fs.readFileSync(path.join(draftDir, "README.md"), "utf8");

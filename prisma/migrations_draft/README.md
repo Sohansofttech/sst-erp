@@ -2,8 +2,8 @@
 
 > **Status:** Audited & Classified (2026-12-04). Do **not** execute files in this directory directly against production.
 
-## 1. Obsolete / Superseded Drafts (`11` files)
-These drafts conflict with the reconciled live database / `prisma/schema.prisma` and are retained only as historical reference until P1 baseline cleanup (`DB-012`, `DB-013`):
+## 1. Obsolete / Superseded Drafts (`archived/` directory, `12` files)
+These drafts conflict with the reconciled live database / `prisma/schema.prisma` and have been archived under `prisma/migrations_draft/archived/` as historical reference until P1 baseline cleanup (`DB-012`, `DB-013`):
 - `batch_1_academic_foundation.sql`
 - `batch_2_people_workload.sql`
 - `batch_3_operations_attendance.sql`

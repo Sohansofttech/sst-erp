@@ -44,6 +44,7 @@ export async function GET(req: NextRequest) {
         slots: { orderBy: { examDate: "asc" } },
         admitCards: { where: { studentId } },
       },
+      take: 100,
     });
 
     // 2. Hall Ticket (Admit card) details
@@ -74,6 +75,7 @@ export async function GET(req: NextRequest) {
         examSchedule: true,
       },
       orderBy: { publishedAt: "desc" },
+      take: 200,
     });
 
     const totalCredits = results.reduce((sum, r) => sum + r.credits, 0);
