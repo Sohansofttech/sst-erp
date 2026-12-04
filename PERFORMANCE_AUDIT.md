@@ -1,3 +1,6 @@
+> **[SUPERSEDED — 2026-12-04]**  
+> Performance findings and index recommendations in this historical audit have been superseded by Phase 3 Stage B (`PR #96`), Stage C ([docs/PHASE3_STAGE_C_INDEX_OPTIMIZATION_AUDIT.md](docs/PHASE3_STAGE_C_INDEX_OPTIMIZATION_AUDIT.md)), and [docs/DB_001_TO_DB_042_POST_PR88_FINAL_AUDIT.md](docs/DB_001_TO_DB_042_POST_PR88_FINAL_AUDIT.md). Live index DDL (`DB-020`) remains pending database approval.
+
 # Performance Audit Report — sst-erp
 
 **Date:** November 27, 2026  
