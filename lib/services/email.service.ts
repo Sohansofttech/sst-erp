@@ -28,6 +28,7 @@ import {
   SmtpCredentials,
   ApiProviderCredentials,
 } from "@/types/email-infrastructure";
+import { resolveAppBaseUrl } from "@/lib/security/canonical-domain";
 
 export type DeliveryStatus =
   | "EMAIL_QUEUED"
@@ -120,15 +121,11 @@ export function getRolePortalLoginUrl(
 
 /**
  * Returns the public application base URL for links, redirects, and invitation emails.
- * Prioritizes canonical NEXT_PUBLIC_APP_URL, then NEXT_PUBLIC_SITE_URL, APP_BASE_URL, falling back to localhost.
+ * Delegates to the shared canonical-domain resolver so onboarding emails always
+ * use the verified canonical HTTPS host and never an incorrect/legacy domain.
  */
 export function getAppBaseUrl(): string {
-  return (
-    process.env.NEXT_PUBLIC_APP_URL ||
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    process.env.APP_BASE_URL ||
-    "http://localhost:3000"
-  ).replace(/\/$/, "");
+  return resolveAppBaseUrl();
 }
 
 // Global cached transporter instance to reuse across requests
