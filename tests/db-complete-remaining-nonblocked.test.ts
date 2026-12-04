@@ -87,6 +87,7 @@ test("DB-030: student/events, student/lms, parent/children, and admin/timetable 
         capturedTakes.adminTimetable = args.take;
         return [];
       },
+      count: async () => 0,
     },
   };
 

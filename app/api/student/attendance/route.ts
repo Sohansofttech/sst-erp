@@ -61,28 +61,32 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    const ATT_LIMIT = 2000;
     // Retrieve attendance records scoped by student, tenant and filters
-    const records = await db.attendanceRecord.findMany({
-      where: whereClause,
-      orderBy: { date: "desc" },
-      take: 500,
-      select: {
-        id: true,
-        studentId: true,
-        institutionId: true,
-        subjectId: true,
-        date: true,
-        status: true,
-        remarks: true,
-        recordedAt: true,
-        subject: {
-          select: {
-            code: true,
-            name: true,
+    const [records, totalCount] = await Promise.all([
+      db.attendanceRecord.findMany({
+        where: whereClause,
+        orderBy: { date: "desc" },
+        take: ATT_LIMIT,
+        select: {
+          id: true,
+          studentId: true,
+          institutionId: true,
+          subjectId: true,
+          date: true,
+          status: true,
+          remarks: true,
+          recordedAt: true,
+          subject: {
+            select: {
+              code: true,
+              name: true,
+            },
           },
         },
-      },
-    });
+      }),
+      db.attendanceRecord.count({ where: whereClause }),
+    ]);
 
     // Map database records to normalized calculation items
     const rawItems: RawAttendanceRecord[] = records.map((r) => ({
@@ -150,6 +154,11 @@ export async function GET(req: NextRequest) {
           remarks: r.remarks,
         })),
         absenceHistory,
+        pagination: {
+          limit: ATT_LIMIT,
+          total: totalCount,
+          hasMore: totalCount > records.length,
+        },
       },
     }, {
       headers: {

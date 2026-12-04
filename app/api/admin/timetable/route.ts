@@ -47,7 +47,6 @@ export async function GET(req: NextRequest) {
         course: true,
       },
       orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
-      take: 500,
     });
 
     return NextResponse.json({

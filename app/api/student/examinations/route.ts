@@ -62,21 +62,33 @@ export async function GET(req: NextRequest) {
     });
 
     // 3. Past examination results (ONLY published examination schedules)
-    const results = await db.examResult.findMany({
-      where: {
-        studentId,
-        institutionId: session.institutionId,
-        examSchedule: {
-          isPublished: true,
+    const RESULTS_LIMIT = 500;
+    const [results, totalResults] = await Promise.all([
+      db.examResult.findMany({
+        where: {
+          studentId,
+          institutionId: session.institutionId,
+          examSchedule: {
+            isPublished: true,
+          },
         },
-      },
-      include: {
-        subject: true,
-        examSchedule: true,
-      },
-      orderBy: { publishedAt: "desc" },
-      take: 200,
-    });
+        include: {
+          subject: true,
+          examSchedule: true,
+        },
+        orderBy: { publishedAt: "desc" },
+        take: RESULTS_LIMIT,
+      }),
+      db.examResult.count({
+        where: {
+          studentId,
+          institutionId: session.institutionId,
+          examSchedule: {
+            isPublished: true,
+          },
+        },
+      }),
+    ]);
 
     const totalCredits = results.reduce((sum, r) => sum + r.credits, 0);
     const totalWeightedPoints = results.reduce((sum, r) => sum + r.gradePoint * r.credits, 0);
@@ -126,6 +138,11 @@ export async function GET(req: NextRequest) {
         })),
         cgpa,
         supplementaryExams: supplementaryResults,
+        resultsPagination: {
+          limit: RESULTS_LIMIT,
+          total: totalResults,
+          hasMore: totalResults > results.length,
+        },
       },
     }, {
       headers: {
