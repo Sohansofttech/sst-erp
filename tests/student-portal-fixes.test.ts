@@ -13,6 +13,9 @@ import {
 } from "../lib/services/notification.service";
 
 const originalFetch = globalThis.fetch;
+if (!process.env.DATABASE_URL && !(global as { prisma?: unknown }).prisma) {
+  process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test";
+}
 
 afterEach(() => {
   globalThis.fetch = originalFetch;

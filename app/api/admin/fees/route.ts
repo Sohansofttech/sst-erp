@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { resolveAuthorizedDivisionFilter } from "@/lib/security/division-context";
 import { resolveAdminContext, requireActiveSubscription, handleAdminApiError } from "@/lib/security/admin-auth";
 import { ForbiddenError } from "@/lib/auth/session";
 import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
@@ -18,14 +19,14 @@ import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, {
+    const { context: { institutionId }, divisionId } = await resolveAuthorizedDivisionFilter(req, {
       requiredPermission: PERMISSIONS.FEES_READ,
     });
     await requireReadReq(req, institutionId);
     const studentId = req.nextUrl.searchParams.get("studentId") || undefined;
     const statusFilter = req.nextUrl.searchParams.get("status") || undefined;
 
-    let invoices = await getFeeInvoices(institutionId, studentId);
+    let invoices = await getFeeInvoices(institutionId, studentId, divisionId);
 
     const now = new Date();
     // Summary metrics across all institution invoices

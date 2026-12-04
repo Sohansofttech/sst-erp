@@ -1,5 +1,14 @@
 import "dotenv/config"
-import { prisma } from "../lib/prisma"
+import { PrismaClient } from "@prisma/client"
+import { PrismaPg } from "@prisma/adapter-pg"
+import { Pool } from "pg"
+import { wrapWithMapping } from "../lib/prisma"
+import { abortIfNotLocalTestDb } from "./seed"
+
+let rawPrisma: PrismaClient | undefined
+let seedPool: Pool | undefined
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let prisma: any
 
 interface SeedStudentSpec {
   fullName: string
@@ -71,6 +80,10 @@ const SECTION_11A_SEEDS: SeedStudentSpec[] = [
 ]
 
 async function main() {
+  abortIfNotLocalTestDb()
+  seedPool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: false })
+  rawPrisma = new PrismaClient({ adapter: new PrismaPg(seedPool) })
+  prisma = wrapWithMapping(rawPrisma)
   console.log("🌱 Starting database seeding...")
 
   // ---------------------------------------------------------------------------
@@ -1670,11 +1683,20 @@ async function main() {
   console.log("🎉 All Teacher Portal baseline & roster records seeded successfully!")
 }
 
-main()
-  .catch((e) => {
-    console.error("❌ Error while seeding database:", e)
-    process.exit(1)
-  })
-  .finally(async () => {
-    await prisma.$disconnect()
-  })
+const isMainScript = Boolean(
+  typeof require !== "undefined" && require.main === module
+    ? true
+    : process.argv[1]?.replace(/\\/g, "/").endsWith("prisma/seed-teacher.ts")
+)
+
+if (isMainScript) {
+  main()
+    .catch((e) => {
+      console.error("❌ Error while seeding database:", e)
+      process.exit(1)
+    })
+    .finally(async () => {
+      if (rawPrisma) await rawPrisma.$disconnect()
+      if (seedPool) await seedPool.end()
+    })
+}

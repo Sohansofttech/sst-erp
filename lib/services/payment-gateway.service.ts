@@ -719,7 +719,7 @@ export class PaymentGatewayService {
       }
       return { status: "IN_PROGRESS" };
     } catch (error: any) {
-      if (options?.requirePersistence) {
+      if (options?.requirePersistence !== false) {
         throw error;
       }
       return { status: "CLAIMED", claimToken };
@@ -783,7 +783,7 @@ export class PaymentGatewayService {
 
       return { completed: false, reason: "CLAIM_LOST" };
     } catch (error: any) {
-      if (options?.requirePersistence) {
+      if (options?.requirePersistence !== false) {
         throw error;
       }
       addBoundedSet(processedWebhookEvents, normalizedEventId, MAX_PROCESSED_WEBHOOK_EVENTS);

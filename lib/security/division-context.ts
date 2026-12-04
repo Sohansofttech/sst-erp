@@ -261,6 +261,42 @@ export async function resolveDivisionContext(
 }
 
 /**
+ * Resolves the validated division filter for admin list/report endpoints.
+ * Rejects `__ALL__` for division-scoped admins and never trusts unvalidated client division IDs.
+ */
+export async function resolveAuthorizedDivisionFilter(
+  req: NextRequest,
+  options?: DivisionContextOptions
+): Promise<{ context: ResolvedDivisionContext; divisionId?: string }> {
+  const context = await resolveDivisionContext(req, undefined, {
+    allowUnscoped: true,
+    ...options,
+  });
+
+  const requestedRaw =
+    req.nextUrl.searchParams.get("divisionId")?.trim() ||
+    req.headers.get("x-division-id")?.trim();
+
+  if (requestedRaw === ALL_DIVISIONS_SENTINEL && !context.isInstitutionWideAdmin) {
+    throw new ForbiddenError("Security Violation: Institution-wide access is required to view all divisions.");
+  }
+
+  if (context.activeDivisionId) {
+    return { context, divisionId: context.activeDivisionId };
+  }
+
+  if (!context.isInstitutionWideAdmin) {
+    const fallbackDivId = context.permittedDivisionIds[0];
+    if (!fallbackDivId) {
+      throw new ForbiddenError("Security Violation: No authorized division context available.");
+    }
+    return { context, divisionId: fallbackDivId };
+  }
+
+  return { context, divisionId: undefined };
+}
+
+/**
  * Resolves division context for general session users (e.g. Teachers, Students, Parents).
  */
 export async function resolveSessionDivisionContext(

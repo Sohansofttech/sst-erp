@@ -1008,46 +1008,85 @@ export async function getClassAllocations(
   }
 
   const classItems = Array.from(classMap.values())
-  const classMetrics = await Promise.all(
-    classItems.map(async (item) => {
-      let count = 0
-      let averageAttendancePercent: number | null = null
-      try {
-        const enrolledStudents = await prisma.students.findMany({
-          where: {
-            institutionId,
-            currentSemester: item.semester,
-            currentSection: item.section,
-            status: "ACTIVE",
-          },
-          select: { id: true },
-        })
-        count = enrolledStudents.length
-
-        if (enrolledStudents.length > 0) {
-          const prismaAttendance =
-            (prisma as any).attendance_records ?? (prisma as any).attendanceRecord
-          const records = await prismaAttendance.findMany({
-            where: {
-              studentId: { in: enrolledStudents.map((s: any) => s.id) },
-              institutionId,
-            },
-            select: {
-              studentId: true,
-              status: true,
-              date: true,
-              subjectId: true,
-            },
-          })
-          const calc = calculateAttendance(records)
-          averageAttendancePercent = calc.hasData ? calc.percentage : null
-        }
-      } catch (err) {
-        console.warn("[getClassAllocations] attendance query error:", err)
-      }
-
-      return { count, averageAttendancePercent }
+  const classMetricsMap = new Map<string, { count: number; averageAttendancePercent: number | null }>()
+  for (const item of classItems) {
+    classMetricsMap.set(`${item.semester}-${item.section}`, {
+      count: 0,
+      averageAttendancePercent: null,
     })
+  }
+
+  try {
+    const classOrFilters = classItems.map((item) => ({
+      currentSemester: item.semester,
+      currentSection: item.section,
+    }))
+    const allEnrolledStudents = await prisma.students.findMany({
+      where: {
+        institutionId,
+        status: "ACTIVE",
+        OR: classOrFilters,
+      },
+      select: {
+        id: true,
+        currentSemester: true,
+        currentSection: true,
+      },
+    })
+
+    const studentsByClassKey = new Map<string, string[]>()
+    const allStudentIds: string[] = []
+    for (const s of allEnrolledStudents as Array<{ id: string; currentSemester: number | null; currentSection: string | null }>) {
+      const key = `${s.currentSemester}-${s.currentSection}`
+      const list = studentsByClassKey.get(key) || []
+      list.push(s.id)
+      studentsByClassKey.set(key, list)
+      allStudentIds.push(s.id)
+    }
+
+    const recordsByStudentId = new Map<string, any[]>()
+    if (allStudentIds.length > 0) {
+      const prismaAttendance =
+        (prisma as any).attendance_records ?? (prisma as any).attendanceRecord
+      const allRecords = await prismaAttendance.findMany({
+        where: {
+          studentId: { in: allStudentIds },
+          institutionId,
+        },
+        select: {
+          studentId: true,
+          status: true,
+          date: true,
+          subjectId: true,
+        },
+      })
+      for (const rec of allRecords) {
+        const list = recordsByStudentId.get(rec.studentId) || []
+        list.push(rec)
+        recordsByStudentId.set(rec.studentId, list)
+      }
+    }
+
+    for (const item of classItems) {
+      const key = `${item.semester}-${item.section}`
+      const studentIds = studentsByClassKey.get(key) || []
+      const classRecords: any[] = []
+      for (const sid of studentIds) {
+        const recs = recordsByStudentId.get(sid)
+        if (recs) classRecords.push(...recs)
+      }
+      const calc = classRecords.length > 0 ? calculateAttendance(classRecords) : null
+      classMetricsMap.set(key, {
+        count: studentIds.length,
+        averageAttendancePercent: calc && calc.hasData ? calc.percentage : null,
+      })
+    }
+  } catch (err) {
+    console.warn("[getClassAllocations] attendance query error:", err)
+  }
+
+  const classMetrics = classItems.map(
+    (item) => classMetricsMap.get(`${item.semester}-${item.section}`) || { count: 0, averageAttendancePercent: null }
   )
 
   const results: ClassAllocation[] = classItems.map((item, index) => {
@@ -2277,6 +2316,10 @@ export async function saveIAMarks(
       existingRecords.map((r: any) => [r.studentId, r])
     )
 
+    const toCreate: any[] = []
+    const toUpdate: Array<{ id: string; marksObtained: number; remarks: string | null }> = []
+    const conductedDate = new Date(assessment.conductedDate)
+
     for (const mark of input.marks) {
       const isAbsent = Boolean(mark.isAbsent)
       const obtained = isAbsent ? 0 : (mark.obtainedMarks ?? 0)
@@ -2285,31 +2328,45 @@ export async function saveIAMarks(
       const existingRecord: any = existingRecordMap.get(mark.studentId)
 
       if (existingRecord) {
-        await tx.assessment_records.update({
-          where: { id: existingRecord.id },
-          data: {
-            marksObtained: obtained,
-            remarks,
-            weightage: assessment.weightagePercent,
-          },
+        toUpdate.push({
+          id: existingRecord.id,
+          marksObtained: obtained,
+          remarks,
         })
       } else {
-        await tx.assessment_records.create({
-          data: {
-            id: crypto.randomUUID(),
-            institutionId: activeTenantId,
-            studentId: mark.studentId,
-            enrollmentId: enrId ?? crypto.randomUUID(),
-            subjectId,
-            assessmentName: assessment.title,
-            maxMarks: assessment.maxMarks,
-            marksObtained: obtained,
-            weightage: assessment.weightagePercent,
-            remarks,
-            conductedDate: new Date(assessment.conductedDate),
-          },
+        toCreate.push({
+          id: crypto.randomUUID(),
+          institutionId: activeTenantId,
+          studentId: mark.studentId,
+          enrollmentId: enrId ?? crypto.randomUUID(),
+          subjectId,
+          assessmentName: assessment.title,
+          maxMarks: assessment.maxMarks,
+          marksObtained: obtained,
+          weightage: assessment.weightagePercent,
+          remarks,
+          conductedDate,
         })
       }
+    }
+
+    if (toCreate.length > 0) {
+      await tx.assessment_records.createMany({ data: toCreate })
+    }
+
+    if (toUpdate.length > 0) {
+      await Promise.all(
+        toUpdate.map((u) =>
+          tx.assessment_records.update({
+            where: { id: u.id },
+            data: {
+              marksObtained: u.marksObtained,
+              remarks: u.remarks,
+              weightage: assessment.weightagePercent,
+            },
+          })
+        )
+      )
     }
 
     // Update approval requests workflow state

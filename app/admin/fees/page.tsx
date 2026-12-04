@@ -23,6 +23,7 @@ import {
   ListChecks,
 } from "lucide-react";
 import { useInstitution } from "@/lib/store";
+import { useDivision, ALL_DIVISIONS_ID } from "@/lib/division-store";
 import { DepartmentStaffPanel } from "@/components/admin/DepartmentStaffPanel";
 import { TabParamSync } from "@/components/shared/TabParamSync";
 
@@ -30,6 +31,7 @@ const FEES_TABS = ["overview", "invoices", "structures", "collection", "receipts
 
 export default function FeesFinancePage() {
   const { students, academicYears } = useInstitution();
+  const { activeDivisionId } = useDivision();
   const [directoryStudents, setDirectoryStudents] = useState<any[]>([]);
   const availableStudents = directoryStudents.length > 0 ? directoryStudents : students;
   const [invoices, setInvoices] = useState<any[]>([]);
@@ -80,10 +82,14 @@ export default function FeesFinancePage() {
   const [paymentAmount, setPaymentAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("UPI");
 
-  const fetchFeeData = async () => {
+  const fetchFeeData = async (divisionIdParam?: string) => {
     try {
       setLoading(true);
-      const res = await fetch("/api/admin/fees");
+      const query =
+        divisionIdParam && divisionIdParam !== ALL_DIVISIONS_ID
+          ? `?divisionId=${encodeURIComponent(divisionIdParam)}`
+          : "";
+      const res = await fetch(`/api/admin/fees${query}`);
       const json = await res.json();
       if (json.success && json.data) {
         setInvoices(json.data.invoices || []);
@@ -115,14 +121,14 @@ export default function FeesFinancePage() {
         setActiveTab(tab);
       }
     }
-    fetchFeeData();
+    fetchFeeData(activeDivisionId);
     fetch("/api/admin/students/directory?take=200")
       .then((r) => r.json())
       .then((j) => {
         if (j.success && Array.isArray(j.data)) setDirectoryStudents(j.data);
       })
       .catch(() => {});
-  }, []);
+  }, [activeDivisionId]);
 
   const handleCreateInvoice = async (e: React.FormEvent) => {
     e.preventDefault();

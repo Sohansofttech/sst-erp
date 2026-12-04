@@ -42,7 +42,8 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const staff = await getStaff(institutionId);
+    const includeArchived = req.nextUrl.searchParams.get("includeArchived") === "true";
+    const staff = await getStaff(institutionId, { includeArchived });
 
     return NextResponse.json({
       success: true,

@@ -1,4 +1,6 @@
 import { PrismaClient } from "@prisma/client";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { Pool } from "pg";
 import bcrypt from "bcryptjs";
 
 // STRICT LOCAL‑TEST DATABASE SAFETY GUARD
@@ -57,10 +59,12 @@ export function abortIfNotLocalTestDb(): void {
 }
 
 let prisma: PrismaClient;
+let seedPool: Pool | undefined;
 
 async function main() {
   abortIfNotLocalTestDb();
-  prisma = new PrismaClient();
+  seedPool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: false });
+  prisma = new PrismaClient({ adapter: new PrismaPg(seedPool) });
   console.log("Seeding database...");
 
   // Clean existing data

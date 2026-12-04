@@ -27,6 +27,8 @@ export async function GET(req: NextRequest) {
     await requireReadReq(req, institutionId);
     const search = req.nextUrl.searchParams.get("search") || undefined;
     const status = req.nextUrl.searchParams.get("status") || undefined;
+    const includeArchived =
+      isFullAdminRole(userRole) && req.nextUrl.searchParams.get("includeArchived") === "true";
     const { page, take, skip } = parsePaginationParams(req.nextUrl.searchParams, {
       defaultTake: 100,
       maxTake: 100,
@@ -34,8 +36,8 @@ export async function GET(req: NextRequest) {
     const scope = req.nextUrl.searchParams.get("scope");
 
     const [students, total] = await Promise.all([
-      getStudents(institutionId, { search, status, take, skip }),
-      getStudentsCount(institutionId, { search, status }),
+      getStudents(institutionId, { search, status, includeArchived, take, skip }),
+      getStudentsCount(institutionId, { search, status, includeArchived }),
     ]);
     const pagination = buildPaginationMeta(page, take, total);
 

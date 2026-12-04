@@ -10,40 +10,56 @@ declare global {
   var pgPool: Pool | undefined;
 }
 
-const connectionString =
-  process.env.DATABASE_URL ||
-  process.env.POSTGRES_PRISMA_URL ||
-  process.env.POSTGRES_URL ||
-  process.env.SUPABASE_DATABASE_URL ||
-  "postgresql://postgres:postgres@localhost:5432/postgres";
+function createRootDb(): PrismaClient & BiometricPrismaModels {
+  if (global.prisma) {
+    return global.prisma;
+  }
 
-const isLocalhost = connectionString.includes("localhost") || connectionString.includes("127.0.0.1");
+  const connectionString =
+    process.env.DATABASE_URL ||
+    process.env.POSTGRES_PRISMA_URL ||
+    process.env.POSTGRES_URL ||
+    process.env.SUPABASE_DATABASE_URL;
 
-// Safe connection pool configuration for Supabase session mode (pool_size: 15):
-// - max: 2 by default in both dev and prod so multiple Next.js workers/processes stay well under 15 total
-// - connectionTimeoutMillis: 20000ms (queues concurrent requests cleanly instead of failing)
-// - idleTimeoutMillis: 15000ms (reclaims idle connections quickly to prevent EMAXCONNSESSION)
-// - allowExitOnIdle: true (allows clean process exit on idle)
-const pool =
-  global.pgPool ||
-  new Pool({
-    connectionString,
-    ssl: isLocalhost ? false : { rejectUnauthorized: false },
-    max: process.env.DB_POOL_MAX ? parseInt(process.env.DB_POOL_MAX, 10) : 2,
-    connectionTimeoutMillis: 20000,
-    query_timeout: 25000,
-    idleTimeoutMillis: 15000,
-    allowExitOnIdle: true,
-  });
+  if (!connectionString?.trim()) {
+    throw new Error("Configuration error: DATABASE_URL is required to initialize Prisma.");
+  }
 
-if (!global.pgPool) {
-  pool.on("error", (err: Error) => {
-    console.warn("[db] Idle pg pool error:", err?.message || err);
-  });
-  global.pgPool = pool;
+  const isLocalhost = connectionString.includes("localhost") || connectionString.includes("127.0.0.1");
+
+  // Safe connection pool configuration for Supabase session mode (pool_size: 15):
+  // - max: 2 by default in both dev and prod so multiple Next.js workers/processes stay well under 15 total
+  // - connectionTimeoutMillis: 20000ms (queues concurrent requests cleanly instead of failing)
+  // - idleTimeoutMillis: 15000ms (reclaims idle connections quickly to prevent EMAXCONNSESSION)
+  // - allowExitOnIdle: true (allows clean process exit on idle)
+  const pool =
+    global.pgPool ||
+    new Pool({
+      connectionString,
+      ssl: isLocalhost ? false : { rejectUnauthorized: false },
+      max: process.env.DB_POOL_MAX ? parseInt(process.env.DB_POOL_MAX, 10) : 2,
+      connectionTimeoutMillis: 20000,
+      query_timeout: 25000,
+      idleTimeoutMillis: 15000,
+      allowExitOnIdle: true,
+    });
+
+  if (!global.pgPool) {
+    pool.on("error", (err: Error) => {
+      console.warn("[db] Idle pg pool error:", err?.message || err);
+    });
+    global.pgPool = pool;
+  }
+
+  const adapter = new PrismaPg(pool);
+  const client = new PrismaClient({
+    adapter,
+    log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
+  }) as PrismaClient & BiometricPrismaModels;
+
+  global.prisma = client;
+  return client;
 }
-
-const adapter = new PrismaPg(pool);
 
 export interface BiometricPrismaModels {
   biometricDevice: any;
@@ -52,13 +68,9 @@ export interface BiometricPrismaModels {
   biometricUnknownScan: any;
 }
 
-const rootDb = (global.prisma ||
-  new PrismaClient({
-    adapter,
-    log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
-  })) as PrismaClient & BiometricPrismaModels;
-
-global.prisma = rootDb;
+export function getRootPrismaClient(): PrismaClient & BiometricPrismaModels {
+  return createRootDb();
+}
 
 const ROOT_ONLY_PROPS = new Set<string | symbol>([
   "$connect",
@@ -69,16 +81,18 @@ const ROOT_ONLY_PROPS = new Set<string | symbol>([
 
 /**
  * Non-breaking ALS-aware proxy:
+ * - Initializes the root Prisma client lazily on first DB access so module imports in unit tests do not require DATABASE_URL.
  * - When no verified tenant ALS transaction is active, behaves identically to `rootDb`.
  * - When an active tenant ALS transaction exists, routes model operations, `$queryRaw`, `$executeRaw`,
  *   and `$transaction` through that single active transaction connection.
  */
-export const db = new Proxy(rootDb, {
-  get(target, prop, receiver) {
+export const db = new Proxy({} as PrismaClient & BiometricPrismaModels, {
+  get(_target, prop) {
     const activeTx = getActiveTenantTx();
     if (!activeTx || ROOT_ONLY_PROPS.has(prop)) {
-      const val = Reflect.get(target, prop, receiver);
-      return typeof val === "function" ? val.bind(target) : val;
+      const rootDb = getRootPrismaClient();
+      const val = Reflect.get(rootDb, prop, rootDb);
+      return typeof val === "function" ? val.bind(rootDb) : val;
     }
 
     if (prop === "$transaction") {

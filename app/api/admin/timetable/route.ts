@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
+import { resolveAuthorizedDivisionFilter } from "@/lib/security/division-context";
 import { getTimetableSlots, createTimetableSlot } from "@/lib/services/institution-admin.service";
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
@@ -7,7 +8,7 @@ import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { context: { institutionId }, divisionId } = await resolveAuthorizedDivisionFilter(req);
     await requireReadReq(req, institutionId);
     const sectionId = req.nextUrl.searchParams.get("sectionId") || undefined;
     const dayOfWeek = req.nextUrl.searchParams.get("dayOfWeek") || undefined;
@@ -19,6 +20,7 @@ export async function GET(req: NextRequest) {
     const where: any = {
       institutionId,
       ...(courseId ? { courseId } : {}),
+      ...(divisionId ? { OR: [{ course: { divisionId } }, { subject: { course: { divisionId } } }] } : {}),
     };
 
     if (sectionId) {

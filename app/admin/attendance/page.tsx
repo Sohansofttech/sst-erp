@@ -3,6 +3,7 @@
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { useInstitution } from "@/lib/store";
+import { useDivision, ALL_DIVISIONS_ID } from "@/lib/division-store";
 import {
   AttendanceStatus,
   AttendanceRecord,
@@ -56,6 +57,7 @@ const SESSIONS_LIST = [
 ];
 
 export default function AttendancePage() {
+  const { activeDivisionId } = useDivision();
   const {
     profile,
     academicYears,
@@ -95,7 +97,11 @@ export default function AttendancePage() {
     setLoadingLive(true);
     setLiveError(null);
     try {
-      const res = await fetch("/api/admin/attendance");
+      const query =
+        activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID
+          ? `?divisionId=${encodeURIComponent(activeDivisionId)}`
+          : "";
+      const res = await fetch(`/api/admin/attendance${query}`);
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         throw new Error(errData.error || `HTTP ${res.status}`);
@@ -143,7 +149,7 @@ export default function AttendancePage() {
     } finally {
       setLoadingLive(false);
     }
-  }, []);
+  }, [activeDivisionId]);
 
   useEffect(() => {
     fetchLiveAttendance();
