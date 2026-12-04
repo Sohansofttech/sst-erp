@@ -276,10 +276,11 @@ export async function POST(req: NextRequest) {
 
     const effectiveAssessmentName = `${termName || "Term 1"} Examination`;
 
-    // Persist scores using existing AssessmentRecord model
-    const createdRecords = await Promise.all(
-      subjectScores.map(async (score: any) => {
-        return db.assessmentRecord.create({
+    // Persist scores atomically inside a single transaction
+    const createdRecords = await db.$transaction(async (tx) => {
+      const records = [];
+      for (const score of subjectScores) {
+        const record = await tx.assessmentRecord.create({
           data: {
             institutionId,
             studentId,
@@ -292,8 +293,10 @@ export async function POST(req: NextRequest) {
             conductedDate: new Date(),
           },
         });
-      })
-    );
+        records.push(record);
+      }
+      return records;
+    });
 
     return NextResponse.json(
       {

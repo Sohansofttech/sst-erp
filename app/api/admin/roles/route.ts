@@ -52,29 +52,6 @@ export async function GET(req: NextRequest) {
       permissions = await db.permission.findMany({
         orderBy: { name: "asc" },
       });
-
-      const existingCodes = new Set(permissions.map((p: any) => String(p?.code || "").toLowerCase()));
-      const missingDefinitions = ASSIGNABLE_PERMISSION_DEFINITIONS.filter(
-        (def) => !existingCodes.has(def.code.toLowerCase())
-      );
-
-      if (missingDefinitions.length > 0 && typeof (db.permission as any)?.createMany === "function") {
-        try {
-          await (db.permission as any).createMany({
-            data: missingDefinitions.map((def) => ({
-              name: def.name,
-              code: def.code,
-              description: def.description,
-            })),
-            skipDuplicates: true,
-          });
-          permissions = await db.permission.findMany({
-            orderBy: { name: "asc" },
-          });
-        } catch {
-          // Non-fatal if permission table is read-only or mocked in isolated tests
-        }
-      }
     } catch {
       // Permission table optional
     }
@@ -114,6 +91,36 @@ export async function POST(req: NextRequest) {
     });
     await requireWriteReq(req, institutionId);
     const body = await req.json();
+
+    if (body.action === "INITIALIZE_PERMISSIONS") {
+      if (!isValidUuid(institutionId)) {
+        return NextResponse.json(
+          { success: false, error: "Institution ID must be a valid UUID to initialize permissions." },
+          { status: 400 }
+        );
+      }
+      const existing = await db.permission.findMany({ select: { code: true } });
+      const existingCodes = new Set(existing.map((p: any) => String(p?.code || "").toLowerCase()));
+      const missingDefinitions = ASSIGNABLE_PERMISSION_DEFINITIONS.filter(
+        (def) => !existingCodes.has(def.code.toLowerCase())
+      );
+      if (missingDefinitions.length > 0 && typeof (db.permission as any)?.createMany === "function") {
+        await (db.permission as any).createMany({
+          data: missingDefinitions.map((def) => ({
+            name: def.name,
+            code: def.code,
+            description: def.description,
+          })),
+          skipDuplicates: true,
+        });
+      }
+      const permissions = await db.permission.findMany({ orderBy: { name: "asc" } });
+      return NextResponse.json({
+        success: true,
+        initializedCount: missingDefinitions.length,
+        data: { permissions },
+      });
+    }
 
     if (!body.name) {
       return NextResponse.json({ success: false, error: "Role name is required." }, { status: 400 });
