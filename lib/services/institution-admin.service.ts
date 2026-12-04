@@ -3667,8 +3667,14 @@ async function resolveTeacherUserId(institutionId: string, teacherName: string):
       where: { institutionId, fullName: teacherName },
       select: { userId: true },
     });
-    return staff?.userId ?? null;
-  } catch {
+    if (!staff?.userId) {
+      const err: any = new Error("Selected faculty is not an instructor in this institution.");
+      err.statusCode = 400;
+      throw err;
+    }
+    return staff.userId;
+  } catch (err: any) {
+    if (err?.statusCode === 400) throw err;
     return null;
   }
 }
@@ -3715,6 +3721,10 @@ export async function createSubject(
     ? `Teacher: ${data.allocatedTeacherName}${data.description ? ` | ${data.description}` : ""}`
     : data.description;
 
+  const teacherUserId = data.allocatedTeacherName
+    ? await resolveTeacherUserId(institutionId, data.allocatedTeacherName)
+    : null;
+
   const subject = await db.subject.create({
     data: {
       institutionId,
@@ -3732,16 +3742,13 @@ export async function createSubject(
     include: { course: true },
   });
 
-  if (data.allocatedTeacherName) {
-    const teacherUserId = await resolveTeacherUserId(institutionId, data.allocatedTeacherName);
-    if (teacherUserId) {
-      await notifySubjectAllocation({
-        institutionId,
-        teacherUserId,
-        subjectName: data.name,
-        subjectCode: data.code.toUpperCase(),
-      });
-    }
+  if (teacherUserId) {
+    await notifySubjectAllocation({
+      institutionId,
+      teacherUserId,
+      subjectName: data.name,
+      subjectCode: data.code.toUpperCase(),
+    });
   }
 
   return subject;
@@ -3776,6 +3783,11 @@ export async function updateSubject(
       throw err;
     }
   }
+
+  // Validate the selected faculty belongs to this institution before writing.
+  const teacherUserId = data.allocatedTeacherName
+    ? await resolveTeacherUserId(institutionId, data.allocatedTeacherName)
+    : null;
 
   // If code is changed, check uniqueness
   if (data.code) {
@@ -3823,20 +3835,17 @@ export async function updateSubject(
     throw err;
   }
 
-  if (data.allocatedTeacherName) {
-    const teacherUserId = await resolveTeacherUserId(institutionId, data.allocatedTeacherName);
-    if (teacherUserId) {
-      const subject = await db.subject.findFirst({
-        where: { id: subjectId, institutionId },
-        select: { name: true, code: true },
-      });
-      await notifySubjectAllocation({
-        institutionId,
-        teacherUserId,
-        subjectName: subject?.name ?? data.name ?? "Subject",
-        subjectCode: subject?.code ?? (data.code ? data.code.toUpperCase() : undefined),
-      });
-    }
+  if (teacherUserId) {
+    const subject = await db.subject.findFirst({
+      where: { id: subjectId, institutionId },
+      select: { name: true, code: true },
+    });
+    await notifySubjectAllocation({
+      institutionId,
+      teacherUserId,
+      subjectName: subject?.name ?? data.name ?? "Subject",
+      subjectCode: subject?.code ?? (data.code ? data.code.toUpperCase() : undefined),
+    });
   }
 
   return await db.subject.findFirst({
