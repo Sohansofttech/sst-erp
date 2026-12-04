@@ -1,5 +1,5 @@
-import db from "../db";
-import { sendAnnouncementNotification } from "./email.service";
+﻿import db from "../db";
+import { sendAnnouncementNotification, sendEmail } from "./email.service";
 
 export interface CreateNotificationParams {
   institutionId: string;
@@ -235,3 +235,82 @@ export async function markAllNotificationsAsRead(userId: string, institutionId?:
     },
   });
 }
+
+/**
+ * Notify an admission applicant by email (no user account required).
+ * Failure-safe: provider errors are logged and swallowed so the primary
+ * admission transaction is never affected. Idempotency is the caller's
+ * responsibility (only notify on a real status transition).
+ */
+export async function notifyAdmissionApplicant(params: {
+  institutionId: string;
+  email: string;
+  status: "APPROVED" | "REJECTED";
+  applicationNumber: string;
+  institutionName?: string;
+}): Promise<boolean> {
+  try {
+    const verb = params.status === "APPROVED" ? "approved" : "rejected";
+    await sendEmail({
+      to: params.email,
+      subject: `Admission application ${params.applicationNumber} ${verb}`,
+      text: `Your admission application ${params.applicationNumber} has been ${verb}.`,
+      html: `<p>Your admission application <strong>${params.applicationNumber}</strong> has been ${verb}.</p>`,
+      institutionId: params.institutionId,
+      purpose: "DIRECT",
+    });
+    return true;
+  } catch {
+    console.error("[Notification] Admission applicant email failed:", params.institutionId);
+    return false;
+  }
+}
+
+/** Notify student + verified guardians of a transport assignment (failure-safe). */
+export async function notifyTransportAssignment(params: {
+  institutionId: string;
+  studentIds: string[];
+  routeName: string;
+  vehicleNumber?: string;
+  pickupPoint?: string;
+  pickupTime?: string;
+}): Promise<unknown> {
+  try {
+    const details = [params.routeName, params.vehicleNumber, params.pickupPoint, params.pickupTime]
+      .filter(Boolean)
+      .join(" â€¢ ");
+    return await notifyStudentAndParents({
+      institutionId: params.institutionId,
+      studentIds: params.studentIds,
+      title: "Transport Assignment",
+      message: `Transport has been assigned: ${details}.`,
+      category: "GENERAL",
+    });
+  } catch {
+    console.error("[Notification] Transport assignment notification failed:", params.institutionId);
+    return null;
+  }
+}
+
+/** Notify an assigned teacher (by resolved user id) of a subject allocation. */
+export async function notifySubjectAllocation(params: {
+  institutionId: string;
+  teacherUserId: string;
+  subjectName: string;
+  subjectCode?: string;
+}): Promise<unknown> {
+  try {
+    return await sendNotification({
+      institutionId: params.institutionId,
+      title: "Subject Allocation",
+      message: `You have been allocated ${params.subjectName}${params.subjectCode ? ` (${params.subjectCode})` : ""}.`,
+      category: "ACADEMIC",
+      recipientUserIds: [params.teacherUserId],
+    });
+  } catch {
+    console.error("[Notification] Subject allocation notification failed:", params.institutionId);
+    return null;
+  }
+}
+
+

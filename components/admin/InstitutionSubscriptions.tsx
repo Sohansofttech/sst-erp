@@ -387,9 +387,9 @@ export function InstitutionSubscriptions({
                             ? "INR plans only"
                             : plan.price > 0 && !checkoutReady
                               ? "Loading checkout..."
-                              : plan.price === 0
-                                ? "Activate free plan"
-                                : "Purchase plan"}
+                                : plan.price === 0
+                                  ? "Activate free plan"
+                                  : "Buy Now"}
                   </button>
                 </article>
               );

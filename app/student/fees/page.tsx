@@ -187,7 +187,8 @@ export default function StudentFeesPage() {
         <StatCard
           title="Total Settled"
           value={`₹${summary?.totalPaid?.toLocaleString() ?? 0}`}
-          subtitle="Verified payments"
+          subtitle="Paid to date (including imported balances)"
+          subtitleClassName="whitespace-normal break-words"
           badgeText="Verified"
           badgeVariant="success"
           icon={<CheckCircle2 className="w-5 h-5 text-[#16A34A]" />}

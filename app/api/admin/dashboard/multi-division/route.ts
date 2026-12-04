@@ -35,76 +35,63 @@ export async function GET(req: NextRequest) {
       },
     });
 
-    // For each division, count active students, enrollments, classes, staff, fee collection
-    const divisionSummaries = await Promise.all(
-      divisions.map(async (division) => {
-        try {
-          const [studentCount, classCount, staffCount, feeSummary] = await Promise.all([
-            db.student.count({
-              where: {
-                institutionId,
-                currentDivisionId: division.id,
-                status: "ACTIVE",
-              },
-            }),
-            db.class.count({
-              where: {
-                institutionId,
-                divisionId: division.id,
-                isActive: true,
-              },
-            }),
-            db.staffDivisionAssignment.count({
-              where: {
-                institutionId,
-                divisionId: division.id,
-                status: "ACTIVE",
-              },
-            }),
-            db.feeInvoice.aggregate({
-              where: {
-                institutionId,
-                divisionId: division.id,
-              },
-              _sum: {
-                paidAmount: true,
-              },
-            }),
-          ]);
+    // Aggregate all divisions in a fixed number of grouped queries (4 total)
+    // instead of 4 queries per division. Tenant filter is always applied.
+    const divisionIds = divisions.map((d) => d.id);
+    const [studentGroups, classGroups, staffGroups, feeGroups] = await Promise.all([
+      db.student.groupBy({
+        by: ["currentDivisionId"],
+        where: { institutionId, currentDivisionId: { in: divisionIds }, status: "ACTIVE" },
+        _count: { _all: true },
+      }),
+      db.class.groupBy({
+        by: ["divisionId"],
+        where: { institutionId, divisionId: { in: divisionIds }, isActive: true },
+        _count: { _all: true },
+      }),
+      db.staffDivisionAssignment.groupBy({
+        by: ["divisionId"],
+        where: { institutionId, divisionId: { in: divisionIds }, status: "ACTIVE" },
+        _count: { _all: true },
+      }),
+      db.feeInvoice.groupBy({
+        by: ["divisionId"],
+        where: { institutionId, divisionId: { in: divisionIds } },
+        _sum: { paidAmount: true },
+      }),
+    ]);
 
-          return {
-            id: division.id,
-            name: division.name,
-            code: division.code,
-            slug: division.slug,
-            type: division.type,
-            status: division.status,
-            logoUrl: division.logoUrl,
-            academicSettings: division.academicSettings,
-            studentCount,
-            classCount,
-            staffCount,
-            feesCollected: feeSummary._sum?.paidAmount ? Number(feeSummary._sum.paidAmount) : 0,
-          };
-        } catch (err) {
-          console.warn(`Failed to aggregate stats for division ${division.id}:`, err);
-          return {
-            id: division.id,
-            name: division.name,
-            code: division.code,
-            slug: division.slug,
-            type: division.type,
-            status: division.status,
-            logoUrl: division.logoUrl,
-            academicSettings: division.academicSettings,
-            studentCount: 0,
-            classCount: 0,
-            staffCount: 0,
-            feesCollected: 0,
-          };
-        }
-      })
-    );
+    const studentMap = new Map<string, number>();
+    for (const g of studentGroups) {
+      if (g.currentDivisionId) studentMap.set(g.currentDivisionId, g._count._all);
+    }
+    const classMap = new Map<string, number>();
+    for (const g of classGroups) {
+      if (g.divisionId) classMap.set(g.divisionId, g._count._all);
+    }
+    const staffMap = new Map<string, number>();
+    for (const g of staffGroups) {
+      if (g.divisionId) staffMap.set(g.divisionId, g._count._all);
+    }
+    const feeMap = new Map<string, number>();
+    for (const g of feeGroups) {
+      if (g.divisionId) feeMap.set(g.divisionId, g._sum.paidAmount ? Number(g._sum.paidAmount) : 0);
+    }
+
+    const divisionSummaries = divisions.map((division) => ({
+      id: division.id,
+      name: division.name,
+      code: division.code,
+      slug: division.slug,
+      type: division.type,
+      status: division.status,
+      logoUrl: division.logoUrl,
+      academicSettings: division.academicSettings,
+      studentCount: studentMap.get(division.id) ?? 0,
+      classCount: classMap.get(division.id) ?? 0,
+      staffCount: staffMap.get(division.id) ?? 0,
+      feesCollected: feeMap.get(division.id) ?? 0,
+    }));
 
     // Compute institution-level aggregates across permitted divisions
     const totals = {

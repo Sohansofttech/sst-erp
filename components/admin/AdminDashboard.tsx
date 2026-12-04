@@ -114,47 +114,53 @@ export default function DashboardPage() {
     const generation = ++dashboardRequestGeneration.current;
     const isCurrentRequest = () =>
       generation === dashboardRequestGeneration.current;
-    try {
-      setLoadingDashboard(true);
-      setDashboardError(null);
+    setLoadingDashboard(true);
+    setDashboardError(null);
 
-      // If viewing all divisions, fetch multi-division aggregate
-      if (activeDivisionId === ALL_DIVISIONS_ID) {
-        try {
-          const mRes = await fetch("/api/admin/dashboard/multi-division", {
-            cache: "no-store",
-          });
-          const mJson = await mRes.json();
-          if (!isCurrentRequest()) return;
-          if (mJson.success && mJson.data) {
-            setMultiDivData(mJson.data);
-          }
-        } catch (mErr) {
-          console.warn("Could not load multi-division metrics:", mErr);
+    // Base dashboard metrics (always required).
+    const basePromise = (async () => {
+      try {
+        const url = activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID
+          ? `/api/admin/dashboard?divisionId=${encodeURIComponent(activeDivisionId)}`
+          : "/api/admin/dashboard";
+        const res = await fetch(url, { cache: "no-store" });
+        const json = await res.json();
+        if (!isCurrentRequest()) return;
+        if (json.success && json.data) {
+          setDashboardData(json.data);
+        } else if (json.error) {
+          setDashboardError(json.error);
         }
-      } else {
-        setMultiDivData(null);
+      } catch (err: any) {
+        if (!isCurrentRequest()) return;
+        console.warn("Could not load live dashboard API metrics:", err);
+        setDashboardError(err.message || "Network error fetching dashboard metrics.");
       }
+    })();
 
-      // Fetch base dashboard metrics
-      const url = activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID
-        ? `/api/admin/dashboard?divisionId=${encodeURIComponent(activeDivisionId)}`
-        : "/api/admin/dashboard";
-      const res = await fetch(url, { cache: "no-store" });
-      const json = await res.json();
-      if (!isCurrentRequest()) return;
-      if (json.success && json.data) {
-        setDashboardData(json.data);
-      } else if (json.error) {
-        setDashboardError(json.error);
-      }
-    } catch (err: any) {
-      if (!isCurrentRequest()) return;
-      console.warn("Could not load live dashboard API metrics:", err);
-      setDashboardError(err.message || "Network error fetching dashboard metrics.");
-    } finally {
-      if (isCurrentRequest()) setLoadingDashboard(false);
-    }
+    // Multi-division aggregate (only when viewing all divisions). Fetched in
+    // parallel with the base metrics instead of blocking on it first.
+    const multiPromise = activeDivisionId === ALL_DIVISIONS_ID
+      ? (async () => {
+          try {
+            const mRes = await fetch("/api/admin/dashboard/multi-division", {
+              cache: "no-store",
+            });
+            const mJson = await mRes.json();
+            if (!isCurrentRequest()) return;
+            if (mJson.success && mJson.data) {
+              setMultiDivData(mJson.data);
+            }
+          } catch (mErr) {
+            console.warn("Could not load multi-division metrics:", mErr);
+          }
+        })()
+      : Promise.resolve().then(() => {
+          if (isCurrentRequest()) setMultiDivData(null);
+        });
+
+    await Promise.allSettled([basePromise, multiPromise]);
+    if (isCurrentRequest()) setLoadingDashboard(false);
   };
 
   const fetchPendingApprovals = async () => {

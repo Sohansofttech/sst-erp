@@ -136,7 +136,6 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
 
   const campusServiceLinks = [
     { href: "/admin/roles-permissions", label: "Roles & Permissions", icon: ShieldAlert },
-    { href: "/subscriptions", label: "Central Subscriptions & Billing", icon: CreditCard },
     { href: "/admin/subscriptions", label: "Subscriptions & Billing", icon: CreditCard },
     ...(showHostel ? [{ href: "/admin/hostel", label: "Hostel", icon: Home }] : []),
     { href: "/admin/transport", label: "Transport", icon: Bus },

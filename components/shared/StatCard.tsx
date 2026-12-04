@@ -45,6 +45,8 @@ export interface StatCardProps {
   label?: string
   value: string | number
   subtitle?: string
+  /** Optional override for the subtitle element classes (e.g. to allow wrapping). */
+  subtitleClassName?: string
   description?: string
   helperText?: string
   icon?: React.ReactNode
@@ -63,6 +65,7 @@ export function StatCard({
   label,
   value,
   subtitle,
+  subtitleClassName,
   description,
   helperText,
   icon,
@@ -134,7 +137,7 @@ export function StatCard({
                 </span>
               )}
               {displaySubtitle && (
-                <span className="truncate text-xs text-muted-foreground">
+                <span className={cn("truncate text-xs text-muted-foreground", subtitleClassName)}>
                   {displaySubtitle}
                 </span>
               )}

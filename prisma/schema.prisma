@@ -4082,3 +4082,4 @@ model Expense {
   @@index([institutionId, isArchived])
   @@map("expenses")
 }
+
