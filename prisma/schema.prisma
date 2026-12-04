@@ -558,6 +558,7 @@ model Course {
   @@index([institutionId, status])
   @@index([institutionId, divisionId])
   @@index([departmentId, institutionId])
+  @@map("courses")
 }
 
 model Class {
@@ -693,6 +694,7 @@ model Subject {
   @@index([institutionId, status])
   @@index([departmentId, institutionId])
   @@index([courseId, institutionId])
+  @@map("subjects")
 }
 
 // ======================================================================// BATCH 2: PEOPLE & WORKLOAD MODELS
@@ -791,6 +793,7 @@ model AdmissionApplication {
   @@index([institutionId, status])
   @@index([academicYearId, institutionId])
   @@index([courseId, institutionId])
+  @@map("admission_applications")
 }
 
 model Staff {
@@ -1166,6 +1169,7 @@ model TimetableSlot {
   @@index([periodConfigId, institutionId])
   @@index([academicYearId, roomNumber, dayOfWeek, periodConfigId])
   @@index([institutionId, courseId, semester, section])
+  @@map("timetable_slots")
 }
 
 model AttendanceThresholdConfig {
