@@ -5385,6 +5385,8 @@ export async function recordFeePayment(
     authCode?: string;
     confirmed?: boolean;
     idempotencyKey?: string;
+    pendingVerification?: boolean;
+    methodDetails?: Record<string, string>;
   }
 ) {
   if (!data.invoiceId) {
@@ -5406,9 +5408,22 @@ export async function recordFeePayment(
         throw new Error("Fee invoice does not belong to the specified student.");
       }
 
+      if (invoice.status === "CANCELLED" || invoice.status === "VOID") {
+        throw new Error(`Invoice ${invoice.invoiceNumber || data.invoiceId} is not eligible for collection.`);
+      }
+
       if (invoice.status === "PAID" || invoice.outstandingAmount <= 0) {
         throw new Error(`Invoice ${invoice.invoiceNumber || data.invoiceId} is already fully settled.`);
       }
+
+      const collector =
+        data.actorUserId && typeof (tx as any).user?.findUnique === "function"
+          ? await (tx as any).user.findUnique({
+              where: { id: data.actorUserId },
+              select: { name: true, fullName: true },
+            })
+          : null;
+      const collectorName = collector?.fullName || collector?.name || null;
 
       const validated = validateOfflinePaymentInput({
         paymentMethod: data.paymentMethod,
@@ -5436,17 +5451,22 @@ export async function recordFeePayment(
           });
           return {
             payment: existingTx,
-            receipt: existingReceipt!,
+            receipt: existingReceipt,
+            status: existingTx.status,
             studentId: invoice.studentId,
             invoiceTitle: invoice.title,
             invoiceNumber: invoice.invoiceNumber,
             previousPaid: invoice.paidAmount,
             remainingBalance: invoice.outstandingAmount,
+            collectorName,
             alreadyProcessed: true,
           };
         }
         throw new Error(`Duplicate payment transaction reference: ${finalTransactionRef} has already been recorded.`);
       }
+
+      const isPendingVerification =
+        Boolean(data.pendingVerification) && validated.normalizedMethod !== "CASH";
 
       const payment = await tx.feePayment.create({
         data: {
@@ -5457,11 +5477,47 @@ export async function recordFeePayment(
           paymentMethod: validated.normalizedMethod,
           transactionRef: finalTransactionRef,
           gatewayOrderId: data.idempotencyKey || null,
-          status: "SUCCESS",
-          backendVerified: true,
-          verifiedAt: new Date(),
+          status: isPendingVerification ? "PENDING" : "SUCCESS",
+          backendVerified: !isPendingVerification,
+          verifiedAt: isPendingVerification ? null : new Date(),
         },
       });
+
+      if (isPendingVerification) {
+        if (typeof (tx as any).$executeRaw === "function") {
+          await recordAuditLog(tx, {
+            institutionId,
+            userId: data.actorUserId || "admin",
+            action: "OFFLINE_FEE_PAYMENT_PENDING",
+            entityType: "FEE_PAYMENT",
+            entityId: payment.id,
+            newValuesJson: JSON.stringify({
+              invoiceId: data.invoiceId,
+              invoiceNumber: invoice.invoiceNumber,
+              studentId: invoice.studentId,
+              amount: data.amount,
+              paymentMethod: validated.normalizedMethod,
+              transactionRef: finalTransactionRef,
+              remarks: data.remarks || null,
+              methodDetails: data.methodDetails || null,
+              cashierUserId: data.actorUserId || null,
+            }),
+          });
+        }
+
+        return {
+          payment,
+          receipt: null,
+          status: "PENDING",
+          studentId: data.studentId || invoice.studentId,
+          invoiceTitle: invoice.title,
+          invoiceNumber: invoice.invoiceNumber,
+          previousPaid: invoice.paidAmount,
+          remainingBalance: invoice.outstandingAmount,
+          collectorName,
+          alreadyProcessed: false,
+        };
+      }
 
       const receiptNumber = `REC-${new Date().getFullYear()}-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
 
@@ -5519,15 +5575,17 @@ export async function recordFeePayment(
       return {
         payment,
         receipt,
+        status: "SUCCESS",
         studentId: data.studentId || invoice.studentId,
         invoiceTitle: invoice.title,
         invoiceNumber: invoice.invoiceNumber,
         previousPaid,
         remainingBalance: newOutstanding,
+        collectorName,
         alreadyProcessed: false,
       };
     }).then(async (result) => {
-      if (!result.alreadyProcessed) {
+      if (!result.alreadyProcessed && result.status === "SUCCESS" && result.receipt) {
         await notifyStudentAndParents({
           institutionId,
           studentIds: [result.studentId],
@@ -5539,9 +5597,14 @@ export async function recordFeePayment(
       return {
         payment: result.payment,
         receipt: result.receipt,
+        status: result.status,
+        alreadyProcessed: result.alreadyProcessed,
+        studentId: result.studentId,
+        invoiceTitle: result.invoiceTitle,
         previousPaid: result.previousPaid,
         remainingBalance: result.remainingBalance,
         invoiceNumber: result.invoiceNumber,
+        collectorName: result.collectorName,
         cashierUserId: data.actorUserId || null,
       };
     });

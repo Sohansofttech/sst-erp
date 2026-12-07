@@ -30,6 +30,7 @@ import {
   type DailyCollectionSummary,
   type UpiConfigState,
 } from "@/components/admin/OfflineFeeCounter";
+import { FeeCollectionWorkspace } from "@/components/admin/FeeCollectionWorkspace";
 import { TabParamSync } from "@/components/shared/TabParamSync";
 
 const FEES_TABS = ["overview", "invoices", "structures", "collection", "receipts", "concessions", "refunds", "team"] as const;
@@ -57,6 +58,7 @@ export default function FeesFinancePage() {
   const [activeTab, setActiveTab] = useState<
     "overview" | "invoices" | "structures" | "collection" | "receipts" | "concessions" | "refunds" | "team"
   >("invoices");
+  const [collectionView, setCollectionView] = useState<"workspace" | "counter">("workspace");
   const [editingStructureId, setEditingStructureId] = useState<string | null>(null);
   const [structureAcademicYearId, setStructureAcademicYearId] = useState("");
   const [structureSemester, setStructureSemester] = useState("1");
@@ -391,29 +393,62 @@ export default function FeesFinancePage() {
       )}
 
       {activeTab === "collection" && (
-        <OfflineFeeCounter
-          invoices={invoices}
-          upiConfig={upiConfig}
-          dailyCollection={dailyCollection}
-          onRefreshData={(dateStr) => fetchFeeData(activeDivisionId, dateStr)}
-          onReceiptReady={(receipt) => {
-            setSelectedReceipt({
-              receiptNumber: receipt.receiptNumber,
-              invoiceNumber: receipt.invoiceNumber,
-              studentName: receipt.studentName,
-              studentRoll: receipt.admissionNo,
-              classSection: receipt.classSection,
-              paymentMethod: receipt.paymentMethod,
-              transactionRef: receipt.transactionRef,
-              amount: receipt.amountPaid,
-              previousPaid: receipt.previousPaid,
-              remainingBalance: receipt.remainingBalance,
-              cashierName: receipt.cashierName,
-              date: receipt.paymentDate,
-            });
-            setIsReceiptModalOpen(true);
-          }}
-        />
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-white p-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={collectionView === "workspace" ? "primary" : "outline"}
+                onClick={() => setCollectionView("workspace")}
+              >
+                Accountant Collection Workspace
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={collectionView === "counter" ? "primary" : "outline"}
+                onClick={() => setCollectionView("counter")}
+              >
+                Offline Counter (Cash / POS / UPI QR)
+              </Button>
+            </div>
+          </div>
+
+          {collectionView === "workspace" ? (
+            <FeeCollectionWorkspace
+              onPaymentRecorded={() => fetchFeeData(activeDivisionId)}
+              onGenerateInvoice={(studentId) => {
+                setInvoiceStudentId(studentId);
+                setIsInvoiceModalOpen(true);
+              }}
+            />
+          ) : (
+            <OfflineFeeCounter
+              invoices={invoices}
+              upiConfig={upiConfig}
+              dailyCollection={dailyCollection}
+              onRefreshData={(dateStr) => fetchFeeData(activeDivisionId, dateStr)}
+              onReceiptReady={(receipt) => {
+                setSelectedReceipt({
+                  receiptNumber: receipt.receiptNumber,
+                  invoiceNumber: receipt.invoiceNumber,
+                  studentName: receipt.studentName,
+                  studentRoll: receipt.admissionNo,
+                  classSection: receipt.classSection,
+                  paymentMethod: receipt.paymentMethod,
+                  transactionRef: receipt.transactionRef,
+                  amount: receipt.amountPaid,
+                  previousPaid: receipt.previousPaid,
+                  remainingBalance: receipt.remainingBalance,
+                  cashierName: receipt.cashierName,
+                  date: receipt.paymentDate,
+                });
+                setIsReceiptModalOpen(true);
+              }}
+            />
+          )}
+        </div>
       )}
 
       {activeTab === "concessions" && (
