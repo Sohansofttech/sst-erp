@@ -6560,6 +6560,11 @@ export async function getEvents(institutionId: string) {
     const list = await db.event.findMany({
       where: { institutionId },
       orderBy: { eventDate: "asc" },
+      include: {
+        hostTeacher: {
+          include: { user: true },
+        },
+      },
     });
     return list || [];
   } catch (err: any) {
@@ -6577,8 +6582,22 @@ export async function createEvent(
     eventDate: Date;
     venue: string;
     organizer: string;
+    hostTeacherId?: string;
   }
 ) {
+  let hostTeacher: any = null;
+  if (data.hostTeacherId) {
+    hostTeacher = await db.teacher.findFirst({
+      where: { id: data.hostTeacherId, institutionId },
+      include: { user: true },
+    });
+    if (!hostTeacher) {
+      const err: any = new Error("Selected host faculty is not a teacher in this institution.");
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
   const event = await db.event.create({
     data: {
       institutionId,
@@ -6588,6 +6607,12 @@ export async function createEvent(
       eventDate: data.eventDate,
       venue: data.venue,
       organizer: data.organizer,
+      hostTeacherId: data.hostTeacherId || null,
+    },
+    include: {
+      hostTeacher: {
+        include: { user: true },
+      },
     },
   });
 
@@ -6601,6 +6626,21 @@ export async function createEvent(
     });
   } catch (notifErr: any) {
     console.warn("[createEvent] Notification warning:", notifErr?.message || notifErr);
+  }
+
+  // Notify the host teacher if one is assigned
+  if (hostTeacher?.userId) {
+    try {
+      await sendNotification({
+        institutionId,
+        title: "You are assigned as Campus Event Host",
+        message: `You have been assigned as the host faculty for "${event.title}" on ${new Date(event.eventDate).toLocaleDateString("en-IN")} at ${event.venue}.`,
+        category: "EVENT",
+        recipientUserIds: [hostTeacher.userId],
+      });
+    } catch (notifErr: any) {
+      console.warn("[createEvent] Host teacher notification warning:", notifErr?.message || notifErr);
+    }
   }
 
   return event;

@@ -55,6 +55,7 @@ export async function POST(req: NextRequest) {
       eventDate: new Date(body.eventDate),
       venue: body.venue,
       organizer: body.organizer || "Administrative Office",
+      hostTeacherId: body.hostTeacherId || undefined,
     });
 
     return NextResponse.json({

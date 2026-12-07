@@ -2392,6 +2392,7 @@ model Teacher {
   user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   timetableSlots   TimetableSlot[]
   mentoringRecords MentoringRecord[]
+  hostedEvents     Event[]           @relation("hostTeacher")
 
   @@unique([institutionId, employeeId])
   @@map("teachers")
@@ -2885,11 +2886,14 @@ model Event {
   eventDate     DateTime
   venue         String
   organizer     String
+  hostTeacherId String? @db.Uuid
   createdAt     DateTime @default(now())
 
-  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  institution Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  hostTeacher Teacher?   @relation("hostTeacher", fields: [hostTeacherId], references: [id], onDelete: SetNull)
 
   @@index([institutionId, eventDate])
+  @@index([hostTeacherId])
   @@map("events")
 }
 
