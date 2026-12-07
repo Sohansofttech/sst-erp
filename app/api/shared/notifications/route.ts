@@ -35,6 +35,9 @@ function resolveNotificationAction(
         }
         return { actionUrl: "/student/dashboard", actionLabel: "View Dashboard" };
       case "SYSTEM":
+        if (normTitle.includes("hostel")) {
+          return { actionUrl: "/student/campus-services", actionLabel: "View Hostel Allocation" };
+        }
         if (normTitle.includes("booking") || normTitle.includes("elective")) {
           return { actionUrl: "/student/campus-services", actionLabel: "View Campus Services" };
         }
@@ -59,6 +62,11 @@ function resolveNotificationAction(
       case "ACADEMIC":
         if (normTitle.includes("leave") || normTitle.includes("attendance")) {
           return { actionUrl: "/parent/attendance", actionLabel: "View Child Attendance" };
+        }
+        return { actionUrl: "/parent/dashboard", actionLabel: "View Dashboard" };
+      case "SYSTEM":
+        if (normTitle.includes("hostel")) {
+          return { actionUrl: "/parent/dashboard", actionLabel: "View Hostel Allocation" };
         }
         return { actionUrl: "/parent/dashboard", actionLabel: "View Dashboard" };
       default:

@@ -103,6 +103,7 @@ export async function GET(req: NextRequest) {
       activeAssignments,
       notifications,
       allResults,
+      hostelAllocation,
     ] = await Promise.all([
       // 2. Attendance summary (bounded to latest 500 records)
       db.attendanceRecord.findMany({
@@ -201,6 +202,19 @@ export async function GET(req: NextRequest) {
         },
         orderBy: { publishedAt: "desc" },
         take: 200,
+      }),
+      // 9. Active hostel allocation (if any)
+      db.hostelAllocation.findUnique({
+        where: { studentId },
+        select: {
+          id: true,
+          hostelName: true,
+          roomNumber: true,
+          bedNumber: true,
+          wardenName: true,
+          wardenContact: true,
+          allocatedDate: true,
+        },
       }),
     ]);
 
@@ -321,6 +335,17 @@ export async function GET(req: NextRequest) {
               isPassed: r.isPassed,
             })),
         cgpa: isParent ? undefined : dynamicCgpa,
+        hostelAllocation: hostelAllocation
+          ? {
+              id: hostelAllocation.id,
+              hostelName: hostelAllocation.hostelName,
+              roomNumber: hostelAllocation.roomNumber,
+              bedNumber: hostelAllocation.bedNumber,
+              wardenName: hostelAllocation.wardenName,
+              wardenContact: hostelAllocation.wardenContact,
+              allocatedDate: hostelAllocation.allocatedDate,
+            }
+          : null,
       },
     }, {
       headers: {

@@ -8,15 +8,14 @@ import { Button } from "@/components/shared/Button";
 import { FormInput } from "@/components/shared/FormInput";
 import { Table } from "@/components/shared/Table";
 import {
-  MessageSquare,
   Send,
   CheckCircle2,
   Clock,
   AlertCircle,
   UserCheck,
-  Calendar,
-  Layers,
 } from "lucide-react";
+
+type CertificateType = "BONAFIDE" | "TRANSFER" | "STUDY" | "OTHER";
 
 export default function StudentFeedbackPage() {
   const [queryList, setQueryList] = useState<any[]>([]);
@@ -24,6 +23,8 @@ export default function StudentFeedbackPage() {
 
   // Form state
   const [category, setCategory] = useState("ACADEMIC");
+  const [certificateType, setCertificateType] = useState<CertificateType>("BONAFIDE");
+  const [otherCertificateName, setOtherCertificateName] = useState("");
   const [priority, setPriority] = useState<"NORMAL" | "URGENT">("NORMAL");
   const [subject, setSubject] = useState("");
   const [description, setDescription] = useState("");
@@ -106,11 +107,43 @@ export default function StudentFeedbackPage() {
     };
   }, []);
 
+  const CERTIFICATE_OPTIONS = [
+    { value: "BONAFIDE", label: "Bonafide Certificate" },
+    { value: "TRANSFER", label: "Transfer Certificate" },
+    { value: "STUDY", label: "Study Certificate" },
+    { value: "OTHER", label: "Other Institution-Approved Request" },
+  ] as const;
+
+  const getSelectedCertificateLabel = () => {
+    if (certificateType === "OTHER") {
+      return otherCertificateName.trim() || "Other Institution-Approved Request";
+    }
+    return CERTIFICATE_OPTIONS.find((opt) => opt.value === certificateType)?.label || "Certificate Request";
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
     setSuccessMsg(null);
     setErrorMsg(null);
+
+    if (category === "CERTIFICATES" && certificateType === "OTHER" && !otherCertificateName.trim()) {
+      setErrorMsg("Please specify the requested certificate or document name.");
+      setSubmitting(false);
+      return;
+    }
+
+    const certLabel = category === "CERTIFICATES" ? getSelectedCertificateLabel() : "";
+    const finalSubject =
+      category === "CERTIFICATES"
+        ? subject.trim()
+          ? `${certLabel} - ${subject.trim()}`
+          : `${certLabel} Request`
+        : subject.trim();
+    const finalDescription =
+      category === "CERTIFICATES"
+        ? `Certificate / Document Type: ${certLabel}\n${description.trim()}`
+        : description.trim();
 
     try {
       const res = await fetch("/api/student/queries", {
@@ -119,9 +152,9 @@ export default function StudentFeedbackPage() {
         credentials: "include",
         body: JSON.stringify({
           category,
-          subject: subject.trim(),
-          description: description.trim(),
-          message: description.trim(),
+          subject: finalSubject,
+          description: finalDescription,
+          message: finalDescription,
           priority,
         }),
       });
@@ -130,6 +163,7 @@ export default function StudentFeedbackPage() {
         setSuccessMsg("Query submitted successfully to campus administration. In-app tracking active.");
         setSubject("");
         setDescription("");
+        setOtherCertificateName("");
         fetchQueries();
       } else {
         setErrorMsg(json.error || "Failed to submit query.");
@@ -193,6 +227,7 @@ export default function StudentFeedbackPage() {
                     <option value="INFRASTRUCTURE">Campus Infrastructure</option>
                     <option value="HOSTEL">Hostel & Dining</option>
                     <option value="FEE">Fee Clarification</option>
+                    <option value="CERTIFICATES">Certificates &amp; Document Requests</option>
                     <option value="GENERAL">General Inquiries</option>
                   </select>
                 </div>
@@ -212,11 +247,45 @@ export default function StudentFeedbackPage() {
                 </div>
               </div>
 
+              {category === "CERTIFICATES" && (
+                <div className="p-3.5 rounded-xl border border-[#123B5A]/20 bg-[#F8FAFC] space-y-3">
+                  <div>
+                    <label className="block text-[13px] font-semibold text-[#123B5A] mb-1">
+                      Select Certificate / Document Type
+                    </label>
+                    <select
+                      value={certificateType}
+                      onChange={(e) => setCertificateType(e.target.value as CertificateType)}
+                      className="w-full px-3 py-2 text-xs border border-[#CBD5E1] rounded-lg bg-white text-[#1E293B]"
+                    >
+                      <option value="BONAFIDE">Bonafide Certificate</option>
+                      <option value="TRANSFER">Transfer Certificate</option>
+                      <option value="STUDY">Study Certificate</option>
+                      <option value="OTHER">Other Institution-Approved Request</option>
+                    </select>
+                  </div>
+
+                  {certificateType === "OTHER" && (
+                    <FormInput
+                      label="Specify Document / Certificate Name"
+                      value={otherCertificateName}
+                      onChange={(e) => setOtherCertificateName(e.target.value)}
+                      placeholder="e.g. Character Certificate, Fee Paid Certificate, Migration Certificate"
+                      required
+                    />
+                  )}
+                </div>
+              )}
+
               <FormInput
-                label="Query Subject"
+                label={category === "CERTIFICATES" ? "Request Title / Purpose" : "Query Subject"}
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
-                placeholder="e.g. Clarification on Semester 4 Elective Form"
+                placeholder={
+                  category === "CERTIFICATES"
+                    ? "e.g. For Passport Verification / Scholarship Application"
+                    : "e.g. Clarification on Semester 4 Elective Form"
+                }
                 required
               />
 
@@ -266,7 +335,7 @@ export default function StudentFeedbackPage() {
                     header: "Category",
                     cell: (item: any) => (
                       <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-[#E2E8F0] text-[#334155]">
-                        {item.category}
+                        {item.category === "CERTIFICATES" ? "Certificates & Documents" : item.category}
                       </span>
                     ),
                   },
