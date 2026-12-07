@@ -20,7 +20,7 @@ export interface ClientSessionIdentityInput {
   exp?: number;
   institutionId?: string | null;
   role?: string | null;
-  permissions?: string[];
+  permissions?: string[] | null;
 }
 
 export interface ClientSessionUser
@@ -100,6 +100,11 @@ export function getClientSessionIdentity(
   const subject = session.userId || session.email;
   if (!subject) return null;
 
+  const normalizedPermissions =
+    Array.isArray(session.permissions) && session.permissions.length > 0
+      ? [...session.permissions].sort()
+      : null;
+
   return JSON.stringify([
     subject,
     session.jti || null,
@@ -107,7 +112,7 @@ export function getClientSessionIdentity(
     session.exp ?? null,
     session.institutionId || null,
     (session.role || "").toUpperCase(),
-    Array.isArray(session.permissions) ? [...session.permissions].sort() : null,
+    normalizedPermissions,
   ]);
 }
 
