@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,7 +36,29 @@ import { TabParamSync } from "@/components/shared/TabParamSync";
 
 const FEES_TABS = ["overview", "invoices", "structures", "collection", "receipts", "concessions", "refunds", "team"] as const;
 
+function FeeViewParamSyncInner({
+  onTabReset,
+  onViewChange,
+}: {
+  onTabReset: () => void;
+  onViewChange: (view: "workspace" | "counter") => void;
+}) {
+  const searchParams = useSearchParams();
+  const tab = searchParams.get("tab");
+  const view = searchParams.get("view");
+
+  useEffect(() => {
+    if (!tab) {
+      onTabReset();
+    }
+    onViewChange(view === "counter" ? "counter" : "workspace");
+  }, [tab, view, onTabReset, onViewChange]);
+
+  return null;
+}
+
 export default function FeesFinancePage() {
+  const router = useRouter();
   const { students, academicYears } = useInstitution();
   const { activeDivisionId } = useDivision();
   const [directoryStudents, setDirectoryStudents] = useState<any[]>([]);
@@ -57,7 +80,7 @@ export default function FeesFinancePage() {
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [activeTab, setActiveTab] = useState<
     "overview" | "invoices" | "structures" | "collection" | "receipts" | "concessions" | "refunds" | "team"
-  >("invoices");
+  >("overview");
   const [collectionView, setCollectionView] = useState<"workspace" | "counter">("workspace");
   const [editingStructureId, setEditingStructureId] = useState<string | null>(null);
   const [structureAcademicYearId, setStructureAcademicYearId] = useState("");
@@ -129,9 +152,51 @@ export default function FeesFinancePage() {
     }
   };
 
+  const updateFeeRouteParams = useCallback(
+    (nextTab: string, nextView?: "workspace" | "counter") => {
+      const params = new URLSearchParams(
+        typeof window !== "undefined" ? window.location.search : "",
+      );
+      params.set("tab", nextTab);
+      if (nextTab === "collection") {
+        if (nextView === "counter") {
+          params.set("view", "counter");
+        } else {
+          params.delete("view");
+        }
+      } else {
+        params.delete("view");
+      }
+      router.replace(`/admin/fees?${params.toString()}`, { scroll: false });
+    },
+    [router],
+  );
+
+  const handleSelectTab = useCallback(
+    (tabId: typeof FEES_TABS[number]) => {
+      setActiveTab(tabId);
+      updateFeeRouteParams(tabId, tabId === "collection" ? collectionView : undefined);
+    },
+    [collectionView, updateFeeRouteParams],
+  );
+
+  const handleSelectCollectionView = useCallback(
+    (view: "workspace" | "counter") => {
+      setCollectionView(view);
+      updateFeeRouteParams("collection", view);
+    },
+    [updateFeeRouteParams],
+  );
+
+  const handleResetToDashboard = useCallback(() => {
+    setActiveTab("overview");
+  }, []);
+
   useEffect(() => {
     if (typeof window !== "undefined") {
-      const tab = new URLSearchParams(window.location.search).get("tab");
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get("tab");
+      const view = params.get("view");
       if (
         tab === "overview" ||
         tab === "invoices" ||
@@ -139,10 +204,14 @@ export default function FeesFinancePage() {
         tab === "collection" ||
         tab === "receipts" ||
         tab === "concessions" ||
-        tab === "refunds"
+        tab === "refunds" ||
+        tab === "team"
       ) {
         setActiveTab(tab);
+      } else {
+        setActiveTab("overview");
       }
+      setCollectionView(view === "counter" ? "counter" : "workspace");
     }
     fetchFeeData(activeDivisionId);
     fetch("/api/admin/students/directory?take=200")
@@ -311,6 +380,9 @@ export default function FeesFinancePage() {
 
       {/* Module Navigation Tabs */}
       <TabParamSync allowedTabs={FEES_TABS} onTabChange={(tab) => setActiveTab(tab as any)} />
+      <Suspense fallback={null}>
+        <FeeViewParamSyncInner onTabReset={handleResetToDashboard} onViewChange={setCollectionView} />
+      </Suspense>
       <div className="inline-flex flex-wrap items-center gap-1.5 rounded-xl bg-[#F1F5F9] p-1.5 border border-[#E2E8F0]">
         {[
           { id: "overview", label: "Overview", icon: TrendingUp },
@@ -325,8 +397,9 @@ export default function FeesFinancePage() {
           const Icon = tab.icon;
           return (
             <button
+              type="button"
               key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
+              onClick={() => handleSelectTab(tab.id as typeof FEES_TABS[number])}
               className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
                 activeTab === tab.id
                   ? "bg-[#123B5A] text-white shadow-xs"
@@ -400,7 +473,7 @@ export default function FeesFinancePage() {
                 type="button"
                 size="sm"
                 variant={collectionView === "workspace" ? "primary" : "outline"}
-                onClick={() => setCollectionView("workspace")}
+                onClick={() => handleSelectCollectionView("workspace")}
               >
                 Accountant Collection Workspace
               </Button>
@@ -408,7 +481,7 @@ export default function FeesFinancePage() {
                 type="button"
                 size="sm"
                 variant={collectionView === "counter" ? "primary" : "outline"}
-                onClick={() => setCollectionView("counter")}
+                onClick={() => handleSelectCollectionView("counter")}
               >
                 Offline Counter (Cash / POS / UPI QR)
               </Button>

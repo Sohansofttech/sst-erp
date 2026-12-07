@@ -1,0 +1,395 @@
+"use client";
+
+import React, { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { usePathname, useSearchParams } from "next/navigation";
+import {
+  BarChart3,
+  ChevronDown,
+  CreditCard,
+  Home,
+  Receipt,
+  Users,
+  X,
+} from "lucide-react";
+import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
+import { useInstitution } from "@/lib/store";
+import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
+import { cn } from "@/lib/utils";
+
+interface AccountantSidebarProps {
+  isOpen: boolean;
+  onClose: () => void;
+  userRole?: string;
+  userPermissions?: string[];
+}
+
+const NAV_STATE_STORAGE_KEY = "sst_accountant_sidebar_groups";
+
+export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
+  isOpen,
+  onClose,
+  userRole,
+  userPermissions = [],
+}) => {
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const { profile, institutionKind } = useInstitution();
+
+  const currentTab = (searchParams.get("tab") || "").toLowerCase();
+  const currentView = (searchParams.get("view") || "").toLowerCase();
+  const reportType = (searchParams.get("type") || "").toLowerCase();
+
+  const canFees = hasPermission(userPermissions, PERMISSIONS.FEES_READ, userRole);
+  const canStudents = hasPermission(userPermissions, PERMISSIONS.STUDENTS_READ, userRole);
+  const canFinanceReport = hasPermission(userPermissions, PERMISSIONS.REPORTS_FINANCE, userRole);
+  const canExpenseRead = hasPermission(userPermissions, PERMISSIONS.EXPENSE_READ, userRole);
+  const canExpenseReport = hasPermission(userPermissions, PERMISSIONS.EXPENSE_REPORT, userRole);
+  const canReportsGroup = canExpenseRead || canExpenseReport;
+
+  const isOfflineCounterActive =
+    pathname === "/admin/fees" && currentTab === "collection" && currentView === "counter";
+  const isDashboardActive = pathname === "/admin/fees" && currentTab === "";
+  const isOverviewActive = pathname === "/admin/fees" && currentTab === "overview";
+  const isFeeCollectionActive =
+    pathname === "/admin/fees" && currentTab === "collection" && currentView !== "counter";
+  const isInvoicesActive = pathname === "/admin/fees" && currentTab === "invoices";
+  const isStructuresActive = pathname === "/admin/fees" && currentTab === "structures";
+  const isReceiptsActive = pathname === "/admin/fees" && currentTab === "receipts";
+  const isConcessionsActive = pathname === "/admin/fees" && currentTab === "concessions";
+  const isRefundsActive = pathname === "/admin/fees" && currentTab === "refunds";
+
+  const isFinanceReportActive =
+    pathname.startsWith("/admin/reports") && reportType !== "expenses";
+  const isExpenseReportActive =
+    pathname.startsWith("/admin/reports") && reportType === "expenses";
+  const isExpensesActive = pathname.startsWith("/admin/expenses");
+  const isStudentsActive =
+    pathname === "/admin/students" ||
+    (pathname.startsWith("/admin/students/") && !pathname.startsWith("/admin/students/import"));
+
+  const isFinanceGroupActive =
+    (pathname === "/admin/fees" && currentTab !== "" && !isOfflineCounterActive) ||
+    isFinanceReportActive;
+  const isReportsGroupActive = isExpenseReportActive || isExpensesActive;
+
+  // Store user toggle overrides keyed by active group state so child navigation auto-expands cleanly
+  const [groupPrefs, setGroupPrefs] = useState<{
+    finance?: boolean;
+    reports?: boolean;
+  }>(() => {
+    if (typeof window === "undefined") return {};
+    try {
+      const saved = window.sessionStorage.getItem(NAV_STATE_STORAGE_KEY);
+      return saved ? (JSON.parse(saved) as { finance?: boolean; reports?: boolean }) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const financeOpen =
+    typeof groupPrefs.finance === "boolean" ? groupPrefs.finance : isFinanceGroupActive || true;
+  const reportsOpen =
+    typeof groupPrefs.reports === "boolean" ? groupPrefs.reports : isReportsGroupActive;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isOpen, onClose]);
+
+  const persistGroupState = (next: { finance?: boolean; reports?: boolean }) => {
+    if (typeof window === "undefined") return;
+    try {
+      window.sessionStorage.setItem(NAV_STATE_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const toggleFinance = () => {
+    setGroupPrefs((prev) => {
+      const next = { ...prev, finance: !financeOpen };
+      persistGroupState(next);
+      return next;
+    });
+  };
+
+  const toggleReports = () => {
+    setGroupPrefs((prev) => {
+      const next = { ...prev, reports: !reportsOpen };
+      persistGroupState(next);
+      return next;
+    });
+  };
+
+  const ensureGroupOpenOnChildClick = (group: "finance" | "reports") => {
+    setGroupPrefs((prev) => {
+      const next = { ...prev, [group]: true };
+      persistGroupState(next);
+      return next;
+    });
+    onClose();
+  };
+
+  const institutionInitials = useMemo(() => {
+    const trimmed = (profile?.name || "").trim();
+    if (!trimmed) return "ERP";
+    const parts = trimmed.split(/\s+/).filter(Boolean);
+    if (parts.length === 1) return parts[0].substring(0, 3).toUpperCase();
+    const stopWords = new Set(["OF", "AND", "&", "THE", "FOR", "IN", "AT"]);
+    const meaningful = parts.filter((p) => !stopWords.has(p.toUpperCase()));
+    const target = meaningful.length >= 2 ? meaningful : parts;
+    return target.slice(0, 3).map((p) => p[0]).join("").toUpperCase();
+  }, [profile?.name]);
+
+  const erpSubtitle =
+    institutionKind === "SCHOOL"
+      ? "School ERP"
+      : institutionKind === "ACADEMY"
+        ? "Academy ERP"
+        : institutionKind === "COLLEGE"
+          ? "College ERP"
+          : "School ERP";
+
+  const financeSubItems = [
+    { href: "/admin/fees?tab=overview", label: "Overview", active: isOverviewActive, visible: true },
+    { href: "/admin/fees?tab=structures", label: "Fee Structures", active: isStructuresActive, visible: true },
+    { href: "/admin/fees?tab=collection", label: "Fee Collection", active: isFeeCollectionActive, visible: true },
+    { href: "/admin/fees?tab=invoices", label: "Invoices", active: isInvoicesActive, visible: true },
+    { href: "/admin/fees?tab=receipts", label: "Payments & Receipts", active: isReceiptsActive, visible: true },
+    { href: "/admin/fees?tab=concessions", label: "Concessions", active: isConcessionsActive, visible: true },
+    { href: "/admin/fees?tab=refunds", label: "Refunds", active: isRefundsActive, visible: true },
+    { href: "/admin/reports?type=finance", label: "Financial Reports", active: isFinanceReportActive, visible: canFinanceReport },
+  ].filter((item) => item.visible);
+
+  const reportSubItems = [
+    { href: "/admin/expenses", label: "Expense Ledger", active: isExpensesActive, visible: canExpenseRead },
+    { href: "/admin/reports?type=expenses", label: "Expense Reports", active: isExpenseReportActive, visible: canExpenseReport },
+  ].filter((item) => item.visible);
+
+  return (
+    <>
+      {isOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/60 backdrop-blur-xs lg:hidden"
+          onClick={onClose}
+          aria-hidden="true"
+        />
+      )}
+
+      <aside
+        aria-label="Accountant Portal Navigation"
+        className={cn(
+          "fixed top-0 bottom-0 left-0 z-50 w-64 bg-[#0D223D] text-white flex flex-col transition-transform duration-300 ease-in-out shadow-xl",
+          "lg:static lg:h-full lg:shrink-0 lg:translate-x-0",
+          isOpen ? "translate-x-0" : "-translate-x-full",
+        )}
+      >
+        <div className="flex items-center justify-between gap-2 min-h-16 px-4 py-3 border-b border-white/10 shrink-0">
+          <Link
+            href="/admin/fees"
+            onClick={onClose}
+            className="flex items-center gap-3 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA] rounded-lg"
+          >
+            <div className="w-9 h-9 rounded-lg bg-white text-[#0D223D] flex items-center justify-center font-black text-xs shadow-xs shrink-0 overflow-hidden p-1">
+              <InstitutionLogo
+                logoUrl={profile?.logoUrl}
+                institutionName={profile?.name || "Institution"}
+                className="w-full h-full object-contain"
+                fallback={institutionInitials}
+              />
+            </div>
+            <div className="min-w-0">
+              <span
+                className="text-[13px] font-bold text-white block leading-snug line-clamp-2"
+                title={profile?.name || "Campus Portal"}
+              >
+                {profile?.name || "Campus Portal"}
+              </span>
+              <span className="text-[10.5px] font-medium text-[#93A8C4] block truncate mt-0.5">
+                {profile?.code ? `${profile.code} • ${erpSubtitle}` : erpSubtitle}
+              </span>
+            </div>
+          </Link>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close navigation menu"
+            className="lg:hidden p-1.5 rounded-lg text-white/80 hover:text-white hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1.5" aria-label="Primary">
+          {canFees && (
+            <Link
+              href="/admin/fees"
+              onClick={onClose}
+              className={cn(
+                "flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA]",
+                isDashboardActive
+                  ? "bg-[#166FE5] text-white font-semibold shadow-xs"
+                  : "text-[#E2E8F0] hover:bg-white/10 hover:text-white",
+              )}
+            >
+              <Home className="w-4 h-4 shrink-0 text-white" />
+              <span>Dashboard</span>
+            </Link>
+          )}
+
+          {canFees && (
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={toggleFinance}
+                aria-expanded={financeOpen}
+                aria-controls="accountant-finance-submenu"
+                className={cn(
+                  "w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-[13px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA]",
+                  isFinanceGroupActive
+                    ? "bg-[#1B3A63] text-white font-semibold"
+                    : "text-[#E2E8F0] hover:bg-white/10 hover:text-white",
+                )}
+              >
+                <span className="flex items-center gap-3 min-w-0">
+                  <CreditCard className="w-4 h-4 shrink-0 text-white" />
+                  <span className="truncate">Finance &amp; Accounts</span>
+                </span>
+                <ChevronDown
+                  className={cn(
+                    "w-4 h-4 shrink-0 text-white/80 transition-transform duration-200",
+                    financeOpen && "rotate-180",
+                  )}
+                />
+              </button>
+
+              <div
+                id="accountant-finance-submenu"
+                className={cn(
+                  "grid transition-[grid-template-rows,opacity] duration-200 ease-out",
+                  financeOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
+                )}
+              >
+                <div className="overflow-hidden">
+                  <div className="ml-5 pl-3 border-l border-white/15 space-y-0.5 py-0.5">
+                    {financeSubItems.map((sub) => (
+                      <Link
+                        key={sub.href}
+                        href={sub.href}
+                        onClick={() => ensureGroupOpenOnChildClick("finance")}
+                        tabIndex={financeOpen ? 0 : -1}
+                        className={cn(
+                          "block px-3 py-2 rounded-lg text-[12.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA]",
+                          sub.active
+                            ? "bg-[#166FE5] text-white font-semibold shadow-xs"
+                            : "text-[#CBD5E1] hover:bg-white/10 hover:text-white",
+                        )}
+                      >
+                        {sub.label}
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {canStudents && (
+            <Link
+              href="/admin/students"
+              onClick={onClose}
+              className={cn(
+                "flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA]",
+                isStudentsActive
+                  ? "bg-[#166FE5] text-white font-semibold shadow-xs"
+                  : "text-[#E2E8F0] hover:bg-white/10 hover:text-white",
+              )}
+            >
+              <Users className="w-4 h-4 shrink-0 text-white" />
+              <span>Student Directory</span>
+            </Link>
+          )}
+
+          {canFees && (
+            <Link
+              href="/admin/fees?tab=collection&view=counter"
+              onClick={onClose}
+              className={cn(
+                "flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA]",
+                isOfflineCounterActive
+                  ? "bg-[#166FE5] text-white font-semibold shadow-xs"
+                  : "text-[#E2E8F0] hover:bg-white/10 hover:text-white",
+              )}
+            >
+              <Receipt className="w-4 h-4 shrink-0 text-white" />
+              <span>Offline Fee Counter</span>
+            </Link>
+          )}
+
+          {canReportsGroup && reportSubItems.length > 0 && (
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={toggleReports}
+                aria-expanded={reportsOpen}
+                aria-controls="accountant-reports-submenu"
+                className={cn(
+                  "w-full flex items-center justify-between px-3 py-2.5 rounded-lg text-[13px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA]",
+                  isReportsGroupActive
+                    ? "bg-[#1B3A63] text-white font-semibold"
+                    : "text-[#E2E8F0] hover:bg-white/10 hover:text-white",
+                )}
+              >
+                <span className="flex items-center gap-3 min-w-0">
+                  <BarChart3 className="w-4 h-4 shrink-0 text-white" />
+                  <span className="truncate">Reports</span>
+                </span>
+                <ChevronDown
+                  className={cn(
+                    "w-4 h-4 shrink-0 text-white/80 transition-transform duration-200",
+                    reportsOpen && "rotate-180",
+                  )}
+                />
+              </button>
+
+              <div
+                id="accountant-reports-submenu"
+                className={cn(
+                  "grid transition-[grid-template-rows,opacity] duration-200 ease-out",
+                  reportsOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
+                )}
+              >
+                <div className="overflow-hidden">
+                  <div className="ml-5 pl-3 border-l border-white/15 space-y-0.5 py-0.5">
+                    {reportSubItems.map((sub) => (
+                      <Link
+                        key={sub.href}
+                        href={sub.href}
+                        onClick={() => ensureGroupOpenOnChildClick("reports")}
+                        tabIndex={reportsOpen ? 0 : -1}
+                        className={cn(
+                          "block px-3 py-2 rounded-lg text-[12.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA]",
+                          sub.active
+                            ? "bg-[#166FE5] text-white font-semibold shadow-xs"
+                            : "text-[#CBD5E1] hover:bg-white/10 hover:text-white",
+                        )}
+                      >
+                        {sub.label}
+                      </Link>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </nav>
+      </aside>
+    </>
+  );
+};

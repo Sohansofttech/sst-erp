@@ -7,6 +7,7 @@ import { useInstitution } from "@/lib/store";
 import { useDivision, ALL_DIVISIONS_ID } from "@/lib/division-store";
 import { cn } from "@/lib/utils";
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
+import { AccountantSidebar } from "./AccountantSidebar";
 import { getTerminology, isFeatureEnabled } from "@/lib/institution-type-config";
 import {
   getRoleLandingRoute,
@@ -95,6 +96,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   const pathname = usePathname();
   const { profile, activeAcademicYear, isAcademicYearsLoading, institutionKind } = useInstitution();
   const isRoleResolved = Boolean(userRole && userRole.trim().length > 0);
+  const isAccountant = isRoleResolved && (userRole || "").toUpperCase() === "ACCOUNTANT";
   const isDeptStaff = isRoleResolved && isDepartmentalRole(userRole);
   const homeHref = !isRoleResolved ? "/admin" : isDeptStaff ? getRoleLandingRoute(userRole) : "/admin";
   const badgeText = !isRoleResolved
@@ -141,6 +143,17 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
     { href: "/admin/audit-logs", label: "Audit Logs", icon: History },
     { href: "/admin/support", label: "Support & Helpdesk", icon: HelpCircle },
   ];
+
+  if (isAccountant) {
+    return (
+      <AccountantSidebar
+        isOpen={isOpen}
+        onClose={onClose}
+        userRole={userRole}
+        userPermissions={userPermissions}
+      />
+    );
+  }
 
   return (
     <>

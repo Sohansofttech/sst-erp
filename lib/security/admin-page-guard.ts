@@ -52,6 +52,9 @@ export function isAdminPageAuthorized(
   if (cleanPath.startsWith("/admin/fees")) {
     return hasPermission(permissions, PERMISSIONS.FEES_READ, roleUpper);
   }
+  if (cleanPath.startsWith("/admin/expenses")) {
+    return hasPermission(permissions, PERMISSIONS.EXPENSE_READ, roleUpper);
+  }
   if (cleanPath.startsWith("/admin/hostel")) {
     return hasPermission(permissions, PERMISSIONS.HOSTEL_READ, roleUpper);
   }
@@ -65,7 +68,10 @@ export function isAdminPageAuthorized(
     return hasPermission(permissions, PERMISSIONS.STUDENTS_READ, roleUpper);
   }
   if (cleanPath.startsWith("/admin/reports")) {
-    return hasPermission(permissions, PERMISSIONS.REPORTS_FINANCE, roleUpper);
+    return (
+      hasPermission(permissions, PERMISSIONS.REPORTS_FINANCE, roleUpper) ||
+      hasPermission(permissions, PERMISSIONS.EXPENSE_REPORT, roleUpper)
+    );
   }
 
   return false;

@@ -1,8 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useInstitution } from "@/lib/store";
 import { fetchClientSession } from "@/lib/auth/client-session";
 import {
@@ -20,7 +19,7 @@ import {
 import { NotificationDropdown } from "@/components/shared/NotificationDropdown";
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
 import { ChangePasswordModal } from "../shared/ChangePasswordModal";
-import { ROLE_LABELS } from "@/lib/security/rbac";
+import { isFullAdminRole, ROLE_LABELS } from "@/lib/security/rbac";
 import { DivisionSwitcher } from "@/components/layout/DivisionSwitcher";
 
 interface AdminHeaderProps {
@@ -30,17 +29,19 @@ interface AdminHeaderProps {
 }
 
 export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userRole, initialUser }) => {
-  const router = useRouter();
   const {
     profile,
     activeAcademicYear,
     academicYears,
     isAcademicYearsLoading,
     setActiveAcademicYear,
+    institutionKind,
   } = useInstitution();
   const [showYearMenu, setShowYearMenu] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
+  const yearMenuRef = useRef<HTMLDivElement>(null);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
 
   // Authenticated user identity derived from trusted server session
   const [fetchedUser, setFetchedUser] = useState<{
@@ -76,9 +77,41 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
     };
   }, [initialUser]);
 
+  useEffect(() => {
+    const handleOutside = (event: MouseEvent) => {
+      if (yearMenuRef.current && !yearMenuRef.current.contains(event.target as Node)) {
+        setShowYearMenu(false);
+      }
+      if (profileMenuRef.current && !profileMenuRef.current.contains(event.target as Node)) {
+        setShowProfileMenu(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setShowYearMenu(false);
+        setShowProfileMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, []);
+
   const resolvedRole = (currentUser?.role || userRole || "").toUpperCase();
   const isInstitutionAdminRole =
     resolvedRole === "ADMIN" || resolvedRole === "INSTITUTION_ADMIN";
+  const isAccountantRole = resolvedRole === "ACCOUNTANT";
+  const erpSubtitle =
+    institutionKind === "SCHOOL"
+      ? "School ERP"
+      : institutionKind === "ACADEMY"
+        ? "Academy ERP"
+        : institutionKind === "COLLEGE"
+          ? "College ERP"
+          : "School ERP";
 
   const displayedName = isInstitutionAdminRole
     ? "Darshan"
@@ -121,6 +154,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
       {/* Left: Mobile Toggle & Institution Name */}
       <div className="flex items-center gap-3">
         <button
+          type="button"
           onClick={onToggleSidebar}
           className="lg:hidden p-2 rounded-lg text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9] transition-colors cursor-pointer"
           aria-label="Toggle Navigation"
@@ -142,7 +176,9 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
               {profile.name}
             </h1>
             <p className="text-[11px] text-[#64748B] font-medium hidden sm:block">
-              {profile.code} • {profile.type}
+              {isAccountantRole
+                ? `${profile.code ? `${profile.code} • ` : ""}${erpSubtitle}`
+                : `${profile.code} • ${profile.type}`}
             </p>
           </div>
         </div>
@@ -161,10 +197,16 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
         </Link>
 
         {/* Active Academic Year Switcher */}
-        <div className="relative">
+        <div className="relative" ref={yearMenuRef}>
           <button
-            onClick={() => setShowYearMenu(!showYearMenu)}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#1E293B] transition-colors cursor-pointer"
+            type="button"
+            onClick={() => {
+              setShowYearMenu(!showYearMenu);
+              setShowProfileMenu(false);
+            }}
+            aria-expanded={showYearMenu}
+            aria-haspopup="menu"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#1E293B] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
             title="Switch Active Academic Year"
           >
             <Calendar className="w-4 h-4 text-[#F5A000]" />
@@ -183,7 +225,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
           </button>
 
           {showYearMenu && (
-            <div className="absolute right-0 mt-2 w-56 bg-white rounded-xl shadow-lg border border-[#E2E8F0] p-1.5 z-40 animate-in fade-in zoom-in-95">
+            <div role="menu" aria-label="Select Active Academic Year" className="absolute right-0 mt-2 w-56 bg-white rounded-xl shadow-lg border border-[#E2E8F0] p-1.5 z-40 animate-in fade-in zoom-in-95">
               <div className="px-3 py-2 text-[11px] font-bold text-[#64748B] uppercase tracking-wider border-b border-[#F1F5F9]">
                 Select Active Year
               </div>
@@ -199,6 +241,8 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                 ) : (
                   academicYears.map((ay) => (
                     <button
+                      type="button"
+                      role="menuitem"
                       key={ay.id}
                       onClick={() => {
                         setActiveAcademicYear(ay.id);
@@ -231,10 +275,16 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
         <NotificationDropdown />
 
         {/* User Profile */}
-        <div className="relative">
+        <div className="relative" ref={profileMenuRef}>
           <button
-            onClick={() => setShowProfileMenu(!showProfileMenu)}
-            className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-[#F1F5F9] transition-colors cursor-pointer"
+            type="button"
+            onClick={() => {
+              setShowProfileMenu(!showProfileMenu);
+              setShowYearMenu(false);
+            }}
+            aria-expanded={showProfileMenu}
+            aria-haspopup="menu"
+            className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-[#F1F5F9] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
             aria-label="User Profile Menu"
           >
             <div className="w-8 h-8 rounded-full bg-[#123B5A] text-white flex items-center justify-center font-bold text-xs ring-2 ring-[#F5A000]/20">
@@ -252,7 +302,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
           </button>
 
           {showProfileMenu && (
-            <div className="absolute right-0 mt-2 w-56 bg-white rounded-xl shadow-lg border border-[#E2E8F0] p-1.5 z-40 animate-in fade-in">
+            <div role="menu" aria-label="User Account Actions" className="absolute right-0 mt-2 w-56 bg-white rounded-xl shadow-lg border border-[#E2E8F0] p-1.5 z-40 animate-in fade-in">
               <div className="px-3 py-2 border-b border-[#F1F5F9]">
                 <p className="text-xs font-bold text-[#1E293B] truncate">
                   {displayedName}
@@ -266,21 +316,29 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                 </div>
               </div>
               <div className="py-1">
-                <Link
-                  href="/admin/settings"
-                  onClick={() => setShowProfileMenu(false)}
-                  className="flex items-center gap-2 px-3 py-2 text-xs rounded-lg text-[#1E293B] hover:bg-[#F8FAFC]"
-                >
-                  <User className="w-3.5 h-3.5 text-[#64748B]" /> Institution Profile
-                </Link>
-                <Link
-                  href="/admin/roles-permissions"
-                  onClick={() => setShowProfileMenu(false)}
-                  className="flex items-center gap-2 px-3 py-2 text-xs rounded-lg text-[#1E293B] hover:bg-[#F8FAFC]"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-[#F5A000]" /> Roles & Access
-                </Link>
+                {isFullAdminRole(resolvedRole) && (
+                  <>
+                    <Link
+                      role="menuitem"
+                      href="/admin/settings"
+                      onClick={() => setShowProfileMenu(false)}
+                      className="flex items-center gap-2 px-3 py-2 text-xs rounded-lg text-[#1E293B] hover:bg-[#F8FAFC]"
+                    >
+                      <User className="w-3.5 h-3.5 text-[#64748B]" /> Institution Profile
+                    </Link>
+                    <Link
+                      role="menuitem"
+                      href="/admin/roles-permissions"
+                      onClick={() => setShowProfileMenu(false)}
+                      className="flex items-center gap-2 px-3 py-2 text-xs rounded-lg text-[#1E293B] hover:bg-[#F8FAFC]"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-[#F5A000]" /> Roles & Access
+                    </Link>
+                  </>
+                )}
                 <button
+                  type="button"
+                  role="menuitem"
                   onClick={() => {
                     setShowProfileMenu(false);
                     setIsPasswordModalOpen(true);
@@ -290,6 +348,8 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                   <KeyRound className="w-3.5 h-3.5 text-[#F5A000]" /> Security & Password
                 </button>
                 <button
+                  type="button"
+                  role="menuitem"
                   onClick={() => {
                     setShowProfileMenu(false);
                     handleLogout();

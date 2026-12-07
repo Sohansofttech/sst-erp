@@ -33,6 +33,8 @@ export interface ResolvedDivisionContext extends ResolvedAdminContext {
 export interface DivisionContextOptions extends AdminContextOptions {
   /** If true, allows execution without an active division (for cross-division aggregate dashboards) */
   allowUnscoped?: boolean;
+  /** If true, an Accountant with no explicit division memberships retains institution-wide access */
+  allowInstitutionWideAccountant?: boolean;
 }
 
 export interface ExtractedDivisionSelection {
@@ -227,6 +229,32 @@ export async function resolveDivisionContext(
   const permittedIds = validMemberships.map((m) => m.divisionId);
 
   if (permittedIds.length === 0) {
+    if (options?.allowInstitutionWideAccountant && roleUpper === "ACCOUNTANT") {
+      if (targetDivisionId) {
+        const targetDiv = await db.institutionDivision.findUnique({
+          where: { id: targetDivisionId },
+          select: { id: true, code: true, name: true, type: true, status: true, institutionId: true },
+        });
+        if (!targetDiv || targetDiv.institutionId !== institutionId || targetDiv.status !== "ACTIVE") {
+          throw new ForbiddenError("Security Violation: Division does not belong to the verified institution.");
+        }
+        return {
+          ...adminContext,
+          activeDivisionId: targetDiv.id,
+          activeDivisionCode: targetDiv.code,
+          activeDivisionName: targetDiv.name,
+          activeDivisionType: targetDiv.type,
+          isInstitutionWideAdmin: false,
+          permittedDivisionIds: [targetDiv.id],
+        };
+      }
+      return {
+        ...adminContext,
+        activeDivisionId: undefined,
+        isInstitutionWideAdmin: false,
+        permittedDivisionIds: [],
+      };
+    }
     throw new ForbiddenError("Access denied: You have no active division assignments in this institution.");
   }
 
@@ -286,6 +314,13 @@ export async function resolveAuthorizedDivisionFilter(
   }
 
   if (!context.isInstitutionWideAdmin) {
+    if (
+      options?.allowInstitutionWideAccountant &&
+      (context.userRole || "").toUpperCase() === "ACCOUNTANT" &&
+      context.permittedDivisionIds.length === 0
+    ) {
+      return { context, divisionId: undefined };
+    }
     const fallbackDivId = context.permittedDivisionIds[0];
     if (!fallbackDivId) {
       throw new ForbiddenError("Security Violation: No authorized division context available.");

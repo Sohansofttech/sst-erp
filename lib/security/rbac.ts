@@ -255,6 +255,12 @@ export function canAccessAdminPage(
   if (pathname === "/admin/students" || pathname.startsWith("/admin/students/")) {
     return hasPermission(permissions, PERMISSIONS.STUDENTS_READ, role);
   }
+  if (pathname.startsWith("/admin/reports")) {
+    return (
+      hasPermission(permissions, PERMISSIONS.REPORTS_FINANCE, role) ||
+      hasPermission(permissions, PERMISSIONS.EXPENSE_REPORT, role)
+    );
+  }
   return false;
 }
 

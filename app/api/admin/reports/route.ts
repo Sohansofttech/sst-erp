@@ -20,9 +20,15 @@ import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 export async function GET(req: NextRequest) {
   try {
     const reportType = (req.nextUrl.searchParams.get("type") || "overview").toLowerCase();
+    const isFinanceReport = reportType === "finance";
     const context = await resolveDivisionContext(req, undefined, {
       allowUnscoped: true,
-      ...(reportType === "finance" ? { requiredPermission: PERMISSIONS.REPORTS_FINANCE } : {}),
+      ...(isFinanceReport
+        ? {
+            requiredPermission: PERMISSIONS.REPORTS_FINANCE,
+            allowInstitutionWideAccountant: true,
+          }
+        : {}),
     });
     await requireReadReq(req, context.institutionId);
     const institutionId = context.institutionId;
@@ -38,10 +44,16 @@ export async function GET(req: NextRequest) {
     const startDate = startDateStr ? new Date(startDateStr) : undefined;
     const endDate = endDateStr ? new Date(endDateStr) : undefined;
 
+    const isUnscopedAccountant =
+      isFinanceReport &&
+      !context.isInstitutionWideAdmin &&
+      (context.userRole || "").toUpperCase() === "ACCOUNTANT" &&
+      context.permittedDivisionIds.length === 0;
+
     // Resolve target division ID
     let targetDivisionId: string | undefined = undefined;
     if (divisionIdParam === "__ALL__") {
-      if (!context.isInstitutionWideAdmin) {
+      if (!context.isInstitutionWideAdmin && !isUnscopedAccountant) {
         return NextResponse.json(
           { success: false, error: "Security Violation: Institution-wide reporting requires institution-wide admin access." },
           { status: 403 }
@@ -49,7 +61,7 @@ export async function GET(req: NextRequest) {
       }
     } else if (divisionIdParam) {
       targetDivisionId = divisionIdParam;
-    } else if (!context.isInstitutionWideAdmin) {
+    } else if (!context.isInstitutionWideAdmin && !isUnscopedAccountant) {
       targetDivisionId = context.activeDivisionId || context.permittedDivisionIds[0];
       if (!targetDivisionId) {
         return NextResponse.json(
@@ -67,7 +79,7 @@ export async function GET(req: NextRequest) {
           { status: 400 }
         );
       }
-      if (!context.isInstitutionWideAdmin && !context.permittedDivisionIds.includes(targetDivisionId)) {
+      if (!context.isInstitutionWideAdmin && !isUnscopedAccountant && !context.permittedDivisionIds.includes(targetDivisionId)) {
         return NextResponse.json(
           { success: false, error: "Security Violation: You are not authorized to view reports for this division." },
           { status: 403 }

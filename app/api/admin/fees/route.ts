@@ -28,6 +28,7 @@ export async function GET(req: NextRequest) {
   try {
     const { context: { institutionId }, divisionId } = await resolveAuthorizedDivisionFilter(req, {
       requiredPermission: PERMISSIONS.FEES_READ,
+      allowInstitutionWideAccountant: true,
     });
     await requireReadReq(req, institutionId);
     const studentId = req.nextUrl.searchParams.get("studentId") || undefined;
