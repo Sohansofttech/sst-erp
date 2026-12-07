@@ -2,7 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { clearClientSessionCache } from "@/lib/auth/client-session";
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
@@ -50,6 +50,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   institutionLogo,
 }) => {
   const pathname = usePathname();
+  const router = useRouter();
   const userRole = portalType || "STUDENT";
   const institutionName = propInstitutionName || "Campus Portal";
   const userInfo = {
@@ -99,7 +100,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   const navItems = pathname.startsWith("/subscriptions")
-    ? subscriptionNavItems
+    ? isInstitutionAdmin
+      ? subscriptionNavItems.filter(({ href }) =>
+          href !== "/subscriptions/reports" && href !== "/subscriptions/settings"
+        )
+      : subscriptionNavItems
     : isParent
       ? parentNavItems
       : studentNavItems;
@@ -125,9 +130,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         document.cookie = "erp_active_child=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT";
       }
       await fetch("/api/auth/me", { method: "POST", credentials: "include" });
-      window.location.href = "/login";
+      router.replace("/login");
     } catch {
-      window.location.href = "/login";
+      router.replace("/login");
     }
   };
 

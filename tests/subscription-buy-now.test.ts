@@ -42,10 +42,11 @@ test("plan cards expose a Buy Now action", () => {
 
 test("dashboard subscription CTAs lead to the authoritative billing page", () => {
   assert.equal(banner.includes('href="/subscription"'), false, "legacy link removed");
-  assert.match(banner, /href="\/admin\/subscriptions"/);
+  assert.match(banner, /href="\/subscriptions"/);
 });
 
 test("institution sidebar shows only one subscription billing entry", () => {
-  assert.match(sidebar, /href: "\/admin\/subscriptions"/);
+  assert.match(sidebar, /href: "\/subscriptions", label: "Subscription Center"/);
+  assert.equal(sidebar.includes('href: "/subscription"'), false, "legacy link removed");
   assert.equal(sidebar.includes("Central Subscriptions & Billing"), false, "duplicate entry removed");
 });

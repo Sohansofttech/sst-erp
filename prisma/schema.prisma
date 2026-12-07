@@ -3612,9 +3612,49 @@ model Invoice {
   institution  PlatformInstitution              @relation(fields: [institutionId], references: [id], onDelete: Restrict)
   subscription InstitutionSubscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
   payments     Payment[]
+  checkoutRequest SubscriptionCheckoutRequest?
 
   @@index([institutionId, status])
   @@index([issuedAt])
+  @@unique([id, institutionId], map: "Invoice_id_institutionId_key")
+
+}
+
+model BillingHandoff {
+  id            String    @id @default(uuid()) @db.Uuid
+  tokenHash     String    @unique @db.VarChar(64)
+  userId        String
+  institutionId String
+  passwordSignature String  @db.VarChar(64)
+  expiresAt     DateTime
+  consumedAt    DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([expiresAt], map: "BillingHandoff_expiresAt_idx")
+  @@index([userId, institutionId, createdAt], map: "BillingHandoff_user_inst_created_idx")
+  @@map("BillingHandoff")
+
+}
+
+model SubscriptionCheckoutRequest {
+  id                 String   @id @default(uuid()) @db.Uuid
+  institutionId      String   @db.Uuid
+  requestedByUserId  String
+  idempotencyKeyHash String   @db.VarChar(64)
+  requestHash        String   @db.VarChar(64)
+  intentHash         String   @db.VarChar(64)
+  status             String   @default("READY") @db.VarChar(32)
+  invoiceId          String   @db.Uuid
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  invoice Invoice @relation(fields: [invoiceId, institutionId], references: [id, institutionId], onDelete: Restrict)
+
+  @@unique([institutionId, idempotencyKeyHash], map: "sc_checkout_inst_key")
+  @@unique([invoiceId, institutionId], map: "sc_checkout_invoice_inst_key")
+  @@index([institutionId, status, createdAt], map: "sc_checkout_inst_status_created_idx")
+  @@index([status, updatedAt], map: "sc_checkout_status_updated_idx")
+  @@map("SubscriptionCheckoutRequest")
 
 }
 

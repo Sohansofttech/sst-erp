@@ -13,16 +13,23 @@ import {
 import { createAndPersistOrder } from "@/lib/billing/order-persistence";
 import { FREE_TRIAL_PLAN_CODE } from "@/lib/billing/subscription-period";
 import { applySubscriptionPurchase } from "@/lib/billing/subscription-settlement";
+import {
+  fingerprintCheckoutIntent,
+  fingerprintCheckoutRequest,
+  hashCheckoutIdempotencyKey,
+} from "@/lib/subscriptions/checkout-idempotency";
+import { reconcileSubscriptionOrderByReceipt } from "@/lib/billing/subscription-order-recovery";
 import { isPlanCompatible } from "@/lib/institution-type-config";
 
 const requestSchema = z.object({
   planId: z.uuid(),
   renewalSubscriptionId: z.uuid().nullable().optional(),
+  idempotencyKey: z.uuid(),
 });
 
 function errorResponse(error: unknown) {
   if (error instanceof BillingIntegrationError) {
-    return NextResponse.json({ success: false, error: error.message }, { status: error.statusCode });
+    return NextResponse.json({ success: false, error: error.message, code: error.code }, { status: error.statusCode });
   }
   if (error instanceof UnauthorizedError) {
     return NextResponse.json({ success: false, error: error.message }, { status: 401 });
@@ -37,7 +44,7 @@ function errorResponse(error: unknown) {
 }
 
 export async function POST(req: NextRequest) {
-  let created: { invoiceId: string; paymentId: string; invoiceNumber: string } | null = null;
+  let created: { invoiceId: string; paymentId: string; invoiceNumber: string; checkoutRequestId: string } | null = null;
   try {
     const session = await requireInstitutionAdminSession(req);
     const institutionId = z.uuid().safeParse(session.institutionId);
@@ -103,7 +110,7 @@ export async function POST(req: NextRequest) {
     const description = `${plan.name} subscription (${plan.billingCycle.toLowerCase()})`;
     const publicKeyId = price > 0 ? getRazorpayPublicKeyId() : null;
 
-    const assertCheckoutEligible = async (tx: Prisma.TransactionClient) => {
+    const lockInstitutionForCheckout = async (tx: Prisma.TransactionClient) => {
       const rawTx = tx as unknown as {
         $queryRaw?: (query: Prisma.Sql) => Promise<unknown>;
       };
@@ -112,7 +119,9 @@ export async function POST(req: NextRequest) {
           Prisma.sql`SELECT id FROM "Institution" WHERE id = ${institution.id}::uuid FOR UPDATE`,
         );
       }
+    };
 
+    const assertCheckoutEligible = async (tx: Prisma.TransactionClient) => {
       if (plan.code === FREE_TRIAL_PLAN_CODE) {
         const priorTrial = await tx.institutionSubscription.findFirst({
           where: {
@@ -175,6 +184,7 @@ export async function POST(req: NextRequest) {
 
     if (price === 0) {
       const subscription = await db.$transaction(async (tx) => {
+        await lockInstitutionForCheckout(tx);
         await assertCheckoutEligible(tx);
         const invoice = await tx.invoice.create({
           data: {
@@ -213,8 +223,62 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Razorpay requires a minimum subscription payment of INR 1.00." }, { status: 400 });
     }
 
+    const requestHash = fingerprintCheckoutRequest({
+      institutionId: institution.id,
+      planId: plan.id,
+      renewalSubscriptionId,
+      amountMinor: amount,
+      currency,
+      billingCycle: plan.billingCycle,
+      customCycleDays: plan.customCycleDays,
+    });
+    const intentHash = fingerprintCheckoutIntent({ planId: plan.id, renewalSubscriptionId });
+    const idempotencyKeyHash = hashCheckoutIdempotencyKey(institution.id, input.data.idempotencyKey);
     const recentWindowStart = new Date(now.getTime() - 30 * 60 * 1000);
     const preparation = await db.$transaction(async (tx) => {
+      await lockInstitutionForCheckout(tx);
+      const requestInclude = {
+        invoice: {
+          include: {
+            payments: {
+              where: { provider: "RAZORPAY_TEST" },
+              take: 2,
+            },
+          },
+        },
+      } satisfies Prisma.SubscriptionCheckoutRequestInclude;
+      const sameKeyRequest = await tx.subscriptionCheckoutRequest.findUnique({
+        where: {
+          institutionId_idempotencyKeyHash: {
+            institutionId: institution.id,
+            idempotencyKeyHash,
+          },
+        },
+        include: requestInclude,
+      });
+      if (sameKeyRequest) {
+        if (sameKeyRequest.requestHash !== requestHash) {
+          throw new BillingIntegrationError(
+            "This checkout idempotency key was already used for a different request.",
+            409,
+            "IDEMPOTENCY_KEY_REUSED",
+          );
+        }
+        return { kind: "EXISTING" as const, request: sameKeyRequest };
+      }
+
+      const activeIntent = await tx.subscriptionCheckoutRequest.findFirst({
+        where: {
+          institutionId: institution.id,
+          intentHash,
+          status: { in: ["READY", "ORDER_CREATING", "ORDER_CREATED", "OUTCOME_UNKNOWN"] },
+        },
+        include: requestInclude,
+      });
+      if (activeIntent) {
+        return { kind: "EXISTING" as const, request: activeIntent };
+      }
+
       await assertCheckoutEligible(tx);
 
       const recentPending = await tx.payment.findMany({
@@ -239,9 +303,11 @@ export async function POST(req: NextRequest) {
           metadata: true,
           invoice: {
             select: {
+              id: true,
               invoiceNumber: true,
               description: true,
               total: true,
+              checkoutRequest: { select: { id: true } },
             },
           },
         },
@@ -251,6 +317,7 @@ export async function POST(req: NextRequest) {
         if (!candidate.providerOrderId) return false;
         if (Math.round(Number(candidate.amount) * 100) !== amount) return false;
         if (Math.round(Number(candidate.invoice.total) * 100) !== amount) return false;
+        if (candidate.invoice.checkoutRequest) return false;
         const meta = candidate.metadata && typeof candidate.metadata === "object" && !Array.isArray(candidate.metadata)
           ? (candidate.metadata as Record<string, unknown>)
           : {};
@@ -263,8 +330,23 @@ export async function POST(req: NextRequest) {
       });
 
       if (reusable && reusable.providerOrderId) {
+        const request = await tx.subscriptionCheckoutRequest.create({
+          data: {
+            institutionId: institution.id,
+            requestedByUserId: session.userId,
+            idempotencyKeyHash,
+            requestHash,
+            intentHash,
+            status: "ORDER_CREATED",
+            invoiceId: reusable.invoice.id,
+          },
+          select: { id: true },
+        });
         return {
-          reused: true as const,
+          kind: "EXISTING_ORDER" as const,
+          checkoutRequestId: request.id,
+          invoiceId: reusable.invoice.id,
+          paymentId: reusable.id,
           orderId: reusable.providerOrderId,
           invoiceNumber: reusable.invoice.invoiceNumber,
           description: reusable.invoice.description || description,
@@ -302,14 +384,28 @@ export async function POST(req: NextRequest) {
         },
         select: { id: true },
       });
+      const checkoutRequest = await tx.subscriptionCheckoutRequest.create({
+        data: {
+          institutionId: institution.id,
+          requestedByUserId: session.userId,
+          idempotencyKeyHash,
+          requestHash,
+          intentHash,
+          invoiceId: invoice.id,
+        },
+        select: { id: true },
+      });
       return {
-        reused: false as const,
+        kind: "NEW" as const,
+        checkoutRequestId: checkoutRequest.id,
         invoiceId: invoice.id,
         paymentId: payment.id,
+        invoiceNumber,
+        description,
       };
     });
 
-    if (preparation.reused) {
+    if (preparation.kind === "EXISTING_ORDER") {
       return NextResponse.json({
         success: true,
         data: {
@@ -325,18 +421,168 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    if (preparation.kind === "EXISTING") {
+      const request = preparation.request;
+      const payment = request.invoice.payments.length === 1 ? request.invoice.payments[0] : null;
+      if (request.status === "COMPLETED") {
+        return NextResponse.json({
+          success: true,
+          data: { free: false, completed: true, invoiceNumber: request.invoice.invoiceNumber },
+        });
+      }
+      if (request.status === "FAILED") {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "This checkout request is closed. Start a new checkout to retry.",
+            code: "CHECKOUT_REQUEST_CLOSED",
+          },
+          { status: 409 },
+        );
+      }
+      if (!payment) {
+        throw new BillingIntegrationError("The checkout payment record is unavailable.", 409, "CHECKOUT_PAYMENT_MISSING");
+      }
+      if (request.status === "READY") {
+        const claimed = await db.subscriptionCheckoutRequest.updateMany({
+          where: { id: request.id, status: "READY" },
+          data: { status: "ORDER_CREATING" },
+        });
+        if (claimed.count !== 1) {
+          throw new BillingIntegrationError("The checkout request is already being processed.", 409, "CHECKOUT_IN_PROGRESS");
+        }
+        created = {
+          invoiceId: request.invoiceId,
+          paymentId: payment.id,
+          invoiceNumber: request.invoice.invoiceNumber,
+          checkoutRequestId: request.id,
+        };
+        const order = await createAndPersistOrder({
+          invoiceNumber: request.invoice.invoiceNumber,
+          create: () => createRazorpayOrder({
+            amount,
+            currency,
+            receipt: request.invoice.invoiceNumber,
+            notes: { invoice_id: request.invoiceId, institution_id: institution.id },
+          }),
+          persist: async (orderId) => (await db.payment.updateMany({
+            where: {
+              id: payment.id,
+              provider: "RAZORPAY_TEST",
+              status: "PENDING",
+              providerOrderId: null,
+            },
+            data: { providerOrderId: orderId },
+          })).count,
+          lookup: async () => (await db.payment.findUnique({
+            where: { id: payment.id },
+            select: { providerOrderId: true },
+          }))?.providerOrderId,
+          onOrderReceived: (orderId) => console.info("[SubscriptionBilling] Razorpay order received", {
+            invoiceNumber: request.invoice.invoiceNumber,
+            invoiceId: request.invoiceId,
+            paymentId: payment.id,
+            orderId,
+          }),
+        });
+        await db.subscriptionCheckoutRequest.updateMany({
+          where: { id: request.id, status: { in: ["ORDER_CREATING", "OUTCOME_UNKNOWN"] } },
+          data: { status: "ORDER_CREATED" },
+        });
+        return NextResponse.json({
+          success: true,
+          data: {
+            free: false,
+            keyId: order.keyId,
+            orderId: order.id,
+            amount,
+            currency,
+            invoiceNumber: request.invoice.invoiceNumber,
+            description: request.invoice.description || description,
+          },
+        });
+      }
+      if (payment.providerOrderId) {
+        if (request.status !== "ORDER_CREATED") {
+          await db.subscriptionCheckoutRequest.updateMany({
+            where: { id: request.id, status: { in: ["ORDER_CREATING", "OUTCOME_UNKNOWN"] } },
+            data: { status: "ORDER_CREATED" },
+          });
+        }
+        return NextResponse.json({
+          success: true,
+          data: {
+            free: false,
+            reused: true,
+            keyId: publicKeyId,
+            orderId: payment.providerOrderId,
+            amount: Math.round(Number(payment.amount) * 100),
+            currency: payment.currency,
+            invoiceNumber: request.invoice.invoiceNumber,
+            description: request.invoice.description || description,
+          },
+        });
+      }
+      if (request.status === "ORDER_CREATING" && request.updatedAt.getTime() > Date.now() - 45_000) {
+        throw new BillingIntegrationError(
+          "The checkout request is still being processed. Retry this same request shortly.",
+          409,
+          "CHECKOUT_IN_PROGRESS",
+        );
+      }
+      if (request.status === "ORDER_CREATING") {
+        await db.subscriptionCheckoutRequest.updateMany({
+          where: { id: request.id, status: "ORDER_CREATING" },
+          data: { status: "OUTCOME_UNKNOWN" },
+        });
+      }
+      const recoveredOrderId = await reconcileSubscriptionOrderByReceipt({
+        invoiceId: request.invoiceId,
+        institutionId: institution.id,
+      });
+      if (recoveredOrderId) {
+        return NextResponse.json({
+          success: true,
+          data: {
+            free: false,
+            reused: true,
+            keyId: publicKeyId,
+            orderId: recoveredOrderId,
+            amount: Math.round(Number(payment.amount) * 100),
+            currency: payment.currency,
+            invoiceNumber: request.invoice.invoiceNumber,
+            description: request.invoice.description || description,
+          },
+        });
+      }
+      throw new BillingIntegrationError(
+        `Razorpay's order outcome is still being reconciled. Do not retry with a new checkout key; invoice ${request.invoice.invoiceNumber}.`,
+        503,
+        "ORDER_OUTCOME_UNKNOWN",
+      );
+    }
+
+    const claimed = await db.subscriptionCheckoutRequest.updateMany({
+      where: { id: preparation.checkoutRequestId, status: "READY" },
+      data: { status: "ORDER_CREATING" },
+    });
+    if (claimed.count !== 1) {
+      throw new BillingIntegrationError("The checkout request is already being processed.", 409, "CHECKOUT_IN_PROGRESS");
+    }
+
     created = {
       invoiceId: preparation.invoiceId,
       paymentId: preparation.paymentId,
-      invoiceNumber,
+      invoiceNumber: preparation.invoiceNumber,
+      checkoutRequestId: preparation.checkoutRequestId,
     };
 
     const order = await createAndPersistOrder({
-      invoiceNumber,
+      invoiceNumber: preparation.invoiceNumber,
       create: () => createRazorpayOrder({
         amount,
         currency,
-        receipt: invoiceNumber,
+        receipt: preparation.invoiceNumber,
         notes: { invoice_id: preparation.invoiceId, institution_id: institution.id },
       }),
       persist: async (orderId) => (await db.payment.updateMany({
@@ -353,11 +599,15 @@ export async function POST(req: NextRequest) {
         select: { providerOrderId: true },
       }))?.providerOrderId,
       onOrderReceived: (orderId) => console.info("[SubscriptionBilling] Razorpay order received", {
-        invoiceNumber,
+        invoiceNumber: preparation.invoiceNumber,
         invoiceId: preparation.invoiceId,
         paymentId: preparation.paymentId,
         orderId,
       }),
+    });
+    await db.subscriptionCheckoutRequest.updateMany({
+      where: { id: preparation.checkoutRequestId, status: { in: ["ORDER_CREATING", "OUTCOME_UNKNOWN"] } },
+      data: { status: "ORDER_CREATED" },
     });
 
     return NextResponse.json({
@@ -368,14 +618,18 @@ export async function POST(req: NextRequest) {
         orderId: order.id,
         amount,
         currency,
-        invoiceNumber,
-        description,
+        invoiceNumber: preparation.invoiceNumber,
+        description: preparation.description,
       },
     });
   } catch (error) {
     if (created && error instanceof BillingIntegrationError &&
       ["RAZORPAY_NOT_CONFIGURED", "RAZORPAY_TEST_MODE_REQUIRED"].includes(error.code)) {
       await db.$transaction(async (tx) => {
+        await tx.subscriptionCheckoutRequest.updateMany({
+          where: { id: created!.checkoutRequestId, status: { in: ["READY", "ORDER_CREATING"] } },
+          data: { status: "FAILED" },
+        });
         const closed = await tx.payment.updateMany({
           where: { id: created!.paymentId, status: "PENDING", providerOrderId: null },
           data: { status: "FAILED", failureReason: "Razorpay checkout was not configured." },
@@ -391,7 +645,41 @@ export async function POST(req: NextRequest) {
           name: cleanupError instanceof Error ? cleanupError.name : "UnknownError",
         });
       });
+    } else if (
+      created &&
+      error instanceof BillingIntegrationError &&
+      error.code === "RAZORPAY_REQUEST_FAILED" &&
+      error.statusCode < 500
+    ) {
+      await db.$transaction(async (tx) => {
+        await tx.subscriptionCheckoutRequest.updateMany({
+          where: { id: created!.checkoutRequestId, status: "ORDER_CREATING" },
+          data: { status: "FAILED" },
+        });
+        const closed = await tx.payment.updateMany({
+          where: { id: created!.paymentId, status: "PENDING", providerOrderId: null },
+          data: { status: "FAILED", failureReason: "Razorpay rejected the order request." },
+        });
+        if (closed.count === 1) {
+          await tx.invoice.updateMany({
+            where: { id: created!.invoiceId, status: "ISSUED" },
+            data: { status: "VOID" },
+          });
+        }
+      }).catch((cleanupError) => {
+        console.error("[SubscriptionBilling] Failed to close a rejected order request", {
+          name: cleanupError instanceof Error ? cleanupError.name : "UnknownError",
+        });
+      });
     } else if (created) {
+      await db.subscriptionCheckoutRequest.updateMany({
+        where: { id: created.checkoutRequestId, status: "ORDER_CREATING" },
+        data: { status: "OUTCOME_UNKNOWN" },
+      }).catch((stateError) => {
+        console.error("[SubscriptionBilling] Failed to record uncertain order state", {
+          name: stateError instanceof Error ? stateError.name : "UnknownError",
+        });
+      });
       console.error("[SubscriptionBilling] Order requires reconciliation", {
         invoiceNumber: created.invoiceNumber, invoiceId: created.invoiceId, paymentId: created.paymentId,
         code: error instanceof BillingIntegrationError ? error.code : "UNKNOWN",

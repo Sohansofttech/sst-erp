@@ -17,6 +17,10 @@ export function institutionPaymentWhere(scope: SubscriptionPortalScope) {
     : undefined;
 }
 
+export function isInstitutionAdminPortalRole(role: string | undefined): role is "ADMIN" | "INSTITUTION_ADMIN" {
+  return role === "ADMIN" || role === "INSTITUTION_ADMIN";
+}
+
 export function currentInstitutionSubscription<T extends SubscribablePeriod>(
   subscriptions: T[],
   now: Date,

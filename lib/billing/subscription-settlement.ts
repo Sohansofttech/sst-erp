@@ -367,6 +367,14 @@ export async function settleCapturedSubscriptionPaymentInTransaction(
     paymentId: input.paymentId,
     paidAt,
   });
+  await tx.subscriptionCheckoutRequest.updateMany({
+    where: {
+      invoiceId: payment.invoiceId,
+      institutionId: payment.invoice.institutionId,
+      status: { in: ["READY", "ORDER_CREATING", "ORDER_CREATED", "OUTCOME_UNKNOWN"] },
+    },
+    data: { status: "COMPLETED" },
+  });
   return { alreadyProcessed: false, ...purchase };
 }
 

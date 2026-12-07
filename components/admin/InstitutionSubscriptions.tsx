@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import Script from "next/script";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -83,8 +83,10 @@ type TransactionPagination = {
 type CheckoutResult = {
   success: boolean;
   error?: string;
+  code?: string;
   data?: {
     free: boolean;
+    completed?: boolean;
     keyId?: string;
     orderId?: string;
     amount?: number;
@@ -147,19 +149,13 @@ export function InstitutionSubscriptions({
 }) {
   const router = useRouter();
   const submitLockRef = useRef(false);
+  const checkoutKeysRef = useRef(new Map<string, string>());
   const [checkoutReady, setCheckoutReady] = useState(false);
   const [checkoutLoadFailed, setCheckoutLoadFailed] = useState(false);
   const [scriptReloadKey, setScriptReloadKey] = useState(0);
   const [pendingPlanId, setPendingPlanId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
-
-  useEffect(() => {
-    if (typeof window !== "undefined" && window.Razorpay) {
-      setCheckoutReady(true);
-      setCheckoutLoadFailed(false);
-    }
-  }, []);
 
   const releaseCheckoutLock = () => {
     submitLockRef.current = false;
@@ -200,19 +196,44 @@ export function InstitutionSubscriptions({
     setErrorMessage("");
     setSuccessMessage("");
     let keepLockForModal = false;
+    const checkoutIntent = `${plan.id}:${renewalSubscriptionId ?? ""}`;
+    let idempotencyKey = checkoutKeysRef.current.get(checkoutIntent);
+    if (!idempotencyKey) {
+      idempotencyKey = window.crypto.randomUUID();
+      checkoutKeysRef.current.set(checkoutIntent, idempotencyKey);
+    }
     try {
       const response = await fetch("/api/admin/subscriptions/order", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ planId: plan.id, renewalSubscriptionId: renewalSubscriptionId ?? null }),
+        body: JSON.stringify({
+          planId: plan.id,
+          renewalSubscriptionId: renewalSubscriptionId ?? null,
+          idempotencyKey,
+        }),
       });
       const result = await response.json() as CheckoutResult;
       if (!response.ok || !result.success || !result.data) {
+        if ([
+          "CHECKOUT_REQUEST_CLOSED",
+          "RAZORPAY_REQUEST_FAILED",
+          "RAZORPAY_NOT_CONFIGURED",
+          "RAZORPAY_TEST_MODE_REQUIRED",
+        ].includes(result.code || "")) {
+          checkoutKeysRef.current.delete(checkoutIntent);
+        }
         throw new Error(result.error || "Could not start subscription checkout.");
       }
       const checkoutData = result.data;
 
+      if (checkoutData.completed) {
+        checkoutKeysRef.current.delete(checkoutIntent);
+        setSuccessMessage(`This checkout is already complete. Invoice ${checkoutData.invoiceNumber} is available below.`);
+        router.refresh();
+        return;
+      }
       if (checkoutData.free) {
+        checkoutKeysRef.current.delete(checkoutIntent);
         setSuccessMessage(`The free plan is active. Invoice ${checkoutData.invoiceNumber} is available below.`);
         router.refresh();
         return;
@@ -247,6 +268,7 @@ export function InstitutionSubscriptions({
             if (!verifyResponse.ok || !verification.success) {
               throw new Error(verification.error || "Payment confirmation is pending.");
             }
+            checkoutKeysRef.current.delete(checkoutIntent);
             setSuccessMessage(`Payment confirmed. Invoice ${checkoutData.invoiceNumber} is available below.`);
             router.refresh();
           } catch (error) {
@@ -290,6 +312,9 @@ export function InstitutionSubscriptions({
       <header>
         <h1 className="text-2xl font-bold text-slate-900">Subscriptions &amp; Billing</h1>
         <p className="mt-1 text-sm text-slate-600">View your plan, purchase or renew a subscription, and access invoices and payment history.</p>
+        <Link className="mt-2 inline-flex text-sm font-medium text-blue-700 underline" href="/subscriptions/payments">
+          View complete payment history
+        </Link>
       </header>
 
       {errorMessage && <p className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800" role="alert">{errorMessage}</p>}
@@ -334,7 +359,7 @@ export function InstitutionSubscriptions({
       <section aria-labelledby="available-plans" className="space-y-4">
         <div>
           <h2 id="available-plans" className="text-lg font-semibold text-slate-900">Available plans</h2>
-          <p className="text-sm text-slate-600">Payments are created and verified by the server using Razorpay test mode.</p>
+          <p className="text-sm text-slate-600">Payment is created and verified by the server before subscription access is updated.</p>
         </div>
         {plans.length === 0 ? (
           <p className="rounded-lg border border-slate-200 bg-white p-5 text-sm text-slate-600">There are no active plans available. Contact your Super Admin.</p>

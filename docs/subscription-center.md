@@ -3,6 +3,16 @@
 The global Subscription Center is available to authorized Super Admins at
 `/subscriptions`. Institution Admin views remain institution-scoped; plan and
 subscription management actions independently require Super Admin authorization.
+Institution Admin plan purchases and renewals are available from the central
+portal's plans page and use the existing server-side checkout and verification
+routes. The legacy `/subscription` and `/admin/subscriptions` pages use a
+short-lived, single-use billing handoff to reach the canonical `/subscriptions`
+URL without forwarding an institution ID or the source session cookie. The
+central page requires an explicit confirmation, then revalidates the live user,
+password signature, institution state, and administrator membership before
+setting a host-only central-domain session cookie. Handoff and checkout
+idempotency require the additive migration below; the migration has not been
+applied.
 The register also lists ERP-only institutions that have no matching platform
 institution ID. They are marked **Not linked** and cannot receive a
 subscription until the records are reconciled; subscription foreign keys refer
@@ -26,16 +36,25 @@ Actions and plan changes are audited; subscription history includes the recorded
 events, invoices, and payment references. A payment reference is not a
 downloadable receipt document.
 
-## Order reconciliation
+## Checkout idempotency and order reconciliation
 
-The payment and invoice are saved before requesting a Razorpay order. A received
-order ID is conditionally saved with up to three local attempts; an uncertain
-write is checked before retrying. The provider order request is never retried
-automatically. If its outcome or local persistence cannot be confirmed, checkout
-is not opened and the invoice remains issued with a pending payment. Contact
-support with the invoice number rather than retrying checkout. This guidance
-does not enforce request-level idempotency: a new checkout request creates a
-new invoice and can create another order.
+The invoice, payment, and durable checkout request are saved before requesting
+a Razorpay order. Requests are scoped to the institution and carry a hashed
+idempotency key and request fingerprint; a database uniqueness constraint also
+allows only one active checkout for a plan/renewal intent. A received order ID
+is conditionally saved with up to three local attempts. The provider order
+request is never retried automatically.
+
+If the provider response or local persistence is uncertain, the request remains
+recoverable and checkout is not opened. A retry with the same request or intent
+reconciles by the invoice-number receipt and verifies the order's notes, amount,
+currency, and status before attaching it. Signed payment verification and
+webhooks can also recover an order ID only after matching the checkout request,
+tenant, invoice, and amount. Ambiguous or absent provider results remain
+`OUTCOME_UNKNOWN`; do not create a replacement order, mark an invoice paid, or
+activate a subscription manually. Use controlled provider-side reconciliation.
+Successful settlement updates the payment, invoice, subscription, and checkout
+request in one database transaction.
 
 Operators can search payment records by invoice, order ID, or payment reference
 in Super Admin billing; Subscription Center payment search also includes order
@@ -46,9 +65,9 @@ response does not establish whether an order exists. A process crash before
 logging the response can also leave the ID unavailable locally. Do not mark an
 invoice paid or activate a subscription merely from an order ID: captured
 payment verification and normal settlement remain necessary. The current schema
-provides no durable provider-order lookup or automated recovery for an unknown
-ID; logs are not guaranteed durable, and webhook settlement requires a stored
-order ID. Reconciliation may therefore require provider-side investigation.
+keeps Razorpay order IDs on the existing `Payment` records; the checkout request
+table does not duplicate that provider identifier. Student-fee payments continue
+to use their separate fee-payment records and webhook settlement path.
 
 ## Database prerequisites
 
@@ -59,7 +78,15 @@ have not been applied, plan student limits are shown as unavailable, and
 checkout cannot function correctly. No database changes are made by opening
 the Subscription Center.
 
-Review the migration history and back up the target database before deploying:
+The additive migration
+`20261207_subscription_billing_handoff_checkout_idempotency` is a proposal only.
+It adds the handoff and checkout-request tables, a tenant-safe composite invoice
+key, and indexes/constraints; it does not update or delete existing invoice,
+payment, or student-fee rows. It must not be applied until the corrected schema
+and SQL have been reviewed and explicitly approved.
+
+After separate approval, review migration history and back up the target
+database before deploying:
 
 ```powershell
 npx prisma migrate status
@@ -70,7 +97,8 @@ npx prisma migrate deploy
 above. Review any other pending migrations and any differences between the
 database migration history and this repository before running it. Do not use
 `prisma db push` against an existing shared database to work around migration
-history issues.
+history issues. No migration or database deployment has been run for this
+handoff/idempotency work.
 
 Revenue includes only payments with status `SUCCEEDED`, grouped by currency.
 The pending subscription count represents records in `PAST_DUE`; the schema

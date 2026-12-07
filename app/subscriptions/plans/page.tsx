@@ -1,18 +1,20 @@
 import { PlanManagement } from "@/components/subscriptions/Management";
 import { getSubscriptionPortalScope } from "@/lib/subscriptions/portal-data";
 import { getPlanCatalogue } from "@/lib/subscriptions/management-data";
-import { isPlanCompatible } from "@/lib/institution-type-config";
-import db from "@/lib/db";
+import { getInstitutionBillingData } from "@/lib/subscriptions/institution-billing-data";
+import { InstitutionSubscriptions } from "@/components/admin/InstitutionSubscriptions";
 
 export const instant = false;
 
 export default async function SubscriptionPlansPage() {
   const scope = await getSubscriptionPortalScope();
-  const catalogue = await getPlanCatalogue();
   if (scope.role === "INSTITUTION_ADMIN") {
-    // Institution Admins only see published plans that are available for their own (database-stored) institution type.
-    const institution = await db.platformInstitution.findUnique({ where: { id: scope.institutionId }, select: { type: true } });
-    return <PlanManagement readOnly catalogue={{ ...catalogue, plans: catalogue.plans.filter((plan) => plan.isActive && isPlanCompatible(plan.institutionTypes, institution?.type)) }} />;
+    const data = await getInstitutionBillingData(scope.institutionId);
+    if (!data) {
+      return <p className="sc-data-notice">Your institution billing profile is unavailable. Contact your Super Admin.</p>;
+    }
+    return <InstitutionSubscriptions {...data} />;
   }
+  const catalogue = await getPlanCatalogue();
   return <PlanManagement catalogue={catalogue} />;
 }

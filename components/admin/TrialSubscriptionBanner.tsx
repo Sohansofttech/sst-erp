@@ -8,11 +8,9 @@ import { Badge } from "@/components/ui/badge";
 import {
   Sparkles,
   Clock,
-  Calendar,
   AlertTriangle,
   ArrowRight,
   ShieldCheck,
-  CheckCircle2,
   CreditCard,
 } from "lucide-react";
 
@@ -103,7 +101,7 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
                 </p>
               </div>
             </div>
-            <Link href="/admin/subscriptions">
+            <Link href="/subscriptions">
               <Button className="bg-red-700 hover:bg-red-800 text-white font-semibold text-xs h-9 px-4">
                 <CreditCard className="w-4 h-4 mr-1.5" /> Review Subscription
               </Button>
@@ -172,7 +170,7 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0 self-end md:self-center">
-              <Link href="/admin/subscriptions">
+              <Link href="/subscriptions">
                 <Button className="bg-[#F5A000] hover:bg-[#D98E00] text-white font-bold text-xs h-9 px-4 shadow-sm">
                   <CreditCard className="w-4 h-4 mr-1.5" /> Upgrade / Activate Subscription
                 </Button>
@@ -227,7 +225,7 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0 self-start lg:self-center">
-              <Link href="/admin/subscriptions">
+              <Link href="/subscriptions">
                 <Button className="bg-[#F5A000] hover:bg-[#D98E00] text-white font-bold text-xs h-9 px-4 shadow-sm">
                   View Subscription & Upgrade <ArrowRight className="w-3.5 h-3.5 ml-1.5" />
                 </Button>
@@ -253,7 +251,7 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
               {subscription.statusLabel}
             </Badge>
           </div>
-          <Link href="/admin/subscriptions" className="text-[#F5A000] hover:underline font-semibold flex items-center gap-1">
+          <Link href="/subscriptions" className="text-[#F5A000] hover:underline font-semibold flex items-center gap-1">
             Manage Subscription <ArrowRight className="w-3 h-3" />
           </Link>
         </div>

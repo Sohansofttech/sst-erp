@@ -37,7 +37,6 @@ import {
   TrendingUp,
   FileText,
   CreditCard,
-  BarChart3,
   Home,
   Bus,
   CalendarDays,
@@ -48,7 +47,6 @@ import {
   ChevronDown,
   Sparkles,
   HelpCircle,
-  Upload,
 } from "lucide-react";
 
 export interface AcademicNavItem {
@@ -109,10 +107,6 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   const [academicsOpen, setAcademicsOpen] = useState(
     pathname.startsWith("/admin/academics") || pathname === "/admin"
   );
-  const [studentsOpen, setStudentsOpen] = useState(
-    pathname.startsWith("/admin/students")
-  );
-
   const institutionInitials = React.useMemo(() => {
     const trimmed = (profile?.name || "").trim();
     if (!trimmed) return "ERP";
@@ -136,7 +130,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
 
   const campusServiceLinks = [
     { href: "/admin/roles-permissions", label: "Roles & Permissions", icon: ShieldAlert },
-    { href: "/admin/subscriptions", label: "Subscriptions & Billing", icon: CreditCard },
+    { href: "/subscriptions", label: "Subscription Center", icon: CreditCard },
     ...(showHostel ? [{ href: "/admin/hostel", label: "Hostel", icon: Home }] : []),
     { href: "/admin/transport", label: "Transport", icon: Bus },
     { href: "/admin/events", label: "Events & Resources", icon: CalendarDays },
@@ -146,7 +140,6 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
     { href: "/admin/approvals", label: "Approvals", icon: CheckSquare },
     { href: "/admin/audit-logs", label: "Audit Logs", icon: History },
     { href: "/admin/support", label: "Support & Helpdesk", icon: HelpCircle },
-    { href: "/subscription", label: "Subscription & Plans", icon: Sparkles },
   ];
 
   return (

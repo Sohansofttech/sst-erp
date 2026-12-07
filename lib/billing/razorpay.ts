@@ -129,6 +129,40 @@ export async function createRazorpayOrder(input: {
   return { id: order.id, keyId: credentials.keyId };
 }
 
+export async function fetchRazorpayOrdersByReceipt(receipt: string) {
+  const credentials = getCredentials();
+  const url = new URL(`${RAZORPAY_API}/orders`);
+  url.searchParams.set("receipt", receipt);
+  url.searchParams.set("count", "100");
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      headers: { Authorization: authorizationHeader(credentials) },
+      signal: AbortSignal.timeout(12_000),
+      cache: "no-store",
+    });
+  } catch (error) {
+    console.error("[Razorpay] Order reconciliation lookup failed", {
+      name: error instanceof Error ? error.name : "UnknownError",
+    });
+    throw new BillingIntegrationError("Razorpay could not be reached to reconcile this order.", 503, "RAZORPAY_UNAVAILABLE");
+  }
+
+  const result = await providerJson<{ items?: unknown }>(response);
+  if (!Array.isArray(result.items)) {
+    throw new BillingIntegrationError("Razorpay returned an invalid order lookup response.", 502, "RAZORPAY_BAD_RESPONSE");
+  }
+  return result.items as Array<{
+    id?: unknown;
+    receipt?: unknown;
+    amount?: unknown;
+    currency?: unknown;
+    status?: unknown;
+    notes?: unknown;
+  }>;
+}
+
 export async function fetchRazorpayPayment(paymentId: string) {
   const credentials = getCredentials();
   let response: Response;

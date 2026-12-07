@@ -50,7 +50,13 @@ export function SuperAdminShell({ children, userEmail, developmentMode = false }
         </div>
         <nav className="sa-nav">
           <div className="sa-nav-label">Platform</div>
-          {superAdminNavigation.filter((item) => item.section !== "support-access" && item.section !== "modules" && item.section !== "settings").map(({ label, href }) => {
+          {superAdminNavigation.filter((item) =>
+            item.section !== "support-access" &&
+            item.section !== "modules" &&
+            item.section !== "settings" &&
+            item.section !== "subscription-plans" &&
+            item.section !== "billing"
+          ).map(({ label, href }) => {
             const Icon = navigationIcons[href] ?? LayoutDashboard;
             const isActive = activeItem.href === href;
             return (

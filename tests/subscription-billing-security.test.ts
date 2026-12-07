@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { NextRequest } from "next/server";
 import db from "../lib/db";
-import { computePasswordSignature, signToken } from "../lib/auth/jwt";
+import { AUTH_COOKIE_NAME, computePasswordSignature, signToken, verifyToken } from "../lib/auth/jwt";
 import { PaymentGatewayService } from "../lib/services/payment-gateway.service";
 import {
   BillingIntegrationError,
@@ -16,9 +16,12 @@ import {
   settleCapturedSubscriptionPaymentInTransaction,
 } from "../lib/billing/subscription-settlement";
 import { FREE_TRIAL_PLAN_CODE } from "../lib/billing/subscription-period";
+import { createBillingHandoff, hashBillingHandoffToken } from "../lib/subscriptions/billing-handoff";
 import { activatePaidSubscription } from "../lib/services/subscription.service";
 import { POST as orderPost } from "../app/api/admin/subscriptions/order/route";
 import { POST as verifyPost } from "../app/api/admin/subscriptions/verify/route";
+import { POST as issueBillingHandoffPost } from "../app/api/subscription/handoff/route";
+import { POST as consumeBillingHandoffPost } from "../app/api/subscription/handoff/consume/route";
 import { POST as webhookPost } from "../app/api/webhooks/razorpay/route";
 import { GET as subscriptionGet } from "../app/api/subscription/route";
 import {
@@ -175,6 +178,32 @@ async function createPGliteHarness() {
       "paidAt" TIMESTAMPTZ,
       "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    CREATE UNIQUE INDEX "Invoice_id_institutionId_key" ON "Invoice"("id", "institutionId");
+
+    CREATE TABLE "SubscriptionCheckoutRequest" (
+      "id" UUID PRIMARY KEY,
+      "institutionId" UUID NOT NULL,
+      "requestedByUserId" TEXT NOT NULL,
+      "idempotencyKeyHash" VARCHAR(64) NOT NULL,
+      "requestHash" VARCHAR(64) NOT NULL,
+      "intentHash" VARCHAR(64) NOT NULL,
+      "status" VARCHAR(32) NOT NULL DEFAULT 'READY',
+      "invoiceId" UUID NOT NULL,
+      "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" TIMESTAMP(3) NOT NULL,
+      CONSTRAINT "SubscriptionCheckoutRequest_status_check"
+        CHECK ("status" IN ('READY', 'ORDER_CREATING', 'ORDER_CREATED', 'OUTCOME_UNKNOWN', 'COMPLETED', 'FAILED')),
+      CONSTRAINT "SubscriptionCheckoutRequest_invoice_fk"
+        FOREIGN KEY ("invoiceId", "institutionId")
+        REFERENCES "Invoice"("id", "institutionId")
+    );
+    CREATE UNIQUE INDEX "sc_checkout_inst_key"
+      ON "SubscriptionCheckoutRequest"("institutionId", "idempotencyKeyHash");
+    CREATE UNIQUE INDEX "sc_checkout_invoice_inst_key"
+      ON "SubscriptionCheckoutRequest"("invoiceId", "institutionId");
+    CREATE UNIQUE INDEX "SubscriptionCheckoutRequest_active_intent_key"
+      ON "SubscriptionCheckoutRequest"("institutionId", "intentHash")
+      WHERE "status" IN ('READY', 'ORDER_CREATING', 'ORDER_CREATED', 'OUTCOME_UNKNOWN');
 
     CREATE TABLE "Payment" (
       "id" UUID PRIMARY KEY,
@@ -197,7 +226,57 @@ async function createPGliteHarness() {
       "gatewayOrderId" TEXT,
       status TEXT NOT NULL DEFAULT 'PENDING'
     );
+
+    CREATE TABLE "BillingHandoff" (
+      "id" UUID PRIMARY KEY,
+      "tokenHash" VARCHAR(64) NOT NULL UNIQUE,
+      "userId" TEXT NOT NULL,
+      "institutionId" TEXT NOT NULL,
+      "passwordSignature" VARCHAR(64) NOT NULL,
+      "expiresAt" TIMESTAMP(3) NOT NULL,
+      "consumedAt" TIMESTAMP(3),
+      "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
   `);
+
+  async function loadCheckoutRequest(runner: QueryRunner, row: Record<string, unknown>) {
+    const invoiceResult = await runner.query<{
+      id: string;
+      invoiceNumber: string;
+      description: string | null;
+      total: number;
+      currency: string;
+      status: string;
+    }>(
+      `SELECT "id", "invoiceNumber", "description", "total", "currency", "status"
+       FROM "Invoice" WHERE "id" = $1::uuid LIMIT 1`,
+      [row.invoiceId],
+    );
+    const invoice = invoiceResult.rows[0];
+    if (!invoice) return null;
+    const paymentsResult = await runner.query<{
+      id: string;
+      amount: number;
+      currency: string;
+      provider: string;
+      status: string;
+      providerOrderId: string | null;
+    }>(
+      `SELECT "id", "amount", "currency", "provider", "status", "providerOrderId"
+       FROM "Payment" WHERE "invoiceId" = $1::uuid AND "provider" = 'RAZORPAY_TEST'
+       LIMIT 2`,
+      [row.invoiceId],
+    );
+    return {
+      ...row,
+      id: String(row.id),
+      invoiceId: String(row.invoiceId),
+      requestHash: String(row.requestHash),
+      status: String(row.status),
+      updatedAt: row.updatedAt instanceof Date ? row.updatedAt : new Date(String(row.updatedAt)),
+      invoice: { ...invoice, payments: paymentsResult.rows },
+    };
+  }
 
   function createDelegates(runner: QueryRunner) {
     return {
@@ -224,6 +303,42 @@ async function createPGliteHarness() {
             [args.where.id],
           );
           return res.rows[0] ?? null;
+        },
+      },
+      institution: {
+        findUnique: async (args: { where: { id: string } }) => {
+          const res = await runner.query<{ name: string }>(
+            `SELECT "name" FROM "Institution" WHERE "id" = $1::uuid LIMIT 1`,
+            [args.where.id],
+          );
+          return res.rows[0] ? { ...res.rows[0], code: null, slug: null } : null;
+        },
+      },
+      billingHandoff: {
+        deleteMany: async (args: { where: { expiresAt: { lt: Date } } }) => {
+          const result = await runner.query(
+            `DELETE FROM "BillingHandoff" WHERE "expiresAt" < $1::timestamp`,
+            [args.where.expiresAt.lt.toISOString()],
+          );
+          return { count: result.affectedRows ?? result.rowCount ?? 0 };
+        },
+        create: async (args: { data: Record<string, unknown> }) => {
+          const data = args.data;
+          const id = randomUUID();
+          await runner.query(
+            `INSERT INTO "BillingHandoff"
+              ("id", "tokenHash", "userId", "institutionId", "passwordSignature", "expiresAt")
+             VALUES ($1::uuid, $2, $3, $4, $5, $6::timestamp)`,
+            [
+              id,
+              data.tokenHash,
+              data.userId,
+              data.institutionId,
+              data.passwordSignature,
+              (data.expiresAt as Date).toISOString(),
+            ],
+          );
+          return { id };
         },
       },
       user: {
@@ -478,6 +593,95 @@ async function createPGliteHarness() {
           return { id };
         },
       },
+      subscriptionCheckoutRequest: {
+        findUnique: async (args: { where: Record<string, unknown> }) => {
+          const composite = args.where.institutionId_idempotencyKeyHash as
+            | { institutionId: string; idempotencyKeyHash: string }
+            | undefined;
+          if (!composite) return null;
+          const res = await runner.query<Record<string, unknown>>(
+            `SELECT * FROM "SubscriptionCheckoutRequest"
+             WHERE "institutionId" = $1::uuid AND "idempotencyKeyHash" = $2
+             LIMIT 1`,
+            [composite.institutionId, composite.idempotencyKeyHash],
+          );
+          return res.rows[0] ? await loadCheckoutRequest(runner, res.rows[0]) : null;
+        },
+        findFirst: async (args: { where: Record<string, unknown> }) => {
+          const where = args.where;
+          const conditions: string[] = [];
+          const params: unknown[] = [];
+          if (where.invoiceId) {
+            params.push(where.invoiceId);
+            conditions.push(`"invoiceId" = $${params.length}::uuid`);
+          }
+          if (where.institutionId) {
+            params.push(where.institutionId);
+            conditions.push(`"institutionId" = $${params.length}::uuid`);
+          }
+          if (where.intentHash) {
+            params.push(where.intentHash);
+            conditions.push(`"intentHash" = $${params.length}`);
+          }
+          const statuses = (where.status as { in?: string[] } | undefined)?.in;
+          if (statuses) {
+            params.push(statuses);
+            conditions.push(`"status" = ANY($${params.length}::text[])`);
+          }
+          const res = await runner.query<Record<string, unknown>>(
+            `SELECT * FROM "SubscriptionCheckoutRequest"
+             WHERE ${conditions.join(" AND ")}
+             LIMIT 1`,
+            params,
+          );
+          return res.rows[0] ? await loadCheckoutRequest(runner, res.rows[0]) : null;
+        },
+        create: async (args: { data: Record<string, unknown> }) => {
+          const data = args.data;
+          const id = randomUUID();
+          const res = await runner.query(
+            `INSERT INTO "SubscriptionCheckoutRequest"
+               ("id", "institutionId", "requestedByUserId", "idempotencyKeyHash", "requestHash",
+                "intentHash", "status", "invoiceId", "updatedAt")
+             VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8::uuid, NOW())`,
+            [
+              id,
+              data.institutionId,
+              data.requestedByUserId,
+              data.idempotencyKeyHash,
+              data.requestHash,
+              data.intentHash,
+              data.status ?? "READY",
+              data.invoiceId,
+            ],
+          );
+          return { id };
+        },
+        updateMany: async (args: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+          const where = args.where;
+          const params: unknown[] = [];
+          const conditions: string[] = [];
+          for (const field of ["id", "invoiceId", "institutionId"] as const) {
+            if (where[field]) {
+              params.push(where[field]);
+              conditions.push(`"${field}" = $${params.length}${field === "id" || field === "invoiceId" || field === "institutionId" ? "::uuid" : ""}`);
+            }
+          }
+          if (where.status) {
+            const statuses = typeof where.status === "string" ? [where.status] : (where.status as { in?: string[] }).in ?? [];
+            params.push(statuses);
+            conditions.push(`"status" = ANY($${params.length}::text[])`);
+          }
+          params.push(args.data.status);
+          const result = await runner.query(
+            `UPDATE "SubscriptionCheckoutRequest"
+             SET "status" = $${params.length}, "updatedAt" = NOW()
+             WHERE ${conditions.join(" AND ")}`,
+            params,
+          );
+          return { count: result.affectedRows ?? result.rowCount ?? 0 };
+        },
+      },
       invoice: {
         create: async (args: { data: Record<string, unknown> }) => {
           const id = randomUUID();
@@ -591,11 +795,14 @@ async function createPGliteHarness() {
             invoiceNumber: string;
             description: string | null;
             total: number;
+            checkoutRequestId: string | null;
           }>(
             `SELECT p."id", p."amount", p."providerOrderId", p."metadata",
-                    i."invoiceNumber", i."description", i."total"
+                    i."invoiceNumber", i."description", i."total",
+                    cr."id" as "checkoutRequestId"
              FROM "Payment" p
              JOIN "Invoice" i ON i."id" = p."invoiceId"
+             LEFT JOIN "SubscriptionCheckoutRequest" cr ON cr."invoiceId" = i."id"
              WHERE p."provider" = $1 AND p."status" = $2
                AND p."providerOrderId" IS NOT NULL AND p."providerReference" IS NULL
                AND p."currency" = $3
@@ -621,6 +828,7 @@ async function createPGliteHarness() {
               invoiceNumber: r.invoiceNumber,
               description: r.description,
               total: r.total,
+              checkoutRequest: r.checkoutRequestId ? { id: r.checkoutRequestId } : null,
             },
           }));
         },
@@ -743,24 +951,8 @@ function patchDbWithHarness(
   t: { after: (fn: () => Promise<void> | void) => void },
   harness: Awaited<ReturnType<typeof createPGliteHarness>>,
 ) {
-  const keys = [
-    "$queryRaw",
-    "$transaction",
-    "platformInstitution",
-    "platformUser",
-    "user",
-    "institutionMembership",
-    "userRoleAssignment",
-    "subscriptionPlan",
-    "institutionSubscription",
-    "subscriptionEvent",
-    "invoice",
-    "payment",
-    "feePayment",
-  ] as const;
-  const descriptors = Object.fromEntries(
-    keys.map((k) => [k, Object.getOwnPropertyDescriptor(db, k)]),
-  );
+  const globalDb = globalThis as typeof globalThis & { prisma?: typeof db };
+  const originalPrisma = globalDb.prisma;
   const origEnv = {
     keyId: process.env.RAZORPAY_KEY_ID,
     keySecret: process.env.RAZORPAY_KEY_SECRET,
@@ -770,13 +962,8 @@ function patchDbWithHarness(
   const origFetch = globalThis.fetch;
 
   t.after(async () => {
-    for (const k of keys) {
-      if (descriptors[k]) {
-        Object.defineProperty(db, k, descriptors[k]!);
-      } else {
-        delete (db as unknown as Record<string, unknown>)[k];
-      }
-    }
+    if (originalPrisma) globalDb.prisma = originalPrisma;
+    else delete globalDb.prisma;
     globalThis.fetch = origFetch;
     if (origEnv.keyId === undefined) delete process.env.RAZORPAY_KEY_ID;
     else process.env.RAZORPAY_KEY_ID = origEnv.keyId;
@@ -789,25 +976,10 @@ function patchDbWithHarness(
     await harness.pg.close();
   });
   process.env.JWT_SECRET = TEST_KEYS.jwtSecret;
-
-  Object.defineProperty(db, "$queryRaw", {
-    value: harness.rootDelegates.$queryRaw,
-    configurable: true,
-    writable: true,
-  });
-  Object.defineProperty(db, "$transaction", {
-    value: harness.runTransaction,
-    configurable: true,
-    writable: true,
-  });
-  for (const k of keys) {
-    if (k === "$queryRaw" || k === "$transaction") continue;
-    Object.defineProperty(db, k, {
-      value: harness.rootDelegates[k],
-      configurable: true,
-      writable: true,
-    });
-  }
+  globalDb.prisma = {
+    ...harness.rootDelegates,
+    $transaction: harness.runTransaction,
+  } as unknown as typeof db;
 }
 
 async function seedTenantFixture(pg: PGlite) {
@@ -891,6 +1063,7 @@ async function seedTenantFixture(pg: PGlite) {
   return {
     institutionId,
     otherInstitutionId,
+    adminUserId,
     adminToken,
     studentToken,
     otherAdminToken,
@@ -912,6 +1085,100 @@ function makeAuthRequest(url: string, method: "GET" | "POST", token?: string, bo
   });
 }
 
+test("billing handoff creates a host-only session, consumes once, and rejects stale password signatures", async (t) => {
+  const harness = await createPGliteHarness();
+  patchDbWithHarness(t, harness);
+  setTestRazorpayEnv();
+  const fx = await seedTenantFixture(harness.pg);
+
+  const issueResponse = await issueBillingHandoffPost(
+    makeAuthRequest("http://localhost/api/subscription/handoff", "POST", fx.adminToken, {}),
+  );
+  assert.equal(issueResponse.status, 200);
+  const issueResult = await issueResponse.json();
+  const redirectUrl = new URL(issueResult.data.redirectUrl);
+  assert.equal(redirectUrl.pathname, "/subscriptions/handoff");
+  assert.equal(redirectUrl.searchParams.has("handoff"), false);
+  const handoffToken = new URLSearchParams(redirectUrl.hash.slice(1)).get("handoff");
+  assert.ok(handoffToken);
+  const issuedHandoff = await harness.pg.query<{ tokenHash: string }>(
+    `SELECT "tokenHash" FROM "BillingHandoff" LIMIT 1`,
+  );
+  assert.equal(issuedHandoff.rows[0]?.tokenHash, hashBillingHandoffToken(handoffToken));
+
+  const consumeRequest = () => makeAuthRequest(
+    "http://localhost/api/subscription/handoff/consume",
+    "POST",
+    undefined,
+    { token: handoffToken },
+  );
+  const consumeResponse = await consumeBillingHandoffPost(consumeRequest());
+  const consumeResult = await consumeResponse.json();
+  assert.equal(consumeResponse.status, 200, JSON.stringify(consumeResult));
+  const sessionCookie = consumeResponse.cookies.get(AUTH_COOKIE_NAME);
+  assert.ok(sessionCookie?.value);
+  const session = await verifyToken(sessionCookie.value);
+  assert.equal(session?.userId, fx.adminUserId);
+  assert.equal(session?.institutionId, fx.institutionId);
+  assert.equal(session?.passwordSig, computePasswordSignature("pw_hash_1"));
+  const setCookieHeader = consumeResponse.headers.get("set-cookie") || "";
+  assert.match(setCookieHeader, /HttpOnly/i);
+  assert.doesNotMatch(setCookieHeader, /Domain=/i);
+
+  const replayResponse = await consumeBillingHandoffPost(consumeRequest());
+  assert.equal(replayResponse.status, 401);
+
+  const resetHandoff = createBillingHandoff();
+  await db.billingHandoff.create({
+    data: {
+      tokenHash: resetHandoff.tokenHash,
+      userId: fx.adminUserId,
+      institutionId: fx.institutionId,
+      passwordSignature: computePasswordSignature("pw_hash_1"),
+      expiresAt: resetHandoff.expiresAt,
+    },
+  });
+  await harness.pg.query(`UPDATE "users" SET "passwordHash" = 'pw_hash_reset' WHERE "id" = $1::uuid`, [fx.adminUserId]);
+  const staleSessionResponse = await consumeBillingHandoffPost(
+    makeAuthRequest(
+      "http://localhost/api/subscription/handoff/consume",
+      "POST",
+      undefined,
+      { token: resetHandoff.token },
+    ),
+  );
+  assert.equal(staleSessionResponse.status, 403);
+  const staleReplay = await consumeBillingHandoffPost(
+    makeAuthRequest(
+      "http://localhost/api/subscription/handoff/consume",
+      "POST",
+      undefined,
+      { token: resetHandoff.token },
+    ),
+  );
+  assert.equal(staleReplay.status, 401);
+
+  const crossTenantHandoff = createBillingHandoff();
+  await db.billingHandoff.create({
+    data: {
+      tokenHash: crossTenantHandoff.tokenHash,
+      userId: fx.adminUserId,
+      institutionId: fx.otherInstitutionId,
+      passwordSignature: computePasswordSignature("pw_hash_reset"),
+      expiresAt: crossTenantHandoff.expiresAt,
+    },
+  });
+  const crossTenantHandoffResponse = await consumeBillingHandoffPost(
+    makeAuthRequest(
+      "http://localhost/api/subscription/handoff/consume",
+      "POST",
+      undefined,
+      { token: crossTenantHandoff.token },
+    ),
+  );
+  assert.equal(crossTenantHandoffResponse.status, 403);
+});
+
 test("order + verify flow settles valid payment once, reuses pending order, blocks tampering and cross-tenant verify", async (t) => {
   const harness = await createPGliteHarness();
   patchDbWithHarness(t, harness);
@@ -919,7 +1186,9 @@ test("order + verify flow settles valid payment once, reuses pending order, bloc
   const fx = await seedTenantFixture(harness.pg);
 
   let orderCreateCalls = 0;
+  let loseOrderResponse = true;
   let mockOrderId = "order_SecAudit001";
+  let mockProviderOrder: Record<string, unknown> | null = null;
   let currentPaymentResponse: Record<string, unknown> = {
     id: "pay_SecAudit001",
     order_id: mockOrderId,
@@ -930,12 +1199,36 @@ test("order + verify flow settles valid payment once, reuses pending order, bloc
     notes: { institution_id: fx.institutionId },
   };
 
-  globalThis.fetch = (async (url) => {
+  globalThis.fetch = (async (url, init) => {
     const u = String(url);
-    if (u.endsWith("/v1/orders")) {
+    if (u.includes("/v1/orders")) {
+      if (!init?.method || init.method === "GET") {
+        return new Response(JSON.stringify({ items: mockProviderOrder ? [mockProviderOrder] : [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       orderCreateCalls += 1;
+      const request = JSON.parse(String(init?.body || "{}")) as {
+        amount: number;
+        currency: string;
+        receipt: string;
+        notes: Record<string, string>;
+      };
+      mockProviderOrder = {
+        id: mockOrderId,
+        amount: request.amount,
+        currency: request.currency,
+        receipt: request.receipt,
+        notes: request.notes,
+        status: "created",
+      };
+      if (loseOrderResponse) {
+        loseOrderResponse = false;
+        throw new Error("Simulated network loss after Razorpay created the order.");
+      }
       return new Response(
-        JSON.stringify({ id: mockOrderId, amount: 299900, currency: "INR" }),
+        JSON.stringify({ id: mockOrderId, amount: request.amount, currency: request.currency }),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     }
@@ -962,34 +1255,78 @@ test("order + verify flow settles valid payment once, reuses pending order, bloc
   const incompatiblePlanRes = await orderPost(
     makeAuthRequest("http://localhost/api/admin/subscriptions/order", "POST", fx.adminToken, {
       planId: fx.schoolPlanId,
+      idempotencyKey: randomUUID(),
     }),
   );
   assert.equal(incompatiblePlanRes.status, 409);
 
   // Create order even if extra client price/amount fields are supplied (server ignores tampered price/amount)
-  const orderRes1 = await orderPost(
+  const idempotencyKey = randomUUID();
+  const uncertainOrderRes = await orderPost(
     makeAuthRequest("http://localhost/api/admin/subscriptions/order", "POST", fx.adminToken, {
       planId: fx.paidPlanId,
+      idempotencyKey,
       amount: 1,
       price: 0,
       currency: "USD",
     }),
   );
-  assert.equal(orderRes1.status, 200);
+  assert.equal(uncertainOrderRes.status, 503);
+  assert.equal((await uncertainOrderRes.json()).code, "ORDER_OUTCOME_UNKNOWN");
+
+  const orderRes1 = await orderPost(
+    makeAuthRequest("http://localhost/api/admin/subscriptions/order", "POST", fx.adminToken, {
+      planId: fx.paidPlanId,
+      idempotencyKey,
+    }),
+  );
   const orderJson1 = await orderRes1.json();
+  assert.equal(orderRes1.status, 200, JSON.stringify(orderJson1));
   assert.equal(orderJson1.data.orderId, mockOrderId);
+  assert.equal(orderJson1.data.reused, true);
   assert.equal(orderJson1.data.amount, 299900);
   assert.equal(orderJson1.data.currency, "INR");
 
+  const invoiceRow = await harness.pg.query<{ id: string }>(
+    `SELECT "id" FROM "Invoice" WHERE "invoiceNumber" = $1`,
+    [orderJson1.data.invoiceNumber],
+  );
+  const checkoutInvoiceId = invoiceRow.rows[0]!.id;
+  await harness.pg.query(
+    `UPDATE "Payment" SET "providerOrderId" = NULL WHERE "providerOrderId" = $1`,
+    [mockOrderId],
+  );
+  currentPaymentResponse.notes = {
+    institution_id: fx.institutionId,
+    invoice_id: checkoutInvoiceId,
+  };
+
   // Rapid duplicate order click reuses pending order instead of creating second invoice
   const orderRes2 = await orderPost(
-    makeAuthRequest("http://localhost/api/admin/subscriptions/order", "POST", fx.adminToken, { planId: fx.paidPlanId }),
+    makeAuthRequest("http://localhost/api/admin/subscriptions/order", "POST", fx.adminToken, {
+      planId: fx.paidPlanId,
+      idempotencyKey: randomUUID(),
+    }),
   );
   assert.equal(orderRes2.status, 200);
   const orderJson2 = await orderRes2.json();
   assert.equal(orderJson2.data.reused, true);
   assert.equal(orderJson2.data.orderId, mockOrderId);
   assert.equal(orderCreateCalls, 1);
+  await harness.pg.query(
+    `UPDATE "Payment" SET "providerOrderId" = NULL WHERE "providerOrderId" = $1`,
+    [mockOrderId],
+  );
+
+  const mismatchedIdempotencyRes = await orderPost(
+    makeAuthRequest("http://localhost/api/admin/subscriptions/order", "POST", fx.adminToken, {
+      planId: fx.paidPlanId,
+      renewalSubscriptionId: randomUUID(),
+      idempotencyKey,
+    }),
+  );
+  assert.equal(mismatchedIdempotencyRes.status, 409);
+  assert.equal((await mismatchedIdempotencyRes.json()).code, "IDEMPOTENCY_KEY_REUSED");
 
   // Cross-tenant admin cannot verify Apex's order
   const crossTenantVerify = await verifyPost(
@@ -1000,6 +1337,11 @@ test("order + verify flow settles valid payment once, reuses pending order, bloc
     }),
   );
   assert.equal(crossTenantVerify.status, 404);
+  const unclaimedPayment = await harness.pg.query<{ count: string }>(
+    `SELECT COUNT(*)::text AS count FROM "Payment" WHERE "providerOrderId" = $1`,
+    [mockOrderId],
+  );
+  assert.equal(unclaimedPayment.rows[0]?.count, "0");
 
   // Invalid signature rejected
   const badSigVerify = await verifyPost(
@@ -1019,6 +1361,7 @@ test("order + verify flow settles valid payment once, reuses pending order, bloc
     currency: "INR",
     status: "authorized",
     captured: false,
+    notes: { institution_id: fx.institutionId, invoice_id: checkoutInvoiceId },
   };
   const uncapturedVerify = await verifyPost(
     makeAuthRequest("http://localhost/api/admin/subscriptions/verify", "POST", fx.adminToken, {
@@ -1139,7 +1482,10 @@ test("free trial plan can only be activated once and cannot be renewed", async (
   const fx = await seedTenantFixture(harness.pg);
 
   const firstTrial = await orderPost(
-    makeAuthRequest("http://localhost/api/admin/subscriptions/order", "POST", fx.adminToken, { planId: fx.trialPlanId }),
+    makeAuthRequest("http://localhost/api/admin/subscriptions/order", "POST", fx.adminToken, {
+      planId: fx.trialPlanId,
+      idempotencyKey: randomUUID(),
+    }),
   );
   assert.equal(firstTrial.status, 200);
   const firstTrialJson = await firstTrial.json();
@@ -1152,7 +1498,10 @@ test("free trial plan can only be activated once and cannot be renewed", async (
   );
 
   const secondTrial = await orderPost(
-    makeAuthRequest("http://localhost/api/admin/subscriptions/order", "POST", fx.adminToken, { planId: fx.trialPlanId }),
+    makeAuthRequest("http://localhost/api/admin/subscriptions/order", "POST", fx.adminToken, {
+      planId: fx.trialPlanId,
+      idempotencyKey: randomUUID(),
+    }),
   );
   assert.equal(secondTrial.status, 409);
 
@@ -1160,6 +1509,7 @@ test("free trial plan can only be activated once and cannot be renewed", async (
     makeAuthRequest("http://localhost/api/admin/subscriptions/order", "POST", fx.adminToken, {
       planId: fx.trialPlanId,
       renewalSubscriptionId: firstTrialJson.data.subscriptionId,
+      idempotencyKey: randomUUID(),
     }),
   );
   assert.equal(renewTrial.status, 409);
