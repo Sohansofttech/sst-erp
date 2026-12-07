@@ -329,6 +329,7 @@ async function runTests() {
     assert(Boolean(payResult.payment), "Authorized fee payment recorded successfully");
     assert(payResult.payment.status === "SUCCESS", "Payment status marked as SUCCESS");
     assert(Boolean(payResult.receipt), "Official fee receipt generated automatically");
+    if (!payResult.receipt) throw new Error("Authorized fee payment did not produce a receipt.");
     assert(payResult.receipt.amountPaid === paymentAmount, `Receipt amount reflects ₹${paymentAmount}`);
     receiptNumberGenerated = payResult.receipt.receiptNumber;
 
