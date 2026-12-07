@@ -15,19 +15,44 @@ export async function GET(req: NextRequest) {
 
     const { studentId } = await authorizeStudentOrParentAccess(session, requestedStudentId);
 
-    const student = await db.student.findUnique({
-      where: { id: studentId },
-      include: {
-        institution: { select: { name: true, code: true } },
-        enrollments: {
-          include: {
-            academicYear: true,
-            course: true,
+    const [student, standingRecord] = await Promise.all([
+      db.student.findUnique({
+        where: { id: studentId },
+        include: {
+          institution: { select: { name: true, code: true } },
+          enrollments: {
+            include: {
+              academicYear: true,
+              course: true,
+            },
+            orderBy: { semester: "desc" },
           },
-          orderBy: { semester: "desc" },
         },
-      },
-    });
+      }),
+      db.approvalRequest.findFirst({
+        where: {
+          id: `apr-standing-${studentId}`,
+          institutionId: session.institutionId,
+          requestType: "SECTION_STANDING",
+        },
+        select: { requestedDataJson: true },
+      }),
+    ]);
+
+    let standing: { standing: string; remark?: string | null; updatedBy?: string | null; updatedAt?: string | null } | null = null;
+    if (standingRecord?.requestedDataJson) {
+      try {
+        const parsed = JSON.parse(standingRecord.requestedDataJson);
+        if (parsed?.standing) {
+          standing = {
+            standing: parsed.standing,
+            remark: parsed.remark || null,
+            updatedBy: parsed.updatedBy || null,
+            updatedAt: parsed.updatedAt || null,
+          };
+        }
+      } catch {}
+    }
 
     if (!student) {
       return NextResponse.json({ success: false, error: "Student not found" }, { status: 404 });
@@ -43,6 +68,7 @@ export async function GET(req: NextRequest) {
         currentSemester: student.currentSemester,
         currentSection: student.currentSection,
         status: student.status,
+        standing,
         enrollmentsHistory: student.enrollments.map((en) => ({
           id: en.id,
           academicYear: en.academicYear.name,

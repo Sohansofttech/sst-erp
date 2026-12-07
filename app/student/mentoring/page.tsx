@@ -15,6 +15,11 @@ export default function StudentMentoringPage() {
   const [logBook, setLogBook] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 
+  // Acknowledge session state
+  const [ackTargetId, setAckTargetId] = useState<string | null>(null);
+  const [reflectionText, setReflectionText] = useState("");
+  const [acknowledging, setAcknowledging] = useState(false);
+
   // New log entry modal
   const [isLogModalOpen, setIsLogModalOpen] = useState(false);
   const [activityType, setActivityType] = useState("PRACTICAL");
@@ -81,6 +86,30 @@ export default function StudentMentoringPage() {
     }
   };
 
+  const handleAcknowledge = async (mentoringRecordId: string) => {
+    setAcknowledging(true);
+    try {
+      const res = await fetch("/api/student/mentoring", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mentoringRecordId,
+          studentReflection: reflectionText.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (json.success) {
+        setAckTargetId(null);
+        setReflectionText("");
+        fetchData();
+      }
+    } catch (err) {
+      console.error(err);
+    } finally {
+      setAcknowledging(false);
+    }
+  };
+
   if (loading) {
     return (
       <PortalLayout portalType="STUDENT" pageTitle="Mentoring & Academic Log Book">
@@ -103,7 +132,9 @@ export default function StudentMentoringPage() {
           subtitle="One-on-one academic, career, and research mentoring records"
         >
           <div className="space-y-4">
-            {mentoring.map((m) => (
+            {mentoring.length === 0 ? (
+              <p className="text-xs text-[#64748B] py-4 text-center">No faculty mentoring sessions logged yet.</p>
+            ) : mentoring.map((m) => (
               <div
                 key={m.id}
                 className="p-5 rounded-xl border border-[#E2E8F0] bg-[#EEF1F5]/50 space-y-3"
@@ -117,10 +148,20 @@ export default function StudentMentoringPage() {
                       {m.mentorDepartment} • {m.mentorEmail}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs text-[#64748B]">
                       Session Date: {new Date(m.sessionDate).toLocaleDateString()}
                     </span>
+                    {m.followUpDate && (
+                      <Badge variant="info" size="sm">
+                        Follow-up: {new Date(m.followUpDate).toLocaleDateString()}
+                      </Badge>
+                    )}
+                    {m.isAcknowledged ? (
+                      <Badge variant="success" size="sm">Acknowledged</Badge>
+                    ) : (
+                      <Badge variant="warning" size="sm">Pending Ack</Badge>
+                    )}
                     {m.isPrivateNote && (
                       <Badge variant="warning" size="sm">Private Note</Badge>
                     )}
@@ -133,10 +174,18 @@ export default function StudentMentoringPage() {
                     <p className="text-[#1E293B] mt-0.5 leading-relaxed">{m.topicsDiscussed}</p>
                   </div>
 
-                  {m.studentActionItems && (
+                  {((Array.isArray(m.actionItemsList) && m.actionItemsList.length > 0) || m.studentActionItems) && (
                     <div className="p-3 bg-white rounded-lg border border-[#E2E8F0]">
                       <span className="font-semibold text-emerald-800">Student Action Items:</span>
-                      <p className="text-[#1E293B] mt-0.5">{m.studentActionItems}</p>
+                      {Array.isArray(m.actionItemsList) && m.actionItemsList.length > 0 ? (
+                        <ul className="list-disc list-inside text-[#1E293B] mt-1 space-y-0.5">
+                          {m.actionItemsList.map((item: string, idx: number) => (
+                            <li key={idx}>{item}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-[#1E293B] mt-0.5">{m.studentActionItems}</p>
+                      )}
                     </div>
                   )}
 
@@ -144,6 +193,62 @@ export default function StudentMentoringPage() {
                     <div className="p-3 bg-[#FFFBEB] rounded-lg border border-[#FDE68A]">
                       <span className="font-semibold text-[#92400E]">Mentor Remarks:</span>
                       <p className="text-[#78350F] mt-0.5">{m.mentorNotes}</p>
+                    </div>
+                  )}
+
+                  {m.studentReflection && (
+                    <div className="p-3 bg-emerald-50 rounded-lg border border-emerald-200">
+                      <span className="font-semibold text-emerald-800">Your Acknowledgement Note:</span>
+                      <p className="text-emerald-900 mt-0.5">{m.studentReflection}</p>
+                    </div>
+                  )}
+
+                  {!m.isAcknowledged && (
+                    <div className="pt-2">
+                      {ackTargetId === m.id ? (
+                        <div className="p-3 rounded-lg bg-white border border-[#E2E8F0] space-y-2">
+                          <textarea
+                            rows={2}
+                            className="w-full px-3 py-2 text-xs border border-[#E2E8F0] rounded-lg focus:border-[#F5A000] focus:outline-none"
+                            placeholder="Optional: add your action plan / reflection note..."
+                            value={reflectionText}
+                            onChange={(e) => setReflectionText(e.target.value)}
+                          />
+                          <div className="flex justify-end gap-2">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => {
+                                setAckTargetId(null);
+                                setReflectionText("");
+                              }}
+                            >
+                              Cancel
+                            </Button>
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              isLoading={acknowledging}
+                              onClick={() => handleAcknowledge(m.id)}
+                              className="bg-[#123B5A] text-white"
+                            >
+                              Confirm Acknowledgement
+                            </Button>
+                          </div>
+                        </div>
+                      ) : (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setAckTargetId(m.id);
+                            setReflectionText("");
+                          }}
+                          icon={<CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />}
+                        >
+                          Acknowledge Mentoring Session
+                        </Button>
+                      )}
                     </div>
                   )}
                 </div>

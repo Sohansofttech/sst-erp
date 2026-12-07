@@ -151,13 +151,27 @@ export default function StudentProfilePage() {
             {student?.lastName?.[0] || ""}
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-xl font-bold text-[#1E293B]">
                 {student?.fullName || `${student?.firstName || ""} ${student?.lastName || ""}`.trim()}
               </h2>
               <Badge variant="success" size="sm">
                 {student?.status}
               </Badge>
+              {student?.standing?.standing && (
+                <Badge
+                  variant={
+                    student.standing.standing === "Parent Meeting"
+                      ? "error"
+                      : student.standing.standing === "Remedial Support" || student.standing.standing === "Academic Watch"
+                        ? "warning"
+                        : "info"
+                  }
+                  size="sm"
+                >
+                  {student.standing.standing}
+                </Badge>
+              )}
             </div>
             <p className="text-xs text-[#64748B] mt-0.5">
               Roll No: <span className="font-semibold text-[#1E293B]">{student?.rollNumber}</span> • Admission:{" "}
@@ -362,6 +376,60 @@ export default function StudentProfilePage() {
               </div>
             </div>
           </Card>
+
+          {/* Class Teacher Term Standing & Mentoring History */}
+          {(student?.standing || (student?.mentoringHistory && student.mentoringHistory.length > 0)) && (
+            <Card
+              title="Term Standing & Recent Mentoring"
+              subtitle="Class Teacher review status & faculty mentoring log"
+            >
+              <div className="space-y-3 text-xs">
+                {student?.standing && (
+                  <div className="p-3 rounded-lg border border-[#E2E8F0] bg-[#FFFBEB]/60 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#123B5A]">Term Standing</span>
+                      <Badge
+                        variant={
+                          student.standing.standing === "Parent Meeting"
+                            ? "error"
+                            : student.standing.standing === "Remedial Support" ||
+                                student.standing.standing === "Academic Watch"
+                              ? "warning"
+                              : "success"
+                        }
+                        size="sm"
+                      >
+                        {student.standing.standing}
+                      </Badge>
+                    </div>
+                    {student.standing.remark && (
+                      <p className="text-[#475569]">{student.standing.remark}</p>
+                    )}
+                    {student.standing.updatedBy && (
+                      <p className="text-[11px] text-[#64748B]">
+                        Updated by {student.standing.updatedBy}
+                        {student.standing.updatedAt ? ` · ${student.standing.updatedAt}` : ""}
+                      </p>
+                    )}
+                  </div>
+                )}
+                {Array.isArray(student?.mentoringHistory) && student.mentoringHistory.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="font-semibold text-[#123B5A]">Recent Mentoring Sessions</p>
+                    {student.mentoringHistory.slice(0, 3).map((mh: any) => (
+                      <div key={mh.id} className="p-2.5 rounded-lg border border-[#E2E8F0] bg-[#EEF1F5]/50">
+                        <div className="flex items-center justify-between text-[11px] text-[#64748B]">
+                          <span className="font-semibold text-[#1E293B]">{mh.mentorName}</span>
+                          <span>{new Date(mh.sessionDate).toLocaleDateString()}</span>
+                        </div>
+                        <p className="text-[#334155] mt-0.5 line-clamp-2">{mh.topicsDiscussed}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </Card>
+          )}
 
           {/* Linked Guardians & Parent Information (STU-FE-04) */}
           <Card

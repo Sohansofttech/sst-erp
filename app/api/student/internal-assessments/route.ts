@@ -43,36 +43,87 @@ export async function GET(req: NextRequest) {
     ]);
 
     const approvalStatusMap = new Map<string, string>();
+    const approvalMetaMap = new Map<string, any>();
     for (const apr of approvals) {
+      let parsed: any = null;
+      try {
+        parsed = apr.requestedDataJson ? JSON.parse(apr.requestedDataJson) : null;
+      } catch {}
+
       if (apr.id) {
         approvalStatusMap.set(apr.id.replace("apr-ia-", ""), apr.status);
+        if (parsed) approvalMetaMap.set(apr.id.replace("apr-ia-", ""), parsed);
       }
       if (apr.title) {
         approvalStatusMap.set(apr.title.toLowerCase().trim(), apr.status);
-        const stripped = apr.title.replace(/^ia(\s*published)?:\s*/i, "").toLowerCase().trim();
+        const stripped = apr.title.replace(/^ia(\s*(approval|published))?:\s*/i, "").toLowerCase().trim();
         if (stripped) {
           approvalStatusMap.set(stripped, apr.status);
+          if (parsed) approvalMetaMap.set(stripped, parsed);
         }
       }
-      try {
-        const parsed = JSON.parse(apr.requestedDataJson);
+      if (parsed) {
         if (parsed.assessmentName) {
           approvalStatusMap.set(parsed.assessmentName.toLowerCase().trim(), apr.status);
+          approvalMetaMap.set(parsed.assessmentName.toLowerCase().trim(), parsed);
+        }
+        if (parsed.title) {
+          approvalStatusMap.set(String(parsed.title).toLowerCase().trim(), apr.status);
+          approvalMetaMap.set(String(parsed.title).toLowerCase().trim(), parsed);
         }
         if (parsed.assessmentId) {
           approvalStatusMap.set(parsed.assessmentId, apr.status);
+          approvalMetaMap.set(parsed.assessmentId, parsed);
         }
-      } catch {}
+      }
     }
 
-    // Filter out DRAFT, PENDING, SUBMITTED, RETURNED assessments — return ONLY published assessments to students/parents
+    // Build upcoming / scheduled IAs (including Offline IAs where marks are not published yet)
+    const scheduledAssessments: any[] = [];
+    const seenScheduled = new Set<string>();
+    for (const item of assessments) {
+      const nameKey = item.assessmentName.toLowerCase().trim();
+      const canonicalId = `ia-${item.subjectId}-${encodeURIComponent(item.assessmentName).replace(/%/g, "_")}`;
+      const meta =
+        approvalMetaMap.get(canonicalId) ||
+        approvalMetaMap.get(item.id) ||
+        approvalMetaMap.get(nameKey);
+      const status =
+        approvalStatusMap.get(canonicalId) ||
+        approvalStatusMap.get(item.id) ||
+        approvalStatusMap.get(nameKey) ||
+        "DRAFT";
+      const isPublished = status === "APPROVED" || status === "PUBLISHED" || status === "LOCKED";
+      if (!isPublished && !seenScheduled.has(canonicalId)) {
+        seenScheduled.add(canonicalId);
+        scheduledAssessments.push({
+          id: item.id,
+          assessmentName: item.assessmentName,
+          subjectCode: item.subject.code,
+          subjectName: item.subject.name,
+          conductedDate: item.conductedDate,
+          maxMarks: item.maxMarks,
+          mode: meta?.mode || "OFFLINE",
+          venue: meta?.venue || null,
+          syllabus: meta?.syllabus || null,
+          scheduledTime: meta?.scheduledTime || null,
+          componentName: meta?.componentName || "Internal Assessment",
+          status,
+        });
+      }
+    }
+
+    // Filter out DRAFT, PENDING, SUBMITTED, RETURNED marks — return ONLY published scores to students/parents
     const publishedAssessments = assessments.filter((item) => {
       const nameKey = item.assessmentName.toLowerCase().trim();
-      const status = approvalStatusMap.get(item.id) || approvalStatusMap.get(nameKey);
+      const canonicalId = `ia-${item.subjectId}-${encodeURIComponent(item.assessmentName).replace(/%/g, "_")}`;
+      const status =
+        approvalStatusMap.get(canonicalId) ||
+        approvalStatusMap.get(item.id) ||
+        approvalStatusMap.get(nameKey);
       if (status) {
         return status === "APPROVED" || status === "PUBLISHED" || status === "LOCKED";
       }
-      // If no explicit approval request exists for legacy assessment records, check remarks
       if (item.remarks && item.remarks.toUpperCase().includes("DRAFT")) {
         return false;
       }
@@ -82,6 +133,12 @@ export async function GET(req: NextRequest) {
     // Group by subject
     const subjectWiseMap = new Map<string, any>();
     publishedAssessments.forEach((item) => {
+      const nameKey = item.assessmentName.toLowerCase().trim();
+      const canonicalId = `ia-${item.subjectId}-${encodeURIComponent(item.assessmentName).replace(/%/g, "_")}`;
+      const meta =
+        approvalMetaMap.get(canonicalId) ||
+        approvalMetaMap.get(item.id) ||
+        approvalMetaMap.get(nameKey);
       const existing = subjectWiseMap.get(item.subjectId) || {
         subjectCode: item.subject.code,
         subjectName: item.subject.name,
@@ -97,6 +154,10 @@ export async function GET(req: NextRequest) {
         weightage: item.weightage,
         remarks: item.remarks,
         conductedDate: item.conductedDate,
+        mode: meta?.mode || "OFFLINE",
+        venue: meta?.venue || null,
+        syllabus: meta?.syllabus || null,
+        scheduledTime: meta?.scheduledTime || null,
       });
       existing.totalMarksScored += item.marksObtained;
       existing.totalMaxMarks += item.maxMarks;
@@ -113,6 +174,7 @@ export async function GET(req: NextRequest) {
       data: {
         assessments: publishedAssessments,
         subjectWise: subjectWiseAssessments,
+        scheduledAssessments,
       },
     }, {
       headers: {

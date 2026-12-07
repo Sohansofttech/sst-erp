@@ -101,6 +101,7 @@ export default function AttendanceDefaultersPage() {
         content: noticeMessage,
         audience: "Class & Parents",
         targetClasses: [homeroomName],
+        targetStudentIds: [noticeTarget.studentId],
         priority: "urgent",
         isPinned: true,
       })

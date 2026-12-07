@@ -7,6 +7,7 @@ import { LoadingState } from "@/components/shared/StateViews"
 import { TeacherPortalShell } from "./teacher-portal-shell"
 import type { TeacherRole } from "@/lib/auth/roles"
 import { resolveInstitutionBranding } from "@/lib/services/institution-branding.service"
+import { prisma } from "@/lib/prisma"
 
 function formatInstitutionName(slug: string): string {
   if (slug === "demo-school") return "Vidya Niketan Public School"
@@ -38,10 +39,14 @@ async function TeacherLayoutResolver({
   await connection()
   const { slug } = await params
 
-  // 1. Check if user is a student attempting to access faculty portal
+  // 1 & 2. Check ERP session and teacher session in parallel
   let erpSession = null
+  let teacherSession = null
   try {
-    erpSession = await getSession()
+    ;[erpSession, teacherSession] = await Promise.all([
+      getSession(),
+      getTeacherSession(slug),
+    ])
   } catch (error) {
     if (error instanceof ForbiddenError) {
       redirect("/login?error=institution_inactive")
@@ -52,17 +57,34 @@ async function TeacherLayoutResolver({
     redirect("/dashboard")
   }
 
-  // 2. Resolve teacher session
-  const teacherSession = await getTeacherSession(slug)
-
   if (!teacherSession) {
     redirect(`/login?from=${encodeURIComponent(`/campus/${slug}/teacher`)}&error=unauthorized`)
   }
 
-  const resolvedBranding = await resolveInstitutionBranding(
-    teacherSession.institution.id,
-    teacherSession.institution.name || formatInstitutionName(slug)
-  )
+  const [resolvedBranding, unreadNotificationsCount, pendingApprovalsCount] = await Promise.all([
+    resolveInstitutionBranding(
+      teacherSession.institution.id,
+      teacherSession.institution.name || formatInstitutionName(slug)
+    ),
+    prisma.notificationRecipient
+      .count({
+        where: {
+          userId: teacherSession.user.id,
+          isRead: false,
+          notification: { institutionId: teacherSession.institution.id },
+        },
+      })
+      .catch(() => 0),
+    prisma.approval_requests
+      .count({
+        where: {
+          institutionId: teacherSession.institution.id,
+          requestType: "STUDENT_LEAVE",
+          status: "PENDING",
+        },
+      })
+      .catch(() => 0),
+  ])
   const institutionName = resolvedBranding.displayName
   const activeRole: TeacherRole = teacherSession.activeRole || "teacher"
   const availableRoles: TeacherRole[] = teacherSession.availableRoles || ["teacher"]
@@ -93,6 +115,7 @@ async function TeacherLayoutResolver({
       initialAcademicYear={initialAcademicYear}
       user={userContext}
       branding={resolvedBranding}
+      initialKpis={{ unreadNotificationsCount, pendingApprovalsCount }}
     >
       {children}
     </TeacherPortalShell>

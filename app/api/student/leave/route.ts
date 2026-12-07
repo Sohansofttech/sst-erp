@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/session";
-import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
+import { assertStudentPasswordChanged, authorizeStudentOrParentAccess } from "@/lib/security/authorize";
+import { sendNotification } from "@/lib/services/notification.service";
 import db from "@/lib/db";
 import { recordAudit } from "@/lib/services/audit.service";
 
@@ -92,6 +93,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const session = await requireAuth(req);
+    assertStudentPasswordChanged(session);
 
     if (session.role !== "STUDENT" && session.role !== "PARENT") {
       return NextResponse.json(
@@ -180,7 +182,7 @@ export async function POST(req: NextRequest) {
       studentId: student.id,
       studentName,
       rollNo: student.rollNumber,
-      className: "Class 10",
+      className: student.currentSemester === 2 ? "Class 11" : "Class 10",
       section: student.currentSection || "A",
       leaveType: cleanLeaveType,
       fromDate,
@@ -221,6 +223,32 @@ export async function POST(req: NextRequest) {
         daysCount,
       },
     });
+
+    // Notify section Class Teacher(s) of the new leave application
+    try {
+      const sectionLetter = (student.currentSection || "A").toUpperCase();
+      const ctStaff = await db.$queryRaw<Array<{ user_id: string | null }>>`
+        SELECT st."userId" as user_id
+        FROM "Section" sec
+        INNER JOIN "Staff" st ON st.id = sec."classTeacherStaffId"
+        WHERE sec."institutionId"::text = ${session.institutionId}
+          AND UPPER(sec.name) LIKE ${"%" + sectionLetter}
+          AND st."userId" IS NOT NULL
+      `;
+      const ctUserIds = Array.from(
+        new Set(ctStaff.map((r) => r.user_id).filter((u): u is string => Boolean(u)))
+      );
+      if (ctUserIds.length > 0) {
+        await sendNotification({
+          institutionId: session.institutionId,
+          title: `Student Leave Request: ${studentName} (${student.rollNumber})`,
+          message: `${cleanLeaveType} leave from ${fromDate} to ${toDate} (${daysCount} day(s)). Reason: ${reason.trim()}`,
+          category: "ACADEMIC",
+          audienceRole: "TEACHER",
+          recipientUserIds: ctUserIds,
+        });
+      }
+    } catch {}
 
     return NextResponse.json({
       success: true,

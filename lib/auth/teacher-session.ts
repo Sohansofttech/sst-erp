@@ -1,4 +1,5 @@
 import crypto from "crypto"
+import { cache } from "react"
 import { cookies } from "next/headers"
 import { NextRequest } from "next/server"
 import { SignJWT, jwtVerify } from "jose"
@@ -98,7 +99,10 @@ export async function signTeacherSession(payload: TeacherSessionPayload): Promis
 /**
  * Verify teacher session JWT
  */
-export async function verifyTeacherSession(token: string): Promise<TeacherSessionPayload | null> {
+export async function verifyTeacherSession(
+  token: string,
+  options?: { skipOperationalCheck?: boolean }
+): Promise<TeacherSessionPayload | null> {
   try {
     const { payload } = await jwtVerify(token, getAuthJwtKey(), {
       algorithms: ["HS256"],
@@ -114,7 +118,12 @@ export async function verifyTeacherSession(token: string): Promise<TeacherSessio
       return null
     }
     const session = payload as unknown as TeacherSessionPayload
-    if (!session.institutionId || !(await isInstitutionOperational(session.institutionId))) return null
+    if (
+      !options?.skipOperationalCheck &&
+      (!session.institutionId || !(await isInstitutionOperational(session.institutionId)))
+    ) {
+      return null
+    }
     return session
   } catch {
     return null
@@ -301,6 +310,19 @@ const inFlightInstitutions = new Map<string, Promise<institutions | null>>()
 const academicYearsCache = new Map<string, { years: any[]; timestamp: number }>()
 const teacherSessionCache = new Map<string, { session: TeacherSession; timestamp: number }>()
 
+export function invalidateTeacherSessionCache(institutionId?: string): void {
+  if (!institutionId) {
+    teacherSessionCache.clear()
+    return
+  }
+  const prefix = `${institutionId}:`
+  for (const key of teacherSessionCache.keys()) {
+    if (key.startsWith(prefix)) {
+      teacherSessionCache.delete(key)
+    }
+  }
+}
+
 /**
  * Resolves an active institution from the database by slug or institution code / id.
  */
@@ -440,7 +462,7 @@ export interface TeacherSessionOptions {
  * 5. Dynamically re-loads user's roles from DB on every request
  * NO silent login or allowDemoFallback permitted in any environment.
  */
-export async function getTeacherSession(
+async function resolveTeacherSessionInternal(
   slug: string,
   options: TeacherSessionOptions = {}
 ): Promise<TeacherSession | null> {
@@ -496,7 +518,7 @@ export async function getTeacherSession(
       return cachedSession.session
     }
 
-    const payload = await verifyTeacherSession(teacherToken)
+    const payload = await verifyTeacherSession(teacherToken, { skipOperationalCheck: true })
     if (payload) {
       // Validate that session institution strictly matches the requested campus institution
       if (payload.institutionId && payload.institutionId !== institution.id) {
@@ -674,16 +696,17 @@ export async function getTeacherSession(
           teacherObj = await prisma.teachers.findFirst({
             where: { userId: user.id },
           })
+          // TSEC-18: Never mutate DB during read session resolution
           if (!teacherObj) {
-            teacherObj = await prisma.teachers.create({
-              data: {
-                userId: user.id,
-                institutionId: user.institutionId || institution.id,
-                employeeId: user.id.slice(0, 10).toUpperCase(),
-                department: "General",
-                designation: user.role === "HOD" ? "Head of Department" : "Faculty Member",
-              },
-            })
+            teacherObj = {
+              id: `teacher_${user.id}`,
+              userId: user.id,
+              institutionId: user.institutionId || institution.id,
+              employeeId: user.id.slice(0, 10).toUpperCase(),
+              department: "General",
+              designation: user.role === "HOD" ? "Head of Department" : "Faculty Member",
+              createdAt: new Date(),
+            }
           }
         } catch (err) {
           console.warn("[getTeacherSession] Dynamic teacher profile resolution:", err)
@@ -691,8 +714,22 @@ export async function getTeacherSession(
       }
 
       if (teacherObj) {
-        const profile = mapDbTeacherToProfile(teacherObj, user)
-        const isHod = user.role === "HOD"
+        const dbAssignments = await resolveTeacherAssignmentsFromDb(
+          teacherObj.id || user.id,
+          user.id,
+          institution.id,
+          teacherObj.department,
+          teacherObj.designation
+        )
+        const isHod = user.role === "HOD" || dbAssignments.isHod
+        const availableRoles: TeacherRole[] = dbAssignments.roles
+        if (isHod && !availableRoles.includes("hod")) {
+          availableRoles.push("hod")
+        }
+        const profile = mapDbTeacherToProfile(teacherObj, user, {
+          isClassTeacher: availableRoles.includes("class_teacher"),
+          classTeacherOf: dbAssignments.homeroomClass,
+        })
         return {
           institution,
           user,
@@ -704,7 +741,7 @@ export async function getTeacherSession(
           supabaseUser: null,
           isDemoFallback: false,
           activeRole: isHod ? "hod" : "teacher",
-          availableRoles: isHod ? ["teacher", "hod"] : ["teacher"],
+          availableRoles,
         }
       }
     }
@@ -712,6 +749,20 @@ export async function getTeacherSession(
 
   // No demo fallback. Unauthenticated requests return null.
   return null
+}
+
+const getCachedTeacherSessionBySlug = cache(async (slug: string): Promise<TeacherSession | null> => {
+  return resolveTeacherSessionInternal(slug)
+})
+
+export async function getTeacherSession(
+  slug: string,
+  options: TeacherSessionOptions = {}
+): Promise<TeacherSession | null> {
+  if (!options.req) {
+    return getCachedTeacherSessionBySlug(slug)
+  }
+  return resolveTeacherSessionInternal(slug, options)
 }
 
 /**

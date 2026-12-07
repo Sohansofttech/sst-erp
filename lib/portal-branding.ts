@@ -27,3 +27,14 @@ export function getPortalBrandingProviderKey(
     branding?.themeConfig ?? null,
   ]);
 }
+export function isPortalBrandingSnapshotForSession(
+  branding: PortalBrandingSnapshot,
+  expectedSessionIdentity: string | null,
+  expectedInstitutionId: string | null
+): boolean {
+  return (
+    (!expectedSessionIdentity ||
+      branding.sessionIdentity === expectedSessionIdentity) &&
+    (!expectedInstitutionId || branding.institutionId === expectedInstitutionId)
+  );
+}

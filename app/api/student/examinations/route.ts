@@ -63,7 +63,7 @@ export async function GET(req: NextRequest) {
 
     // 3. Past examination results (ONLY published examination schedules)
     const RESULTS_LIMIT = 500;
-    const [results, totalResults] = await Promise.all([
+    const [results, moderationRecords, totalResults] = await Promise.all([
       db.examResult.findMany({
         where: {
           studentId,
@@ -79,6 +79,15 @@ export async function GET(req: NextRequest) {
         orderBy: { publishedAt: "desc" },
         take: RESULTS_LIMIT,
       }),
+      db.approvalRequest.findMany({
+        where: {
+          institutionId: session.institutionId,
+          requestType: "RESULT_MODERATION",
+        },
+        select: {
+          requestedDataJson: true,
+        },
+      }),
       db.examResult.count({
         where: {
           studentId,
@@ -89,6 +98,18 @@ export async function GET(req: NextRequest) {
         },
       }),
     ]);
+
+    const remarksByScheduleAndSubject = new Map<string, Record<string, string>>();
+    for (const rec of moderationRecords) {
+      try {
+        const meta = rec.requestedDataJson ? JSON.parse(rec.requestedDataJson) : null;
+        if (meta?.examScheduleId && meta?.subjectId && meta?.rowRemarks) {
+          remarksByScheduleAndSubject.set(`${meta.examScheduleId}_${meta.subjectId}`, meta.rowRemarks);
+        }
+      } catch {
+        // Ignore malformed metadata
+      }
+    }
 
     const totalCredits = results.reduce((sum, r) => sum + r.credits, 0);
     const totalWeightedPoints = results.reduce((sum, r) => sum + r.gradePoint * r.credits, 0);
@@ -121,21 +142,25 @@ export async function GET(req: NextRequest) {
               },
             }
           : null,
-        results: results.map((r) => ({
-          id: r.id,
-          examName: r.examSchedule.title,
-          subjectCode: r.subject.code,
-          subjectName: r.subject.name,
-          internalMarks: r.internalMarks,
-          externalMarks: r.externalMarks,
-          totalMarks: r.totalMarks,
-          grade: r.grade,
-          gradePoint: r.gradePoint,
-          credits: r.credits,
-          isPassed: r.isPassed,
-          isSupplementary: r.isSupplementary,
-          publishedAt: r.publishedAt,
-        })),
+        results: results.map((r) => {
+          const rowRemarks = remarksByScheduleAndSubject.get(`${r.examScheduleId}_${r.subjectId}`);
+          return {
+            id: r.id,
+            examName: r.examSchedule.title,
+            subjectCode: r.subject.code,
+            subjectName: r.subject.name,
+            internalMarks: r.internalMarks,
+            externalMarks: r.externalMarks,
+            totalMarks: r.totalMarks,
+            grade: r.grade,
+            gradePoint: r.gradePoint,
+            credits: r.credits,
+            isPassed: r.isPassed,
+            isSupplementary: r.isSupplementary,
+            remarks: rowRemarks?.[studentId] || null,
+            publishedAt: r.publishedAt,
+          };
+        }),
         cgpa,
         supplementaryExams: supplementaryResults,
         resultsPagination: {

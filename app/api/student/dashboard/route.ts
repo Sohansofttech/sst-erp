@@ -107,6 +107,7 @@ export async function GET(req: NextRequest) {
       quizzes,
       studyMaterials,
       internalAssessments,
+      standingRecord,
     ] = await Promise.all([
       // 2. Attendance summary (bounded to latest 500 records)
       db.attendanceRecord.findMany({
@@ -191,9 +192,13 @@ export async function GET(req: NextRequest) {
         orderBy: { notification: { createdAt: "desc" } },
         take: 5,
       }),
-      // 8. Exam Results & Dynamic CGPA Calculation (STU-FE-02)
+      // 8. Exam Results & Dynamic CGPA Calculation (ONLY published examination schedules)
       db.examResult.findMany({
-        where: { studentId, institutionId: session.institutionId },
+        where: {
+          studentId,
+          institutionId: session.institutionId,
+          examSchedule: { isPublished: true },
+        },
         select: {
           id: true,
           grade: true,
@@ -256,6 +261,15 @@ export async function GET(req: NextRequest) {
         },
         orderBy: { conductedDate: "desc" },
         take: 5,
+      }),
+      // 9. Class Teacher Standing Tag & Remark
+      db.approvalRequest.findFirst({
+        where: {
+          id: `apr-standing-${studentId}`,
+          institutionId: session.institutionId,
+          requestType: "SECTION_STANDING",
+        },
+        select: { requestedDataJson: true },
       }),
     ]);
 
@@ -348,14 +362,19 @@ export async function GET(req: NextRequest) {
               slotsCount: e.slots.length,
               hasHallTicket: e.admitCards.length > 0,
             })),
-        assignments: activeAssignments.map((a) => ({
-          id: a.id,
-          title: a.title,
-          subjectName: a.subject?.name || "Subject",
-          dueDate: a.dueDate,
-          isSubmitted: Array.isArray(a.submissions) && a.submissions.length > 0,
-          status: a.submissions?.[0]?.status || "PENDING",
-        })),
+        assignments: activeAssignments.map((a) => {
+          const latestStatus = a.submissions?.[0]?.status || "PENDING";
+          return {
+            id: a.id,
+            title: a.title,
+            subjectName: a.subject?.name || "Subject",
+            dueDate: a.dueDate,
+            isSubmitted:
+              Array.isArray(a.submissions) &&
+              a.submissions.some((s) => s.status.toUpperCase() !== "PENDING"),
+            status: latestStatus,
+          };
+        }),
         notifications: notifications
           .filter((n) => n && n.notification)
           .map((n) => ({
@@ -376,6 +395,22 @@ export async function GET(req: NextRequest) {
               isPassed: r.isPassed,
             })),
         cgpa: isParent ? undefined : dynamicCgpa,
+        standing: (() => {
+          if (!standingRecord?.requestedDataJson) return null;
+          try {
+            const parsed = JSON.parse(standingRecord.requestedDataJson);
+            return parsed?.standing
+              ? {
+                  standing: parsed.standing,
+                  remark: parsed.remark || null,
+                  updatedBy: parsed.updatedBy || null,
+                  updatedAt: parsed.updatedAt || null,
+                }
+              : null;
+          } catch {
+            return null;
+          }
+        })(),
         hostelAllocation: hostelAllocation
           ? {
               id: hostelAllocation.id,

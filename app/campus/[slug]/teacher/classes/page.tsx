@@ -45,9 +45,8 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import {
-  getClassAllocations,
+  getClassesPageData,
   getSectionStudents,
-  getSubjectAllocations,
 } from "@/lib/services/teacher.service"
 import type {
   ClassAllocation,
@@ -71,7 +70,7 @@ function getStudentInitials(name: string): string {
 }
 
 export default function TeacherClassesPage() {
-  const { academicYear } = useTeacherRole()
+  const { academicYear, slug } = useTeacherRole()
 
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -87,10 +86,7 @@ export default function TeacherClassesPage() {
     React.useState<StudentRosterItem | null>(null)
 
   const fetchClassesData = React.useCallback(async () => {
-    const [classAllocs, subjectAllocs] = await Promise.all([
-      getClassAllocations(),
-      getSubjectAllocations(),
-    ])
+    const { classAllocs, subjectAllocs } = await getClassesPageData(slug)
     const combined: AssignedClassCardItem[] = classAllocs.map((ca) => ({
       classAllocation: ca,
       subjectAllocation: subjectAllocs.find(
@@ -100,7 +96,7 @@ export default function TeacherClassesPage() {
     const firstId = combined[0]?.classAllocation.sectionId ?? ""
     const students = firstId ? await getSectionStudents(firstId) : []
     return { combined, firstId, students }
-  }, [])
+  }, [slug])
 
   const loadClasses = React.useCallback(async () => {
     setLoading(true)
@@ -245,7 +241,7 @@ export default function TeacherClassesPage() {
                         {classAllocation.section}
                       </p>
                       <p className="mt-0.5 text-[13.5px] font-bold text-[#F5A000]">
-                        {subjectAllocation?.subjectName ?? "Mathematics"}{" "}
+                        {subjectAllocation?.subjectName ?? "Homeroom / Assigned Class"}{" "}
                         {subjectAllocation?.subjectCode
                           ? `(${subjectAllocation.subjectCode})`
                           : ""}
@@ -289,8 +285,11 @@ export default function TeacherClassesPage() {
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-[12.5px]">
                         <span className="text-[#788391]">
-                          Syllabus Progress ({subjectAllocation.weeklyHours}{" "}
-                          hrs/wk)
+                          Syllabus Progress (
+                          {subjectAllocation.weeklyPeriods
+                            ? `${subjectAllocation.weeklyPeriods} periods · ${subjectAllocation.weeklyHours} hrs/wk`
+                            : `${subjectAllocation.weeklyHours} hrs/wk`}
+                          )
                         </span>
                         <span className="font-bold text-[#202936]">
                           {syllabus}%

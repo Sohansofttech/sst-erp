@@ -91,7 +91,8 @@ const announcementSchema = z.object({
 type AnnouncementFormValues = z.infer<typeof announcementSchema>
 
 export default function TeacherCommunicationPage() {
-  const { slug, user } = useTeacherRole()
+  const { slug, user, role } = useTeacherRole()
+  const canPublishAnnouncements = role === "hod"
   const [announcements, setAnnouncements] = React.useState<Announcement[]>([])
   const [notifications, setNotifications] = React.useState<NotificationItem[]>(
     []
@@ -401,8 +402,9 @@ export default function TeacherCommunicationPage() {
 
         <TabsContent value="announcements" className="space-y-6">
           <div className="grid gap-6 lg:grid-cols-12 items-start">
-            {/* Compose Announcement */}
-            <Card className="lg:col-span-6 py-0 gap-0">
+            {/* Compose Announcement (HoD Only) */}
+            {canPublishAnnouncements ? (
+              <Card className="lg:col-span-6 py-0 gap-0">
               <CardHeader>
                 <div>
                   <CardTitle>Publish Academic Announcement</CardTitle>
@@ -604,9 +606,38 @@ export default function TeacherCommunicationPage() {
                 </CardFooter>
               </form>
             </Card>
+            ) : (
+              <Card className="lg:col-span-4 py-0 gap-0">
+                <CardHeader>
+                  <div>
+                    <CardTitle>Announcements Inbox</CardTitle>
+                    <CardDescription>
+                      Campus &amp; departmental announcements are published by HoD / Administration.
+                    </CardDescription>
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-3 text-xs text-[#64748B]">
+                  <p>
+                    As a{" "}
+                    <strong className="text-[#123B5A]">
+                      {role === "class_teacher" ? "Class Teacher" : "Subject Teacher"}
+                    </strong>
+                    , you receive all official circulars in this feed and in your Notification Center.
+                  </p>
+                  {role === "class_teacher" && (
+                    <Button asChild size="sm" className="w-full rounded-xl bg-[#F5A000] font-bold text-[#123B5A] hover:bg-[#E09200]">
+                      <Link href={`/campus/${slug}/teacher/class-teacher/notices`}>
+                        <Megaphone className="mr-1.5 size-3.5" />
+                        Go to Homeroom Parent Notices
+                      </Link>
+                    </Button>
+                  )}
+                </CardContent>
+              </Card>
+            )}
 
             {/* Announcements Feed & Delivery Audit */}
-            <Card className="lg:col-span-6 py-0 gap-0">
+            <Card className={cn("py-0 gap-0", canPublishAnnouncements ? "lg:col-span-6" : "lg:col-span-8")}>
               <CardHeader>
                 <div>
                   <CardTitle>

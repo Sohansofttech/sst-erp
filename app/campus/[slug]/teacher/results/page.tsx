@@ -125,7 +125,7 @@ function buildRowsFromEntry(entry: ResultEntry): EditableMarkRow[] {
 }
 
 export default function TeacherResultsPage() {
-  const { slug } = useTeacherRole()
+  const { slug, role } = useTeacherRole()
   const [entries, setEntries] = React.useState<ResultEntry[]>([])
   const [selectedId, setSelectedId] = React.useState<string>("")
   const [draftRows, setDraftRows] = React.useState<EditableMarkRow[]>([])
@@ -412,9 +412,9 @@ export default function TeacherResultsPage() {
         subtitle="Enter final theory & practical examination marks, track moderation status, and publish approved registers."
         action={
           <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
-            <Link href={`/campus/${slug}/teacher/results`}>
+            <Link href={role === "hod" ? `/campus/${slug}/teacher/hod` : `/campus/${slug}/teacher`}>
               <ClipboardList className="size-4 mr-1.5" />
-              Back to Results Overview
+              Back to Dashboard
             </Link>
           </Button>
         }
@@ -758,7 +758,8 @@ export default function TeacherResultsPage() {
               <Send className="size-4 mr-1.5" />
               Submit for Moderation
             </Button>
-            {activeEntry.publicationStatus !== "published" &&
+            {role === "hod" &&
+              activeEntry.publicationStatus !== "published" &&
               activeEntry.publicationStatus !== "locked" && (
                 <Button
                   disabled={isLocked || saving}
@@ -769,7 +770,7 @@ export default function TeacherResultsPage() {
                   Publish Results
                 </Button>
               )}
-            {activeEntry.publicationStatus === "published" && (
+            {role === "hod" && activeEntry.publicationStatus === "published" && (
               <Button
                 variant="default"
                 className="w-full sm:w-auto rounded-xl bg-[#123B5A] text-white hover:bg-[#1B4D70]"

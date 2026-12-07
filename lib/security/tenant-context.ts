@@ -86,49 +86,73 @@ export async function resolveTeacherAssignmentsFromDb(
   let isClassTeacher = false;
   let isHod = false;
 
-  // 1. Check HoD assignment in Department table
-  try {
-    const hodDept: any[] = await db.$queryRaw`
+  // Resolve Department (HoD) and Section (Class Teacher) checks concurrently.
+  // Use teachers.id / userId directly without failing on optional "Staff" table.
+  const candidateIds = Array.from(new Set([teacherId, userId].filter(Boolean) as string[]));
+
+  const [hodDept, classSection] = await Promise.all([
+    db.$queryRaw<any[]>`
       SELECT id, name, code
       FROM "Department"
       WHERE "institutionId"::text = ${institutionId}
-        AND ("hodStaffId"::text = ${teacherId} OR "hodStaffId"::text = ${userId})
+        AND "hodStaffId"::text = ANY(${candidateIds})
       LIMIT 1
-    `;
-
-    if (hodDept && hodDept.length > 0) {
-      isHod = true;
-      if (!roles.includes("hod")) roles.push("hod");
-    } else if (designation && (/hod/i.test(designation) || /head of department/i.test(designation))) {
-      isHod = true;
-      if (!roles.includes("hod")) roles.push("hod");
-    }
-  } catch (err) {
-    console.warn("[resolveTeacherAssignmentsFromDb] Department check warning:", err);
-  }
-
-  // 2. Check Class Teacher assignment in Section table
-  try {
-    const classSection: any[] = await db.$queryRaw`
+    `.catch(() => [] as any[]),
+    db.$queryRaw<any[]>`
       SELECT s.id, s.name as section_name, c.name as class_name
       FROM "Section" s
       LEFT JOIN "Class" c ON c.id = s."classId"
       WHERE s."institutionId"::text = ${institutionId}
-        AND (s."classTeacherStaffId"::text = ${teacherId} OR s."classTeacherStaffId"::text = ${userId})
+        AND s."classTeacherStaffId"::text = ANY(${candidateIds})
       LIMIT 1
-    `;
+    `.catch(() => [] as any[]),
+  ]);
 
-    if (classSection && classSection.length > 0) {
-      isClassTeacher = true;
-      homeroomClass = `${classSection[0].class_name || "Class"} - ${classSection[0].section_name || "A"}`;
-      if (!roles.includes("class_teacher")) roles.push("class_teacher");
-    } else if (designation && (/class teacher/i.test(designation) || /grade\s*\d+/i.test(designation))) {
-      isClassTeacher = true;
-      homeroomClass = designation.includes("10") ? "Class 10 - A" : "Class 11 - A";
-      if (!roles.includes("class_teacher")) roles.push("class_teacher");
-    }
-  } catch (err) {
-    console.warn("[resolveTeacherAssignmentsFromDb] Section check warning:", err);
+  if (hodDept && hodDept.length > 0) {
+    isHod = true;
+    if (!roles.includes("hod")) roles.push("hod");
+  } else if (designation && (/hod/i.test(designation) || /head of department/i.test(designation))) {
+    isHod = true;
+    if (!roles.includes("hod")) roles.push("hod");
+  }
+
+  if (classSection && classSection.length > 0) {
+    isClassTeacher = true;
+    homeroomClass = `${classSection[0].class_name || "Class"} - ${classSection[0].section_name || "A"}`;
+    if (!roles.includes("class_teacher")) roles.push("class_teacher");
+  } else if (designation && /class teacher/i.test(designation)) {
+    isClassTeacher = true;
+    if (!roles.includes("class_teacher")) roles.push("class_teacher");
+    // Resolve concrete homeroom section from timetable_slots or active students
+    // when "Section" metadata rows are not populated.
+    try {
+      const slotRows = await db.$queryRaw<Array<{ semester: number; section: string }>>`
+        SELECT semester, section
+        FROM "timetable_slots"
+        WHERE "institutionId" = ${institutionId}
+          AND "teacherId" = ${teacherId}
+        ORDER BY semester ASC, section ASC
+        LIMIT 1
+      `;
+      const fallbackRow =
+        slotRows[0] ??
+        (
+          await db.$queryRaw<Array<{ semester: number; section: string }>>`
+            SELECT "currentSemester" as semester, "currentSection" as section
+            FROM "students"
+            WHERE "institutionId" = ${institutionId}
+              AND status = 'ACTIVE'
+            ORDER BY "currentSemester" ASC, "currentSection" ASC
+            LIMIT 1
+          `
+        )[0];
+      if (fallbackRow) {
+        const sem = Number(fallbackRow.semester ?? 1);
+        const sec = String(fallbackRow.section || "A").toUpperCase();
+        const label = sem === 1 ? "Class 10" : sem === 2 ? "Class 11" : `Semester ${sem}`;
+        homeroomClass = `${label} - ${sec}`;
+      }
+    } catch {}
   }
 
   return {

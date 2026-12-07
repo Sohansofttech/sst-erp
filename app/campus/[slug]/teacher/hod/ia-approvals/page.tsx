@@ -207,6 +207,7 @@ export default function HodIaApprovalsPage() {
                     <TableHead className="font-bold text-[#788391] sticky left-0 z-10 bg-[#EEF1F5]">Assessment Title</TableHead>
                     <TableHead className="font-bold text-[#788391]">Class & Section</TableHead>
                     <TableHead className="font-bold text-[#788391]">Type & Marks</TableHead>
+                    <TableHead className="font-bold text-[#788391]">Marks Entered</TableHead>
                     <TableHead className="font-bold text-[#788391]">Due Date</TableHead>
                     <TableHead className="font-bold text-[#788391]">Status</TableHead>
                     <TableHead className="text-right font-bold text-[#788391]">Actions</TableHead>
@@ -228,7 +229,14 @@ export default function HodIaApprovalsPage() {
                         {ia.className} - {ia.section}
                       </TableCell>
                       <TableCell className="text-xs text-[#202936]">
-                        {ia.componentName} (Max {ia.maxMarks})
+                        <div>{ia.componentName} (Max {ia.maxMarks})</div>
+                        <div className="text-[11px] text-[#788391]">
+                          {ia.mode || "OFFLINE"}{ia.venue ? ` · ${ia.venue}` : ""}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-xs font-mono text-[#123B5A]">
+                        {ia.marksEnteredCount ?? ia.marks?.filter((m) => m.obtainedMarks !== null || m.isAbsent).length ?? 0}
+                        /{ia.totalStudents ?? ia.marks?.length ?? 0}
                       </TableCell>
                       <TableCell className="font-mono text-xs text-[#788391]">
                         {ia.conductedDate}
@@ -305,10 +313,39 @@ export default function HodIaApprovalsPage() {
                   : "Return Sheet with Remarks"}
             </DialogTitle>
             <DialogDescription className="text-xs text-[#788391]">
-              {targetIA?.title} · {targetIA?.className}-{targetIA?.section} (Max {targetIA?.maxMarks} marks)
+              {targetIA?.title} · {targetIA?.className}-{targetIA?.section} (Max {targetIA?.maxMarks} marks ·{" "}
+              {targetIA?.marksEnteredCount ?? 0}/{targetIA?.totalStudents ?? 0} students entered)
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
+            {targetIA && targetIA.marks && targetIA.marks.length > 0 && (
+              <div className="rounded-xl border border-[#E5E9EF] overflow-hidden">
+                <div className="bg-[#EEF1F5]/70 px-3 py-1.5 text-[11px] font-bold text-[#123B5A] flex justify-between">
+                  <span>Marks Sheet Preview</span>
+                  <span>
+                    Entered: {targetIA.marksEnteredCount ?? 0} / {targetIA.totalStudents ?? targetIA.marks.length}
+                  </span>
+                </div>
+                <div className="max-h-44 overflow-y-auto divide-y divide-[#E5E9EF] text-xs">
+                  {targetIA.marks.slice(0, 30).map((m) => (
+                    <div key={m.id} className="flex items-center justify-between px-3 py-1.5">
+                      <span className="truncate text-[#202936]">
+                        <span className="font-mono text-[#788391] mr-2">{m.rollNo}</span>
+                        {m.studentName}
+                      </span>
+                      <span className="font-mono font-semibold text-[#123B5A] shrink-0 ml-2">
+                        {m.isAbsent ? "ABSENT" : m.obtainedMarks !== null ? `${m.obtainedMarks}/${m.maxMarks}` : "—"}
+                      </span>
+                    </div>
+                  ))}
+                  {targetIA.marks.length > 30 && (
+                    <div className="px-3 py-1.5 text-[11px] text-[#788391] bg-[#EEF1F5]/30">
+                      + {targetIA.marks.length - 30} more student entries
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
             <div>
               <Label className="text-xs font-bold text-[#202936]">HoD Remarks / Instructions</Label>
               <Textarea

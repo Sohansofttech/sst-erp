@@ -43,11 +43,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import {
-  getDepartmentFacultyLoad,
-  getInternalAssessments,
-  getTeacherLeaveRequests,
-} from "@/lib/services/teacher.service"
+import { getHodDashboardData } from "@/lib/services/teacher.service"
 import type {
   DepartmentFacultyLoad,
   InternalAssessment,
@@ -68,11 +64,7 @@ export default function HodDashboardPage() {
     setLoading(true)
     setError(null)
     try {
-      const [facs, ias, allLeaves] = await Promise.all([
-        getDepartmentFacultyLoad(),
-        getInternalAssessments(),
-        getTeacherLeaveRequests(),
-      ])
+      const { facultyLoad: facs, assessments: ias, allLeaves } = await getHodDashboardData(slug)
 
       // HoD's own leave must not appear in their own approval queue (route to Principal)
       const deptLeaves = allLeaves.filter(
@@ -89,7 +81,7 @@ export default function HodDashboardPage() {
     } finally {
       setLoading(false)
     }
-  }, [user.employeeId, user.name])
+  }, [slug, user.employeeId, user.name])
 
   React.useEffect(() => {
     loadData()
@@ -121,10 +113,16 @@ export default function HodDashboardPage() {
   const pendingLeaves = facultyLeaves.filter(
     (l) => l.status === "submitted" || l.status === "in_review"
   )
-  const totalWeeklyHours = facultyLoad.reduce((acc, f) => acc + f.weeklyHours, 0)
+  const totalWeeklyHours = Number(
+    facultyLoad.reduce((acc, f) => acc + Number(f.weeklyHours || 0), 0).toFixed(1)
+  )
+  const totalWeeklyPeriods = facultyLoad.reduce(
+    (acc, f) => acc + Number(f.weeklyPeriods ?? f.weeklyHours ?? 0),
+    0
+  )
   const avgSyllabus = facultyLoad.length > 0
     ? Number((facultyLoad.reduce((acc, f) => acc + f.syllabusAveragePercent, 0) / facultyLoad.length).toFixed(1))
-    : 79.4
+    : 0
   const facultyWithAtt = facultyLoad.filter(
     (f) => f.attendanceAveragePercent !== null && f.attendanceAveragePercent !== undefined
   )
@@ -173,11 +171,11 @@ export default function HodDashboardPage() {
           description={deptName}
         />
         <StatCard
-          label="Total Weekly Hours"
-          value={totalWeeklyHours}
+          label="Total Weekly Load"
+          value={`${totalWeeklyPeriods} periods`}
           icon={<Clock />}
           tone="primary"
-          description={`${totalWeeklyHours} weekly periods`}
+          description={`${totalWeeklyHours} clock hrs/wk`}
         />
         <StatCard
           label="IA Approval Queue"
@@ -188,7 +186,7 @@ export default function HodDashboardPage() {
         />
         <StatCard
           label="Average Attendance"
-          value={`${avgAttendance}%`}
+          value={avgAttendance !== null ? `${avgAttendance}%` : "N/A"}
           icon={<CheckCircle2 />}
           tone="success"
           description="Dept-wide student average"
@@ -198,7 +196,7 @@ export default function HodDashboardPage() {
           value={`${avgSyllabus}%`}
           icon={<BookOpen />}
           tone="primary"
-          description="Term milestone (79.4%)"
+          description="Published syllabus progress"
         />
       </div>
 
@@ -294,7 +292,7 @@ export default function HodDashboardPage() {
                   </div>
                   <div className="flex items-center gap-3">
                     <span className="font-mono text-xs font-bold text-[#123B5A]">
-                      {f.weeklyHours} hrs/wk
+                      {f.weeklyPeriods ?? f.weeklyHours} periods ({f.weeklyHours}h)
                     </span>
                     <Badge variant="outline" className="rounded-full text-[10px] text-emerald-700 bg-emerald-50 border-emerald-200">
                       {f.syllabusAveragePercent}% syllabus
@@ -330,12 +328,12 @@ export default function HodDashboardPage() {
               <Users className="size-5" />
             </div>
             <div>
-              <p className="font-bold text-sm text-[#202936]">Faculty Load</p>
-              <p className="text-xs text-[#788391]">{facultyLoad.length} faculty · {totalWeeklyHours} hours</p>
+              <p className="font-bold text-sm text-[#202936]">Faculty Attendance</p>
+              <p className="text-xs text-[#788391]">{facultyLoad.length} faculty · {totalWeeklyPeriods} periods/wk</p>
             </div>
           </div>
           <Button asChild variant="outline" className="mt-4 w-full rounded-xl border-[#E5E9EF] text-xs font-bold text-[#123B5A] hover:bg-[#EEF1F5]">
-            <Link href={`${base}/faculty-load`}>Open Workload</Link>
+            <Link href={`${base}/faculty-attendance`}>Open Attendance</Link>
           </Button>
         </Card>
 

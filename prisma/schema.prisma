@@ -936,6 +936,7 @@ model Student {
   @@index([currentDepartmentId, institutionId])
   @@index([currentClassId, institutionId])
   @@index([currentSectionId, institutionId])
+  @@index([institutionId, currentSemester, currentSection, status])
   @@map("students")
 }
 
@@ -1169,6 +1170,7 @@ model TimetableSlot {
   @@index([periodConfigId, institutionId])
   @@index([academicYearId, roomNumber, dayOfWeek, periodConfigId])
   @@index([institutionId, courseId, semester, section])
+  @@index([institutionId, teacherId])
   @@map("timetable_slots")
 }
 
@@ -2459,6 +2461,7 @@ model AttendanceRecord {
 
   @@index([institutionId, studentId, date])
   @@index([studentId, subjectId])
+  @@index([institutionId, date, subjectId])
   @@map("attendance_records")
 }
 
@@ -2502,6 +2505,7 @@ model AssessmentRecord {
   subject        Subject     @relation(fields: [subjectId], references: [id], onDelete: Cascade)
 
   @@index([institutionId, studentId, subjectId])
+  @@index([institutionId, subjectId])
   @@map("assessment_records")
 }
 
@@ -3952,6 +3956,8 @@ model TeacherPortalSession {
   createdAt     DateTime? @default(now()) @map("created_at")
   updatedAt     DateTime? @default(now()) @updatedAt @map("updated_at")
 
+  @@index([userId, institutionId])
+  @@index([expiresAt])
   @@map("teacher_portal_sessions")
 }
 

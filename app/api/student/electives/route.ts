@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/session";
-import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
+import { assertStudentPasswordChanged, authorizeStudentOrParentAccess } from "@/lib/security/authorize";
 import db from "@/lib/db";
 
 export async function GET(req: NextRequest) {
@@ -64,6 +64,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const session = await requireAuth(req);
+    assertStudentPasswordChanged(session);
     if (session.role !== "STUDENT" || !session.studentId) {
       return NextResponse.json({ success: false, error: "Only students may choose electives" }, { status: 403 });
     }
@@ -73,12 +74,36 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Elective course ID required" }, { status: 400 });
     }
 
-    const electiveCourse = await db.electiveCourse.findFirst({
-      where: { id: electiveCourseId, institutionId: session.institutionId },
-      select: { id: true },
-    });
-    if (!electiveCourse) {
-      return NextResponse.json({ success: false, error: "Elective course not found" }, { status: 404 });
+    const [student, electiveCourse] = await Promise.all([
+      db.student.findFirst({
+        where: { id: session.studentId, institutionId: session.institutionId },
+        select: { id: true, currentSemester: true },
+      }),
+      db.electiveCourse.findFirst({
+        where: { id: electiveCourseId, institutionId: session.institutionId },
+        select: { id: true, semester: true, capacity: true, enrolledCount: true },
+      }),
+    ]);
+
+    if (!student || !electiveCourse) {
+      return NextResponse.json(
+        { success: false, error: "Elective course not found in your institution." },
+        { status: 404 }
+      );
+    }
+
+    if (electiveCourse.semester !== student.currentSemester) {
+      return NextResponse.json(
+        { success: false, error: "This elective is not available for your current semester." },
+        { status: 400 }
+      );
+    }
+
+    if (electiveCourse.enrolledCount >= electiveCourse.capacity) {
+      return NextResponse.json(
+        { success: false, error: "This elective course has reached maximum capacity." },
+        { status: 409 }
+      );
     }
 
     const selection = await db.electiveSelection.upsert({
@@ -106,6 +131,9 @@ export async function POST(req: NextRequest) {
       data: selection,
     });
   } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+    return NextResponse.json(
+      { success: false, error: err.message },
+      { status: err.name === "ForbiddenError" ? 403 : 500 }
+    );
   }
 }

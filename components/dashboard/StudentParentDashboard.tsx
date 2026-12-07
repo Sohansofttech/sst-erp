@@ -480,6 +480,29 @@ export function StudentParentDashboard() {
         </div>
       ) : (
         <>
+          {data?.standing?.standing && (
+            <div className="mb-4 rounded-xl border border-[#E2E8F0] bg-white px-4 py-3 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 text-xs">
+                <span className="font-bold text-[#123B5A]">Term Academic Standing:</span>
+                <span className="text-[#475569]">
+                  {data.standing.remark ||
+                    `Reviewed by ${data.standing.updatedBy || "Class Teacher"}${data.standing.updatedAt ? ` (${data.standing.updatedAt})` : ""}`}
+                </span>
+              </div>
+              <span
+                className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold shrink-0 w-fit ${
+                  data.standing.standing === "Parent Meeting"
+                    ? "bg-rose-50 text-rose-700 border border-rose-200"
+                    : data.standing.standing === "Remedial Support" ||
+                        data.standing.standing === "Academic Watch"
+                      ? "bg-amber-50 text-amber-800 border border-amber-200"
+                      : "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                }`}
+              >
+                {data.standing.standing}
+              </span>
+            </div>
+          )}
           {/* Row of 6 Consistent Horizontal Stat Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5 mb-6">
             {/* Card 1: Attendance */}

@@ -244,7 +244,7 @@ export default function SectionStudentsPage() {
                     <TableHead className="font-bold text-[#788391]">Student Name</TableHead>
                     <TableHead className="font-bold text-[#788391]">Attendance %</TableHead>
                     <TableHead className="font-bold text-[#788391]">IA Mean</TableHead>
-                    <TableHead className="font-bold text-[#788391]">House</TableHead>
+                    <TableHead className="font-bold text-[#788391]">Term Standing</TableHead>
                     <TableHead className="font-bold text-[#788391]">Parent Contact (Protected)</TableHead>
                     <TableHead className="text-right font-bold text-[#788391]">Actions</TableHead>
                   </TableRow>
@@ -280,9 +280,24 @@ export default function SectionStudentsPage() {
                         {s.iaAverage}%
                       </TableCell>
                       <TableCell>
-                        <Badge variant="outline" className="rounded-full border-[#E5E9EF] text-xs text-[#788391]">
-                          {s.houseOrGroup || "General"}
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            "rounded-full text-xs font-semibold",
+                            s.standingTag === "Parent Meeting"
+                              ? "border-rose-300 bg-rose-50 text-rose-700"
+                              : s.standingTag === "Remedial Support" || s.standingTag === "Academic Watch"
+                                ? "border-amber-300 bg-amber-50 text-amber-800"
+                                : "border-emerald-300 bg-emerald-50 text-emerald-700"
+                          )}
+                        >
+                          {s.standingTag || "Good Standing"}
                         </Badge>
+                        {s.standingRemark && (
+                          <span className="block text-[11px] text-[#788391] mt-0.5 max-w-[180px] truncate" title={s.standingRemark}>
+                            {s.standingRemark}
+                          </span>
+                        )}
                       </TableCell>
                       <TableCell className="text-xs text-[#788391]">
                         <span className="font-semibold text-[#202936]">

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/session";
-import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
+import { assertStudentPasswordChanged, authorizeStudentOrParentAccess } from "@/lib/security/authorize";
 import db from "@/lib/db";
 
 export async function GET(req: NextRequest) {
@@ -48,6 +48,7 @@ const ALLOWED_STUDENT_RESOURCE_TYPES = new Set([
 export async function POST(req: NextRequest) {
   try {
     const session = await requireAuth(req);
+    assertStudentPasswordChanged(session);
     if (session.role !== "STUDENT" || !session.studentId) {
       return NextResponse.json({ success: false, error: "Only students may book resources" }, { status: 403 });
     }
@@ -118,6 +119,9 @@ export async function POST(req: NextRequest) {
       data: booking,
     });
   } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+    return NextResponse.json(
+      { success: false, error: err.message },
+      { status: err.name === "ForbiddenError" ? 403 : 500 }
+    );
   }
 }

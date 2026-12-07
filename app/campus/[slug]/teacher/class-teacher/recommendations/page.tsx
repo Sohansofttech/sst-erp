@@ -44,19 +44,16 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { getSectionStudents } from "@/lib/services/teacher.service"
-import type { StudentRosterItem } from "@/types/teacher"
+import { getSectionStudents, saveSectionStandingTags } from "@/lib/services/teacher.service"
+import type { StandingTag, StudentRosterItem } from "@/types/teacher"
+import { Input } from "@/components/ui/input"
 import { useTeacherRole } from "../../teacher-role-context"
 
-type RecommendationType =
-  | "Good Standing"
-  | "Academic Watch"
-  | "Remedial Support"
-  | "Parent Meeting"
+type RecommendationType = StandingTag
 
 function defaultRecommendation(student: StudentRosterItem): RecommendationType {
-  if ((student.attendancePercent !== null && student.attendancePercent < 75) || student.iaAverage < 60) return "Parent Meeting"
-  if (student.iaAverage < 70) return "Remedial Support"
+  if ((student.attendancePercent !== null && student.attendancePercent < 75) || (student.iaAverage > 0 && student.iaAverage < 60)) return "Parent Meeting"
+  if (student.iaAverage > 0 && student.iaAverage < 70) return "Remedial Support"
   if (student.attendancePercent !== null && student.attendancePercent < 82) return "Academic Watch"
   return "Good Standing"
 }
@@ -66,6 +63,7 @@ export default function SectionRecommendationsPage() {
   const homeroomName = user?.homeroomClass || "Assigned Homeroom"
   const [students, setStudents] = React.useState<StudentRosterItem[]>([])
   const [recommendations, setRecommendations] = React.useState<Record<string, RecommendationType>>({})
+  const [remarks, setRemarks] = React.useState<Record<string, string>>({})
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [saving, setSaving] = React.useState(false)
@@ -77,10 +75,13 @@ export default function SectionRecommendationsPage() {
       const roster = await getSectionStudents()
       setStudents(roster)
       const initial: Record<string, RecommendationType> = {}
+      const initialRemarks: Record<string, string> = {}
       for (const s of roster) {
-        initial[s.studentId] = defaultRecommendation(s)
+        initial[s.studentId] = s.standingTag || defaultRecommendation(s)
+        initialRemarks[s.studentId] = s.standingRemark || ""
       }
       setRecommendations(initial)
+      setRemarks(initialRemarks)
     } catch (err: any) {
       setError(err?.message || "Failed to load section data.")
     } finally {
@@ -96,12 +97,25 @@ export default function SectionRecommendationsPage() {
     setRecommendations((prev) => ({ ...prev, [studentId]: val }))
   }
 
-  const handleSaveAll = () => {
+  const handleSaveAll = async () => {
     setSaving(true)
-    setTimeout(() => {
+    try {
+      const entries = students.map((s) => ({
+        studentId: s.studentId,
+        standing: recommendations[s.studentId] || "Good Standing",
+        remark: remarks[s.studentId] || undefined,
+      }))
+      await saveSectionStandingTags({
+        sectionName: homeroomName,
+        entries,
+      })
+      toast.success("Section recommendations saved and synchronized to Student Profile, Parent Dashboard & Term Progress.")
+      await loadData()
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to save section recommendations.")
+    } finally {
       setSaving(false)
-      toast.success("Section recommendations saved and synchronized to Student Performance dossier.")
-    }, 400)
+    }
   }
 
   if (loading) {
@@ -202,6 +216,7 @@ export default function SectionRecommendationsPage() {
                   <TableHead className="font-bold text-[#788391]">Attendance %</TableHead>
                   <TableHead className="font-bold text-[#788391]">IA Mean</TableHead>
                   <TableHead className="font-bold text-[#788391]">Class Teacher Recommendation</TableHead>
+                  <TableHead className="font-bold text-[#788391]">Term Remark</TableHead>
                   <TableHead className="text-right font-bold text-[#788391]">Standing Tag</TableHead>
                 </TableRow>
               </TableHeader>
@@ -247,6 +262,16 @@ export default function SectionRecommendationsPage() {
                           <SelectItem value="Parent Meeting">Parent Meeting</SelectItem>
                         </SelectContent>
                       </Select>
+                    </TableCell>
+                    <TableCell>
+                      <Input
+                        value={remarks[s.studentId] || ""}
+                        onChange={(e) =>
+                          setRemarks((prev) => ({ ...prev, [s.studentId]: e.target.value }))
+                        }
+                        placeholder="Optional term note for student/parent..."
+                        className="h-8 min-w-[180px] rounded-lg border-[#E5E9EF] text-xs"
+                      />
                     </TableCell>
                     <TableCell className="text-right">
                       <Badge

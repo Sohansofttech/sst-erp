@@ -6,6 +6,7 @@ import { Card } from "@/components/shared/Card";
 import { Badge } from "@/components/shared/Badge";
 import { Table } from "@/components/shared/Table";
 import { Calendar, Clock, MapPin, User } from "lucide-react";
+import { computeSlotDurationMinutes, formatTimeRange12h } from "@/lib/time-utils";
 
 export default function TimetablePage() {
   const [data, setData] = useState<any>(null);
@@ -114,11 +115,13 @@ export default function TimetablePage() {
                     className="p-4 rounded-xl border border-[#E2E8F0] bg-[#EEF1F5]/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
                     <div className="flex items-center gap-4">
-                      <div className="px-3 py-2 bg-white rounded-lg border border-[#E2E8F0] text-center min-w-[90px]">
+                      <div className="px-3 py-2 bg-white rounded-lg border border-[#E2E8F0] text-center min-w-[115px]">
                         <span className="text-xs font-bold text-[#123B5A] block">
-                          {slot.startTime} - {slot.endTime}
+                          {formatTimeRange12h(slot.startTime, slot.endTime)}
                         </span>
-                        <span className="text-[10px] text-[#64748B] block mt-0.5">60 Minutes</span>
+                        <span className="text-[10px] text-[#64748B] block mt-0.5">
+                          {computeSlotDurationMinutes(slot.startTime, slot.endTime)} Minutes
+                        </span>
                       </div>
                       <div>
                         <div className="flex items-center gap-2">
@@ -131,11 +134,21 @@ export default function TimetablePage() {
                           {slot.isElective && (
                             <Badge variant="brand" size="sm">Elective</Badge>
                           )}
+                          {slot.isSubstituted && (
+                            <Badge variant="warning" size="sm">Substituted</Badge>
+                          )}
                         </div>
                         <p className="text-xs text-[#64748B] mt-1 flex items-center gap-1.5">
                           <User className="w-3.5 h-3.5" />
-                          <span>Faculty: {slot.teacherName}</span>
+                          <span>
+                            {slot.isSubstituted
+                              ? `Substitute: ${slot.substituteTeacherName || slot.teacherName} (Regular: ${slot.originalTeacherName || "Faculty"})`
+                              : `Faculty: ${slot.teacherName}`}
+                          </span>
                         </p>
+                        {slot.isSubstituted && slot.handoverNotes && (
+                          <p className="text-[11px] text-[#B45309] mt-0.5">{slot.handoverNotes}</p>
+                        )}
                       </div>
                     </div>
 
@@ -164,12 +177,23 @@ export default function TimetablePage() {
                     {slots.map((s: any) => (
                       <div key={s.id} className="p-3 bg-[#EEF1F5]/50 border border-[#E2E8F0] rounded-xl text-xs">
                         <div className="flex justify-between items-center text-[#64748B] mb-1">
-                          <span className="font-semibold text-[#123B5A]">{s.startTime} - {s.endTime}</span>
+                          <span className="font-semibold text-[#123B5A]">
+                            {formatTimeRange12h(s.startTime, s.endTime)}
+                          </span>
                           <span className="text-[11px] font-medium">{s.roomNumber}</span>
                         </div>
                         <p className="font-bold text-[#1E293B] truncate">{s.subjectCode}</p>
                         <p className="text-[#64748B] text-[11px] truncate">{s.subjectName}</p>
-                        <p className="text-[11px] text-[#D97706] mt-1">{s.teacherName}</p>
+                        <div className="flex items-center justify-between gap-1 mt-1">
+                          <p className="text-[11px] text-[#D97706] truncate">
+                            {s.isSubstituted ? `Sub: ${s.substituteTeacherName || s.teacherName}` : s.teacherName}
+                          </p>
+                          {s.isSubstituted && (
+                            <span className="shrink-0 text-[9px] font-semibold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                              Sub
+                            </span>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>

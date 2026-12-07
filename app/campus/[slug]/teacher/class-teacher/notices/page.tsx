@@ -86,17 +86,7 @@ export default function ParentNoticesPage() {
           }))
           setSentHistory(mapped)
         } else {
-          setSentHistory([
-            {
-              id: "sample-sn-01",
-              title: `[Sample Content] Monthly Attendance & Progress Report Released`,
-              content: `Sample preview for ${homeroomName} parents: Please review Term attendance and upcoming schedule on the parent portal.`,
-              priority: "important",
-              sentAt: new Date().toISOString().replace("T", " ").slice(0, 10),
-              recipientCount: count,
-              isSample: true,
-            },
-          ])
+          setSentHistory([])
         }
       } catch (err) {
         console.warn("Failed to load initial notice data:", err)

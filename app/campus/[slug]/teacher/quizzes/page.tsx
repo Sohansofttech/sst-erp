@@ -67,9 +67,8 @@ import { Textarea } from "@/components/ui/textarea"
 import {
   createQuiz,
   evaluateQuizSubmission,
-  getQuizzes,
+  getQuizzesPageData,
   getQuizSubmissions,
-  getSubjectAllocations,
   updateQuizStatus,
 } from "@/lib/services/teacher.service"
 import type {
@@ -154,7 +153,7 @@ const createQuizSchema = z
 type CreateQuizValues = z.infer<typeof createQuizSchema>
 
 export default function TeacherQuizzesPage() {
-  const { academicYear } = useTeacherRole()
+  const { academicYear, slug } = useTeacherRole()
 
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -219,16 +218,14 @@ export default function TeacherQuizzesPage() {
   )
 
   const fetchInitial = React.useCallback(async () => {
-    const [quizList, allocs] = await Promise.all([
-      getQuizzes(),
-      getSubjectAllocations(),
-    ])
-    const firstQuizId = quizList[0]?.id ?? ""
-    const firstSubs = firstQuizId
-      ? await getQuizSubmissions(firstQuizId)
-      : []
+    const {
+      quizzes: quizList,
+      subjectAllocs: allocs,
+      firstQuizId,
+      firstSubmissions: firstSubs,
+    } = await getQuizzesPageData(slug)
     return { quizList, allocs, firstQuizId, firstSubs }
-  }, [])
+  }, [slug])
 
   const retryLoad = React.useCallback(async () => {
     setLoading(true)
@@ -332,13 +329,13 @@ export default function TeacherQuizzesPage() {
             ]
             const resolvedCorrect =
               q.correctAnswer === "Option A"
-                ? options[0]
+                ? "A"
                 : q.correctAnswer === "Option B"
-                  ? options[1]
+                  ? "B"
                   : q.correctAnswer === "Option C"
-                    ? options[2]
+                    ? "C"
                     : q.correctAnswer === "Option D"
-                      ? options[3]
+                      ? "D"
                       : q.correctAnswer
             return {
               questionNumber: idx + 1,

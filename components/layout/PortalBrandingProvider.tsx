@@ -17,25 +17,17 @@ import {
 } from "@/lib/theme-utils";
 import {
   getPortalBrandingProviderKey,
+  isPortalBrandingSnapshotForSession,
   type PortalBrandingSnapshot,
 } from "@/lib/portal-branding";
 
-export { getPortalBrandingProviderKey, type PortalBrandingSnapshot };
+export {
+  getPortalBrandingProviderKey,
+  isPortalBrandingSnapshotForSession,
+  type PortalBrandingSnapshot,
+};
 
 const PortalBrandingContext = createContext<PortalBrandingSnapshot | null>(null);
-
-export function isPortalBrandingSnapshotForSession(
-  branding: PortalBrandingSnapshot,
-  expectedSessionIdentity: string | null,
-  expectedInstitutionId: string | null
-): boolean {
-  return (
-    (!expectedSessionIdentity ||
-      branding.sessionIdentity === expectedSessionIdentity) &&
-    (!expectedInstitutionId || branding.institutionId === expectedInstitutionId)
-  );
-}
-
 function resolveTheme(
   rawTheme: Partial<InstitutionThemeConfig> | null | undefined,
   primaryColor: string | null | undefined,
