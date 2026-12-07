@@ -82,10 +82,16 @@ export default function HodFacultyLoadPage() {
     )
   }
 
-  const totalWeeklyHours = facultyLoad.reduce((acc, f) => acc + f.weeklyHours, 0)
+  const totalWeeklyHours = Number(
+    facultyLoad.reduce((acc, f) => acc + Number(f.weeklyHours || 0), 0).toFixed(1)
+  )
+  const totalWeeklyPeriods = facultyLoad.reduce(
+    (acc, f) => acc + Number(f.weeklyPeriods ?? f.weeklyHours ?? 0),
+    0
+  )
   const avgSyllabus = facultyLoad.length > 0
     ? Number((facultyLoad.reduce((acc, f) => acc + f.syllabusAveragePercent, 0) / facultyLoad.length).toFixed(1))
-    : 79.4
+    : 0
 
   return (
     <div className="space-y-6">
@@ -120,11 +126,11 @@ export default function HodFacultyLoadPage() {
           description={deptName}
         />
         <StatCard
-          label="Total Weekly Hours"
-          value={totalWeeklyHours}
+          label="Total Weekly Load"
+          value={`${totalWeeklyPeriods} periods`}
           icon={<Clock />}
           tone="primary"
-          description={`Cumulative across ${facultyLoad.length} faculty`}
+          description={`${totalWeeklyHours} clock hrs/wk across ${facultyLoad.length} faculty`}
         />
         <StatCard
           label="Average Syllabus Progress"
@@ -160,7 +166,7 @@ export default function HodFacultyLoadPage() {
                     <TableHead className="font-bold text-[#788391] sticky left-0 z-10 bg-[#EEF1F5]">Faculty Name</TableHead>
                     <TableHead className="font-bold text-[#788391]">Designation</TableHead>
                     <TableHead className="font-bold text-[#788391]">Assigned Subjects & Sections</TableHead>
-                    <TableHead className="font-bold text-[#788391]">Weekly Hours</TableHead>
+                    <TableHead className="font-bold text-[#788391]">Weekly Load</TableHead>
                     <TableHead className="font-bold text-[#788391]">Syllabus Completion</TableHead>
                     <TableHead className="text-right font-bold text-[#788391]">Avg Attendance</TableHead>
                   </TableRow>
@@ -188,7 +194,10 @@ export default function HodFacultyLoadPage() {
                       </div>
                     </TableCell>
                     <TableCell className="font-mono text-xs font-bold text-[#123B5A]">
-                      {f.weeklyHours} hrs/wk
+                      {f.weeklyPeriods ?? f.weeklyHours} periods
+                      <span className="block text-[11px] font-normal text-[#788391]">
+                        {f.weeklyHours} hrs/wk
+                      </span>
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-2">
@@ -204,7 +213,9 @@ export default function HodFacultyLoadPage() {
                       </div>
                     </TableCell>
                     <TableCell className="text-right font-mono font-bold text-xs text-emerald-600">
-                      {f.attendanceAveragePercent}%
+                      {f.attendanceAveragePercent !== null && f.attendanceAveragePercent !== undefined
+                        ? `${f.attendanceAveragePercent}%`
+                        : "N/A"}
                     </TableCell>
                   </TableRow>
                 ))}

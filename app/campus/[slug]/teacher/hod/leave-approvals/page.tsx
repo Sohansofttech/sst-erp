@@ -57,9 +57,8 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import {
-  getTeacherLeaveRequests,
+  getHodLeavePageData,
   reviewTeacherLeaveRequest,
-  getDepartmentFacultyLoad,
 } from "@/lib/services/teacher.service"
 import type { TeacherLeaveRequest, DepartmentFacultyLoad } from "@/types/teacher"
 import { useTeacherRole } from "../../teacher-role-context"
@@ -69,6 +68,9 @@ export default function HodFacultyLeaveApprovalsPage() {
   const deptName = user?.department || "Department"
   const [facultyLeaves, setFacultyLeaves] = React.useState<TeacherLeaveRequest[]>([])
   const [facultyLoad, setFacultyLoad] = React.useState<DepartmentFacultyLoad[]>([])
+  const [substitutes, setSubstitutes] = React.useState<
+    Array<{ id: string; userId: string; fullName: string; designation: string }>
+  >([])
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
 
@@ -83,10 +85,7 @@ export default function HodFacultyLeaveApprovalsPage() {
     setLoading(true)
     setError(null)
     try {
-      const [allLeaves, facs] = await Promise.all([
-        getTeacherLeaveRequests(),
-        getDepartmentFacultyLoad(),
-      ])
+      const { allLeaves, facultyLoad: facs, substitutes: subs } = await getHodLeavePageData(slug)
 
       // CRITICAL REQUIREMENT: HoD's own leave must not appear in their own approval queue (route to Principal).
       const deptFacultyLeaves = allLeaves.filter(
@@ -97,24 +96,30 @@ export default function HodFacultyLeaveApprovalsPage() {
 
       setFacultyLeaves(deptFacultyLeaves)
       setFacultyLoad(facs)
+      setSubstitutes(subs)
     } catch (err: any) {
       setError(err?.message || "Failed to load faculty leave applications.")
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [slug, user.employeeId, user.name])
 
   React.useEffect(() => {
     loadData()
   }, [loadData])
 
   const openDecisionModal = (leave: TeacherLeaveRequest, action: "approved" | "rejected") => {
+    const defaultSub =
+      leave.substituteTeacherName ||
+      substitutes.find((s) => s.fullName !== leave.teacherName)?.fullName ||
+      facultyLoad.find((f) => f.fullName !== leave.teacherName)?.fullName ||
+      ""
     setSelectedLeave(leave)
     setDecision(action)
-    setSubstituteTeacher(leave.substituteTeacherName || "Prof. Rajesh Verma")
+    setSubstituteTeacher(defaultSub)
     setRemarks(
       action === "approved"
-        ? `Approved by HoD. Scheduled lecture periods assigned to ${leave.substituteTeacherName || "Prof. Rajesh Verma"} for timetable coverage.`
+        ? `Approved by HoD.${defaultSub ? ` Scheduled lecture periods assigned to ${defaultSub} for timetable coverage.` : ""}`
         : "Rejected due to department term assessment clash."
     )
   }
@@ -123,15 +128,18 @@ export default function HodFacultyLeaveApprovalsPage() {
     if (!selectedLeave) return
     setSubmitting(true)
     try {
+      const matchedSub = substitutes.find((s) => s.fullName === substituteTeacher)
+      const matchedLoad = facultyLoad.find((f) => f.fullName === substituteTeacher)
       const updated = await reviewTeacherLeaveRequest(
         selectedLeave.id,
         decision,
-        substituteTeacher,
-        remarks
+        substituteTeacher || undefined,
+        remarks,
+        matchedSub?.id || matchedLoad?.teacherId
       )
       toast.success(
         decision === "approved"
-          ? `Faculty leave approved for ${updated.teacherName}. Timetable substitution allocated to ${updated.substituteTeacherName}.`
+          ? `Faculty leave approved for ${updated.teacherName}.${updated.substituteTeacherName ? ` Timetable substitution allocated to ${updated.substituteTeacherName}.` : ""}`
           : `Faculty leave rejected for ${updated.teacherName}.`
       )
       setSelectedLeave(null)

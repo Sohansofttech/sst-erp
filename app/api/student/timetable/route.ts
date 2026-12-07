@@ -24,18 +24,52 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Student not found" }, { status: 404 });
     }
 
-    const slots = await db.timetableSlot.findMany({
-      where: {
-        institutionId: session.institutionId,
-        semester: student.currentSemester,
-        section: student.currentSection,
-      },
-      include: {
-        subject: true,
-        teacher: { include: { user: { select: { fullName: true } } } },
-      },
-      orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
-    });
+    const todayIso = new Date().toLocaleDateString("en-CA");
+    const [slots, activeSubstitutions] = await Promise.all([
+      db.timetableSlot.findMany({
+        where: {
+          institutionId: session.institutionId,
+          semester: student.currentSemester,
+          section: student.currentSection,
+        },
+        include: {
+          subject: true,
+          teacher: { include: { user: { select: { fullName: true } } } },
+        },
+        orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+      }),
+      db.approvalRequest.findMany({
+        where: {
+          institutionId: session.institutionId,
+          requestType: "TIMETABLE_SUBSTITUTION",
+          status: "ACTIVE",
+        },
+        select: {
+          requestedDataJson: true,
+        },
+      }),
+    ]);
+
+    const substituteByAbsentTeacher = new Map<
+      string,
+      { substituteTeacherName: string; handoverNotes?: string; fromDate?: string; toDate?: string }
+    >();
+    for (const req of activeSubstitutions) {
+      try {
+        const meta = req.requestedDataJson ? JSON.parse(req.requestedDataJson) : null;
+        if (!meta?.absentTeacherId || !meta?.substituteTeacherName) continue;
+        if (meta.fromDate && todayIso < meta.fromDate) continue;
+        if (meta.toDate && todayIso > meta.toDate) continue;
+        substituteByAbsentTeacher.set(meta.absentTeacherId, {
+          substituteTeacherName: meta.substituteTeacherName,
+          handoverNotes: meta.handoverNotes || undefined,
+          fromDate: meta.fromDate,
+          toDate: meta.toDate,
+        });
+      } catch {
+        // Ignore malformed metadata
+      }
+    }
 
     const days = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"];
     const weeklySchedule: Record<string, any[]> = {};
@@ -43,6 +77,8 @@ export async function GET(req: NextRequest) {
 
     slots.forEach((slot) => {
       if (weeklySchedule[slot.dayOfWeek]) {
+        const subInfo = slot.teacherId ? substituteByAbsentTeacher.get(slot.teacherId) : undefined;
+        const originalTeacherName = slot.teacher?.user.fullName || "Faculty";
         weeklySchedule[slot.dayOfWeek].push({
           id: slot.id,
           startTime: slot.startTime,
@@ -51,7 +87,11 @@ export async function GET(req: NextRequest) {
           subjectCode: slot.subject.code,
           subjectName: slot.subject.name,
           isElective: slot.subject.isElective,
-          teacherName: slot.teacher?.user.fullName || "Faculty",
+          teacherName: subInfo ? subInfo.substituteTeacherName : originalTeacherName,
+          originalTeacherName,
+          isSubstituted: Boolean(subInfo),
+          substituteTeacherName: subInfo?.substituteTeacherName ?? null,
+          handoverNotes: subInfo?.handoverNotes ?? null,
         });
       }
     });

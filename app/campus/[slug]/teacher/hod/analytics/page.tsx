@@ -80,9 +80,15 @@ export default function HodAnalyticsPage() {
 
   const avgSyllabus = facultyLoad.length > 0
     ? Number((facultyLoad.reduce((acc, f) => acc + f.syllabusAveragePercent, 0) / facultyLoad.length).toFixed(1))
-    : 79.4
+    : 0
 
-  const totalWeeklyHours = facultyLoad.reduce((acc, f) => acc + f.weeklyHours, 0)
+  const totalWeeklyHours = Number(
+    facultyLoad.reduce((acc, f) => acc + Number(f.weeklyHours || 0), 0).toFixed(1)
+  )
+  const totalWeeklyPeriods = facultyLoad.reduce(
+    (acc, f) => acc + Number(f.weeklyPeriods ?? f.weeklyHours ?? 0),
+    0
+  )
 
   return (
     <div className="space-y-6">
@@ -119,14 +125,14 @@ export default function HodAnalyticsPage() {
           value={`${avgSyllabus}%`}
           icon={<BookOpen />}
           tone="primary"
-          description="Milestone benchmark (79.4%)"
+          description={`Across ${facultyLoad.length} faculty`}
         />
         <StatCard
-          label="Weekly Lecture Hours"
-          value={totalWeeklyHours}
+          label="Weekly Lecture Load"
+          value={`${totalWeeklyPeriods} periods`}
           icon={<BarChart3 />}
           tone="warning"
-          description="93 departmental periods"
+          description={`${totalWeeklyHours} clock hrs/wk`}
         />
       </div>
 
@@ -138,7 +144,7 @@ export default function HodAnalyticsPage() {
               Department Attendance Distribution
             </CardTitle>
             <CardDescription className="text-xs text-[#788391]">
-              Average student attendance recorded across all Mathematics courses handled by faculty.
+              Average student attendance recorded across all {deptName} courses handled by faculty.
             </CardDescription>
           </CardHeader>
           <CardContent className="pt-5 space-y-4">
@@ -190,7 +196,7 @@ export default function HodAnalyticsPage() {
                   />
                 </div>
                 <p className="text-[11px] text-[#788391]">
-                  Weekly Load: {f.weeklyHours} lecture periods
+                  Weekly Load: {f.weeklyPeriods ?? f.weeklyHours} lecture periods ({f.weeklyHours} hrs/wk)
                 </p>
               </div>
             ))}

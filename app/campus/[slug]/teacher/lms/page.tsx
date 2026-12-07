@@ -57,8 +57,7 @@ import { Textarea } from "@/components/ui/textarea"
 import {
   createLearningMaterial,
   deleteLearningMaterial,
-  getLearningMaterials,
-  getSubjectAllocations,
+  getLmsPageData,
 } from "@/lib/services/teacher.service"
 import type {
   LearningMaterial,
@@ -120,7 +119,7 @@ const TYPE_META: Record<
 }
 
 export default function TeacherLMSPage() {
-  const { academicYear } = useTeacherRole()
+  const { academicYear, slug } = useTeacherRole()
 
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -134,6 +133,7 @@ export default function TeacherLMSPage() {
   // Upload/Add dialog state
   const [dialogOpen, setDialogOpen] = React.useState(false)
   const [selectedFile, setSelectedFile] = React.useState<{
+    file: File
     name: string
     sizeLabel: string
   } | null>(null)
@@ -163,12 +163,9 @@ export default function TeacherLMSPage() {
   const materialType = useWatch({ control, name: "type" })
 
   const fetchInitial = React.useCallback(async () => {
-    const [mats, allocs] = await Promise.all([
-      getLearningMaterials(),
-      getSubjectAllocations(),
-    ])
+    const { materials: mats, subjectAllocs: allocs } = await getLmsPageData(slug)
     return { mats, allocs }
-  }, [])
+  }, [slug])
 
   const retryLoad = React.useCallback(async () => {
     setLoading(true)
@@ -237,7 +234,7 @@ export default function TeacherLMSPage() {
         ? `${Math.max(1, Math.round(file.size / 1024))} KB`
         : `${sizeMB} MB`
     setFileError(null)
-    setSelectedFile({ name: file.name, sizeLabel })
+    setSelectedFile({ file, name: file.name, sizeLabel })
   }
 
   const onCreateMaterial = async (values: AddMaterialValues) => {
@@ -251,6 +248,25 @@ export default function TeacherLMSPage() {
     if (!alloc) return
 
     try {
+      let resolvedFileUrl = values.resourceUrl?.trim() ?? ""
+      let resolvedSizeLabel = isFileMode ? selectedFile?.sizeLabel : undefined
+
+      if (isFileMode && selectedFile?.file) {
+        const fd = new FormData()
+        fd.append("file", selectedFile.file)
+        fd.append("folder", "materials")
+        const uploadRes = await fetch("/api/shared/files", {
+          method: "POST",
+          body: fd,
+        })
+        const uploadJson = await uploadRes.json()
+        if (!uploadRes.ok || !uploadJson.success) {
+          throw new Error(uploadJson.error || "Failed to upload material file.")
+        }
+        resolvedFileUrl = uploadJson.data.fileUrl
+        resolvedSizeLabel = uploadJson.data.fileSizeLabel || resolvedSizeLabel
+      }
+
       const created = await createLearningMaterial({
         classId: alloc.classId,
         className: alloc.className,
@@ -261,10 +277,8 @@ export default function TeacherLMSPage() {
         title: values.title.trim(),
         description: values.description?.trim() || undefined,
         type: values.type,
-        fileUrl: isFileMode
-          ? `/materials/${selectedFile?.name ?? "resource.pdf"}`
-          : (values.resourceUrl?.trim() ?? ""),
-        fileSizeLabel: isFileMode ? selectedFile?.sizeLabel : undefined,
+        fileUrl: resolvedFileUrl,
+        fileSizeLabel: resolvedSizeLabel,
         isPublished: true,
       })
 
@@ -281,8 +295,8 @@ export default function TeacherLMSPage() {
         resourceUrl: "",
       })
       toast.success(`Added "${created.title}" to ${created.unit}`)
-    } catch {
-      toast.error("Failed to save study material.")
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save study material.")
     }
   }
 
@@ -473,11 +487,13 @@ export default function TeacherLMSPage() {
                             size="xs"
                             variant="outline"
                             className="rounded-lg border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]"
-                            onClick={() =>
-                              toast.info(`Opening ${item.title}`, {
-                                description: item.fileUrl,
-                              })
-                            }
+                            onClick={() => {
+                              if (!item.fileUrl) {
+                                toast.error("No file or link URL attached.")
+                                return
+                              }
+                              window.open(item.fileUrl, "_blank", "noopener,noreferrer")
+                            }}
                           >
                             <ExternalLink className="size-3.5" />
                             Open

@@ -70,8 +70,7 @@ import {
 import { Textarea } from "@/components/ui/textarea"
 import {
   createInternalAssessment,
-  getInternalAssessments,
-  getSubjectAllocations,
+  getAssessmentsPageData,
   publishInternalAssessment,
   requestIACorrection,
   saveIAMarks,
@@ -99,6 +98,10 @@ const defineIASchema = z
       .min(1, "Minimum 1%")
       .max(100, "Maximum 100%"),
     conductedDate: z.string().min(1, "Conducted date is required"),
+    mode: z.enum(["ONLINE", "OFFLINE"]),
+    venue: z.string().optional(),
+    syllabus: z.string().optional(),
+    scheduledTime: z.string().optional(),
   })
   .refine((data) => data.passingMarks <= data.maxMarks, {
     message: "Passing marks cannot exceed maximum marks",
@@ -136,7 +139,7 @@ function mapApprovalToStatusBadge(status: ApprovalStatus): StatusType {
 }
 
 export default function TeacherAssessmentsPage() {
-  const { academicYear } = useTeacherRole()
+  const { academicYear, slug, role } = useTeacherRole()
 
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -180,6 +183,10 @@ export default function TeacherAssessmentsPage() {
       passingMarks: 14,
       weightagePercent: 20,
       conductedDate: getTodayDate(),
+      mode: "OFFLINE",
+      venue: "",
+      syllabus: "",
+      scheduledTime: "",
     },
   })
 
@@ -208,12 +215,9 @@ export default function TeacherAssessmentsPage() {
   }, [])
 
   const fetchAssessments = React.useCallback(async () => {
-    const [iaList, subs] = await Promise.all([
-      getInternalAssessments(),
-      getSubjectAllocations(),
-    ])
+    const { assessments: iaList, subjectAllocs: subs } = await getAssessmentsPageData(slug)
     return { iaList, subs }
-  }, [])
+  }, [slug])
 
   const retryLoad = React.useCallback(async () => {
     setLoading(true)
@@ -418,6 +422,10 @@ export default function TeacherAssessmentsPage() {
 
   const handlePublishToStudents = async () => {
     if (!activeAssessment) return
+    if (role !== "hod" && activeAssessment.status !== "approved") {
+      toast.error("Please submit marks for HoD approval before publishing to students.")
+      return
+    }
     if (Object.keys(markErrors).length > 0) {
       toast.error("Fix validation errors before publishing.")
       return
@@ -456,6 +464,10 @@ export default function TeacherAssessmentsPage() {
         passingMarks: values.passingMarks,
         weightagePercent: values.weightagePercent,
         conductedDate: values.conductedDate,
+        mode: values.mode,
+        venue: values.venue?.trim() || undefined,
+        syllabus: values.syllabus?.trim() || undefined,
+        scheduledTime: values.scheduledTime?.trim() || undefined,
       })
       setAssessments((prev) => [created, ...prev])
       setSelectedAssessmentId(created.id)
@@ -468,13 +480,22 @@ export default function TeacherAssessmentsPage() {
         passingMarks: 14,
         weightagePercent: 20,
         conductedDate: getTodayDate(),
+        mode: "OFFLINE",
+        venue: "",
+        syllabus: "",
+        scheduledTime: "",
       })
       toast.success(`Defined IA component "${created.componentName}"`, {
-        description: `Ready for marks entry in ${created.className}-${created.section}.`,
+        description:
+          values.mode === "OFFLINE"
+            ? `Scheduled Offline IA & notified ${created.className}-${created.section} students.`
+            : `Ready for marks entry in ${created.className}-${created.section}.`,
       })
       setActiveTab("enter")
-    } catch {
-      toast.error("Could not create IA component.")
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Could not create IA component."
+      )
     }
   }
 
@@ -522,8 +543,7 @@ export default function TeacherAssessmentsPage() {
     )
   }
 
-  const isLocked =
-    academicYear !== "2026-27" || activeAssessment?.status === "locked"
+  const isLocked = activeAssessment?.status === "locked"
 
   const correctionAssessments = assessments.filter(
     (a) => a.status === "returned" || Boolean(a.correctionNote)
@@ -680,13 +700,52 @@ export default function TeacherAssessmentsPage() {
                     required
                     error={formErrors.weightagePercent?.message}
                     helperText="Contribution toward final term internal grade."
-                    className="md:col-span-2"
                   >
                     <Input
                       id="ia-weight"
                       type="number"
                       aria-invalid={Boolean(formErrors.weightagePercent)}
                       {...register("weightagePercent", { valueAsNumber: true })}
+                    />
+                  </FormField>
+
+                  <FormField label="Mode" htmlFor="ia-mode">
+                    <select
+                      id="ia-mode"
+                      className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
+                      {...register("mode")}
+                    >
+                      <option value="OFFLINE">Offline (Classroom / Hall)</option>
+                      <option value="ONLINE">Online</option>
+                    </select>
+                  </FormField>
+
+                  <FormField label="Scheduled Time" htmlFor="ia-time">
+                    <Input
+                      id="ia-time"
+                      placeholder="e.g. 10:00 AM – 11:00 AM"
+                      {...register("scheduledTime")}
+                    />
+                  </FormField>
+
+                  <FormField label="Venue / Hall" htmlFor="ia-venue">
+                    <Input
+                      id="ia-venue"
+                      placeholder="e.g. Room 204 / Exam Hall B"
+                      {...register("venue")}
+                    />
+                  </FormField>
+
+                  <FormField
+                    label="Syllabus / Portions"
+                    htmlFor="ia-syllabus"
+                    className="md:col-span-2"
+                  >
+                    <Textarea
+                      id="ia-syllabus"
+                      rows={2}
+                      placeholder="Chapters or topics covered in this assessment..."
+                      {...register("syllabus")}
                     />
                   </FormField>
                 </div>
@@ -706,6 +765,10 @@ export default function TeacherAssessmentsPage() {
                       passingMarks: 14,
                       weightagePercent: 20,
                       conductedDate: getTodayDate(),
+                      mode: "OFFLINE",
+                      venue: "",
+                      syllabus: "",
+                      scheduledTime: "",
                     })
                   }
                 >

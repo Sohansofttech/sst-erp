@@ -472,9 +472,11 @@ function SidebarContent({
 function TeacherPortalShellInner({
   children,
   branding,
+  initialKpis,
 }: {
   children: React.ReactNode
   branding: { logoUrl: string | null; themeConfig: InstitutionThemeConfig }
+  initialKpis?: { unreadNotificationsCount: number; pendingApprovalsCount: number }
 }) {
   const pathname = usePathname()
   const {
@@ -503,8 +505,8 @@ function TeacherPortalShellInner({
   } as React.CSSProperties;
 
   const [mobileOpen, setMobileOpen] = React.useState(false)
-  const [unreadCount, setUnreadCount] = React.useState(0)
-  const [pendingApprovals, setPendingApprovals] = React.useState(0)
+  const [unreadCount, setUnreadCount] = React.useState(initialKpis?.unreadNotificationsCount ?? 0)
+  const [pendingApprovals, setPendingApprovals] = React.useState(initialKpis?.pendingApprovalsCount ?? 0)
 
   const menuButtonRef = React.useRef<HTMLButtonElement | null>(null)
   const drawerRef = React.useRef<HTMLDivElement | null>(null)
@@ -573,6 +575,11 @@ function TeacherPortalShellInner({
   }, [mobileOpen])
 
   React.useEffect(() => {
+    if (initialKpis) {
+      setUnreadCount(initialKpis.unreadNotificationsCount || 0)
+      setPendingApprovals(initialKpis.pendingApprovalsCount || 0)
+      return
+    }
     let active = true
     getTeacherPortalKpis(slug)
       .then((kpis) => {
@@ -588,7 +595,7 @@ function TeacherPortalShellInner({
     return () => {
       active = false
     }
-  }, [slug])
+  }, [slug, initialKpis])
 
   const base = `/campus/${slug}/teacher`
 
@@ -645,6 +652,49 @@ function TeacherPortalShellInner({
           ],
         },
         {
+          id: "homeroom-classroom",
+          label: "Classroom",
+          defaultOpen: true,
+          items: [
+            {
+              label: "My Classes & Students",
+              href: `${base}/classes`,
+              icon: <Users className="size-4" />,
+            },
+            {
+              label: "Attendance",
+              href: `${base}/attendance`,
+              icon: <CalendarCheck className="size-4" />,
+              exact: true,
+            },
+            {
+              label: "Attendance History",
+              href: `${base}/attendance/history`,
+              icon: <History className="size-4" />,
+            },
+            {
+              label: "Internal Assessments (IA)",
+              href: `${base}/assessments`,
+              icon: <ClipboardCheck className="size-4" />,
+            },
+            {
+              label: "Assignments",
+              href: `${base}/assignments`,
+              icon: <ClipboardList className="size-4" />,
+            },
+            {
+              label: "Study Material (LMS)",
+              href: `${base}/lms`,
+              icon: <FolderOpen className="size-4" />,
+            },
+            {
+              label: "Quizzes",
+              href: `${base}/quizzes`,
+              icon: <FileCheck2 className="size-4" />,
+            },
+          ],
+        },
+        {
           id: "homeroom-links",
           label: "Academic Coordination",
           defaultOpen: true,
@@ -653,6 +703,11 @@ function TeacherPortalShellInner({
               label: "Class Timetable",
               href: `${base}/timetable`,
               icon: <Calendar className="size-4" />,
+            },
+            {
+              label: "Results Tracker",
+              href: `${base}/results`,
+              icon: <FileSpreadsheet className="size-4" />,
             },
             {
               label: "Student Mentoring",
@@ -695,6 +750,21 @@ function TeacherPortalShellInner({
               label: "Faculty Workload",
               href: `${base}/hod/faculty-load`,
               icon: <Users className="size-4" />,
+            },
+            {
+              label: "Faculty Attendance",
+              href: `${base}/hod/faculty-attendance`,
+              icon: <UserCheck className="size-4" />,
+            },
+            {
+              label: "Department Timetable",
+              href: `${base}/timetable`,
+              icon: <Calendar className="size-4" />,
+            },
+            {
+              label: "Results Moderation",
+              href: `${base}/results`,
+              icon: <FileSpreadsheet className="size-4" />,
             },
           ],
         },
@@ -1134,6 +1204,7 @@ export function TeacherPortalShell({
   academicYears,
   initialAcademicYear,
   user,
+  initialKpis,
   children,
 }: {
   slug: string
@@ -1144,6 +1215,7 @@ export function TeacherPortalShell({
   academicYears?: string[]
   initialAcademicYear?: string
   user?: TeacherRoleContextUser
+  initialKpis?: { unreadNotificationsCount: number; pendingApprovalsCount: number }
   children: React.ReactNode
 }) {
   return (
@@ -1156,7 +1228,7 @@ export function TeacherPortalShell({
       initialAcademicYear={initialAcademicYear}
       user={user}
     >
-      <TeacherPortalShellInner branding={branding}>{children}</TeacherPortalShellInner>
+      <TeacherPortalShellInner branding={branding} initialKpis={initialKpis}>{children}</TeacherPortalShellInner>
     </TeacherRoleProvider>
   )
 }

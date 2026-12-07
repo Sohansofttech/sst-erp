@@ -46,11 +46,17 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import {
-  getSubjectAllocations,
-  getTimetable,
+  getDepartmentTimetableAndAttendance,
+  getTimetablePageData,
 } from "@/lib/services/teacher.service"
+import { computeWeeklyTeachingHours, formatTimeRange12h } from "@/lib/time-utils"
 import type { DayOfWeek } from "@/types/common"
-import type { SubjectAllocation, TimetableSlot } from "@/types/teacher"
+import type {
+  DepartmentFacultySchedule,
+  SubjectAllocation,
+  TimetableSlot,
+} from "@/types/teacher"
+import { Users } from "lucide-react"
 import { useTeacherRole } from "../teacher-role-context"
 
 const DAYS_OF_WEEK: DayOfWeek[] = [
@@ -92,12 +98,14 @@ function detectLivePeriodId(slots: TimetableSlot[]): string | null {
 }
 
 export default function TeacherTimetablePage() {
-  const { academicYear } = useTeacherRole()
+  const { academicYear, slug, role } = useTeacherRole()
+  const isHod = role === "hod"
 
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
   const [slots, setSlots] = React.useState<TimetableSlot[]>([])
   const [allocations, setAllocations] = React.useState<SubjectAllocation[]>([])
+  const [deptSchedules, setDeptSchedules] = React.useState<DepartmentFacultySchedule[]>([])
   const [selectedDay, setSelectedDay] = React.useState<DayOfWeek>(
     getDefaultDay()
   )
@@ -107,12 +115,13 @@ export default function TeacherTimetablePage() {
     setLoading(true)
     setError(null)
     try {
-      const [tt, subs] = await Promise.all([
-        getTimetable(),
-        getSubjectAllocations(),
+      const [{ slots: tt, subjectAllocs: subs }, deptRes] = await Promise.all([
+        getTimetablePageData(slug),
+        isHod ? getDepartmentTimetableAndAttendance(selectedDay).catch(() => null) : Promise.resolve(null),
       ])
       setSlots(tt)
       setAllocations(subs)
+      if (deptRes) setDeptSchedules(deptRes.schedules)
       const liveId = detectLivePeriodId(tt)
       const fallback =
         tt.find((s) => s.day === getDefaultDay()) ?? tt[0] ?? null
@@ -124,15 +133,19 @@ export default function TeacherTimetablePage() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [slug, isHod, selectedDay])
 
   React.useEffect(() => {
     let active = true
-    Promise.all([getTimetable(), getSubjectAllocations()])
-      .then(([tt, subs]) => {
+    Promise.all([
+      getTimetablePageData(slug),
+      isHod ? getDepartmentTimetableAndAttendance(selectedDay).catch(() => null) : Promise.resolve(null),
+    ])
+      .then(([{ slots: tt, subjectAllocs: subs }, deptRes]) => {
         if (!active) return
         setSlots(tt)
         setAllocations(subs)
+        if (deptRes) setDeptSchedules(deptRes.schedules)
         const liveId = detectLivePeriodId(tt)
         const fallback =
           tt.find((s) => s.day === getDefaultDay()) ?? tt[0] ?? null
@@ -151,7 +164,7 @@ export default function TeacherTimetablePage() {
     return () => {
       active = false
     }
-  }, [])
+  }, [slug, isHod, selectedDay])
 
   if (loading) {
     return (
@@ -177,7 +190,7 @@ export default function TeacherTimetablePage() {
     .sort((a, b) => a.period - b.period)
 
   const totalPeriods = slots.length
-  const totalHours = Number(((totalPeriods * 45) / 60).toFixed(2))
+  const totalHours = computeWeeklyTeachingHours(slots)
   const labPeriods = slots.filter((s) => s.isLab).length
   const substitutedCount = slots.filter((s) => s.isSubstituted).length
 
@@ -272,6 +285,11 @@ export default function TeacherTimetablePage() {
                   <TabsTrigger value="weekly" icon={<Calendar />}>
                     Weekly Matrix View
                   </TabsTrigger>
+                  {isHod && (
+                    <TabsTrigger value="department" icon={<Users />}>
+                      Department &amp; Faculty ({deptSchedules.length})
+                    </TabsTrigger>
+                  )}
                 </TabsList>
               </div>
 
@@ -382,7 +400,7 @@ export default function TeacherTimetablePage() {
                               <div className="flex flex-wrap items-center gap-4 text-[13px] text-[#788391]">
                                 <span className="inline-flex items-center gap-1">
                                   <Clock className="size-3.5" />
-                                  {slot.startTime} – {slot.endTime}
+                                  {formatTimeRange12h(slot.startTime, slot.endTime)}
                                 </span>
                                 <span className="inline-flex items-center gap-1">
                                   <MapPin className="size-3.5" />
@@ -438,7 +456,10 @@ export default function TeacherTimetablePage() {
                               Period {period}
                             </p>
                             <p className="text-[11.5px] text-muted-foreground">
-                              {PERIOD_TIMES[period]}
+                              {(() => {
+                                const [s, e] = (PERIOD_TIMES[period] || "").split("–").map((x) => x.trim())
+                                return formatTimeRange12h(s, e)
+                              })()}
                             </p>
                           </TableCell>
                           {DAYS_OF_WEEK.map((day) => {
@@ -502,6 +523,118 @@ export default function TeacherTimetablePage() {
                 </div>
               </Card>
             </TabsContent>
+
+            {/* Department & Faculty Daily Timetable (HoD View) */}
+            {isHod && (
+              <TabsContent value="department" className="space-y-4">
+                <div className="flex gap-2 overflow-x-auto pb-1.5 sm:flex-wrap">
+                  {DAYS_OF_WEEK.map((day) => {
+                    const active = selectedDay === day
+                    return (
+                      <button
+                        key={day}
+                        type="button"
+                        onClick={() => setSelectedDay(day)}
+                        className={cn(
+                          "inline-flex shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 text-[13px] font-bold transition-all",
+                          active
+                            ? "border-[#F5A000] bg-[#F5A000] text-[#123B5A] shadow-xs"
+                            : "border-[#E5E9EF] bg-white text-[#202936] hover:bg-[#EEF1F5]"
+                        )}
+                      >
+                        {day}
+                      </button>
+                    )
+                  })}
+                </div>
+
+                {deptSchedules.length === 0 ? (
+                  <EmptyState
+                    compact
+                    title="No department faculty schedules found"
+                    description="Timetable slots for department faculty will appear here."
+                  />
+                ) : (
+                  <div className="space-y-3">
+                    {deptSchedules.map((fac) => (
+                      <Card key={fac.teacherId} className="rounded-2xl border-[#E5E9EF] bg-white py-4 shadow-xs">
+                        <CardContent className="px-5 space-y-3">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-sm font-bold text-[#123B5A]">{fac.fullName}</span>
+                                <Badge
+                                  variant="outline"
+                                  className={cn(
+                                    "rounded-full text-[11px] font-bold",
+                                    fac.attendanceStatus === "Present"
+                                      ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                                      : fac.attendanceStatus === "Substituted" || fac.attendanceStatus === "On Leave"
+                                        ? "border-amber-300 bg-amber-50 text-amber-800"
+                                        : "border-[#E5E9EF] text-[#788391]"
+                                  )}
+                                >
+                                  {fac.attendanceStatus}
+                                </Badge>
+                                {fac.currentSlot && (
+                                  <Badge className="rounded-full bg-[#F5A000] text-[#123B5A] text-[11px] font-bold gap-1">
+                                    <Sparkles className="size-3" />
+                                    Live Now: P{fac.currentSlot.period} · {fac.currentSlot.className}-{fac.currentSlot.section}
+                                  </Badge>
+                                )}
+                              </div>
+                              <p className="text-xs text-[#788391] mt-0.5">
+                                {fac.designation} · {fac.weeklyPeriods} periods/wk ({fac.weeklyHours} hrs)
+                              </p>
+                            </div>
+                          </div>
+
+                          {fac.todaySlots.length === 0 ? (
+                            <p className="text-xs text-[#788391]">No scheduled classes on {selectedDay}.</p>
+                          ) : (
+                            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                              {fac.todaySlots.map((slot) => (
+                                <div
+                                  key={slot.slotId}
+                                  className={cn(
+                                    "rounded-xl border p-2.5 text-xs",
+                                    slot.isCurrentPeriod
+                                      ? "border-[#F5A000] bg-amber-50/70 ring-1 ring-[#F5A000]/40"
+                                      : slot.isSubstituted
+                                        ? "border-amber-200 bg-amber-50/40"
+                                        : "border-[#E5E9EF] bg-[#EEF1F5]/30"
+                                  )}
+                                >
+                                  <div className="flex items-center justify-between gap-1 font-bold text-[#123B5A]">
+                                    <span>
+                                      P{slot.period} · {slot.className}-{slot.section}
+                                    </span>
+                                    <span className="text-[11px] font-medium text-[#788391]">
+                                      Room {slot.roomNumber}
+                                    </span>
+                                  </div>
+                                  <p className="text-[#202936] font-medium mt-0.5 truncate">
+                                    {slot.subjectName}
+                                  </p>
+                                  <p className="text-[11px] text-[#788391] mt-0.5">
+                                    {formatTimeRange12h(slot.startTime, slot.endTime)}
+                                  </p>
+                                  {slot.isSubstituted && slot.substituteTeacherName && (
+                                    <p className="text-[11px] font-semibold text-amber-800 mt-0.5">
+                                      Covered by {slot.substituteTeacherName}
+                                    </p>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </CardContent>
+                      </Card>
+                    ))}
+                  </div>
+                )}
+              </TabsContent>
+            )}
           </Tabs>
         </div>
 
@@ -536,7 +669,7 @@ export default function TeacherTimetablePage() {
                   </p>
                   <div className="flex items-center justify-between pt-1 text-[12px]">
                     <span className="text-muted-foreground">
-                      Assigned: {alloc.weeklyHours} hrs/wk
+                      Assigned: {alloc.weeklyPeriods ?? sectionSlotCount} periods ({alloc.weeklyHours} hrs/wk)
                     </span>
                     <span className="font-semibold text-brand">
                       {sectionSlotCount} slots mapped

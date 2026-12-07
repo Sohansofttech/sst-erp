@@ -13,41 +13,82 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Missing student ID" }, { status: 400 });
     }
 
-    const { studentId } = await authorizeStudentOrParentAccess(session, requestedStudentId);
+    const { studentId, isParent } = await authorizeStudentOrParentAccess(session, requestedStudentId);
 
-    const student = await db.student.findUnique({
-      where: { id: studentId },
-      include: {
-        institution: {
-          select: {
-            id: true,
-            name: true,
-            code: true,
-            slug: true,
-            address: true,
-            phone: true,
-            email: true,
-            website: true,
-            city: true,
-            state: true,
-            country: true,
+    const [student, standingRecord, mentoringRecords] = await Promise.all([
+      db.student.findUnique({
+        where: { id: studentId },
+        include: {
+          institution: {
+            select: {
+              id: true,
+              name: true,
+              code: true,
+              slug: true,
+              address: true,
+              phone: true,
+              email: true,
+              website: true,
+              city: true,
+              state: true,
+              country: true,
+            },
+          },
+          user: { select: { email: true, phone: true, avatarUrl: true, fullName: true } },
+          documents: true,
+          guardianLinks: {
+            include: {
+              guardianAccount: {
+                include: { user: { select: { email: true, phone: true } } },
+              },
+            },
+          },
+          enrollments: {
+            include: { course: true, academicYear: true },
+            orderBy: { semester: "desc" },
           },
         },
-        user: { select: { email: true, phone: true, avatarUrl: true, fullName: true } },
-        documents: true,
-        guardianLinks: {
-          include: {
-            guardianAccount: {
-              include: { user: { select: { email: true, phone: true } } },
+      }),
+      db.approvalRequest.findFirst({
+        where: {
+          id: `apr-standing-${studentId}`,
+          institutionId: session.institutionId,
+          requestType: "SECTION_STANDING",
+        },
+        select: { requestedDataJson: true },
+      }),
+      db.mentoringRecord.findMany({
+        where: {
+          studentId,
+          institutionId: session.institutionId,
+          ...(isParent ? { isPrivateNote: false } : {}),
+        },
+        include: {
+          mentorTeacher: {
+            include: {
+              user: { select: { fullName: true } },
             },
           },
         },
-        enrollments: {
-          include: { course: true, academicYear: true },
-          orderBy: { semester: "desc" },
-        },
-      },
-    });
+        orderBy: { sessionDate: "desc" },
+        take: 5,
+      }),
+    ]);
+
+    let standing: { standing: string; remark?: string | null; updatedBy?: string | null; updatedAt?: string | null } | null = null;
+    if (standingRecord?.requestedDataJson) {
+      try {
+        const parsed = JSON.parse(standingRecord.requestedDataJson);
+        if (parsed?.standing) {
+          standing = {
+            standing: parsed.standing,
+            remark: parsed.remark || null,
+            updatedBy: parsed.updatedBy || null,
+            updatedAt: parsed.updatedAt || null,
+          };
+        }
+      } catch {}
+    }
 
     if (!student) {
       return NextResponse.json({ success: false, error: "Student not found" }, { status: 404 });
@@ -79,6 +120,14 @@ export async function GET(req: NextRequest) {
       data: {
         ...student,
         institution,
+        standing,
+        mentoringHistory: mentoringRecords.map((m) => ({
+          id: m.id,
+          sessionDate: m.sessionDate,
+          topicsDiscussed: m.topicsDiscussed,
+          followUpDate: m.followUpDate,
+          mentorName: m.mentorTeacher?.user?.fullName || "Faculty Mentor",
+        })),
       },
     }, {
       headers: {

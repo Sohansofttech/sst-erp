@@ -52,8 +52,7 @@ import {
 import { Textarea } from "@/components/ui/textarea"
 import {
   createTeacherLeaveRequest,
-  getStudentLeaveRequests,
-  getTeacherLeaveRequests,
+  getLeavePageData,
   reviewStudentLeaveRequest,
 } from "@/lib/services/teacher.service"
 import type { ApprovalStatus } from "@/types/common"
@@ -88,13 +87,6 @@ const teacherLeaveSchema = z
 
 type TeacherLeaveFormValues = z.infer<typeof teacherLeaveSchema>
 
-const SUBSTITUTE_OPTIONS = [
-  "Mr. Arvind Deshpande",
-  "Ms. Nandini Iyer",
-  "Mr. Rohan Kulkarni",
-  "Ms. Deepa Krishnan",
-]
-
 function computeInclusiveDays(from: string, to: string): number {
   if (!from || !to) return 1
   const d1 = new Date(from)
@@ -124,6 +116,9 @@ export default function TeacherLeavePage() {
   const [studentLeaves, setStudentLeaves] = React.useState<
     StudentLeaveRequest[]
   >([])
+  const [substitutes, setSubstitutes] = React.useState<
+    Array<{ id: string; userId: string; fullName: string; designation: string }>
+  >([])
   const [studentFilter, setStudentFilter] = React.useState<string>("all")
   const [remarksMap, setRemarksMap] = React.useState<Record<string, string>>({})
   const [submitting, setSubmitting] = React.useState(false)
@@ -138,7 +133,7 @@ export default function TeacherLeavePage() {
       fromDate: getTodayDate(),
       toDate: getTodayDate(),
       reason: "",
-      substituteTeacherName: SUBSTITUTE_OPTIONS[0],
+      substituteTeacherName: "none",
       handoverNotes: "",
     },
   })
@@ -156,10 +151,14 @@ export default function TeacherLeavePage() {
   const loadData = React.useCallback(() => {
     setLoading(true)
     setError(null)
-    Promise.all([getTeacherLeaveRequests(), getStudentLeaveRequests()])
-      .then(([tRes, sRes]) => {
-        setTeacherLeaves(tRes)
-        setStudentLeaves(sRes)
+    getLeavePageData(slug)
+      .then((res) => {
+        setTeacherLeaves(res.teacherLeaves)
+        setStudentLeaves(res.studentLeaves)
+        setSubstitutes(res.substitutes)
+        if (res.substitutes[0] && form.getValues("substituteTeacherName") === "none") {
+          form.setValue("substituteTeacherName", res.substitutes[0].fullName)
+        }
       })
       .catch((err) => {
         setError(
@@ -169,15 +168,19 @@ export default function TeacherLeavePage() {
       .finally(() => {
         setLoading(false)
       })
-  }, [])
+  }, [slug, form])
 
   React.useEffect(() => {
     let active = true
-    Promise.all([getTeacherLeaveRequests(), getStudentLeaveRequests()])
-      .then(([tRes, sRes]) => {
+    getLeavePageData(slug)
+      .then((res) => {
         if (!active) return
-        setTeacherLeaves(tRes)
-        setStudentLeaves(sRes)
+        setTeacherLeaves(res.teacherLeaves)
+        setStudentLeaves(res.studentLeaves)
+        setSubstitutes(res.substitutes)
+        if (res.substitutes[0] && form.getValues("substituteTeacherName") === "none") {
+          form.setValue("substituteTeacherName", res.substitutes[0].fullName)
+        }
       })
       .catch((err) => {
         if (!active) return
@@ -192,18 +195,20 @@ export default function TeacherLeavePage() {
     return () => {
       active = false
     }
-  }, [])
+  }, [slug, form])
 
   const handleApplyLeave = form.handleSubmit(async (values) => {
     setSubmitting(true)
     try {
       const days = computeInclusiveDays(values.fromDate, values.toDate)
+      const matchedSub = substitutes.find((s) => s.fullName === values.substituteTeacherName)
       const created = await createTeacherLeaveRequest({
         leaveType: values.leaveType,
         fromDate: values.fromDate,
         toDate: values.toDate,
         daysCount: days,
         reason: values.reason,
+        substituteTeacherId: matchedSub?.id,
         substituteTeacherName:
           values.substituteTeacherName === "none"
             ? undefined
@@ -216,7 +221,7 @@ export default function TeacherLeavePage() {
         fromDate: getTodayDate(),
         toDate: getTodayDate(),
         reason: "",
-        substituteTeacherName: SUBSTITUTE_OPTIONS[0],
+        substituteTeacherName: substitutes[0]?.fullName || "none",
         handoverNotes: "",
       })
       toast.success("Leave request submitted and routed for HoD / Principal review.")
@@ -422,9 +427,9 @@ export default function TeacherLeavePage() {
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
-                          {SUBSTITUTE_OPTIONS.map((name) => (
-                            <SelectItem key={name} value={name}>
-                              {name}
+                          {substitutes.map((sub) => (
+                            <SelectItem key={sub.id} value={sub.fullName}>
+                              {sub.fullName} ({sub.designation})
                             </SelectItem>
                           ))}
                           <SelectItem value="none">
@@ -515,7 +520,7 @@ export default function TeacherLeavePage() {
                         fromDate: getTodayDate(),
                         toDate: getTodayDate(),
                         reason: "",
-                        substituteTeacherName: SUBSTITUTE_OPTIONS[0],
+                        substituteTeacherName: substitutes[0]?.fullName || "none",
                         handoverNotes: "",
                       })
                     }

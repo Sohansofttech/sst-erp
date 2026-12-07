@@ -709,7 +709,7 @@ export default function TeacherMentoringPage() {
                           <div className="font-bold text-[#202936]">
                             {session.topic}
                           </div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <Badge variant="outline" className="capitalize border-[#E5E9EF] bg-[#EEF1F5] text-[#202936]">
                               {session.mode.replace("_", " ")}
                             </Badge>
@@ -722,6 +722,17 @@ export default function TeacherMentoringPage() {
                                     : "Pending"
                               }
                             />
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                "text-[11px] font-semibold",
+                                session.isAcknowledged
+                                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                  : "border-amber-200 bg-amber-50 text-amber-800"
+                              )}
+                            >
+                              {session.isAcknowledged ? "Student Acknowledged" : "Awaiting Student Ack"}
+                            </Badge>
                           </div>
                         </div>
                         <div className="mt-1 text-xs text-[#788391]">
@@ -729,10 +740,19 @@ export default function TeacherMentoringPage() {
                           {session.followUpDate
                             ? ` • Next Follow-up: ${session.followUpDate}`
                             : ""}
+                          {session.acknowledgedAt
+                            ? ` • Ack: ${session.acknowledgedAt.slice(0, 10)}`
+                            : ""}
                         </div>
                         <p className="mt-2.5 text-sm text-[#202936]">
                           {session.observations}
                         </p>
+                        {session.studentReflection && (
+                          <div className="mt-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5 text-xs text-emerald-900">
+                            <span className="font-bold">Student Reflection: </span>
+                            {session.studentReflection}
+                          </div>
+                        )}
                         {session.actionItems.length > 0 && (
                           <div className="mt-3 space-y-1 rounded-xl bg-[#EEF1F5]/60 p-3 border border-[#E5E9EF]">
                             <div className="text-xs font-bold text-[#202936]">

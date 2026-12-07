@@ -221,6 +221,15 @@ export default function ExaminationsPage() {
                   </Badge>
                 ),
               },
+              {
+                header: "Faculty Remarks",
+                cell: (item: any) =>
+                  item.remarks ? (
+                    <span className="text-xs text-[#475569]">{item.remarks}</span>
+                  ) : (
+                    <span className="text-xs text-[#94A3B8]">—</span>
+                  ),
+              },
             ]}
             data={results || []}
           />

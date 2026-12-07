@@ -58,6 +58,7 @@ export interface SubjectAllocation {
   subjectCode: string
   subjectName: string
   weeklyHours: number
+  weeklyPeriods?: number
   syllabusCompletionPercent: number
   isElective?: boolean
   isLab?: boolean
@@ -86,6 +87,8 @@ export interface StudentRosterItem {
   iaAverage: number
   guardianContact: GuardianContact
   houseOrGroup?: string
+  standingTag?: StandingTag
+  standingRemark?: string
 }
 
 // ---------------------------------------------------------------------------
@@ -221,9 +224,15 @@ export interface InternalAssessment {
   passingMarks: number
   weightagePercent: number
   conductedDate: string
+  mode?: "ONLINE" | "OFFLINE"
+  venue?: string
+  syllabus?: string
+  scheduledTime?: string
   status: ApprovalStatus
   publishedToStudents?: boolean
   correctionNote?: string
+  totalStudents?: number
+  marksEnteredCount?: number
   marks: AssessmentMark[]
 }
 
@@ -240,6 +249,10 @@ export interface CreateInternalAssessmentInput {
   passingMarks: number
   weightagePercent: number
   conductedDate: string
+  mode?: "ONLINE" | "OFFLINE"
+  venue?: string
+  syllabus?: string
+  scheduledTime?: string
 }
 
 export interface SaveIAMarksInput {
@@ -312,6 +325,7 @@ export interface CreateAssignmentInput {
   maxMarks: number
   allowLateSubmission?: boolean
   attachmentName?: string
+  attachmentUrl?: string
   status?: "draft" | "published"
 }
 
@@ -563,6 +577,9 @@ export interface MentoringSession {
   actionItems: string[]
   followUpDate?: string
   status: "scheduled" | "completed" | "cancelled"
+  isAcknowledged?: boolean
+  acknowledgedAt?: string
+  studentReflection?: string
 }
 
 export interface CreateMentoringSessionInput {
@@ -658,6 +675,7 @@ export interface TeacherLeaveRequest {
   toDate: string
   daysCount: number
   reason: string
+  substituteTeacherId?: string
   substituteTeacherName?: string
   handoverNotes?: string
   appliedAt: string
@@ -672,6 +690,7 @@ export interface CreateTeacherLeaveInput {
   toDate: string
   daysCount: number
   reason: string
+  substituteTeacherId?: string
   substituteTeacherName?: string
   handoverNotes?: string
 }
@@ -739,8 +758,24 @@ export interface CreateAnnouncementInput {
   content: string
   audience: Announcement["audience"]
   targetClasses?: string[]
+  targetStudentIds?: string[]
   priority?: Announcement["priority"]
   isPinned?: boolean
+}
+
+export type StandingTag =
+  | "Good Standing"
+  | "Academic Watch"
+  | "Remedial Support"
+  | "Parent Meeting"
+
+export interface StudentStandingEntry {
+  studentId: string
+  standing: StandingTag
+  remark?: string
+  sectionName?: string
+  updatedBy?: string
+  updatedAt?: string
 }
 
 export interface DepartmentFacultyLoad {
@@ -750,8 +785,51 @@ export interface DepartmentFacultyLoad {
   subjects: string[]
   sectionsCount: number
   weeklyHours: number
+  weeklyPeriods?: number
   syllabusAveragePercent: number
   attendanceAveragePercent: number | null
+}
+
+export interface FacultyTimetableEntry {
+  slotId: string
+  day: string
+  period: number
+  startTime: string
+  endTime: string
+  subjectCode: string
+  subjectName: string
+  className: string
+  section: string
+  roomNumber: string
+  isCurrentPeriod?: boolean
+  isSubstituted?: boolean
+  substituteTeacherName?: string
+}
+
+export interface DepartmentFacultySchedule {
+  teacherId: string
+  fullName: string
+  designation: string
+  todaySlots: FacultyTimetableEntry[]
+  currentSlot: FacultyTimetableEntry | null
+  weeklyPeriods: number
+  weeklyHours: number
+  attendanceStatus: "Present" | "On Leave" | "Substituted" | "No Class"
+  leaveReason?: string
+}
+
+export type FacultyAttendanceStatus = "present" | "absent" | "on_leave" | "half_day"
+
+export interface FacultyAttendanceEntry {
+  teacherId: string
+  fullName: string
+  designation: string
+  department: string
+  date: string
+  status: FacultyAttendanceStatus
+  scheduledPeriodsToday: number
+  coveredBy?: string
+  remarks?: string
 }
 
 // ---------------------------------------------------------------------------

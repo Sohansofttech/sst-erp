@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/session";
-import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
+import { assertStudentPasswordChanged, authorizeStudentOrParentAccess } from "@/lib/security/authorize";
 import { submitQuery } from "@/lib/services/query-management.service";
 import db from "@/lib/db";
 import {
@@ -129,6 +129,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const session = await requireAuth(req);
+    assertStudentPasswordChanged(session);
     if (session.role !== "STUDENT") {
       return NextResponse.json({ success: false, error: "Only students may submit feedback" }, { status: 403 });
     }

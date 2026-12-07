@@ -63,9 +63,8 @@ import {
 import { Textarea } from "@/components/ui/textarea"
 import {
   createAssignment,
-  getAssignments,
+  getAssignmentsPageData,
   getAssignmentSubmissions,
-  getSubjectAllocations,
   gradeAssignmentSubmission,
 } from "@/lib/services/teacher.service"
 import type {
@@ -106,7 +105,7 @@ const createAssignmentSchema = z.object({
 type CreateAssignmentValues = z.infer<typeof createAssignmentSchema>
 
 export default function TeacherAssignmentsPage() {
-  const { academicYear } = useTeacherRole()
+  const { academicYear, slug } = useTeacherRole()
 
   const [loading, setLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -118,6 +117,7 @@ export default function TeacherAssignmentsPage() {
 
   // Create Assignment Dialog state
   const [createOpen, setCreateOpen] = React.useState(false)
+  const [attachmentFile, setAttachmentFile] = React.useState<File | null>(null)
   const [attachmentName, setAttachmentName] = React.useState("")
   const [attachmentError, setAttachmentError] = React.useState<string | null>(
     null
@@ -164,12 +164,9 @@ export default function TeacherAssignmentsPage() {
   const allowLate = useWatch({ control, name: "allowLateSubmission" })
 
   const fetchInitial = React.useCallback(async () => {
-    const [asgList, allocs] = await Promise.all([
-      getAssignments(),
-      getSubjectAllocations(),
-    ])
+    const { assignments: asgList, subjectAllocs: allocs } = await getAssignmentsPageData(slug)
     return { asgList, allocs }
-  }, [])
+  }, [slug])
 
   const retryLoad = React.useCallback(async () => {
     setLoading(true)
@@ -215,6 +212,7 @@ export default function TeacherAssignmentsPage() {
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) {
+      setAttachmentFile(null)
       setAttachmentName("")
       setAttachmentError(null)
       return
@@ -222,10 +220,12 @@ export default function TeacherAssignmentsPage() {
     const maxBytes = 10 * 1024 * 1024
     if (file.size > maxBytes) {
       setAttachmentError("File exceeds 10 MB limit.")
+      setAttachmentFile(null)
       setAttachmentName("")
       return
     }
     setAttachmentError(null)
+    setAttachmentFile(file)
     setAttachmentName(file.name)
   }
 
@@ -233,6 +233,22 @@ export default function TeacherAssignmentsPage() {
     const alloc = subjectAllocs.find((s) => s.id === values.subjectAllocationId)
     if (!alloc) return
     try {
+      let resolvedAttachmentUrl: string | undefined = undefined
+      if (attachmentFile) {
+        const fd = new FormData()
+        fd.append("file", attachmentFile)
+        fd.append("folder", "assignments")
+        const uploadRes = await fetch("/api/shared/files", {
+          method: "POST",
+          body: fd,
+        })
+        const uploadJson = await uploadRes.json()
+        if (!uploadRes.ok || !uploadJson.success) {
+          throw new Error(uploadJson.error || "Failed to upload attachment.")
+        }
+        resolvedAttachmentUrl = uploadJson.data.fileUrl
+      }
+
       const created = await createAssignment({
         classId: alloc.classId,
         className: alloc.className,
@@ -247,10 +263,12 @@ export default function TeacherAssignmentsPage() {
         maxMarks: values.maxMarks,
         allowLateSubmission: values.allowLateSubmission,
         attachmentName: attachmentName || undefined,
+        attachmentUrl: resolvedAttachmentUrl,
         status: "published",
       })
       setAssignments((prev) => [created, ...prev])
       setCreateOpen(false)
+      setAttachmentFile(null)
       setAttachmentName("")
       reset({
         subjectAllocationId: alloc.id,
@@ -262,8 +280,8 @@ export default function TeacherAssignmentsPage() {
         allowLateSubmission: true,
       })
       toast.success(`Assignment "${created.title}" published`)
-    } catch {
-      toast.error("Failed to create assignment.")
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to create assignment.")
     }
   }
 
@@ -455,11 +473,13 @@ export default function TeacherAssignmentsPage() {
                             {sub.fileName ? (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  toast.info(`Previewing ${sub.fileName}`, {
-                                    description: `Submitted on ${sub.submittedAt?.slice(0, 10) ?? "—"}`,
-                                  })
-                                }
+                                onClick={() => {
+                                  if (sub.fileUrl) {
+                                    window.open(sub.fileUrl, "_blank", "noopener,noreferrer")
+                                  } else {
+                                    toast.info(`No downloadable file URL for ${sub.fileName}`)
+                                  }
+                                }}
                                 className="inline-flex items-center gap-1.5 text-[13px] font-medium text-primary hover:underline"
                               >
                                 <FileText className="size-3.5" />

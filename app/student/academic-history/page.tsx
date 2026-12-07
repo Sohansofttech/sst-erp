@@ -43,10 +43,32 @@ export default function AcademicHistoryPage() {
     );
   }
 
-  const { enrollmentsHistory, institution, rollNumber, admissionNumber } = data || {};
+  const { enrollmentsHistory, institution, rollNumber, admissionNumber, standing } = data || {};
 
   return (
     <PortalLayout portalType="STUDENT" pageTitle="Academic History & Progression">
+      {standing && (
+        <div className="mb-4 p-4 rounded-xl border border-[#E2E8F0] bg-white shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-bold text-[#123B5A]">Current Term Academic Standing</p>
+            <p className="text-xs text-[#64748B] mt-0.5">
+              {standing.remark || `Evaluated by ${standing.updatedBy || "Class Teacher"}${standing.updatedAt ? ` on ${standing.updatedAt}` : ""}`}
+            </p>
+          </div>
+          <Badge
+            variant={
+              standing.standing === "Parent Meeting"
+                ? "error"
+                : standing.standing === "Remedial Support" || standing.standing === "Academic Watch"
+                  ? "warning"
+                  : "success"
+            }
+            size="sm"
+          >
+            {standing.standing}
+          </Badge>
+        </div>
+      )}
       {/* Official Academic Records Notice */}
       <div className="p-4 rounded-xl border border-[#E2E8F0] bg-white shadow-xs flex items-start gap-3.5">
         <div className="w-9 h-9 rounded-lg bg-[#123B5A]/10 flex items-center justify-center shrink-0">

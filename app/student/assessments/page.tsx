@@ -43,7 +43,7 @@ export default function InternalAssessmentsPage() {
     );
   }
 
-  const { assessments, subjectWise } = data || {};
+  const { assessments, subjectWise, scheduledAssessments } = data || {};
 
   return (
     <PortalLayout portalType="STUDENT" pageTitle="Internal Assessments & Marks">
@@ -61,6 +61,43 @@ export default function InternalAssessmentsPage() {
       </div>
 
       <div className="space-y-6">
+        {Array.isArray(scheduledAssessments) && scheduledAssessments.length > 0 && (
+          <Card
+            title="Upcoming & Scheduled Internal Assessments"
+            subtitle="Date, mode (Offline / Online), venue, and syllabus announcements"
+          >
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {scheduledAssessments.map((sa: any) => (
+                <div
+                  key={sa.id}
+                  className="p-4 rounded-xl border border-[#E2E8F0] bg-[#FFFBEB]/50 space-y-1.5 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-[#1E293B]">{sa.assessmentName}</span>
+                    <Badge variant={sa.mode === "ONLINE" ? "info" : "warning"} size="sm">
+                      {sa.mode || "OFFLINE"}
+                    </Badge>
+                  </div>
+                  <p className="text-[#475569] font-medium">
+                    {sa.subjectCode} — {sa.subjectName} · Max {sa.maxMarks} marks
+                  </p>
+                  <p className="text-[#64748B]">
+                    Date: {new Date(sa.conductedDate).toLocaleDateString()}
+                    {sa.scheduledTime ? ` · Time: ${sa.scheduledTime}` : ""}
+                    {sa.venue ? ` · Venue: ${sa.venue}` : ""}
+                  </p>
+                  {sa.syllabus && (
+                    <p className="text-[#475569] bg-white rounded-md border border-[#E2E8F0] px-2.5 py-1.5 mt-1">
+                      <span className="font-semibold text-[#123B5A]">Syllabus: </span>
+                      {sa.syllabus}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          </Card>
+        )}
+
         {/* Subject-Wise Assessment Summary */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {subjectWise?.map((sub: any, idx: number) => (
@@ -77,9 +114,17 @@ export default function InternalAssessmentsPage() {
                 {sub.assessments.map((a: any) => (
                   <div key={a.id} className="p-3 bg-[#EEF1F5]/50 rounded-lg border border-[#E2E8F0] flex justify-between items-center text-xs">
                     <div>
-                      <p className="font-semibold text-[#1E293B]">{a.assessmentName}</p>
+                      <div className="flex items-center gap-1.5">
+                        <p className="font-semibold text-[#1E293B]">{a.assessmentName}</p>
+                        {a.mode && (
+                          <Badge variant={a.mode === "ONLINE" ? "info" : "neutral"} size="sm">
+                            {a.mode}
+                          </Badge>
+                        )}
+                      </div>
                       <p className="text-[11px] text-[#64748B] mt-0.5">
                         Conducted: {new Date(a.conductedDate).toLocaleDateString()}
+                        {a.venue ? ` · ${a.venue}` : ""}
                       </p>
                       {a.remarks && <p className="text-[11px] text-emerald-700 italic mt-0.5">"{a.remarks}"</p>}
                     </div>

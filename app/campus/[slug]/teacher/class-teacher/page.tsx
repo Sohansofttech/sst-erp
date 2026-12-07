@@ -39,10 +39,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import {
-  getSectionStudents,
-  getStudentLeaveRequests,
-} from "@/lib/services/teacher.service"
+import { getClassTeacherDashboardData } from "@/lib/services/teacher.service"
 import type { StudentRosterItem, StudentLeaveRequest } from "@/types/teacher"
 import { useTeacherRole } from "../teacher-role-context"
 
@@ -58,10 +55,7 @@ export default function ClassTeacherDashboardPage() {
     setLoading(true)
     setError(null)
     try {
-      const [roster, leaves] = await Promise.all([
-        getSectionStudents(),
-        getStudentLeaveRequests(),
-      ])
+      const { students: roster, leaveRequests: leaves } = await getClassTeacherDashboardData(slug)
       setStudents(roster)
       setLeaveRequests(leaves)
     } catch (err: any) {
@@ -69,7 +63,7 @@ export default function ClassTeacherDashboardPage() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [slug])
 
   React.useEffect(() => {
     loadData()

@@ -5,8 +5,12 @@ import {
   verifyTeacherSession,
   signTeacherSession,
   hashSessionToken,
+  resolveInstitution,
+  invalidateTeacherSessionCache,
   TEACHER_AUTH_COOKIE,
 } from "@/lib/auth/teacher-session"
+import { resolveTeacherAssignmentsFromDb } from "@/lib/security/tenant-context"
+import { invalidateTeacherDashboardCache } from "@/lib/services/teacher.service"
 import {
   type TeacherRole,
   TEACHER_ROLE_CONFIGS,
@@ -35,11 +39,9 @@ export async function POST(
       )
     }
 
-    // TSEC-17: Validate route campus slug matches session tenant
-    if (
-      payload.institutionSlug &&
-      payload.institutionSlug.toLowerCase() !== slug.toLowerCase()
-    ) {
+    // TSEC-17: Validate route campus slug/code/id matches session tenant
+    const routeInst = await resolveInstitution(slug)
+    if (!routeInst || routeInst.id !== payload.institutionId) {
       return NextResponse.json(
         { success: false, error: "Campus slug does not match active session institution." },
         { status: 403 }
@@ -74,8 +76,18 @@ export async function POST(
       )
     }
 
-    // Validate on the server that the user holds the target role
-    if (!payload.availableRoles.includes(targetRole)) {
+    // Validate on the server that the user holds the target role (DB-authoritative when non-test)
+    const dbAssignments = await resolveTeacherAssignmentsFromDb(
+      payload.teacherId,
+      payload.userId,
+      payload.institutionId,
+      payload.department,
+      payload.designation
+    )
+    const effectiveRoles = Array.from(
+      new Set([...(payload.availableRoles || []), ...dbAssignments.roles])
+    )
+    if (!effectiveRoles.includes(targetRole)) {
       return NextResponse.json(
         {
           success: false,
@@ -118,6 +130,9 @@ export async function POST(
         { status: 500 }
       )
     }
+
+    invalidateTeacherSessionCache(payload.institutionId)
+    await invalidateTeacherDashboardCache()
 
     const response = NextResponse.json({
       success: true,

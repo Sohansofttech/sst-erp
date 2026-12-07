@@ -28,6 +28,7 @@ export default function StudentLmsPage() {
   // Assignment submission modal
   const [selectedAssignment, setSelectedAssignment] = useState<any>(null);
   const [textContent, setTextContent] = useState("");
+  const [submissionFile, setSubmissionFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   // Quiz modal
@@ -35,6 +36,7 @@ export default function StudentLmsPage() {
   const [quizAnswers, setQuizAnswers] = useState<Record<string, string>>({});
   const [quizResult, setQuizResult] = useState<any>(null);
   const [quizSubmitting, setQuizSubmitting] = useState(false);
+  const [quizSecondsLeft, setQuizSecondsLeft] = useState<number | null>(null);
 
   const fetchLms = async () => {
     try {
@@ -60,10 +62,41 @@ export default function StudentLmsPage() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!selectedQuiz || quizResult) {
+      setQuizSecondsLeft(null);
+      return;
+    }
+    const totalSec = Math.max(60, Number(selectedQuiz.durationMinutes || 30) * 60);
+    setQuizSecondsLeft(totalSec);
+    const timer = setInterval(() => {
+      setQuizSecondsLeft((prev) => (prev !== null && prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [selectedQuiz, quizResult]);
+
   const handleAssignmentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
     try {
+      let uploadedFileUrl: string | undefined = undefined;
+      if (submissionFile) {
+        const fd = new FormData();
+        fd.append("file", submissionFile);
+        fd.append("folder", "submissions");
+        const upRes = await fetch("/api/shared/files", {
+          method: "POST",
+          body: fd,
+        });
+        const upJson = await upRes.json();
+        if (!upRes.ok || !upJson.success) {
+          toast.error(upJson.error || "Failed to upload submission attachment.");
+          setSubmitting(false);
+          return;
+        }
+        uploadedFileUrl = upJson.data.fileUrl;
+      }
+
       const res = await fetch("/api/student/lms", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -71,14 +104,15 @@ export default function StudentLmsPage() {
           type: "ASSIGNMENT_SUBMISSION",
           assignmentId: selectedAssignment.id,
           textContent,
-          fileUrl: `/uploads/submissions/student_${Date.now()}.pdf`,
+          fileUrl: uploadedFileUrl,
         }),
       });
       const json = await res.json();
       if (json.success) {
-        toast.success("Assignment submitted successfully!");
+        toast.success(json.message || "Assignment submitted successfully!");
         setSelectedAssignment(null);
         setTextContent("");
+        setSubmissionFile(null);
         fetchLms();
       } else {
         toast.error(json.error || "Failed to submit assignment.");
@@ -108,9 +142,12 @@ export default function StudentLmsPage() {
       if (json.success) {
         setQuizResult(json.data);
         fetchLms();
+      } else {
+        toast.error(json.error || "Failed to submit quiz.");
       }
     } catch (err) {
       console.error(err);
+      toast.error("Network error while submitting quiz.");
     } finally {
       setQuizSubmitting(false);
     }
@@ -199,7 +236,8 @@ export default function StudentLmsPage() {
         <Card title="Course Assignments & Evaluation Status">
           <div className="space-y-4">
             {assignments?.map((a: any) => {
-              const hasSubmitted = !!a.submission;
+              const subStatus = String(a.submission?.status || "").toUpperCase();
+              const hasSubmitted = Boolean(a.submission && subStatus && subStatus !== "PENDING");
 
               return (
                 <div
@@ -218,6 +256,17 @@ export default function StudentLmsPage() {
                     </div>
 
                     <div className="flex items-center gap-2">
+                      {a.attachmentUrl && (
+                        <a
+                          href={a.attachmentUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <Button variant="outline" size="sm" icon={<ExternalLink className="w-3.5 h-3.5" />}>
+                            Attachment
+                          </Button>
+                        </a>
+                      )}
                       <Badge variant={hasSubmitted ? "success" : "warning"}>
                         {hasSubmitted ? a.submission.status : "Pending Submission"}
                       </Badge>
@@ -225,7 +274,11 @@ export default function StudentLmsPage() {
                         <Button
                           variant="primary"
                           size="sm"
-                          onClick={() => setSelectedAssignment(a)}
+                          onClick={() => {
+                            setSelectedAssignment(a);
+                            setSubmissionFile(null);
+                            setTextContent("");
+                          }}
                           icon={<Upload className="w-3.5 h-3.5" />}
                         >
                           Submit
@@ -290,6 +343,8 @@ export default function StudentLmsPage() {
                         Score: {q.attempt.score} / {q.totalPoints}
                       </span>
                     </div>
+                  ) : q.status === "closed" ? (
+                    <Badge variant="neutral" size="sm">Closed</Badge>
                   ) : (
                     <Button
                       variant="primary"
@@ -334,9 +389,21 @@ export default function StudentLmsPage() {
               />
             </div>
 
-            <div className="p-3 bg-[#EEF1F5]/50 rounded-lg border border-dashed border-[#CBD5E1] text-center text-xs text-[#64748B]">
-              <Upload className="w-5 h-5 mx-auto text-[#64748B] mb-1" />
-              <span>Project Artifact / Code Report (PDF attachment simulation verified)</span>
+            <div>
+              <label className="block text-[13px] font-medium text-[#1E293B] mb-1">
+                Attachment (Optional, max 15 MB)
+              </label>
+              <input
+                type="file"
+                accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.png,.jpg,.jpeg,.txt,.zip"
+                onChange={(e) => setSubmissionFile(e.target.files?.[0] || null)}
+                className="w-full text-xs text-[#64748B] file:mr-3 file:rounded-lg file:border file:border-[#E2E8F0] file:bg-[#EEF1F5] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#123B5A]"
+              />
+              {submissionFile && (
+                <p className="mt-1 text-[11px] font-medium text-emerald-700">
+                  Selected: {submissionFile.name}
+                </p>
+              )}
             </div>
 
             <div className="flex justify-end gap-3 pt-2">
@@ -373,42 +440,66 @@ export default function StudentLmsPage() {
             </div>
           ) : (
             <form onSubmit={handleQuizSubmit} className="space-y-6">
+              {quizSecondsLeft !== null && (
+                <div className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-[#EEF1F5]/60 px-3 py-2 text-xs">
+                  <span className="font-semibold text-[#123B5A] flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5" /> Time Remaining
+                  </span>
+                  <span className={`font-mono font-bold ${quizSecondsLeft < 60 ? "text-rose-600" : "text-[#123B5A]"}`}>
+                    {String(Math.floor(quizSecondsLeft / 60)).padStart(2, "0")}:
+                    {String(quizSecondsLeft % 60).padStart(2, "0")}
+                  </span>
+                </div>
+              )}
               {selectedQuiz.questions.map((q: any, idx: number) => (
                 <div key={q.id} className="p-4 bg-[#EEF1F5]/50 rounded-xl border border-[#E2E8F0] space-y-2">
                   <p className="text-xs font-bold text-[#1E293B]">
                     Q{idx + 1}. {q.questionText} ({q.points} pts)
                   </p>
-                  <div className="space-y-1.5 text-xs">
-                    {["A", "B", "C", "D"].map((opt) => {
-                      const optText = q[`option${opt}`];
-                      if (!optText) return null;
-                      return (
-                        <label
-                          key={opt}
-                          className={`flex items-center gap-2.5 p-2 rounded-lg border cursor-pointer transition-colors ${
-                            quizAnswers[q.id] === opt
-                              ? "bg-[#FFFBEB] border-[#F5A000] text-[#D97706] font-semibold"
-                              : "bg-white border-[#E2E8F0] text-[#1E293B] hover:bg-slate-50"
-                          }`}
-                        >
-                          <input
-                            type="radio"
-                            name={`quiz_${q.id}`}
-                            value={opt}
-                            checked={quizAnswers[q.id] === opt}
-                            onChange={() =>
-                              setQuizAnswers((prev) => ({ ...prev, [q.id]: opt }))
-                            }
-                            className="text-[#F5A000]"
-                            required
-                          />
-                          <span>
-                            ({opt}) {optText}
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
+                  {q.questionType === "short_answer" ? (
+                    <textarea
+                      rows={3}
+                      className="w-full px-3 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg focus:border-[#F5A000] focus:outline-none"
+                      placeholder="Write your short answer..."
+                      value={quizAnswers[q.id] || ""}
+                      onChange={(e) =>
+                        setQuizAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
+                      }
+                      required
+                    />
+                  ) : (
+                    <div className="space-y-1.5 text-xs">
+                      {["A", "B", "C", "D"].map((opt) => {
+                        const optText = q[`option${opt}`];
+                        if (!optText) return null;
+                        return (
+                          <label
+                            key={opt}
+                            className={`flex items-center gap-2.5 p-2 rounded-lg border cursor-pointer transition-colors ${
+                              quizAnswers[q.id] === opt
+                                ? "bg-[#FFFBEB] border-[#F5A000] text-[#D97706] font-semibold"
+                                : "bg-white border-[#E2E8F0] text-[#1E293B] hover:bg-slate-50"
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              name={`quiz_${q.id}`}
+                              value={opt}
+                              checked={quizAnswers[q.id] === opt}
+                              onChange={() =>
+                                setQuizAnswers((prev) => ({ ...prev, [q.id]: opt }))
+                              }
+                              className="text-[#F5A000]"
+                              required
+                            />
+                            <span>
+                              ({opt}) {optText}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               ))}
 
