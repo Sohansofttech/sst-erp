@@ -1110,13 +1110,15 @@ export function InstitutionProvider({
       setProfileError(null);
       const res = await fetch("/api/admin/settings", { cache: "no-store" });
 
-      // 401: no authenticated institution admin session. Do not log console.warn spam,
-      // do not set profileError (genuine auth failures are surfaced by the login flow),
-      // and do not retry. Mark as attempted so we don't hammer the endpoint.
+      // 401: session expired or not authenticated. Clear stale admin profile data
+      // so expired sessions don't display outdated institution information.
+      // Do not log console.warn spam or retry. Mark as attempted so we don't
+      // hammer the endpoint. Component remount (new session) resets the ref.
       if (res.status === 401) {
         hasAttemptedProfileRefresh.current = true;
         setIsProfileLoading(false);
-        setProfileError(null);
+        setProfile(initialInstitutionProfile);
+        setProfileError("Session expired. Please log in again.");
         return;
       }
 

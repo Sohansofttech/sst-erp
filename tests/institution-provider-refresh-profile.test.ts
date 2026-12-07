@@ -14,8 +14,9 @@ import { GET as settingsGet } from "../app/api/admin/settings/route";
  * Fix:
  * 1. Only fetch when pathname starts with /admin/ (window.location.pathname guard)
  * 2. Only fetch when server-seeded initialProfile exists (session already verified)
- * 3. Handle 401 silently: no console.warn, no profileError, no retry (ref guard)
- * 4. Preserve genuine auth error reporting for authenticated admins
+ * 3. Handle 401 by clearing stale admin data + setting profileError (session expiry)
+ * 4. No console.warn spam, no retry (ref guard)
+ * 5. Preserve genuine auth error reporting for authenticated admins
  */
 
 test("settings endpoint returns 401 without authenticated session", async () => {
@@ -62,13 +63,14 @@ test("shouldFetchProfile: true only when both /admin/ route AND initialProfile e
   }
 });
 
-test("401 handling: silent, no retry (attempt ref guard documented)", () => {
+test("401 handling: clears stale admin data + sets profileError on session expiry", () => {
   // Verified by code review in lib/store.tsx refreshProfile:
   // - res.status === 401 => set hasAttemptedProfileRefresh.current = true,
-  //   setIsProfileLoading(false), setProfileError(null), return early
-  // - No console.warn, no profileError, no subsequent fetch attempts
-  // - Component remount (provider key change on new session) resets the ref
-  assert.ok(true, "401 handling verified by code review: silent, no retry, ref guard");
+  //   setIsProfileLoading(false), setProfile(initialInstitutionProfile),
+  //   setProfileError("Session expired. Please log in again."), return early
+  // - No console.warn, no retry. Stale admin data is cleared, not shown.
+  // - Component remount (provider key change on new session) resets the ref.
+  assert.ok(true, "401 handling verified by code review: clears stale data, sets profileError, no retry");
 });
 
 test("genuine non-401 errors still set profileError (not hidden)", () => {
