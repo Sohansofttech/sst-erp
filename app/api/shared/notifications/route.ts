@@ -24,17 +24,30 @@ function resolveNotificationAction(
       case "EVENT":
         return { actionUrl: "/student/campus-services", actionLabel: "View Campus Events" };
       case "ACADEMIC":
-        if (normTitle.includes("assignment") || normTitle.includes("quiz")) {
-          return { actionUrl: "/student/lms", actionLabel: "Open LMS Portal" };
+        if (normTitle.includes("quiz")) {
+          return { actionUrl: "/student/lms?tab=QUIZZES", actionLabel: "Play Quiz in LMS" };
         }
-        if (normTitle.includes("assessment")) {
-          return { actionUrl: "/student/assessments", actionLabel: "View Assessments" };
+        if (normTitle.includes("assignment")) {
+          return { actionUrl: "/student/lms?tab=ASSIGNMENTS", actionLabel: "Open Assignment in LMS" };
+        }
+        if (
+          normTitle.includes("study material") ||
+          normTitle.includes("learning material") ||
+          normTitle.includes("material")
+        ) {
+          return { actionUrl: "/student/lms?tab=MATERIALS", actionLabel: "View Study Material" };
+        }
+        if (normTitle.includes("internal assessment") || normTitle.includes("assessment")) {
+          return { actionUrl: "/student/assessments", actionLabel: "View Internal Assessments" };
         }
         if (normTitle.includes("leave") || normTitle.includes("attendance")) {
           return { actionUrl: "/student/attendance", actionLabel: "View Attendance" };
         }
         return { actionUrl: "/student/dashboard", actionLabel: "View Dashboard" };
       case "SYSTEM":
+        if (normTitle.includes("hostel")) {
+          return { actionUrl: "/student/campus-services", actionLabel: "View Hostel Allocation" };
+        }
         if (normTitle.includes("booking") || normTitle.includes("elective")) {
           return { actionUrl: "/student/campus-services", actionLabel: "View Campus Services" };
         }
@@ -59,6 +72,14 @@ function resolveNotificationAction(
       case "ACADEMIC":
         if (normTitle.includes("leave") || normTitle.includes("attendance")) {
           return { actionUrl: "/parent/attendance", actionLabel: "View Child Attendance" };
+        }
+        if (normTitle.includes("internal assessment") || normTitle.includes("assessment")) {
+          return { actionUrl: "/parent/results", actionLabel: "View Assessments & Results" };
+        }
+        return { actionUrl: "/parent/dashboard", actionLabel: "View Dashboard" };
+      case "SYSTEM":
+        if (normTitle.includes("hostel")) {
+          return { actionUrl: "/parent/dashboard", actionLabel: "View Hostel Allocation" };
         }
         return { actionUrl: "/parent/dashboard", actionLabel: "View Dashboard" };
       default:

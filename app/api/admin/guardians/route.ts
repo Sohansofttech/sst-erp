@@ -27,7 +27,8 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const guardians = await getGuardians(institutionId);
+    const includeArchived = req.nextUrl.searchParams.get("includeArchived") === "true";
+    const guardians = await getGuardians(institutionId, { includeArchived });
 
     return NextResponse.json({
       success: true,

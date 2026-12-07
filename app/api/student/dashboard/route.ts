@@ -98,14 +98,18 @@ export async function GET(req: NextRequest) {
     const [
       allAttendance,
       todaySlots,
-      invoices,
+      feeSummary,
       upcomingExams,
       activeAssignments,
       notifications,
       allResults,
+      hostelAllocation,
+      quizzes,
+      studyMaterials,
+      internalAssessments,
       standingRecord,
     ] = await Promise.all([
-      // 2. Attendance summary
+      // 2. Attendance summary (bounded to latest 500 records)
       db.attendanceRecord.findMany({
         where: { studentId, institutionId: session.institutionId },
         select: {
@@ -119,6 +123,8 @@ export async function GET(req: NextRequest) {
           recordedAt: true,
           subject: { select: { code: true, name: true } },
         },
+        orderBy: { date: "desc" },
+        take: 500,
       }),
       // 3. Timetable for current day
       db.timetableSlot.findMany({
@@ -137,11 +143,12 @@ export async function GET(req: NextRequest) {
           teacher: { select: { user: { select: { fullName: true } } } },
         },
         orderBy: { startTime: "asc" },
+        take: 50,
       }),
-      // 4. Fees summary
-      db.feeInvoice.findMany({
+      // 4. Fees summary (SQL aggregate avoids unbounded row fetch)
+      db.feeInvoice.aggregate({
         where: { studentId, institutionId: session.institutionId },
-        select: { outstandingAmount: true, paidAmount: true },
+        _sum: { outstandingAmount: true, paidAmount: true },
       }),
       // 5. Upcoming Examinations
       db.examSchedule.findMany({
@@ -202,6 +209,58 @@ export async function GET(req: NextRequest) {
           subject: { select: { code: true, name: true } },
         },
         orderBy: { publishedAt: "desc" },
+        take: 200,
+      }),
+      // 9. Active hostel allocation (if any)
+      db.hostelAllocation.findUnique({
+        where: { studentId },
+        select: {
+          id: true,
+          hostelName: true,
+          roomNumber: true,
+          bedNumber: true,
+          wardenName: true,
+          wardenContact: true,
+          allocatedDate: true,
+        },
+      }),
+      // 10. Recent quizzes for student's semester
+      db.quiz.findMany({
+        where: {
+          institutionId: session.institutionId,
+          subject: { semester: student.currentSemester },
+        },
+        include: {
+          subject: { select: { code: true, name: true } },
+          attempts: { where: { studentId }, select: { id: true, score: true, submittedAt: true } },
+          _count: { select: { questions: true } },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 5,
+      }),
+      // 11. Recent study materials for student's semester
+      db.lmsCourseMaterial.findMany({
+        where: {
+          institutionId: session.institutionId,
+          subject: { semester: student.currentSemester },
+        },
+        include: {
+          subject: { select: { code: true, name: true } },
+        },
+        orderBy: { uploadedAt: "desc" },
+        take: 5,
+      }),
+      // 12. Recent internal assessments for student
+      db.assessmentRecord.findMany({
+        where: {
+          studentId,
+          institutionId: session.institutionId,
+        },
+        include: {
+          subject: { select: { code: true, name: true } },
+        },
+        orderBy: { conductedDate: "desc" },
+        take: 5,
       }),
       // 9. Class Teacher Standing Tag & Remark
       db.approvalRequest.findFirst({
@@ -230,8 +289,8 @@ export async function GET(req: NextRequest) {
     const attendanceCalc = calculateAttendance(attendanceItems);
     const subjectWiseAttendance = calculateSubjectWiseAttendance(attendanceItems);
 
-    const totalOutstanding = invoices.reduce((acc, inv) => acc + inv.outstandingAmount, 0);
-    const totalPaid = invoices.reduce((acc, inv) => acc + inv.paidAmount, 0);
+    const totalOutstanding = Number(feeSummary?._sum?.outstandingAmount || 0);
+    const totalPaid = Number(feeSummary?._sum?.paidAmount || 0);
 
     const totalCredits = allResults.reduce((sum, r) => sum + r.credits, 0);
     const totalWeightedPoints = allResults.reduce((sum, r) => sum + r.gradePoint * r.credits, 0);
@@ -352,6 +411,52 @@ export async function GET(req: NextRequest) {
             return null;
           }
         })(),
+        hostelAllocation: hostelAllocation
+          ? {
+              id: hostelAllocation.id,
+              hostelName: hostelAllocation.hostelName,
+              roomNumber: hostelAllocation.roomNumber,
+              bedNumber: hostelAllocation.bedNumber,
+              wardenName: hostelAllocation.wardenName,
+              wardenContact: hostelAllocation.wardenContact,
+              allocatedDate: hostelAllocation.allocatedDate,
+            }
+          : null,
+        quizzes: quizzes.map((q) => {
+          const attempt = q.attempts?.[0];
+          return {
+            id: q.id,
+            title: q.title,
+            subjectCode: q.subject?.code || "SUB",
+            subjectName: q.subject?.name || "Subject",
+            durationMinutes: q.durationMinutes,
+            totalPoints: q.totalPoints,
+            questionCount: q._count?.questions || 0,
+            isAttempted: Boolean(attempt),
+            score: attempt?.score ?? null,
+            createdAt: q.createdAt,
+          };
+        }),
+        studyMaterials: studyMaterials.map((m) => ({
+          id: m.id,
+          title: m.title,
+          fileType: m.fileType,
+          fileUrl: m.fileUrl,
+          unitNumber: m.unitNumber,
+          subjectCode: m.subject?.code || "SUB",
+          subjectName: m.subject?.name || "Subject",
+          uploadedAt: m.uploadedAt,
+        })),
+        internalAssessments: internalAssessments.map((ia) => ({
+          id: ia.id,
+          title: ia.assessmentName,
+          subjectCode: ia.subject?.code || "SUB",
+          subjectName: ia.subject?.name || "Subject",
+          maxMarks: ia.maxMarks,
+          marksObtained: ia.marksObtained,
+          weightage: ia.weightage,
+          conductedDate: ia.conductedDate,
+        })),
       },
     }, {
       headers: {

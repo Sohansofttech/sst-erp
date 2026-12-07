@@ -34,6 +34,7 @@ export async function GET(req: NextRequest) {
         submissions: { where: { studentId } },
       },
       orderBy: { dueDate: "asc" },
+      take: 200,
     });
 
     return NextResponse.json({

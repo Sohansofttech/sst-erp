@@ -143,15 +143,20 @@ export async function requireAuth(req?: NextRequest): Promise<SessionUser> {
     throw new UnauthorizedError("Please log in to continue");
   }
 
-  // Live account status and password revocation verification
+  // Live account status, institution binding, and password revocation verification
   if (session.userId) {
     const userRecord = await db.user.findUnique({
       where: { id: session.userId },
-      select: { id: true, isActive: true, status: true, passwordHash: true },
+      select: { id: true, isActive: true, status: true, passwordHash: true, institutionId: true, role: true },
     });
 
     if (!userRecord || !userRecord.isActive || userRecord.status !== "ACTIVE") {
       throw new UnauthorizedError("Account has been deactivated, suspended, or locked.");
+    }
+
+    const liveRole = (userRecord.role || session.role || "").toUpperCase();
+    if (liveRole !== "SUPER_ADMIN" && session.institutionId && userRecord.institutionId !== session.institutionId) {
+      throw new ForbiddenError("Tenant violation: session institution does not match live user account.");
     }
 
     // Reject legacy tokens that lack cryptographic password signature

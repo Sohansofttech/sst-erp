@@ -4,6 +4,7 @@ import React, { useState, useMemo, useEffect, useCallback, useRef } from "react"
 import dynamic from "next/dynamic";
 import { useInstitution } from "@/lib/store";
 import { useDebounce } from "@/lib/hooks/use-debounce";
+import { downloadCentralExport } from "@/lib/utils/export-client";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -74,10 +75,14 @@ export default function StudentsPage() {
   // Search, Filters & Sorting
   const [searchQuery, setSearchQuery] = useState("");
   const debouncedSearchQuery = useDebounce(searchQuery, 300);
+  const [ayFilter, setAyFilter] = useState("ALL");
   const [deptFilter, setDeptFilter] = useState("ALL");
   const [courseFilter, setCourseFilter] = useState("ALL");
   const [classFilter, setClassFilter] = useState("ALL");
+  const [sectionFilter, setSectionFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [exporting, setExporting] = useState(false);
+  const [exportMsg, setExportMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [sortBy, setSortBy] = useState<"name" | "roll" | "date">("name");
   const [directoryView, setDirectoryView] = useState<"active" | "archived">("active");
 
@@ -124,6 +129,98 @@ export default function StudentsPage() {
 
   const [formError, setFormError] = useState("");
 
+  // ---- Filter option sources ----
+  // Master records are the primary source, but when the academics master APIs
+  // return empty (or are not loaded), fall back to the actual relationships
+  // carried by the loaded students. Never duplicates a master record (dedupe by id).
+  const ayOptions = useMemo(() => {
+    const map = new Map<string, { id: string; name: string }>();
+    for (const ay of academicYears) map.set(ay.id, { id: ay.id, name: ay.name });
+    for (const s of students) {
+      if (s.academicYearId) map.set(s.academicYearId, { id: s.academicYearId, name: s.academicYearName || "Current" });
+    }
+    return [...map.values()];
+  }, [academicYears, students]);
+
+  const deptOptions = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; code?: string }>();
+    for (const d of departments) map.set(d.id, { id: d.id, name: d.name, code: d.code });
+    for (const s of students) {
+      if (s.departmentId) map.set(s.departmentId, { id: s.departmentId, name: s.departmentName || "General" });
+    }
+    return [...map.values()];
+  }, [departments, students]);
+
+  const courseOptionsAll = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const c of courses) map.set(c.id, { id: c.id, name: c.name, code: c.code, departmentId: c.departmentId });
+    for (const s of students) {
+      if (s.courseId) map.set(s.courseId, { id: s.courseId, name: s.courseName || "Course", code: undefined, departmentId: s.departmentId });
+    }
+    return [...map.values()];
+  }, [courses, students]);
+
+  const classOptionsAll = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const c of classes) map.set(c.id, { id: c.id, name: c.name, courseId: c.courseId, academicYearId: c.academicYearId });
+    for (const s of students) {
+      if (s.classId) map.set(s.classId, { id: s.classId, name: s.className || "Class", courseId: s.courseId, academicYearId: s.academicYearId });
+    }
+    return [...map.values()];
+  }, [classes, students]);
+
+  const sectionOptionsAll = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const sec of sections) map.set(sec.id, { id: sec.id, name: sec.name, classId: sec.classId });
+    for (const s of students) {
+      if (s.sectionId) map.set(s.sectionId, { id: s.sectionId, name: s.sectionName || "Section", classId: s.classId });
+    }
+    return [...map.values()];
+  }, [sections, students]);
+
+  // ---- Dependent dropdown availability ----
+  const availableCourses = useMemo(() => {
+    if (deptFilter === "ALL") return courseOptionsAll;
+    return courseOptionsAll.filter((c) => c.departmentId === deptFilter);
+  }, [courseOptionsAll, deptFilter]);
+
+  const availableClasses = useMemo(() => {
+    const deptCourseIds = new Set(
+      (deptFilter === "ALL" ? courseOptionsAll : courseOptionsAll.filter((c) => c.departmentId === deptFilter)).map((c) => c.id)
+    );
+    return classOptionsAll.filter((c) => {
+      if (ayFilter !== "ALL" && c.academicYearId !== ayFilter) return false;
+      if (deptFilter !== "ALL" && !deptCourseIds.has(c.courseId)) return false;
+      if (courseFilter !== "ALL" && c.courseId !== courseFilter) return false;
+      return true;
+    });
+  }, [classOptionsAll, courseOptionsAll, ayFilter, deptFilter, courseFilter]);
+
+  const availableSections = useMemo(() => {
+    const classIds = new Set(availableClasses.map((c) => c.id));
+    if (classFilter === "ALL") {
+      return sectionOptionsAll.filter((s) => classIds.has(s.classId));
+    }
+    return sectionOptionsAll.filter((s) => s.classId === classFilter);
+  }, [sectionOptionsAll, availableClasses, classFilter]);
+
+  // Reset invalid dependent selections when a parent filter changes.
+  useEffect(() => {
+    if (courseFilter !== "ALL" && !availableCourses.some((c) => c.id === courseFilter)) {
+      setCourseFilter("ALL");
+    }
+  }, [availableCourses, courseFilter]);
+  useEffect(() => {
+    if (classFilter !== "ALL" && !availableClasses.some((c) => c.id === classFilter)) {
+      setClassFilter("ALL");
+    }
+  }, [availableClasses, classFilter]);
+  useEffect(() => {
+    if (sectionFilter !== "ALL" && !availableSections.some((s) => s.id === sectionFilter)) {
+      setSectionFilter("ALL");
+    }
+  }, [availableSections, sectionFilter]);
+
   // Filtered & Sorted Student List
   const filteredStudents = useMemo(() => {
     const result = students.filter((s) => {
@@ -141,12 +238,22 @@ export default function StudentsPage() {
         s.email.toLowerCase().includes(query) ||
         s.phone.includes(debouncedSearchQuery);
 
+      const matchesAy = ayFilter === "ALL" || s.academicYearId === ayFilter;
       const matchesDept = deptFilter === "ALL" || s.departmentId === deptFilter;
       const matchesCourse = courseFilter === "ALL" || s.courseId === courseFilter;
       const matchesClass = classFilter === "ALL" || s.classId === classFilter;
+      const matchesSection = sectionFilter === "ALL" || s.sectionId === sectionFilter;
       const matchesStatus = statusFilter === "ALL" || s.status === statusFilter;
 
-      return matchesSearch && matchesDept && matchesCourse && matchesClass && matchesStatus;
+      return (
+        matchesSearch &&
+        matchesAy &&
+        matchesDept &&
+        matchesCourse &&
+        matchesClass &&
+        matchesSection &&
+        matchesStatus
+      );
     });
 
     result.sort((a, b) => {
@@ -161,7 +268,18 @@ export default function StudentsPage() {
     });
 
     return result;
-  }, [students, directoryView, debouncedSearchQuery, deptFilter, courseFilter, classFilter, statusFilter, sortBy]);
+  }, [
+    students,
+    directoryView,
+    debouncedSearchQuery,
+    ayFilter,
+    deptFilter,
+    courseFilter,
+    classFilter,
+    sectionFilter,
+    statusFilter,
+    sortBy,
+  ]);
 
   // Statistics (single pass)
   const stats = useMemo(() => {
@@ -200,6 +318,87 @@ export default function StudentsPage() {
     const start = (safePage - 1) * PAGE_SIZE;
     return filteredStudents.slice(start, start + PAGE_SIZE);
   }, [filteredStudents, safePage]);
+
+  // ---- Section-wise grouping (Phase 4) ----
+  const sectionKeyOf = (s: StudentItem): string => {
+    if (!s.classId) return "NO_CLASS";
+    if (!s.sectionId) return `UNASSIGNED::${s.classId}`;
+    return `SEC::${s.sectionId}`;
+  };
+  const sectionLabelOf = (s: StudentItem): string => {
+    const cls = s.className || "Class";
+    if (!s.classId) return "Students without a class";
+    if (!s.sectionId) return `Unassigned section — ${cls}`;
+    return `${cls} — ${s.sectionName || "Section"}`;
+  };
+
+  const groupCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of filteredStudents) {
+      const key = sectionKeyOf(s);
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    return counts;
+  }, [filteredStudents]);
+
+  const groupedPage = useMemo(() => {
+    const entries: Array<
+      | { type: "group"; key: string; label: string; count: number }
+      | { type: "row"; student: StudentItem }
+    > = [];
+    let lastKey: string | null = null;
+    for (const stu of paginatedStudents) {
+      const key = sectionKeyOf(stu);
+      if (key !== lastKey) {
+        entries.push({
+          type: "group",
+          key,
+          label: sectionLabelOf(stu),
+          count: groupCounts.get(key) || 0,
+        });
+        lastKey = key;
+      }
+      entries.push({ type: "row", student: stu });
+    }
+    return entries;
+  }, [paginatedStudents, groupCounts]);
+
+  // Configured sections (institution-scoped) that currently have no matching students.
+  const emptyConfiguredSections = useMemo(() => {
+    const occupied = new Set(
+      filteredStudents.map((s) => s.sectionId).filter((id): id is string => Boolean(id))
+    );
+    return availableSections
+      .filter((sec) => !occupied.has(sec.id))
+      .map((sec) => ({
+        id: sec.id,
+        label: sec.name,
+        className: classOptionsAll.find((c) => c.id === sec.classId)?.name || "Class",
+      }));
+  }, [availableSections, filteredStudents, classOptionsAll]);
+
+  // Export the current (filtered) student list via the central export API.
+  const handleExport = async () => {
+    setExporting(true);
+    setExportMsg(null);
+    try {
+      await downloadCentralExport(
+        "students",
+        {
+          search: debouncedSearchQuery || undefined,
+          status: statusFilter !== "ALL" ? statusFilter : undefined,
+          courseId: courseFilter !== "ALL" ? courseFilter : undefined,
+          departmentId: deptFilter !== "ALL" ? deptFilter : undefined,
+        },
+        "students"
+      );
+      setExportMsg({ type: "success", text: "Export downloaded." });
+    } catch (err: any) {
+      setExportMsg({ type: "error", text: err?.message || "Export failed." });
+    } finally {
+      setExporting(false);
+    }
+  };
 
   // Open Add Student Modal
   const handleOpenAddModal = () => {
@@ -654,14 +853,29 @@ export default function StudentsPage() {
             {/* Filter Dropdowns */}
             <div className="flex flex-wrap items-center gap-2">
               <select
+                value={ayFilter}
+                onChange={(e) => setAyFilter(e.target.value)}
+                className="px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[150px] truncate"
+              >
+                <option value="ALL">All Academic Years</option>
+                {ayOptions.length === 0 && <option disabled>No academic years found</option>}
+                {ayOptions.map((ay) => (
+                  <option key={ay.id} value={ay.id}>
+                    {ay.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
                 value={deptFilter}
                 onChange={(e) => setDeptFilter(e.target.value)}
                 className="px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[150px] truncate"
               >
                 <option value="ALL">All Departments</option>
-                {departments.map((d) => (
+                {deptOptions.length === 0 && <option disabled>No departments found</option>}
+                {deptOptions.map((d) => (
                   <option key={d.id} value={d.id}>
-                    {d.code}
+                    {d.code || d.name}
                   </option>
                 ))}
               </select>
@@ -672,9 +886,10 @@ export default function StudentsPage() {
                 className="px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[150px] truncate"
               >
                 <option value="ALL">All Courses</option>
-                {courses.map((c) => (
+                {availableCourses.length === 0 && <option disabled>No courses found</option>}
+                {availableCourses.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.code}
+                    {c.code || c.name}
                   </option>
                 ))}
               </select>
@@ -685,9 +900,24 @@ export default function StudentsPage() {
                 className="px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[150px] truncate"
               >
                 <option value="ALL">All Classes</option>
-                {classes.map((cls) => (
+                {availableClasses.length === 0 && <option disabled>No classes found</option>}
+                {availableClasses.map((cls) => (
                   <option key={cls.id} value={cls.id}>
                     {cls.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={sectionFilter}
+                onChange={(e) => setSectionFilter(e.target.value)}
+                className="px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[150px] truncate"
+              >
+                <option value="ALL">All Sections</option>
+                {availableSections.length === 0 && <option disabled>No sections found</option>}
+                {availableSections.map((sec) => (
+                  <option key={sec.id} value={sec.id}>
+                    {sec.name}
                   </option>
                 ))}
               </select>
@@ -717,15 +947,23 @@ export default function StudentsPage() {
                 </select>
               </div>
 
-              {(searchQuery || deptFilter !== "ALL" || courseFilter !== "ALL" || classFilter !== "ALL" || statusFilter !== "ALL") && (
+              {(searchQuery ||
+                ayFilter !== "ALL" ||
+                deptFilter !== "ALL" ||
+                courseFilter !== "ALL" ||
+                classFilter !== "ALL" ||
+                sectionFilter !== "ALL" ||
+                statusFilter !== "ALL") && (
                 <Button
                   variant="ghost"
                   size="sm"
                   onClick={() => {
                     setSearchQuery("");
+                    setAyFilter("ALL");
                     setDeptFilter("ALL");
                     setCourseFilter("ALL");
                     setClassFilter("ALL");
+                    setSectionFilter("ALL");
                     setStatusFilter("ALL");
                   }}
                   className="text-xs text-[#DC2626]"
@@ -733,10 +971,18 @@ export default function StudentsPage() {
                   Reset
                 </Button>
               )}
+              <Button variant="outline" size="sm" disabled={exporting} onClick={handleExport} className="text-xs">
+                {exporting ? "Exporting…" : "Export CSV"}
+              </Button>
             </div>
           </div>
         </CardContent>
       </Card>
+      {exportMsg && (
+        <Alert variant={exportMsg.type === "error" ? "error" : "success"} className="mt-3">
+          {exportMsg.text}
+        </Alert>
+      )}
 
       {/* Main Student Table */}
       <Card className="border-slate-200 shadow-sm bg-white overflow-hidden">
@@ -797,7 +1043,24 @@ export default function StudentsPage() {
                   message="No students found matching your search and filter criteria."
                 />
               ) : (
-                paginatedStudents.map((stu) => {
+                groupedPage.map((entry) => {
+                  if (entry.type === "group") {
+                    return (
+                      <TableRow key={`grp-${entry.key}`} className="bg-slate-50">
+                        <TableCell colSpan={8} className="py-1.5 px-4">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                              {entry.label}
+                            </span>
+                            <span className="text-[10px] font-semibold text-slate-500 bg-slate-200 px-2 py-0.5 rounded-full">
+                              {entry.count} student{entry.count === 1 ? "" : "s"}
+                            </span>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  }
+                  const stu = entry.student;
                   const linkedGuardianList = stu.guardianIds
                     .map((gid) => guardiansById.get(gid))
                     .filter((g): g is NonNullable<typeof g> => Boolean(g));
@@ -979,6 +1242,23 @@ export default function StudentsPage() {
               )}
             </TableBody>
           </Table>
+          {emptyConfiguredSections.length > 0 && (
+            <div className="px-4 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC]">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 mb-1.5">
+                Empty configured sections ({emptyConfiguredSections.length})
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {emptyConfiguredSections.map((sec) => (
+                  <span
+                    key={sec.id}
+                    className="text-[11px] text-slate-600 bg-white border border-slate-200 px-2 py-0.5 rounded"
+                  >
+                    {sec.className} — {sec.label} (0)
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
           {filteredStudents.length > PAGE_SIZE && (
             <div className="flex items-center justify-between px-4 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC] text-xs text-[#64748B]">
               <span>

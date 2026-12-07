@@ -23,13 +23,21 @@ import {
   ListChecks,
 } from "lucide-react";
 import { useInstitution } from "@/lib/store";
+import { useDivision, ALL_DIVISIONS_ID } from "@/lib/division-store";
 import { DepartmentStaffPanel } from "@/components/admin/DepartmentStaffPanel";
+import {
+  OfflineFeeCounter,
+  type DailyCollectionSummary,
+  type UpiConfigState,
+} from "@/components/admin/OfflineFeeCounter";
+import { FeeCollectionWorkspace } from "@/components/admin/FeeCollectionWorkspace";
 import { TabParamSync } from "@/components/shared/TabParamSync";
 
 const FEES_TABS = ["overview", "invoices", "structures", "collection", "receipts", "concessions", "refunds", "team"] as const;
 
 export default function FeesFinancePage() {
   const { students, academicYears } = useInstitution();
+  const { activeDivisionId } = useDivision();
   const [directoryStudents, setDirectoryStudents] = useState<any[]>([]);
   const availableStudents = directoryStudents.length > 0 ? directoryStudents : students;
   const [invoices, setInvoices] = useState<any[]>([]);
@@ -50,6 +58,7 @@ export default function FeesFinancePage() {
   const [activeTab, setActiveTab] = useState<
     "overview" | "invoices" | "structures" | "collection" | "receipts" | "concessions" | "refunds" | "team"
   >("invoices");
+  const [collectionView, setCollectionView] = useState<"workspace" | "counter">("workspace");
   const [editingStructureId, setEditingStructureId] = useState<string | null>(null);
   const [structureAcademicYearId, setStructureAcademicYearId] = useState("");
   const [structureSemester, setStructureSemester] = useState("1");
@@ -79,16 +88,36 @@ export default function FeesFinancePage() {
   // Payment Form
   const [paymentAmount, setPaymentAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("UPI");
+  const [dailyCollection, setDailyCollection] = useState<DailyCollectionSummary | null>(null);
+  const [upiConfig, setUpiConfig] = useState<UpiConfigState>({
+    upiId: null,
+    displayName: null,
+    isEnabled: false,
+  });
 
-  const fetchFeeData = async () => {
+  const fetchFeeData = async (divisionIdParam?: string, dateParam?: string) => {
     try {
       setLoading(true);
-      const res = await fetch("/api/admin/fees");
+      const searchParams = new URLSearchParams();
+      if (divisionIdParam && divisionIdParam !== ALL_DIVISIONS_ID) {
+        searchParams.set("divisionId", divisionIdParam);
+      }
+      if (dateParam) {
+        searchParams.set("date", dateParam);
+      }
+      const query = searchParams.toString() ? `?${searchParams.toString()}` : "";
+      const res = await fetch(`/api/admin/fees${query}`);
       const json = await res.json();
       if (json.success && json.data) {
         setInvoices(json.data.invoices || []);
         setStructures(json.data.structures || []);
         setRefunds(json.data.refunds || []);
+        if (json.data.dailyCollection) {
+          setDailyCollection(json.data.dailyCollection);
+        }
+        if (json.data.upiConfig) {
+          setUpiConfig(json.data.upiConfig);
+        }
         if (json.data.summary) {
           setSummary(json.data.summary);
         }
@@ -115,14 +144,14 @@ export default function FeesFinancePage() {
         setActiveTab(tab);
       }
     }
-    fetchFeeData();
+    fetchFeeData(activeDivisionId);
     fetch("/api/admin/students/directory?take=200")
       .then((r) => r.json())
       .then((j) => {
         if (j.success && Array.isArray(j.data)) setDirectoryStudents(j.data);
       })
       .catch(() => {});
-  }, []);
+  }, [activeDivisionId]);
 
   const handleCreateInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -364,55 +393,62 @@ export default function FeesFinancePage() {
       )}
 
       {activeTab === "collection" && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-sm font-bold text-[#1E293B]">Fee Collection Queue (Pending &amp; Partial Invoices)</CardTitle>
-          </CardHeader>
-          <CardContent className="p-0">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Invoice #</TableHead>
-                  <TableHead>Student</TableHead>
-                  <TableHead>Title</TableHead>
-                  <TableHead>Outstanding</TableHead>
-                  <TableHead className="text-right">Action</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {invoices.filter((inv) => inv.outstandingAmount > 0).length === 0 ? (
-                  <TableEmpty colSpan={5} message="All invoices are settled." />
-                ) : (
-                  invoices
-                    .filter((inv) => inv.outstandingAmount > 0)
-                    .map((inv) => (
-                      <TableRow key={inv.id}>
-                        <TableCell className="font-mono text-xs font-bold">{inv.invoiceNumber}</TableCell>
-                        <TableCell className="text-xs font-semibold">{inv.student?.fullName || "Student"}</TableCell>
-                        <TableCell className="text-xs">{inv.title}</TableCell>
-                        <TableCell className="text-xs font-bold text-[#DC2626]">
-                          ₹{Number(inv.outstandingAmount || 0).toLocaleString()}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            onClick={() => {
-                              setSelectedInvoice(inv);
-                              setPaymentAmount(String(inv.outstandingAmount));
-                              setIsPaymentModalOpen(true);
-                            }}
-                          >
-                            Record Payment
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    ))
-                )}
-              </TableBody>
-            </Table>
-          </CardContent>
-        </Card>
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-white p-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={collectionView === "workspace" ? "primary" : "outline"}
+                onClick={() => setCollectionView("workspace")}
+              >
+                Accountant Collection Workspace
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={collectionView === "counter" ? "primary" : "outline"}
+                onClick={() => setCollectionView("counter")}
+              >
+                Offline Counter (Cash / POS / UPI QR)
+              </Button>
+            </div>
+          </div>
+
+          {collectionView === "workspace" ? (
+            <FeeCollectionWorkspace
+              onPaymentRecorded={() => fetchFeeData(activeDivisionId)}
+              onGenerateInvoice={(studentId) => {
+                setInvoiceStudentId(studentId);
+                setIsInvoiceModalOpen(true);
+              }}
+            />
+          ) : (
+            <OfflineFeeCounter
+              invoices={invoices}
+              upiConfig={upiConfig}
+              dailyCollection={dailyCollection}
+              onRefreshData={(dateStr) => fetchFeeData(activeDivisionId, dateStr)}
+              onReceiptReady={(receipt) => {
+                setSelectedReceipt({
+                  receiptNumber: receipt.receiptNumber,
+                  invoiceNumber: receipt.invoiceNumber,
+                  studentName: receipt.studentName,
+                  studentRoll: receipt.admissionNo,
+                  classSection: receipt.classSection,
+                  paymentMethod: receipt.paymentMethod,
+                  transactionRef: receipt.transactionRef,
+                  amount: receipt.amountPaid,
+                  previousPaid: receipt.previousPaid,
+                  remainingBalance: receipt.remainingBalance,
+                  cashierName: receipt.cashierName,
+                  date: receipt.paymentDate,
+                });
+                setIsReceiptModalOpen(true);
+              }}
+            />
+          )}
+        </div>
       )}
 
       {activeTab === "concessions" && (
@@ -1088,7 +1124,36 @@ export default function FeesFinancePage() {
                   <p className="text-[#64748B]">Transaction Reference:</p>
                   <p className="font-mono text-[11px] text-[#1E293B]">{selectedReceipt.transactionRef}</p>
                 </div>
+                {selectedReceipt.classSection && (
+                  <div>
+                    <p className="text-[#64748B]">Class &amp; Section:</p>
+                    <p className="font-semibold text-[#1E293B]">{selectedReceipt.classSection}</p>
+                  </div>
+                )}
+                {selectedReceipt.cashierName && (
+                  <div>
+                    <p className="text-[#64748B]">Collected By:</p>
+                    <p className="font-semibold text-[#1E293B]">{selectedReceipt.cashierName}</p>
+                  </div>
+                )}
               </div>
+
+              {(selectedReceipt.previousPaid !== undefined || selectedReceipt.remainingBalance !== undefined) && (
+                <div className="grid grid-cols-2 gap-2 p-2.5 bg-slate-50 rounded border border-[#E2E8F0] text-[11px]">
+                  <div>
+                    <span className="text-[#64748B]">Previously Paid: </span>
+                    <span className="font-semibold text-[#1E293B]">
+                      ₹{Number(selectedReceipt.previousPaid || 0).toLocaleString("en-IN")}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[#64748B]">Remaining Balance: </span>
+                    <span className="font-semibold text-[#DC2626]">
+                      ₹{Number(selectedReceipt.remainingBalance || 0).toLocaleString("en-IN")}
+                    </span>
+                  </div>
+                </div>
+              )}
 
               <div className="p-3 bg-[#F8FAFC] rounded border border-[#E2E8F0] flex items-center justify-between">
                 <span className="font-bold text-xs text-[#1E293B]">Total Amount Paid:</span>

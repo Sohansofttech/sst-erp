@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuthErrorStatus, requireAuth } from "@/lib/auth/session";
 import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
 import db from "@/lib/db";
+import {
+  buildPaginationMeta,
+  PaginationValidationError,
+  parsePaginationParams,
+} from "@/lib/pagination";
+import { computeFeeTotals } from "@/lib/fee-totals";
 
 export async function GET(req: NextRequest) {
   try {
@@ -13,57 +19,88 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Missing student ID" }, { status: 400 });
     }
 
+    const { page, take, skip } = parsePaginationParams(url.searchParams, {
+      defaultTake: 100,
+      maxTake: 100,
+    });
+
     const { studentId } = await authorizeStudentOrParentAccess(session, requestedStudentId);
 
-    // Fetch invoices and payments concurrently to optimize response time
-    const [invoices, payments, student, structureSetting] = await Promise.all([
-      db.feeInvoice.findMany({
-        where: {
-          studentId,
-          institutionId: session.institutionId,
-        },
-        include: {
-          items: true,
-          enrollment: {
-            select: {
-              academicYear: { select: { name: true } },
-              course: { select: { name: true } },
-              semester: true,
+    // Fetch bounded invoices/payments alongside SQL aggregates so totals remain exact
+    const [invoices, payments, invoiceTotal, invoiceAgg, paymentTotal, verifiedPaymentAgg, student, structureSetting] =
+      await Promise.all([
+        db.feeInvoice.findMany({
+          where: {
+            studentId,
+            institutionId: session.institutionId,
+          },
+          include: {
+            items: true,
+            enrollment: {
+              select: {
+                academicYear: { select: { name: true } },
+                course: { select: { name: true } },
+                semester: true,
+              },
             },
           },
-        },
-        orderBy: { dueDate: "asc" },
-      }),
-      db.feePayment.findMany({
-        where: {
-          studentId,
-          institutionId: session.institutionId,
-        },
-        include: {
-          receipt: true,
-          invoice: { select: { invoiceNumber: true, title: true } },
-        },
-        orderBy: { createdAt: "desc" },
-      }),
-      db.student.findUnique({
-        where: { id: studentId },
-        select: {
-          currentCourseId: true,
-          currentAcademicYearId: true,
-          currentSemester: true,
-          currentCourse: { select: { name: true } },
-          currentAcademicYear: { select: { name: true } },
-        },
-      }),
-      db.platformSetting.findUnique({
-        where: { key: `fee_structures:${session.institutionId}` },
-      }).catch(() => null),
-    ]);
+          orderBy: [{ dueDate: "asc" }, { id: "asc" }],
+          skip,
+          take,
+        }),
+        db.feePayment.findMany({
+          where: {
+            studentId,
+            institutionId: session.institutionId,
+          },
+          include: {
+            receipt: true,
+            invoice: { select: { invoiceNumber: true, title: true } },
+          },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          skip,
+          take,
+        }),
+        db.feeInvoice.count({
+          where: { studentId, institutionId: session.institutionId },
+        }),
+        db.feeInvoice.aggregate({
+          where: { studentId, institutionId: session.institutionId },
+          _sum: { totalAmount: true, outstandingAmount: true },
+        }),
+        db.feePayment.count({
+          where: { studentId, institutionId: session.institutionId },
+        }),
+        db.feePayment.aggregate({
+          where: {
+            studentId,
+            institutionId: session.institutionId,
+            status: "SUCCESS",
+            backendVerified: true,
+          },
+          _sum: { amount: true },
+        }),
+        db.student.findUnique({
+          where: { id: studentId },
+          select: {
+            currentCourseId: true,
+            currentAcademicYearId: true,
+            currentSemester: true,
+            currentCourse: { select: { name: true } },
+            currentAcademicYear: { select: { name: true } },
+          },
+        }),
+        db.platformSetting.findUnique({
+          where: { key: `fee_structures:${session.institutionId}` },
+        }).catch(() => null),
+      ]);
 
-    const totalFees = invoices.reduce((sum, inv) => sum + inv.totalAmount, 0);
-    const verifiedPayments = payments.filter((payment) => payment.status === "SUCCESS" && payment.backendVerified);
-    const totalPaid = verifiedPayments.reduce((sum, payment) => sum + payment.amount, 0);
-    const totalOutstanding = invoices.reduce((sum, inv) => sum + inv.outstandingAmount, 0);
+    const totals = computeFeeTotals(invoices, payments);
+    const { totalFees, totalPaid, totalOutstanding } = totals;
+    const pagination = {
+      invoices: buildPaginationMeta(page, take, invoiceTotal),
+      payments: buildPaginationMeta(page, take, paymentTotal),
+    };
     const storedStructures = Array.isArray(structureSetting?.value)
       ? structureSetting.value as Array<{
           id: string;
@@ -126,6 +163,7 @@ export async function GET(req: NextRequest) {
           receiptNumber: p.receipt?.receiptNumber,
           receiptPdfUrl: p.receipt?.pdfUrl,
         })),
+        pagination,
       },
     }, {
       headers: {
@@ -133,6 +171,9 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (err: unknown) {
+    if (err instanceof PaginationValidationError) {
+      return NextResponse.json({ success: false, error: err.message }, { status: 400 });
+    }
     return NextResponse.json(
       { success: false, error: err instanceof Error ? err.message : "Failed to fetch fee details" },
       { status: getAuthErrorStatus(err) ?? 500 }

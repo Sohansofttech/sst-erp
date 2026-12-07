@@ -37,7 +37,6 @@ import {
   TrendingUp,
   FileText,
   CreditCard,
-  BarChart3,
   Home,
   Bus,
   CalendarDays,
@@ -48,7 +47,6 @@ import {
   ChevronDown,
   Sparkles,
   HelpCircle,
-  Upload,
 } from "lucide-react";
 
 export interface AcademicNavItem {
@@ -109,10 +107,6 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   const [academicsOpen, setAcademicsOpen] = useState(
     pathname.startsWith("/admin/academics") || pathname === "/admin"
   );
-  const [studentsOpen, setStudentsOpen] = useState(
-    pathname.startsWith("/admin/students")
-  );
-
   const institutionInitials = React.useMemo(() => {
     const trimmed = (profile?.name || "").trim();
     if (!trimmed) return "ERP";
@@ -136,8 +130,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
 
   const campusServiceLinks = [
     { href: "/admin/roles-permissions", label: "Roles & Permissions", icon: ShieldAlert },
-    { href: "/subscriptions", label: "Central Subscriptions & Billing", icon: CreditCard },
-    { href: "/admin/subscriptions", label: "Subscriptions & Billing", icon: CreditCard },
+    { href: "/subscriptions", label: "Subscription Center", icon: CreditCard },
     ...(showHostel ? [{ href: "/admin/hostel", label: "Hostel", icon: Home }] : []),
     { href: "/admin/transport", label: "Transport", icon: Bus },
     { href: "/admin/events", label: "Events & Resources", icon: CalendarDays },
@@ -147,7 +140,6 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
     { href: "/admin/approvals", label: "Approvals", icon: CheckSquare },
     { href: "/admin/audit-logs", label: "Audit Logs", icon: History },
     { href: "/admin/support", label: "Support & Helpdesk", icon: HelpCircle },
-    { href: "/subscription", label: "Subscription & Plans", icon: Sparkles },
   ];
 
   return (
@@ -304,6 +296,35 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                 </div>
               )}
 
+              {hasPermission(userPermissions, PERMISSIONS.EXPENSE_READ, userRole) && (
+                <div className="space-y-0.5">
+                  <Link
+                    href="/admin/expenses"
+                    onClick={onClose}
+                    className={cn(
+                      "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
+                      pathname.startsWith("/admin/expenses")
+                        ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
+                        : "text-white hover:bg-white/10 hover:text-white"
+                    )}
+                  >
+                    <FileText className="w-4 h-4 shrink-0 text-white" />
+                    <span>Expenses</span>
+                  </Link>
+                  {hasPermission(userPermissions, PERMISSIONS.EXPENSE_REPORT, userRole) && (
+                    <div className="ml-4 pl-3 border-l border-white/10 space-y-0.5 py-0.5">
+                      <Link
+                        href="/admin/reports?type=expenses"
+                        onClick={onClose}
+                        className="block px-2.5 py-1 rounded-md text-[11px] text-[#E2E8F0] hover:bg-white/10 hover:text-white transition-colors"
+                      >
+                        Expense Reports
+                      </Link>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {hasPermission(userPermissions, PERMISSIONS.HOSTEL_READ, userRole) && (
                 <div className="space-y-0.5">
                   <Link
@@ -395,6 +416,21 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                     <Users className="w-4 h-4 shrink-0 text-white" />
                     <span>Student Directory (Read-Only)</span>
                   </Link>
+                  {hasPermission(userPermissions, PERMISSIONS.FEES_READ, userRole) && (
+                    <Link
+                      href="/admin/fees?tab=collection"
+                      onClick={onClose}
+                      className={cn(
+                        "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
+                        pathname.startsWith("/admin/fees")
+                          ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
+                          : "text-white hover:bg-white/10 hover:text-white"
+                      )}
+                    >
+                      <CreditCard className="w-4 h-4 shrink-0 text-white" />
+                      <span>Offline Fee Counter</span>
+                    </Link>
+                  )}
                 </>
               )}
             </>

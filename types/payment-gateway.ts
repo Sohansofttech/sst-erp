@@ -60,6 +60,12 @@ export interface PaymentPreferences {
   defaultGateway: PaymentGatewayProvider | null;
 }
 
+export interface InstitutionUpiConfig {
+  upiId: string | null;
+  displayName: string | null;
+  isEnabled: boolean;
+}
+
 export interface SaveGatewayConfigInput {
   provider: PaymentGatewayProvider;
   environment: GatewayEnvironment;

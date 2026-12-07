@@ -23,15 +23,30 @@ export default function EventsResourcesPage() {
   const [venue, setVenue] = useState("Main Auditorium & Tech Lab");
   const [organizer, setOrganizer] = useState("Dept of Computer Science & Engineering");
   const [description, setDescription] = useState("Annual technical symposium with industry keynotes and paper presentations.");
+  const [hostTeacher, setHostTeacher] = useState("");
+  const [faculty, setFaculty] = useState<any[]>([]);
 
   const fetchData = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/admin/events");
-      const json = await res.json();
-      if (json.success && json.data) {
-        setEvents(json.data.events || []);
-        setBookings(json.data.bookings || []);
+      const [eventsRes, staffRes] = await Promise.all([
+        fetch("/api/admin/events"),
+        fetch("/api/admin/staff").catch(() => null),
+      ]);
+      if (eventsRes.ok) {
+        const json = await eventsRes.json();
+        if (json.success && json.data) {
+          setEvents(json.data.events || []);
+          setBookings(json.data.bookings || []);
+        }
+      }
+      if (staffRes && staffRes.ok) {
+        const sJson = await staffRes.json();
+        if (sJson.success && Array.isArray(sJson.data)) {
+          setFaculty(
+            sJson.data.filter((s: any) => s.role === "TEACHER" || s.role === "HOD"),
+          );
+        }
       }
     } catch (err) {
       console.warn("Failed to load events:", err);
@@ -59,6 +74,7 @@ export default function EventsResourcesPage() {
           venue,
           organizer,
           description,
+          hostTeacherId: hostTeacher || undefined,
         }),
       });
       const data = await res.json();
@@ -221,6 +237,7 @@ export default function EventsResourcesPage() {
                   <TableHead className="text-xs font-bold text-[#1E293B]">Date</TableHead>
                   <TableHead className="text-xs font-bold text-[#1E293B]">Venue</TableHead>
                   <TableHead className="text-xs font-bold text-[#1E293B]">Organizer</TableHead>
+                  <TableHead className="text-xs font-bold text-[#1E293B]">Host Faculty</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -256,6 +273,9 @@ export default function EventsResourcesPage() {
                         </div>
                       </TableCell>
                       <TableCell className="text-xs text-[#64748B]">{e.organizer}</TableCell>
+                      <TableCell className="text-xs text-[#64748B]">
+                        {e.hostTeacher?.user?.fullName || e.hostTeacher?.fullName || "—"}
+                      </TableCell>
                     </TableRow>
                   ))
                 )}
@@ -487,6 +507,22 @@ export default function EventsResourcesPage() {
               <label className="text-xs font-semibold text-[#1E293B] block mb-1">Organizer</label>
               <Input value={organizer} onChange={(e) => setOrganizer(e.target.value)} />
             </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-semibold text-[#1E293B] block mb-1">Host Faculty (Event Host)</label>
+            <select
+              value={hostTeacher}
+              onChange={(e) => setHostTeacher(e.target.value)}
+              className="w-full text-xs p-2 border border-[#CBD5E1] rounded-lg bg-white"
+            >
+              <option value="">Unassigned</option>
+              {faculty.map((f: any) => (
+                <option key={f.id} value={f.id}>
+                  {f.fullName || f.name} ({f.employeeId || "No ID"})
+                </option>
+              ))}
+            </select>
           </div>
 
           <div>

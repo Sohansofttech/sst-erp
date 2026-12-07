@@ -12,6 +12,7 @@ import {
   markSubscriptionPaymentFailed,
   settleCapturedSubscriptionPayment,
 } from "@/lib/billing/subscription-settlement";
+import { attachKnownSubscriptionOrder } from "@/lib/billing/subscription-order-recovery";
 
 const requestSchema = z.object({
   orderId: z.string().regex(/^order_[A-Za-z0-9]+$/),
@@ -54,18 +55,50 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Invalid payment verification details." }, { status: 400 });
     }
 
-    const payment = await db.payment.findUnique({
-      where: { providerOrderId: input.data.orderId },
-      include: { invoice: { select: { institutionId: true, total: true, currency: true } } },
-    });
-    if (!payment || payment.provider !== "RAZORPAY_TEST" || payment.invoice.institutionId !== institutionId.data) {
-      return NextResponse.json({ success: false, error: "The payment order was not found." }, { status: 404 });
-    }
     if (!verifyCheckoutSignature(input.data.orderId, input.data.paymentId, input.data.signature)) {
       return NextResponse.json({ success: false, error: "Razorpay payment signature is invalid." }, { status: 400 });
     }
 
-    const providerPayment = await fetchRazorpayPayment(input.data.paymentId);
+    let payment = await db.payment.findUnique({
+      where: { providerOrderId: input.data.orderId },
+      include: { invoice: { select: { institutionId: true, total: true, currency: true } } },
+    });
+    let providerPayment: Awaited<ReturnType<typeof fetchRazorpayPayment>> | null = null;
+    if (!payment) {
+      providerPayment = await fetchRazorpayPayment(input.data.paymentId);
+      const notes = providerPayment.notes && typeof providerPayment.notes === "object" && !Array.isArray(providerPayment.notes)
+        ? providerPayment.notes as Record<string, unknown>
+        : null;
+      const noteInstitutionId = typeof notes?.institution_id === "string" ? notes.institution_id.trim() : "";
+      const noteInvoiceId = typeof notes?.invoice_id === "string" ? notes.invoice_id.trim() : "";
+      const attached =
+        providerPayment.id === input.data.paymentId &&
+        providerPayment.order_id === input.data.orderId &&
+        noteInstitutionId === institutionId.data &&
+        noteInvoiceId &&
+        typeof providerPayment.amount === "number" &&
+        typeof providerPayment.currency === "string"
+          ? await attachKnownSubscriptionOrder({
+              orderId: input.data.orderId,
+              invoiceId: noteInvoiceId,
+              institutionId: noteInstitutionId,
+              amount: providerPayment.amount,
+              currency: providerPayment.currency,
+              notes,
+            })
+          : false;
+      if (attached) {
+        payment = await db.payment.findUnique({
+          where: { providerOrderId: input.data.orderId },
+          include: { invoice: { select: { institutionId: true, total: true, currency: true } } },
+        });
+      }
+    }
+    if (!payment || payment.provider !== "RAZORPAY_TEST" || payment.invoice.institutionId !== institutionId.data) {
+      return NextResponse.json({ success: false, error: "The payment order was not found." }, { status: 404 });
+    }
+
+    providerPayment ??= await fetchRazorpayPayment(input.data.paymentId);
     const amount = Math.round(Number(payment.amount) * 100);
     const providerCurrency = String(providerPayment.currency || "").trim().toUpperCase();
     const notes = providerPayment.notes && typeof providerPayment.notes === "object" && !Array.isArray(providerPayment.notes)

@@ -69,7 +69,7 @@ enum InvitationStatus {
 }
 
 model Institution {
-  id        String            @id @default(uuid()) @db.Uuid
+  id        String            @id @default(uuid())
   name      String
   slug      String?           @unique
   type      InstitutionType   @default(COLLEGE)
@@ -182,6 +182,9 @@ model Institution {
   feedbacks             Feedback[]
   notifications         Notification[]
   approvalRequests      ApprovalRequest[]
+  expenses              Expense[]
+  expenseCategories     ExpenseCategory[]
+  expenseVendors        ExpenseVendor[]
 
   @@index([status])
   @@index([type])
@@ -272,7 +275,7 @@ model PendingRegistration {
 
 model User {
   // Must match the UUID from Supabase Auth.
-  id              String       @id @default(uuid()) @db.Uuid
+  id              String       @id @default(uuid())
   name            String?
   email           String       @unique
   phone           String?
@@ -284,7 +287,7 @@ model User {
 
   auditLogs   AuditLog[]
 
-  institutionId   String?      @db.Uuid
+  institutionId   String?
   institution     Institution? @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   fullName        String?
   passwordHash    String?
@@ -555,6 +558,7 @@ model Course {
   @@index([institutionId, status])
   @@index([institutionId, divisionId])
   @@index([departmentId, institutionId])
+  @@map("courses")
 }
 
 model Class {
@@ -666,7 +670,7 @@ model Subject {
 
   institution Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   department  Department? @relation(fields: [departmentId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  course      Course?     @relation(fields: [courseId, institutionId], references: [id, institutionId], onDelete: SetNull)
+  course      Course?     @relation(fields: [courseId, institutionId], references: [id, institutionId], onDelete: Restrict)
 
   facultySubjectAssignments FacultySubjectAssignment[]
   timetableSlots            TimetableSlot[]
@@ -690,6 +694,7 @@ model Subject {
   @@index([institutionId, status])
   @@index([departmentId, institutionId])
   @@index([courseId, institutionId])
+  @@map("subjects")
 }
 
 // ======================================================================// BATCH 2: PEOPLE & WORKLOAD MODELS
@@ -788,6 +793,7 @@ model AdmissionApplication {
   @@index([institutionId, status])
   @@index([academicYearId, institutionId])
   @@index([courseId, institutionId])
+  @@map("admission_applications")
 }
 
 model Staff {
@@ -834,9 +840,9 @@ model Staff {
 }
 
 model Student {
-  id                    String        @id @default(uuid()) @db.Uuid
-  institutionId         String        @db.Uuid
-  userId                String?       @unique @db.Uuid
+  id                    String        @id @default(uuid())
+  institutionId         String
+  userId                String?       @unique
   studentUniqueId       String?
   rollNumber            String
   admissionNumber       String
@@ -931,6 +937,7 @@ model Student {
   @@index([currentClassId, institutionId])
   @@index([currentSectionId, institutionId])
   @@index([institutionId, currentSemester, currentSection, status])
+  @@map("students")
 }
 
 model StudentEnrollmentHistory {
@@ -1164,6 +1171,7 @@ model TimetableSlot {
   @@index([academicYearId, roomNumber, dayOfWeek, periodConfigId])
   @@index([institutionId, courseId, semester, section])
   @@index([institutionId, teacherId])
+  @@map("timetable_slots")
 }
 
 model AttendanceThresholdConfig {
@@ -2319,7 +2327,7 @@ model CertificateAuditLog {
 // ======================================================================
 model StudentDocument {
   id            String   @id @default(uuid()) @db.Uuid
-  studentId     String @db.Uuid
+  studentId     String
   documentType  String   // AADHAAR, BIRTH_CERTIFICATE, TRANSCRIPT, PASSPORT
   title         String
   fileUrl       String
@@ -2353,9 +2361,9 @@ model GuardianAccount {
 
 model GuardianLink {
   id                String           @id @default(uuid()) @db.Uuid
-  institutionId     String @db.Uuid
+  institutionId     String
   guardianAccountId String @db.Uuid
-  studentId         String @db.Uuid
+  studentId         String
   relationship      String           // FATHER, MOTHER, GUARDIAN
   isVerified        Boolean          @default(true)
   isPrimary         Boolean          @default(false)
@@ -2386,6 +2394,7 @@ model Teacher {
   user             User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   timetableSlots   TimetableSlot[]
   mentoringRecords MentoringRecord[]
+  hostedEvents     Event[]           @relation("hostTeacher")
 
   @@unique([institutionId, employeeId])
   @@map("teachers")
@@ -2398,9 +2407,9 @@ model Teacher {
 // -------------------------------------------------------------
 model Enrollment {
   id                 String               @id @default(uuid()) @db.Uuid
-  institutionId      String               @db.Uuid
+  institutionId      String
   divisionId         String?              @db.Uuid
-  studentId          String               @db.Uuid
+  studentId          String
   classId            String?              @db.Uuid
   academicYearId     String               @db.Uuid
   courseId           String?              @db.Uuid
@@ -2436,8 +2445,8 @@ model Enrollment {
 // -------------------------------------------------------------
 model AttendanceRecord {
   id            String           @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  studentId     String @db.Uuid
+  institutionId String
+  studentId     String
   enrollmentId  String @db.Uuid
   subjectId     String @db.Uuid
   date          DateTime
@@ -2458,8 +2467,8 @@ model AttendanceRecord {
 
 model CampusInOutLog {
   id            String    @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  studentId     String @db.Uuid
+  institutionId String
+  studentId     String
   logType       String    // ENTRY, EXIT
   timestamp     DateTime  @default(now())
   gateName      String    // Main Gate, North Gate, Hostel Gate
@@ -2478,8 +2487,8 @@ model CampusInOutLog {
 // -------------------------------------------------------------
 model AssessmentRecord {
   id             String   @id @default(uuid()) @db.Uuid
-  institutionId  String @db.Uuid
-  studentId      String @db.Uuid
+  institutionId  String
+  studentId      String
   enrollmentId   String @db.Uuid
   subjectId      String @db.Uuid
   assessmentName String   // e.g. "IA Test 1", "IA Test 2", "Model Exam", "Assignment 1"
@@ -2543,9 +2552,9 @@ model ExamSlot {
 
 model ExamAdmitCard {
   id             String   @id @default(uuid()) @db.Uuid
-  institutionId  String @db.Uuid
+  institutionId  String
   examScheduleId String @db.Uuid
-  studentId      String @db.Uuid
+  studentId      String
   hallTicketNo   String
   isEligible     Boolean  @default(true)
   qrCodeData     String
@@ -2562,9 +2571,9 @@ model ExamAdmitCard {
 
 model ExamResult {
   id              String       @id @default(uuid()) @db.Uuid
-  institutionId   String @db.Uuid
+  institutionId   String
   examScheduleId  String @db.Uuid
-  studentId       String @db.Uuid
+  studentId       String
   subjectId       String @db.Uuid
   internalMarks   Float
   externalMarks   Float
@@ -2594,9 +2603,9 @@ model ExamResult {
 // -------------------------------------------------------------
 model FeeInvoice {
   id                String               @id @default(uuid()) @db.Uuid
-  institutionId     String               @db.Uuid
+  institutionId     String
   divisionId        String?              @db.Uuid
-  studentId         String               @db.Uuid
+  studentId         String
   enrollmentId      String?              @db.Uuid
   invoiceNumber     String               // e.g. "INV-2025-001"
   title             String               // e.g. "Semester 5 Tuition & Amenities Fee"
@@ -2635,9 +2644,9 @@ model FeeInvoiceItem {
 
 model FeePayment {
   id               String        @id @default(uuid()) @db.Uuid
-  institutionId    String @db.Uuid
+  institutionId    String
   invoiceId        String @db.Uuid
-  studentId        String @db.Uuid
+  studentId        String
   amount           Float
   paymentMethod    String        // "NET_BANKING", "UPI", "CREDIT_CARD", "DEBIT_CARD"
   transactionRef   String        @unique // Gateway transaction ID
@@ -2717,9 +2726,9 @@ model Assignment {
 
 model AssignmentSubmission {
   id            String    @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
+  institutionId String
   assignmentId  String @db.Uuid
-  studentId     String @db.Uuid
+  studentId     String
   fileUrl       String?
   textContent   String?
   submittedAt   DateTime  @default(now())
@@ -2773,9 +2782,9 @@ model QuizQuestion {
 
 model QuizAttempt {
   id            String   @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
+  institutionId String
   quizId        String @db.Uuid
-  studentId     String @db.Uuid
+  studentId     String
   score         Float
   answersJson   String   // Stored user answers as JSON
   submittedAt   DateTime @default(now())
@@ -2813,8 +2822,8 @@ model ElectiveCourse {
 
 model ElectiveSelection {
   id               String         @id @default(uuid()) @db.Uuid
-  institutionId    String @db.Uuid
-  studentId        String @db.Uuid
+  institutionId    String
+  studentId        String
   electiveCourseId String @db.Uuid
   status           String         @default("PENDING") // PENDING, APPROVED, REJECTED
   requestedAt      DateTime       @default(now())
@@ -2833,8 +2842,8 @@ model ElectiveSelection {
 // -------------------------------------------------------------
 model HostelAllocation {
   id            String   @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  studentId     String @db.Uuid   @unique
+  institutionId String
+  studentId     String   @unique
   hostelName    String   // e.g. "Kaveri Hostel Block B"
   roomNumber    String   // e.g. "B-304"
   bedNumber     String   // e.g. "Bed 1"
@@ -2851,8 +2860,8 @@ model HostelAllocation {
 
 model TransportAllocation {
   id            String   @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  studentId     String @db.Uuid   @unique
+  institutionId String
+  studentId     String   @unique
   routeName     String   // e.g. "Route 12 - Airport Road via Indiranagar"
   routeNumber   String   // e.g. "R-12"
   vehicleNumber String   // e.g. "KA-01-F-4921"
@@ -2881,18 +2890,21 @@ model Event {
   eventDate     DateTime
   venue         String
   organizer     String
+  hostTeacherId String? @db.Uuid
   createdAt     DateTime @default(now())
 
-  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  institution Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  hostTeacher Teacher?   @relation("hostTeacher", fields: [hostTeacherId], references: [id], onDelete: SetNull)
 
   @@index([institutionId, eventDate])
+  @@index([hostTeacherId])
   @@map("events")
 }
 
 model ResourceBooking {
   id            String        @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  studentId     String @db.Uuid
+  institutionId String
+  studentId     String
   resourceType  String        // LIBRARY_STUDY_ROOM, LAB_WORKSTATION, AUDITORIUM
   resourceName  String        // e.g. "Advanced Computing Lab System #14"
   bookingDate   DateTime
@@ -2914,8 +2926,8 @@ model ResourceBooking {
 // -------------------------------------------------------------
 model MentoringRecord {
   id                 String   @id @default(uuid()) @db.Uuid
-  institutionId      String @db.Uuid
-  studentId          String @db.Uuid
+  institutionId      String
+  studentId          String
   mentorTeacherId    String @db.Uuid
   sessionDate        DateTime
   topicsDiscussed    String
@@ -2935,8 +2947,8 @@ model MentoringRecord {
 
 model LogBookEntry {
   id            String        @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  studentId     String @db.Uuid
+  institutionId String
+  studentId     String
   activityType  String        // PRACTICAL, PROJECT, RESEARCH, SEMINAR
   title         String
   description   String
@@ -2958,8 +2970,8 @@ model LogBookEntry {
 // -------------------------------------------------------------
 model Feedback {
   id            String   @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  studentId     String @db.Uuid
+  institutionId String
+  studentId     String
   category      String   // ACADEMIC, INFRASTRUCTURE, HOSTEL, GENERAL
   subject       String
   message       String
@@ -3604,9 +3616,49 @@ model Invoice {
   institution  PlatformInstitution              @relation(fields: [institutionId], references: [id], onDelete: Restrict)
   subscription InstitutionSubscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
   payments     Payment[]
+  checkoutRequest SubscriptionCheckoutRequest?
 
   @@index([institutionId, status])
   @@index([issuedAt])
+  @@unique([id, institutionId], map: "Invoice_id_institutionId_key")
+
+}
+
+model BillingHandoff {
+  id            String    @id @default(uuid()) @db.Uuid
+  tokenHash     String    @unique @db.VarChar(64)
+  userId        String
+  institutionId String
+  passwordSignature String  @db.VarChar(64)
+  expiresAt     DateTime
+  consumedAt    DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([expiresAt], map: "BillingHandoff_expiresAt_idx")
+  @@index([userId, institutionId, createdAt], map: "BillingHandoff_user_inst_created_idx")
+  @@map("BillingHandoff")
+
+}
+
+model SubscriptionCheckoutRequest {
+  id                 String   @id @default(uuid()) @db.Uuid
+  institutionId      String   @db.Uuid
+  requestedByUserId  String
+  idempotencyKeyHash String   @db.VarChar(64)
+  requestHash        String   @db.VarChar(64)
+  intentHash         String   @db.VarChar(64)
+  status             String   @default("READY") @db.VarChar(32)
+  invoiceId          String   @db.Uuid
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  invoice Invoice @relation(fields: [invoiceId, institutionId], references: [id, institutionId], onDelete: Restrict)
+
+  @@unique([institutionId, idempotencyKeyHash], map: "sc_checkout_inst_key")
+  @@unique([invoiceId, institutionId], map: "sc_checkout_invoice_inst_key")
+  @@index([institutionId, status, createdAt], map: "sc_checkout_inst_status_created_idx")
+  @@index([status, updatedAt], map: "sc_checkout_status_updated_idx")
+  @@map("SubscriptionCheckoutRequest")
 
 }
 
@@ -3988,3 +4040,96 @@ model LoginRateLimit {
 
   @@index([key, lockedUntil])
 }
+
+enum ExpenseStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ExpensePaymentStatus {
+  UNPAID
+  PAID
+}
+
+enum ExpensePaymentMode {
+  CASH
+  UPI
+  CARD
+  NET_BANKING
+  CHEQUE
+  UNKNOWN
+}
+
+model ExpenseCategory {
+  id            String   @id @default(uuid()) @db.Uuid
+  institutionId String   @db.Uuid
+  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  name          String
+  code          String
+  description   String?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  expenses Expense[]
+
+  @@unique([institutionId, code])
+  @@index([institutionId, isActive])
+  @@map("expense_categories")
+}
+
+model ExpenseVendor {
+  id            String   @id @default(uuid()) @db.Uuid
+  institutionId String   @db.Uuid
+  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  name          String
+  contactPerson String?
+  phone         String?
+  email         String?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  expenses Expense[]
+
+  @@unique([institutionId, name])
+  @@index([institutionId, isActive])
+  @@map("expense_vendors")
+}
+
+model Expense {
+  id              String   @id @default(uuid()) @db.Uuid
+  institutionId   String   @db.Uuid
+  institution     Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  categoryId      String?  @db.Uuid
+  category        ExpenseCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  vendorId        String?  @db.Uuid
+  vendor          ExpenseVendor? @relation(fields: [vendorId], references: [id], onDelete: SetNull)
+  title           String
+  description     String?
+  amount          Decimal  @db.Decimal(12, 2)
+  currency        String   @default("INR")
+  expenseDate     DateTime
+  paymentMode     ExpensePaymentMode @default(UNKNOWN)
+  status          ExpenseStatus @default(PENDING)
+  paymentStatus   ExpensePaymentStatus @default(UNPAID)
+  referenceNumber String?
+  attachmentUrl   String?
+  notes           String?
+  isArchived      Boolean  @default(false)
+  createdBy       String?  @db.Uuid
+  approvedBy      String?  @db.Uuid
+  approvedAt      DateTime?
+  paidBy          String?  @db.Uuid
+  paidAt          DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([institutionId, expenseDate])
+  @@index([institutionId, status])
+  @@index([institutionId, paymentStatus])
+  @@index([institutionId, isArchived])
+  @@map("expenses")
+}
+

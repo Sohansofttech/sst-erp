@@ -16,7 +16,7 @@ export default async function InstitutionInvoicePage({
   await connection();
   let session;
   try {
-    session = await requireRole(undefined, ["ADMIN"]);
+    session = await requireRole(undefined, ["ADMIN", "INSTITUTION_ADMIN"]);
   } catch (error) {
     if (error instanceof UnauthorizedError || error instanceof ForbiddenError) redirect("/login");
     throw error;

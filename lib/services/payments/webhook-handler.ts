@@ -4,6 +4,7 @@ import { RazorpayAdapter } from "@/lib/services/payments/razorpay.adapter";
 import { CashfreeAdapter } from "@/lib/services/payments/cashfree.adapter";
 import db from "@/lib/db";
 import { recordAudit } from "@/lib/services/audit.service";
+import { generateSecureHexCode, lockFeeInvoiceForUpdate } from "@/lib/db/concurrency";
 
 export async function handlePaymentWebhook(req: NextRequest, token: string) {
   try {
@@ -95,64 +96,77 @@ export async function handlePaymentWebhook(req: NextRequest, token: string) {
       eventType === "PAYMENT_SUCCESS_WEBHOOK";
 
     if (isSuccessEvent && orderId) {
-      // Find matching invoice by ID or transaction
+      // Find matching invoice inside a locked transaction to prevent double-credit races
       const invoiceId = notes.invoiceId;
       if (invoiceId) {
-        const invoice = await db.feeInvoice.findUnique({
-          where: { id: invoiceId },
-        });
+        const settled = await db.$transaction(async (tx) => {
+          await lockFeeInvoiceForUpdate(tx, invoiceId, institutionId);
 
-        if (invoice && invoice.institutionId === institutionId && invoice.outstandingAmount > 0) {
+          const invoice = await tx.feeInvoice.findFirst({
+            where: { id: invoiceId, institutionId },
+          });
+          if (!invoice || invoice.outstandingAmount <= 0) {
+            return null;
+          }
+
+          const existingPayment = await tx.feePayment.findFirst({
+            where: {
+              institutionId,
+              transactionRef: paymentId || orderId,
+            },
+          });
+
+          if (existingPayment?.status === "SUCCESS" && existingPayment?.backendVerified) {
+            return null;
+          }
+
           const paymentAmount = Math.min(amount || invoice.outstandingAmount, invoice.outstandingAmount);
-          const receiptNumber = `REC-${new Date().getFullYear()}-${Math.floor(100000 + Math.random() * 900000)}`;
+          const receiptNumber = `REC-${new Date().getFullYear()}-${generateSecureHexCode(6)}`;
 
-          await db.$transaction(async (tx) => {
-            const existingPayment = await tx.feePayment.findFirst({
-              where: {
-                institutionId,
-                transactionRef: paymentId || orderId,
-              },
-            });
-
-            let paymentRecord = existingPayment;
-            if (!paymentRecord) {
-              paymentRecord = await tx.feePayment.create({
-                data: {
-                  institutionId,
-                  invoiceId: invoice.id,
-                  studentId: invoice.studentId,
-                  amount: paymentAmount,
-                  paymentMethod: provider,
-                  transactionRef: paymentId || orderId,
-                  gatewayOrderId: orderId,
-                  gatewaySignature: "WEBHOOK_VERIFIED",
-                  status: "SUCCESS",
-                  backendVerified: true,
-                  verifiedAt: new Date(),
-                },
-              });
-            } else {
-              paymentRecord = await tx.feePayment.update({
-                where: { id: existingPayment!.id },
-                data: {
-                  status: "SUCCESS",
-                  backendVerified: true,
-                  verifiedAt: new Date(),
-                },
-              });
-            }
-
-            const newPaid = invoice.paidAmount + paymentAmount;
-            const newOutstanding = Math.max(0, invoice.totalAmount - newPaid);
-            await tx.feeInvoice.update({
-              where: { id: invoice.id },
+          let paymentRecord = existingPayment;
+          if (!paymentRecord) {
+            paymentRecord = await tx.feePayment.create({
               data: {
-                paidAmount: newPaid,
-                outstandingAmount: newOutstanding,
-                status: newOutstanding <= 0 ? "PAID" : "PARTIAL",
+                institutionId,
+                invoiceId: invoice.id,
+                studentId: invoice.studentId,
+                amount: paymentAmount,
+                paymentMethod: provider,
+                transactionRef: paymentId || orderId,
+                gatewayOrderId: orderId,
+                gatewaySignature: "WEBHOOK_VERIFIED",
+                status: "SUCCESS",
+                backendVerified: true,
+                verifiedAt: new Date(),
               },
             });
+          } else {
+            paymentRecord = await tx.feePayment.update({
+              where: { id: existingPayment!.id },
+              data: {
+                status: "SUCCESS",
+                backendVerified: true,
+                verifiedAt: new Date(),
+              },
+            });
+          }
 
+          const newPaid = Math.min(invoice.totalAmount, invoice.paidAmount + paymentAmount);
+          const newOutstanding = Math.max(0, invoice.totalAmount - newPaid);
+          await tx.feeInvoice.update({
+            where: { id: invoice.id },
+            data: {
+              paidAmount: newPaid,
+              outstandingAmount: newOutstanding,
+              status: newOutstanding <= 0 ? "PAID" : "PARTIAL",
+            },
+          });
+
+          const existingReceipt = await tx.feeReceipt.findUnique({
+            where: { feePaymentId: paymentRecord.id },
+            select: { id: true },
+          });
+          if (!existingReceipt) {
             await tx.feeReceipt.create({
               data: {
                 institutionId,
@@ -162,20 +176,24 @@ export async function handlePaymentWebhook(req: NextRequest, token: string) {
                 paymentMode: provider,
                 pdfUrl: `/receipts/${receiptNumber}.pdf`,
               },
-            }).catch(() => {});
-          });
+            });
+          }
 
+          return { settled: true, paymentAmount };
+        });
+
+        if (settled) {
           await recordAudit({
             institutionId,
             entityId: invoiceId,
             entityType: "FEE_PAYMENT",
-            actorUserId: "webhook_service",
+            actorUserId: null,
             action: "FEE_PAYMENT_PROCESSED_VIA_WEBHOOK",
             metadata: {
               provider,
               orderId,
               paymentId,
-              amount: paymentAmount,
+              amount: settled.paymentAmount,
               invoiceId,
             },
           }).catch(() => {});

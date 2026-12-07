@@ -1,11 +1,18 @@
 import crypto from "crypto";
 import db from "@/lib/db";
 import { sendAnnouncementNotification, sendPasswordSetupInvitation, sendRoleCredentialInvitation, getAppBaseUrl, getRolePortalLoginUrl } from "./email.service";
-import { sendNotification, notifyStudentAndParents } from "./notification.service";
+import { sendNotification, notifyStudentAndParents, notifyAdmissionApplicant, notifyTransportAssignment, notifySubjectAllocation } from "./notification.service";
 import { signPasswordSetupToken } from "@/lib/auth/jwt";
 import { isValidUuid } from "@/lib/utils/credential-helpers";
 import { setBoundedMap } from "@/lib/cache/bounded-cache";
+import { clampLimit, clampPage } from "@/lib/pagination";
 import { assertStudentRegistrationCapacity } from "@/lib/billing/student-capacity";
+import {
+  acquireInstitutionAdvisoryLock,
+  lockAdmissionForUpdate,
+  lockFeeInvoiceForUpdate,
+} from "@/lib/db/concurrency";
+import { validateOfflinePaymentInput, resolveOfflineChannel } from "@/lib/fees/offline-collection";
 import { assertUserRegistrationCapacity } from "@/lib/billing/user-capacity";
 import {
   loadAllPersistedFeedbacks,
@@ -52,8 +59,8 @@ export async function recordAuditLog(
 ) {
   try {
     const id = crypto.randomUUID();
-    let effectiveActorUserId = data.actorUserId || null;
-    let effectiveUserId = data.userId || null;
+    let effectiveActorUserId = data.actorUserId && isValidUuid(data.actorUserId) ? data.actorUserId : null;
+    let effectiveUserId = data.userId && isValidUuid(data.userId) ? data.userId : null;
 
     // Verify foreign keys concurrently to prevent constraint violations that abort transactions
     if (client.user && (effectiveActorUserId || effectiveUserId)) {
@@ -123,6 +130,8 @@ export async function getDashboardMetrics(institutionId: string) {
       hostelRes,
       transportRes,
       admBreakdownRes,
+      auditRes,
+      subRes,
     ] = await Promise.allSettled([
       db.$queryRaw`
         SELECT COUNT(*)::int as count,
@@ -153,7 +162,7 @@ export async function getDashboardMetrics(institutionId: string) {
       `,
       db.$queryRaw`
         SELECT COUNT(*)::int as count
-        FROM "AdmissionApplication"
+        FROM admission_applications
         WHERE "institutionId" = ${institutionId} AND status = 'SUBMITTED'
       `,
       db.$queryRaw`
@@ -219,9 +228,19 @@ export async function getDashboardMetrics(institutionId: string) {
           COUNT(*) FILTER (WHERE status = 'SUBMITTED')::int as submitted,
           COUNT(*) FILTER (WHERE status = 'APPROVED')::int as approved,
           COUNT(*) FILTER (WHERE status = 'ENROLLED' OR "convertedStudentId" IS NOT NULL)::int as enrolled
-        FROM "AdmissionApplication"
+        FROM admission_applications
         WHERE "institutionId" = ${institutionId}
       `,
+      getAuditLogs(institutionId, 8).catch((err) => {
+        console.warn("Recent activities fallback:", err?.message);
+        return [] as any[];
+      }),
+      import("@/lib/services/subscription.service")
+        .then((m) => m.getInstitutionSubscriptionStatus(institutionId))
+        .catch((err) => {
+          console.warn("Could not load subscription status for dashboard:", err?.message);
+          return null;
+        }),
     ]);
 
     let studentsCount = 0;
@@ -324,11 +343,10 @@ export async function getDashboardMetrics(institutionId: string) {
       }
     }
 
-    // 10. Live Audit Logs for Recent Activity
+    // 10. Live Audit Logs for Recent Activity (resolved concurrently above)
     let recentActivities: any[] = [];
-    try {
-      const liveLogs = await getAuditLogs(institutionId, 8);
-      recentActivities = liveLogs.map((a: any) => ({
+    if (auditRes.status === "fulfilled" && Array.isArray(auditRes.value)) {
+      recentActivities = (auditRes.value as any[]).map((a: any) => ({
         id: a.id,
         action: a.action,
         tableName: a.tableName || a.entity || "general",
@@ -337,18 +355,10 @@ export async function getDashboardMetrics(institutionId: string) {
         userRole: a.user?.role || "ADMIN",
         timestamp: typeof a.createdAt === "string" ? a.createdAt : a.createdAt?.toISOString?.() || new Date().toISOString(),
       }));
-    } catch (err: any) {
-      console.warn("Recent activities fallback:", err.message);
     }
 
-    // 11. Authoritative 14-Day Free Trial & Subscription Status
-    let subscriptionStatus = null;
-    try {
-      const { getInstitutionSubscriptionStatus } = await import("@/lib/services/subscription.service");
-      subscriptionStatus = await getInstitutionSubscriptionStatus(institutionId);
-    } catch (subErr: any) {
-      console.warn("Could not load subscription status for dashboard:", subErr.message);
-    }
+    // 11. Authoritative 14-Day Free Trial & Subscription Status (concurrent above)
+    const subscriptionStatus = subRes.status === "fulfilled" ? subRes.value : null;
 
     let hostelOccupiedBeds = 0;
     if (hostelRes.status === "fulfilled") {
@@ -433,33 +443,15 @@ export async function getAdmissions(institutionId: string, status?: string) {
 
     if (apps && apps.length > 0) {
       try {
-        const [rawPrimary, rawLegacy] = await Promise.all([
-          db
-            .$queryRaw<any[]>`
-              SELECT id, "documentsJson", "documentStatus", remarks, "guardianOccupation" FROM "AdmissionApplication" WHERE "institutionId" = ${institutionId}
-            `
-            .catch(() => []),
-          db
-            .$queryRaw<any[]>`
-              SELECT id, "documentsJson", "documentStatus", remarks, "guardianOccupation" FROM admission_applications WHERE "institutionId" = ${institutionId}
-            `
-            .catch(() => []),
-        ]);
+        const rawRows = await db
+          .$queryRaw<any[]>`
+            SELECT id, "documentsJson", "documentStatus", remarks, "guardianOccupation" FROM admission_applications WHERE "institutionId" = ${institutionId}
+          `
+          .catch(() => []);
 
         const extrasMap = new Map<string, any>();
-        for (const row of rawLegacy || []) {
+        for (const row of rawRows || []) {
           extrasMap.set(row.id, row);
-        }
-        for (const row of rawPrimary || []) {
-          const prev = extrasMap.get(row.id) || {};
-          extrasMap.set(row.id, {
-            ...prev,
-            ...row,
-            documentsJson: row.documentsJson || prev.documentsJson || null,
-            documentStatus: row.documentStatus || prev.documentStatus || null,
-            remarks: row.remarks ?? prev.remarks ?? null,
-            guardianOccupation: row.guardianOccupation ?? prev.guardianOccupation ?? null,
-          });
         }
 
         const convertedIds = apps
@@ -603,22 +595,12 @@ export async function createAdmissionApplication(
       if (docsJson) {
         try {
           await db.$executeRaw`
-            UPDATE "AdmissionApplication" SET "documentsJson" = ${docsJson}, "documentStatus" = ${docStatus} WHERE id = ${created.id}
-          `;
-        } catch {}
-        try {
-          await db.$executeRaw`
             UPDATE admission_applications SET "documentsJson" = ${docsJson}, "documentStatus" = ${docStatus} WHERE id = ${created.id}
           `;
         } catch {}
       }
       if (data.guardianOccupation) {
         const occ = data.guardianOccupation.trim() || null;
-        try {
-          await db.$executeRaw`
-            UPDATE "AdmissionApplication" SET "guardianOccupation" = ${occ} WHERE id = ${created.id}
-          `;
-        } catch {}
         try {
           await db.$executeRaw`
             UPDATE admission_applications SET "guardianOccupation" = ${occ} WHERE id = ${created.id}
@@ -661,16 +643,11 @@ export async function updateAdmissionStatus(
 
   try {
     await db.$executeRaw`
-      UPDATE "AdmissionApplication" SET "reviewedByUserId" = ${actorUserId || null}, "reviewedAt" = NOW() WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+      UPDATE admission_applications SET "reviewedByUserId" = ${actorUserId || null}, "reviewedAt" = NOW() WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
     `;
   } catch {}
 
   if (remarks !== undefined) {
-    try {
-      await db.$executeRaw`
-        UPDATE "AdmissionApplication" SET remarks = ${remarks} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
-      `;
-    } catch {}
     try {
       await db.$executeRaw`
         UPDATE admission_applications SET remarks = ${remarks} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
@@ -688,9 +665,57 @@ export async function updateAdmissionStatus(
     newValuesJson: JSON.stringify({ status, remarks: remarks || null }),
   });
 
+  // Notify the applicant only on a real transition to APPROVED/REJECTED.
+  if ((status === "APPROVED" || status === "REJECTED") && existing.status !== status && existing.email) {
+    await notifyAdmissionApplicant({
+      institutionId,
+      email: existing.email,
+      status,
+      applicationNumber: existing.applicationNumber,
+    });
+  }
+
   return await db.admissionApplication.findFirst({
     where: { id: applicationId, institutionId },
   });
+}
+
+export async function bulkApproveAdmissions(
+  institutionId: string,
+  actorUserId: string | undefined,
+  ids: string[]
+) {
+  const results: { id: string; success: boolean; message: string }[] = [];
+  for (const id of ids) {
+    try {
+      const app = await db.admissionApplication.findFirst({
+        where: { id, institutionId },
+        select: { id: true, status: true, convertedStudentId: true },
+      });
+      if (!app) {
+        results.push({ id, success: false, message: "Application not found in this institution." });
+        continue;
+      }
+      if (app.convertedStudentId || app.status === "ENROLLED") {
+        results.push({ id, success: false, message: "Application is already enrolled." });
+        continue;
+      }
+      if (app.status === "APPROVED") {
+        results.push({ id, success: true, message: "Application is already approved." });
+        continue;
+      }
+      if (app.status === "REJECTED" || app.status === "CANCELLED") {
+        results.push({ id, success: false, message: "Rejected or cancelled applications cannot be approved." });
+        continue;
+      }
+      await updateAdmissionStatus(institutionId, id, "APPROVED", undefined, actorUserId);
+      results.push({ id, success: true, message: "Approved." });
+    } catch (err: any) {
+      results.push({ id, success: false, message: err?.message || "Approval failed." });
+    }
+  }
+  const approved = results.filter((r) => r.success).length;
+  return { total: ids.length, approved, failed: ids.length - approved, results };
 }
 
 export async function getAdmissionMeta(institutionId: string) {
@@ -845,22 +870,17 @@ export async function verifyAdmissionDocuments(
   try {
     if (remarks !== undefined) {
       await db.$executeRaw`
-        UPDATE "AdmissionApplication"
+        UPDATE admission_applications
         SET "documentsJson" = ${docsJson}, "documentStatus" = ${documentStatus}, "reviewedByUserId" = ${actorUserId || null}, "reviewedAt" = NOW(), remarks = ${remarks}
         WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
       `;
     } else {
       await db.$executeRaw`
-        UPDATE "AdmissionApplication"
+        UPDATE admission_applications
         SET "documentsJson" = ${docsJson}, "documentStatus" = ${documentStatus}, "reviewedByUserId" = ${actorUserId || null}, "reviewedAt" = NOW()
         WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
       `;
     }
-  } catch {}
-  try {
-    await db.$executeRaw`
-      UPDATE admission_applications SET "documentsJson" = ${docsJson}, "documentStatus" = ${documentStatus} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
-    `;
   } catch {}
 
   await recordAuditLog(db, {
@@ -881,6 +901,9 @@ export async function convertAdmissionApplicationToStudent(
   options?: { classId?: string; sectionId?: string; rollNumber?: string; actorUserId?: string }
 ) {
   return await db.$transaction(async (tx) => {
+    await lockAdmissionForUpdate(tx, applicationId, institutionId);
+    await acquireInstitutionAdvisoryLock(tx, institutionId, "student_number");
+
     const application = await tx.admissionApplication.findFirst({
       where: { id: applicationId, institutionId },
     });
@@ -901,6 +924,8 @@ export async function convertAdmissionApplicationToStudent(
     if (application.status === "REJECTED" || application.status === "CANCELLED") {
       throw new Error(`Cannot convert a ${application.status.toLowerCase()} admission application.`);
     }
+
+    await assertStudentRegistrationCapacity(tx, institutionId);
 
     // Collision-safe roll number & admission number generation (no User account or invite email created)
     let studentCount = 0;
@@ -954,9 +979,9 @@ export async function convertAdmissionApplicationToStudent(
         "addressLine", "city", "state", "postalCode", "batch",
         "currentSemester", "currentSection", "createdAt", "updatedAt"
       ) VALUES (
-        ${studentId}::uuid, ${institutionId}::uuid, NULL, ${application.firstName}, ${application.lastName}, ${application.fullName},
-        ${application.email.toLowerCase().trim()}, ${rollNumber}, ${admissionNumber}, ${application.phone || null}, ${application.gender || "OTHER"}::"Gender", 'ACTIVE'::"StudentStatus",
-        ${application.dob || new Date("2005-01-01")}, ${resolvedCourseId}::uuid, ${resolvedAcademicYearId}::uuid,
+        ${studentId}, ${institutionId}, NULL, ${application.firstName}, ${application.lastName}, ${application.fullName},
+        ${application.email.toLowerCase().trim()}, ${rollNumber}, ${admissionNumber}, ${application.phone || null}, ${application.gender || "OTHER"}, 'ACTIVE',
+        ${application.dob || new Date("2005-01-01")}, ${resolvedCourseId}, ${resolvedAcademicYearId},
         ${application.addressLine || null}, ${application.city || null}, ${application.state || null}, ${application.postalCode || null}, ${String(year)},
         1, ${options?.sectionId || "A"}, NOW(), NOW()
       )
@@ -967,7 +992,7 @@ export async function convertAdmissionApplicationToStudent(
         "id", "institutionId", "studentId", "academicYearId", "courseId",
         "semester", "section", "status", "enrolledDate"
       ) VALUES (
-        ${crypto.randomUUID()}::uuid, ${institutionId}::uuid, ${studentId}::uuid, ${resolvedAcademicYearId}::uuid, ${resolvedCourseId}::uuid,
+        ${crypto.randomUUID()}, ${institutionId}, ${studentId}, ${resolvedAcademicYearId}, ${resolvedCourseId},
         1, ${options?.sectionId || "A"}, 'ACTIVE', NOW()
       )
     `;
@@ -982,7 +1007,7 @@ export async function convertAdmissionApplicationToStudent(
 
     try {
       await tx.$executeRaw`
-        UPDATE "AdmissionApplication" SET "reviewedByUserId" = ${options?.actorUserId || null}, "reviewedAt" = NOW() WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+        UPDATE admission_applications SET "reviewedByUserId" = ${options?.actorUserId || null}, "reviewedAt" = NOW() WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
       `;
     } catch {}
 
@@ -1135,21 +1160,11 @@ export async function updateAdmissionApplication(
 
       try {
         await db.$executeRaw`
-          UPDATE "AdmissionApplication" SET "documentsJson" = ${docsJson}, "documentStatus" = ${docStatus} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
-        `;
-      } catch {}
-      try {
-        await db.$executeRaw`
           UPDATE admission_applications SET "documentsJson" = ${docsJson}, "documentStatus" = ${docStatus} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
         `;
       } catch {}
     }
     if (data.remarks !== undefined) {
-      try {
-        await db.$executeRaw`
-          UPDATE "AdmissionApplication" SET remarks = ${data.remarks} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
-        `;
-      } catch {}
       try {
         await db.$executeRaw`
           UPDATE admission_applications SET remarks = ${data.remarks} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
@@ -1158,11 +1173,6 @@ export async function updateAdmissionApplication(
     }
     if (data.guardianOccupation !== undefined) {
       const occ = data.guardianOccupation.trim() || null;
-      try {
-        await db.$executeRaw`
-          UPDATE "AdmissionApplication" SET "guardianOccupation" = ${occ} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
-        `;
-      } catch {}
       try {
         await db.$executeRaw`
           UPDATE admission_applications SET "guardianOccupation" = ${occ} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
@@ -1185,7 +1195,52 @@ export async function updateAdmissionApplication(
 // ----------------------------------------------------------------------------
 // 2. STUDENTS & ENROLLMENT
 // ----------------------------------------------------------------------------
-export async function getStudents(institutionId: string, options?: { search?: string; status?: string; take?: number }) {
+function buildStudentListWhere(
+  institutionId: string,
+  options?: { search?: string; status?: string; includeArchived?: boolean }
+) {
+  const normalizedStatus = options?.status?.trim().toUpperCase();
+  const statusFilter =
+    normalizedStatus && normalizedStatus !== "ALL"
+      ? { status: normalizedStatus }
+      : options?.includeArchived || normalizedStatus === "ALL"
+        ? {}
+        : { status: "ACTIVE" };
+
+  return {
+    institutionId,
+    ...statusFilter,
+    ...(options?.search
+      ? {
+          OR: [
+            { fullName: { contains: options.search, mode: "insensitive" as const } },
+            { rollNumber: { contains: options.search, mode: "insensitive" as const } },
+            { email: { contains: options.search, mode: "insensitive" as const } },
+          ],
+        }
+      : {}),
+  };
+}
+
+export async function getStudentsCount(
+  institutionId: string,
+  options?: { search?: string; status?: string; includeArchived?: boolean }
+): Promise<number> {
+  try {
+    return await db.student.count({
+      where: buildStudentListWhere(institutionId, options),
+    });
+  } catch {
+    return 0;
+  }
+}
+
+export async function getStudents(
+  institutionId: string,
+  options?: { search?: string; status?: string; includeArchived?: boolean; take?: number; skip?: number }
+) {
+  const safeTake = clampLimit(options?.take, 100, 100);
+  const safeSkip = typeof options?.skip === "number" && Number.isFinite(options.skip) && options.skip >= 0 ? Math.floor(options.skip) : 0;
   const archivedSettingPromise = db.platformSetting
     .findUnique({ where: { key: `archived_students:${institutionId}` } })
     .catch(() => null);
@@ -1209,19 +1264,7 @@ export async function getStudents(institutionId: string, options?: { search?: st
 
   try {
     const students = await db.student.findMany({
-      where: {
-        institutionId,
-        ...(options?.status ? { status: options.status.toUpperCase() } : {}),
-        ...(options?.search
-          ? {
-              OR: [
-                { fullName: { contains: options.search, mode: "insensitive" } },
-                { rollNumber: { contains: options.search, mode: "insensitive" } },
-                { email: { contains: options.search, mode: "insensitive" } },
-              ],
-            }
-          : {}),
-      },
+      where: buildStudentListWhere(institutionId, options),
       include: {
         user: true,
         currentCourse: true,
@@ -1230,8 +1273,9 @@ export async function getStudents(institutionId: string, options?: { search?: st
           include: { guardianAccount: true },
         },
       },
-      orderBy: { createdAt: "desc" },
-      take: options?.take || 100,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      skip: safeSkip,
+      take: safeTake,
     });
     return await attachArchiveFlags(students.map((student) => ({
       ...student,
@@ -1247,12 +1291,13 @@ export async function getStudents(institutionId: string, options?: { search?: st
                c.name as "courseName",
                c.code as "courseCode",
                ay.name as "academicYearName"
-        FROM "Student" s
-        LEFT JOIN "Course" c ON s."currentCourseId"::text = c.id::text
+        FROM students s
+        LEFT JOIN courses c ON s."currentCourseId"::text = c.id::text
         LEFT JOIN academic_years ay ON s."currentAcademicYearId"::text = ay.id::text
         WHERE s."institutionId" = ${institutionId}
-        ORDER BY s."createdAt" DESC
-        LIMIT ${options?.take || 100};
+        ORDER BY s."createdAt" DESC, s.id DESC
+        LIMIT ${safeTake}
+        OFFSET ${safeSkip};
       `;
       return await attachArchiveFlags(fallbackRows);
     } catch {
@@ -1518,8 +1563,8 @@ export async function createStudent(
     if (!effectiveAyId) {
       const newAyId = crypto.randomUUID();
       await tx.$executeRaw`
-        INSERT INTO academic_years (id, "institutionId", name, "startDate", "endDate", "isCurrent", "createdAt", status)
-        VALUES (${newAyId}, ${institutionId}, '2026-27', ${new Date("2026-06-01")}, ${new Date("2027-05-31")}, true, NOW(), 'ACTIVE')
+        INSERT INTO academic_years (id, "institutionId", name, "startDate", "endDate", "isCurrent", "createdAt", "updatedAt", status)
+        VALUES (${newAyId}, ${institutionId}, '2026-27', ${new Date("2026-06-01")}, ${new Date("2027-05-31")}, true, NOW(), NOW(), 'ACTIVE')
       `;
       effectiveAyId = newAyId;
     }
@@ -1536,8 +1581,8 @@ export async function createStudent(
     if (!effectiveCourseId) {
       const newCourseId = crypto.randomUUID();
       await tx.$executeRaw`
-        INSERT INTO courses (id, "institutionId", code, name, department, "totalSemesters", "createdAt", status)
-        VALUES (${newCourseId}, ${institutionId}, 'GEN-01', 'General Studies', 'Academics', 8, NOW(), 'ACTIVE')
+        INSERT INTO courses (id, "institutionId", code, name, department, "totalSemesters", "createdAt", "updatedAt", status)
+        VALUES (${newCourseId}, ${institutionId}, 'GEN-01', 'General Studies', 'Academics', 8, NOW(), NOW(), 'ACTIVE')
       `;
       effectiveCourseId = newCourseId;
     }
@@ -1766,7 +1811,10 @@ export async function updateStudent(
 // ----------------------------------------------------------------------------
 // 3. GUARDIANS
 // ----------------------------------------------------------------------------
-export async function getGuardians(institutionId: string) {
+export async function getGuardians(
+  institutionId: string,
+  options?: { includeArchived?: boolean }
+) {
   try {
     const [accounts, archivedSetting] = await Promise.all([
       db.guardianAccount.findMany({
@@ -1824,7 +1872,7 @@ export async function getGuardians(institutionId: string) {
     const archivedMap = new Map(archivedList.map((a: any) => [a.id, a]));
 
     if (accounts) {
-      return accounts.map((ga) => {
+      const mapped = accounts.map((ga) => {
         const archiveRecord =
           archivedMap.get(ga.id) ||
           (ga.userId ? archivedMap.get(ga.userId) : null);
@@ -1872,6 +1920,7 @@ export async function getGuardians(institutionId: string) {
           createdAt: ga.createdAt,
         };
       });
+      return options?.includeArchived ? mapped : mapped.filter((row) => !row.isArchived);
     }
   } catch (err: any) {
     console.warn("GuardianAccount lookup error:", err.message);
@@ -2321,7 +2370,10 @@ export async function updateGuardian(
 // ----------------------------------------------------------------------------
 // 4. FACULTY & STAFF
 // ----------------------------------------------------------------------------
-export async function getStaff(institutionId: string) {
+export async function getStaff(
+  institutionId: string,
+  options?: { includeArchived?: boolean }
+) {
   try {
     const [users, archivedSetting, roleAssignments] = await Promise.all([
       db.user.findMany({
@@ -2393,7 +2445,7 @@ export async function getStaff(institutionId: string) {
       : [];
     const archivedMap = new Map(archivedList.map((a: any) => [a.id, a]));
 
-    return users.map((u) => {
+    const staffRows = users.map((u) => {
       let teacherProfile = u.teacherProfile;
       const isTeacherRole = u.role === "TEACHER" || u.role === "HOD";
 
@@ -2459,6 +2511,9 @@ export async function getStaff(institutionId: string) {
         archiveReason: archiveRecord?.reason || null,
       };
     });
+    return options?.includeArchived
+      ? staffRows
+      : staffRows.filter((row) => !row.isArchived && row.isActive !== false);
   } catch (err: any) {
     console.warn("[getStaff] Query failed, returning empty list:", err?.message);
     return [];
@@ -2528,10 +2583,14 @@ export async function createStaff(
 
     if (userRecord) {
       if (userRecord.institutionId && userRecord.institutionId !== institutionId) {
-        throw new Error("Email is already registered under another institution.");
+        const err: any = new Error("Email is already registered under another institution.");
+        err.statusCode = 409;
+        throw err;
       }
       if (isFacultyRole && userRecord.teacherProfile) {
-        throw new Error("A faculty profile is already linked to this email address.");
+        const err: any = new Error("A faculty profile is already linked to this email address.");
+        err.statusCode = 409;
+        throw err;
       }
       userRecord = await tx.user.update({
         where: { id: userRecord.id },
@@ -2561,6 +2620,16 @@ export async function createStaff(
     }
 
     const employeeId = data.employeeId?.trim() || `FAC-${Date.now().toString().slice(-4)}`;
+
+    const duplicateEmployee = await tx.teacher.findFirst({
+      where: { institutionId, employeeId },
+      select: { id: true },
+    });
+    if (duplicateEmployee) {
+      const err: any = new Error(`Employee ID "${employeeId}" is already in use within this institution.`);
+      err.statusCode = 409;
+      throw err;
+    }
     const parts = fullName.trim().split(/\s+/);
     const firstName = parts[0] || "Faculty";
     const lastName = parts.slice(1).join(" ") || "Member";
@@ -3593,6 +3662,24 @@ export async function getSubjects(institutionId: string, courseId?: string) {
   });
 }
 
+async function resolveTeacherUserId(institutionId: string, teacherName: string): Promise<string | null> {
+  try {
+    const staff: any = await db.staff.findFirst({
+      where: { institutionId, fullName: teacherName },
+      select: { userId: true },
+    });
+    if (!staff?.userId) {
+      const err: any = new Error("Selected faculty is not an instructor in this institution.");
+      err.statusCode = 400;
+      throw err;
+    }
+    return staff.userId;
+  } catch (err: any) {
+    if (err?.statusCode === 400) throw err;
+    return null;
+  }
+}
+
 export async function createSubject(
   institutionId: string,
   data: {
@@ -3635,7 +3722,11 @@ export async function createSubject(
     ? `Teacher: ${data.allocatedTeacherName}${data.description ? ` | ${data.description}` : ""}`
     : data.description;
 
-  return await db.subject.create({
+  const teacherUserId = data.allocatedTeacherName
+    ? await resolveTeacherUserId(institutionId, data.allocatedTeacherName)
+    : null;
+
+  const subject = await db.subject.create({
     data: {
       institutionId,
       name: data.name,
@@ -3651,6 +3742,17 @@ export async function createSubject(
     },
     include: { course: true },
   });
+
+  if (teacherUserId) {
+    await notifySubjectAllocation({
+      institutionId,
+      teacherUserId,
+      subjectName: data.name,
+      subjectCode: data.code.toUpperCase(),
+    });
+  }
+
+  return subject;
 }
 
 export async function updateSubject(
@@ -3682,6 +3784,11 @@ export async function updateSubject(
       throw err;
     }
   }
+
+  // Validate the selected faculty belongs to this institution before writing.
+  const teacherUserId = data.allocatedTeacherName
+    ? await resolveTeacherUserId(institutionId, data.allocatedTeacherName)
+    : null;
 
   // If code is changed, check uniqueness
   if (data.code) {
@@ -3727,6 +3834,19 @@ export async function updateSubject(
     const err: any = new Error("Subject not found or access denied.");
     err.statusCode = 404;
     throw err;
+  }
+
+  if (teacherUserId) {
+    const subject = await db.subject.findFirst({
+      where: { id: subjectId, institutionId },
+      select: { name: true, code: true },
+    });
+    await notifySubjectAllocation({
+      institutionId,
+      teacherUserId,
+      subjectName: subject?.name ?? data.name ?? "Subject",
+      subjectCode: subject?.code ?? (data.code ? data.code.toUpperCase() : undefined),
+    });
   }
 
   return await db.subject.findFirst({
@@ -3848,6 +3968,7 @@ export async function getAttendanceRecords(
     academicYearId?: string;
     semester?: number;
     classId?: string;
+    divisionId?: string;
     startDate?: Date;
     endDate?: Date;
     date?: Date;
@@ -3873,6 +3994,18 @@ export async function getAttendanceRecords(
       if (filters.academicYearId) where.enrollment.academicYearId = filters.academicYearId;
       if (filters.semester) where.enrollment.semester = filters.semester;
       if (filters.classId) where.enrollment.courseId = filters.classId;
+    }
+
+    if (filters.divisionId) {
+      where.AND = [
+        ...(Array.isArray(where.AND) ? where.AND : []),
+        {
+          OR: [
+            { enrollment: { divisionId: filters.divisionId } },
+            { enrollment: { divisionId: null }, student: { currentDivisionId: filters.divisionId } },
+          ],
+        },
+      ];
     }
 
     return await db.attendanceRecord.findMany({
@@ -5124,12 +5257,20 @@ export async function getIssuedCertificates(institutionId: string) {
 // 18. FEES & FINANCE
 // ----------------------------------------------------------------------------
 
-export async function getFeeInvoices(institutionId: string, studentId?: string) {
+export async function getFeeInvoices(institutionId: string, studentId?: string, divisionId?: string) {
   try {
     const invoices = await db.feeInvoice.findMany({
       where: {
         institutionId,
         ...(studentId ? { studentId } : {}),
+        ...(divisionId
+          ? {
+              OR: [
+                { divisionId },
+                { divisionId: null, student: { currentDivisionId: divisionId } },
+              ],
+            }
+          : {}),
       },
       include: {
         student: {
@@ -5138,6 +5279,25 @@ export async function getFeeInvoices(institutionId: string, studentId?: string) 
             fullName: true,
             rollNumber: true,
             admissionNumber: true,
+            currentSemester: true,
+            currentSection: true,
+            currentCourse: {
+              select: {
+                name: true,
+                code: true,
+              },
+            },
+            guardianLinks: {
+              where: { isVerified: true },
+              select: {
+                guardianAccount: {
+                  select: {
+                    fullName: true,
+                    phone: true,
+                  },
+                },
+              },
+            },
           },
         },
         items: true,
@@ -5167,34 +5327,43 @@ export async function createFeeInvoice(
     items: { description: string; amount: number }[];
   }
 ) {
-  const count = await db.feeInvoice.count({ where: { institutionId } });
-  const invoiceNumber = `INV-${new Date().getFullYear()}-${String(count + 1).padStart(5, "0")}`;
+  const invoice = await db.$transaction(async (tx) => {
+    await acquireInstitutionAdvisoryLock(tx, institutionId, "fee_invoice_number");
+    const count = await tx.feeInvoice.count({ where: { institutionId } });
+    const year = new Date().getFullYear();
+    let seq = count + 1;
+    let invoiceNumber = `INV-${year}-${String(seq).padStart(5, "0")}`;
+    while (await tx.feeInvoice.findFirst({ where: { institutionId, invoiceNumber }, select: { id: true } })) {
+      seq++;
+      invoiceNumber = `INV-${year}-${String(seq).padStart(5, "0")}`;
+    }
 
-  const invoice = await db.feeInvoice.create({
-    data: {
-      institutionId,
-      studentId: data.studentId,
-      invoiceNumber,
-      title: data.title,
-      totalAmount: data.totalAmount,
-      outstandingAmount: data.totalAmount,
-      dueDate: data.dueDate,
-      status: "UNPAID",
-      items: {
-        create: data.items.map((item) => ({
-          description: item.description,
-          amount: item.amount,
-        })),
+    return tx.feeInvoice.create({
+      data: {
+        institutionId,
+        studentId: data.studentId,
+        invoiceNumber,
+        title: data.title,
+        totalAmount: data.totalAmount,
+        outstandingAmount: data.totalAmount,
+        dueDate: data.dueDate,
+        status: "UNPAID",
+        items: {
+          create: data.items.map((item) => ({
+            description: item.description,
+            amount: item.amount,
+          })),
+        },
       },
-    },
-    include: { items: true },
+      include: { items: true },
+    });
   });
 
   await notifyStudentAndParents({
     institutionId,
     studentIds: [data.studentId],
     title: `New Fee Invoice Raised: ${invoice.invoiceNumber}`,
-    message: `A fee invoice for "${data.title}" of ₹${Number(data.totalAmount).toLocaleString("en-IN")} has been raised. Due date: ${new Date(data.dueDate).toLocaleDateString("en-IN")}.`,
+    message: `A fee invoice for "${data.title}" of â‚¹${Number(data.totalAmount).toLocaleString("en-IN")} has been raised. Due date: ${new Date(data.dueDate).toLocaleDateString("en-IN")}.`,
     category: "FEE",
   });
 
@@ -5209,94 +5378,347 @@ export async function recordFeePayment(
     amount: number;
     paymentMethod: string;
     transactionRef: string;
+    actorUserId?: string;
+    remarks?: string;
+    terminalId?: string;
+    cardNetwork?: string;
+    authCode?: string;
+    confirmed?: boolean;
+    idempotencyKey?: string;
+    pendingVerification?: boolean;
+    methodDetails?: Record<string, string>;
   }
 ) {
-  if (!data.amount || data.amount <= 0) {
-    throw new Error("Payment amount must be greater than zero.");
-  }
   if (!data.invoiceId) {
     throw new Error("Invoice ID is required to record a fee payment.");
   }
-  if (!data.paymentMethod) {
-    throw new Error("Payment method is required.");
-  }
 
-  return await db.$transaction(async (tx) => {
-    const invoice = await tx.feeInvoice.findFirst({
-      where: { id: data.invoiceId, institutionId },
-    });
+  try {
+    return await db.$transaction(async (tx) => {
+      await lockFeeInvoiceForUpdate(tx, data.invoiceId, institutionId);
+      const invoice = await tx.feeInvoice.findFirst({
+        where: { id: data.invoiceId, institutionId },
+      });
 
-    if (!invoice) {
-      throw new Error("Fee invoice not found or does not belong to this institution.");
-    }
+      if (!invoice) {
+        throw new Error("Fee invoice not found or does not belong to this institution.");
+      }
 
-    if (invoice.status === "PAID" || invoice.outstandingAmount <= 0) {
-      throw new Error(`Invoice ${invoice.invoiceNumber || data.invoiceId} is already fully settled.`);
-    }
+      if (data.studentId && invoice.studentId !== data.studentId) {
+        throw new Error("Fee invoice does not belong to the specified student.");
+      }
 
-    if (data.amount > invoice.outstandingAmount) {
-      throw new Error(`Payment amount (₹${data.amount}) exceeds outstanding balance (₹${invoice.outstandingAmount}).`);
-    }
+      if (invoice.status === "CANCELLED" || invoice.status === "VOID") {
+        throw new Error(`Invoice ${invoice.invoiceNumber || data.invoiceId} is not eligible for collection.`);
+      }
 
-    if (data.transactionRef) {
+      if (invoice.status === "PAID" || invoice.outstandingAmount <= 0) {
+        throw new Error(`Invoice ${invoice.invoiceNumber || data.invoiceId} is already fully settled.`);
+      }
+
+      const collector =
+        data.actorUserId && typeof (tx as any).user?.findUnique === "function"
+          ? await (tx as any).user.findUnique({
+              where: { id: data.actorUserId },
+              select: { name: true, fullName: true },
+            })
+          : null;
+      const collectorName = collector?.fullName || collector?.name || null;
+
+      const validated = validateOfflinePaymentInput({
+        paymentMethod: data.paymentMethod,
+        amount: data.amount,
+        outstandingAmount: invoice.outstandingAmount,
+        transactionRef: data.transactionRef,
+        confirmed: data.confirmed,
+        remarks: data.remarks,
+        terminalId: data.terminalId,
+        cardNetwork: data.cardNetwork,
+        authCode: data.authCode,
+      });
+
+      const finalTransactionRef =
+        validated.transactionRef ||
+        `${validated.channel || "OFFLINE"}-${Date.now()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+
       const existingTx = await tx.feePayment.findFirst({
-        where: { transactionRef: data.transactionRef, institutionId },
+        where: { transactionRef: finalTransactionRef, institutionId },
       });
       if (existingTx) {
-        throw new Error(`Duplicate payment transaction reference: ${data.transactionRef} has already been recorded.`);
+        if (data.idempotencyKey && existingTx.gatewayOrderId === data.idempotencyKey) {
+          const existingReceipt = await tx.feeReceipt.findUnique({
+            where: { feePaymentId: existingTx.id },
+          });
+          return {
+            payment: existingTx,
+            receipt: existingReceipt,
+            status: existingTx.status,
+            studentId: invoice.studentId,
+            invoiceTitle: invoice.title,
+            invoiceNumber: invoice.invoiceNumber,
+            previousPaid: invoice.paidAmount,
+            remainingBalance: invoice.outstandingAmount,
+            collectorName,
+            alreadyProcessed: true,
+          };
+        }
+        throw new Error(`Duplicate payment transaction reference: ${finalTransactionRef} has already been recorded.`);
       }
-    }
 
-    const payment = await tx.feePayment.create({
-      data: {
-        institutionId,
-        invoiceId: data.invoiceId,
-        studentId: data.studentId || invoice.studentId,
-        amount: data.amount,
-        paymentMethod: data.paymentMethod,
-        transactionRef: data.transactionRef || `TXN-${Date.now()}`,
+      const isPendingVerification =
+        Boolean(data.pendingVerification) && validated.normalizedMethod !== "CASH";
+
+      const payment = await tx.feePayment.create({
+        data: {
+          institutionId,
+          invoiceId: data.invoiceId,
+          studentId: data.studentId || invoice.studentId,
+          amount: data.amount,
+          paymentMethod: validated.normalizedMethod,
+          transactionRef: finalTransactionRef,
+          gatewayOrderId: data.idempotencyKey || null,
+          status: isPendingVerification ? "PENDING" : "SUCCESS",
+          backendVerified: !isPendingVerification,
+          verifiedAt: isPendingVerification ? null : new Date(),
+        },
+      });
+
+      if (isPendingVerification) {
+        if (typeof (tx as any).$executeRaw === "function") {
+          await recordAuditLog(tx, {
+            institutionId,
+            userId: data.actorUserId || "admin",
+            action: "OFFLINE_FEE_PAYMENT_PENDING",
+            entityType: "FEE_PAYMENT",
+            entityId: payment.id,
+            newValuesJson: JSON.stringify({
+              invoiceId: data.invoiceId,
+              invoiceNumber: invoice.invoiceNumber,
+              studentId: invoice.studentId,
+              amount: data.amount,
+              paymentMethod: validated.normalizedMethod,
+              transactionRef: finalTransactionRef,
+              remarks: data.remarks || null,
+              methodDetails: data.methodDetails || null,
+              cashierUserId: data.actorUserId || null,
+            }),
+          });
+        }
+
+        return {
+          payment,
+          receipt: null,
+          status: "PENDING",
+          studentId: data.studentId || invoice.studentId,
+          invoiceTitle: invoice.title,
+          invoiceNumber: invoice.invoiceNumber,
+          previousPaid: invoice.paidAmount,
+          remainingBalance: invoice.outstandingAmount,
+          collectorName,
+          alreadyProcessed: false,
+        };
+      }
+
+      const receiptNumber = `REC-${new Date().getFullYear()}-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
+
+      const receipt = await tx.feeReceipt.create({
+        data: {
+          institutionId,
+          feePaymentId: payment.id,
+          receiptNumber,
+          amountPaid: data.amount,
+          paymentMode: validated.normalizedMethod,
+        },
+      });
+
+      const previousPaid = invoice.paidAmount;
+      const newPaid = Math.min(invoice.totalAmount, previousPaid + data.amount);
+      const newOutstanding = Math.max(0, invoice.totalAmount - newPaid);
+      const newStatus = newOutstanding === 0 ? "PAID" : "PARTIAL";
+
+      await tx.feeInvoice.update({
+        where: { id: data.invoiceId },
+        data: {
+          paidAmount: newPaid,
+          outstandingAmount: newOutstanding,
+          status: newStatus,
+        },
+      });
+
+      if (typeof (tx as any).$executeRaw === "function") {
+        await recordAuditLog(tx, {
+          institutionId,
+          userId: data.actorUserId || "admin",
+          action: "OFFLINE_FEE_PAYMENT_CONFIRMED",
+          entityType: "FEE_PAYMENT",
+          entityId: payment.id,
+          newValuesJson: JSON.stringify({
+            invoiceId: data.invoiceId,
+            invoiceNumber: invoice.invoiceNumber,
+            studentId: invoice.studentId,
+            receiptNumber,
+            amount: data.amount,
+            previousPaid,
+            remainingBalance: newOutstanding,
+            paymentMethod: validated.normalizedMethod,
+            channel: validated.channel,
+            transactionRef: finalTransactionRef,
+            remarks: data.remarks || null,
+            terminalId: data.terminalId || null,
+            cardNetwork: data.cardNetwork || null,
+            authCode: data.authCode || null,
+            cashierUserId: data.actorUserId || null,
+          }),
+        });
+      }
+
+      return {
+        payment,
+        receipt,
         status: "SUCCESS",
-        backendVerified: true,
-        verifiedAt: new Date(),
-      },
+        studentId: data.studentId || invoice.studentId,
+        invoiceTitle: invoice.title,
+        invoiceNumber: invoice.invoiceNumber,
+        previousPaid,
+        remainingBalance: newOutstanding,
+        collectorName,
+        alreadyProcessed: false,
+      };
+    }).then(async (result) => {
+      if (!result.alreadyProcessed && result.status === "SUCCESS" && result.receipt) {
+        await notifyStudentAndParents({
+          institutionId,
+          studentIds: [result.studentId],
+          title: `Fee Payment Confirmed: ${result.receipt.receiptNumber}`,
+          message: `Payment of ₹${Number(data.amount).toLocaleString("en-IN")} for ${result.invoiceTitle} (${data.paymentMethod}) has been recorded. Receipt ${result.receipt.receiptNumber} generated.`,
+          category: "FEE",
+        });
+      }
+      return {
+        payment: result.payment,
+        receipt: result.receipt,
+        status: result.status,
+        alreadyProcessed: result.alreadyProcessed,
+        studentId: result.studentId,
+        invoiceTitle: result.invoiceTitle,
+        previousPaid: result.previousPaid,
+        remainingBalance: result.remainingBalance,
+        invoiceNumber: result.invoiceNumber,
+        collectorName: result.collectorName,
+        cashierUserId: data.actorUserId || null,
+      };
     });
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      throw new Error(`Duplicate payment transaction reference: ${data.transactionRef} has already been recorded.`);
+    }
+    throw err;
+  }
+}
 
-    const receiptNumber = `REC-${new Date().getFullYear()}-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
+export async function getDailyFeeCollectionSummary(
+  institutionId: string,
+  dateStr?: string,
+  divisionId?: string
+) {
+  const targetDate = dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+    ? dateStr
+    : new Date().toISOString().slice(0, 10);
+  const dayStart = new Date(`${targetDate}T00:00:00.000Z`);
+  const dayEnd = new Date(`${targetDate}T23:59:59.999Z`);
 
-    const receipt = await tx.feeReceipt.create({
-      data: {
+  const baseWhere: any = {
+    institutionId,
+    createdAt: { gte: dayStart, lte: dayEnd },
+    ...(divisionId
+      ? {
+          invoice: {
+            OR: [
+              { divisionId },
+              { divisionId: null, student: { currentDivisionId: divisionId } },
+            ],
+          },
+        }
+      : {}),
+  };
+
+  const [confirmedPayments, pendingOrFailedCount, auditEntries] = await Promise.all([
+    db.feePayment.findMany({
+      where: { ...baseWhere, status: "SUCCESS" },
+      select: {
+        id: true,
+        amount: true,
+        paymentMethod: true,
+        transactionRef: true,
+        createdAt: true,
+      },
+    }),
+    db.feePayment.count({
+      where: { ...baseWhere, status: { in: ["PENDING", "FAILED"] } },
+    }),
+    db.auditLog.findMany({
+      where: {
         institutionId,
-        feePaymentId: payment.id,
-        receiptNumber,
-        amountPaid: data.amount,
-        paymentMode: data.paymentMethod,
+        action: "OFFLINE_FEE_PAYMENT_CONFIRMED",
+        createdAt: { gte: dayStart, lte: dayEnd },
       },
-    });
-
-    const newPaid = invoice.paidAmount + data.amount;
-    const newOutstanding = Math.max(0, invoice.totalAmount - newPaid);
-    const newStatus = newOutstanding === 0 ? "PAID" : "PARTIAL";
-
-    await tx.feeInvoice.update({
-      where: { id: data.invoiceId },
-      data: {
-        paidAmount: newPaid,
-        outstandingAmount: newOutstanding,
-        status: newStatus,
+      select: {
+        entityId: true,
+        userId: true,
+        user: { select: { fullName: true, email: true } },
       },
-    });
+    }),
+  ]);
 
-    return { payment, receipt, studentId: data.studentId || invoice.studentId, invoiceTitle: invoice.title };
-  }).then(async (result) => {
-    await notifyStudentAndParents({
-      institutionId,
-      studentIds: [result.studentId],
-      title: `Fee Payment Confirmed: ${result.receipt.receiptNumber}`,
-      message: `Payment of ₹${Number(data.amount).toLocaleString("en-IN")} for ${result.invoiceTitle} (${data.paymentMethod}) has been recorded. Receipt ${result.receipt.receiptNumber} generated.`,
-      category: "FEE",
-    });
-    return { payment: result.payment, receipt: result.receipt };
-  });
+  const cashierByPaymentId = new Map<string, { userId: string; name: string }>();
+  for (const log of auditEntries) {
+    if (log.entityId) {
+      cashierByPaymentId.set(log.entityId, {
+        userId: log.userId || "admin",
+        name: log.user?.fullName || log.user?.email || log.userId || "Admin",
+      });
+    }
+  }
+
+  let totalCash = 0;
+  let totalCard = 0;
+  let totalUpi = 0;
+  let totalOtherOnline = 0;
+  const cashierTotals = new Map<string, { cashierId: string; cashierName: string; amount: number; count: number }>();
+
+  for (const p of confirmedPayments) {
+    const amt = Number(p.amount || 0);
+    const channel = resolveOfflineChannel(p.paymentMethod);
+    if (channel === "CASH") totalCash += amt;
+    else if (channel === "CARD") totalCard += amt;
+    else if (channel === "UPI") totalUpi += amt;
+    else totalOtherOnline += amt;
+
+    const cashier = cashierByPaymentId.get(p.id);
+    if (cashier) {
+      const existing = cashierTotals.get(cashier.userId) || {
+        cashierId: cashier.userId,
+        cashierName: cashier.name,
+        amount: 0,
+        count: 0,
+      };
+      existing.amount += amt;
+      existing.count += 1;
+      cashierTotals.set(cashier.userId, existing);
+    }
+  }
+
+  return {
+    date: targetDate,
+    totalCash,
+    totalCard,
+    totalUpi,
+    totalOtherOnline,
+    overallCollection: totalCash + totalCard + totalUpi + totalOtherOnline,
+    transactionCount: confirmedPayments.length,
+    pendingOrFailedCount,
+    cashierBreakdown: Array.from(cashierTotals.values()),
+  };
 }
 
 export async function assignFeeStructure(
@@ -5318,13 +5740,14 @@ export async function assignFeeStructure(
     throw new Error("Fee structure title and a positive total amount are required.");
   }
 
-  // 1. Resolve eligible students
+  // 1. Resolve eligible active students only (exclude ARCHIVED/INACTIVE)
   let targetStudents: { id: string }[] = [];
   if (data.studentIds && data.studentIds.length > 0) {
     targetStudents = await db.student.findMany({
       where: {
         id: { in: data.studentIds },
         institutionId,
+        status: "ACTIVE",
       },
       select: { id: true },
     });
@@ -5332,6 +5755,8 @@ export async function assignFeeStructure(
     const enrollments = await db.enrollment.findMany({
       where: {
         institutionId,
+        status: "ACTIVE",
+        student: { status: "ACTIVE" },
         ...(data.courseId ? { courseId: data.courseId } : {}),
         ...(data.semester !== undefined ? { semester: data.semester } : {}),
         ...(data.sectionId ? { sectionId: data.sectionId } : {}),
@@ -5345,6 +5770,7 @@ export async function assignFeeStructure(
     targetStudents = await db.student.findMany({
       where: {
         institutionId,
+        status: "ACTIVE",
       },
       select: { id: true },
       take: 200,
@@ -5360,10 +5786,11 @@ export async function assignFeeStructure(
     ? data.items
     : [{ description: data.title, amount: data.totalAmount }];
 
-  const currentCount = await db.feeInvoice.count({ where: { institutionId } });
   const year = new Date().getFullYear();
 
   const createdInvoices = await db.$transaction(async (tx) => {
+    await acquireInstitutionAdvisoryLock(tx, institutionId, "fee_invoice_number");
+    const currentCount = await tx.feeInvoice.count({ where: { institutionId } });
     const list = [];
     let idx = 1;
     for (const student of targetStudents) {
@@ -5413,7 +5840,7 @@ export async function assignFeeStructure(
     institutionId,
     studentIds: targetStudents.map((s) => s.id),
     title: `New Fee Invoice Raised: ${data.title}`,
-    message: `A fee invoice for "${data.title}" of ₹${Number(data.totalAmount).toLocaleString("en-IN")} has been generated for your account. Due date: ${dueDate.toLocaleDateString("en-IN")}.`,
+    message: `A fee invoice for "${data.title}" of â‚¹${Number(data.totalAmount).toLocaleString("en-IN")} has been generated for your account. Due date: ${dueDate.toLocaleDateString("en-IN")}.`,
     category: "FEE",
   });
 
@@ -5444,6 +5871,7 @@ export async function applyFeeConcession(
   }
 
   return await db.$transaction(async (tx) => {
+    await lockFeeInvoiceForUpdate(tx, data.invoiceId, institutionId);
     const invoice = await tx.feeInvoice.findFirst({
       where: { id: data.invoiceId, institutionId },
     });
@@ -5457,7 +5885,7 @@ export async function applyFeeConcession(
     }
 
     if (data.concessionAmount > invoice.outstandingAmount) {
-      throw new Error(`Concession amount (₹${data.concessionAmount}) exceeds outstanding balance (₹${invoice.outstandingAmount}).`);
+      throw new Error(`Concession amount (â‚¹${data.concessionAmount}) exceeds outstanding balance (â‚¹${invoice.outstandingAmount}).`);
     }
 
     const newOutstanding = Math.max(0, invoice.outstandingAmount - data.concessionAmount);
@@ -5495,7 +5923,7 @@ export async function applyFeeConcession(
       institutionId,
       studentIds: [updated.studentId],
       title: `Fee Concession Applied: ${updated.invoiceNumber}`,
-      message: `A concession of ₹${Number(data.concessionAmount).toLocaleString("en-IN")} was applied to "${updated.title}". Updated balance due: ₹${Number(updated.outstandingAmount).toLocaleString("en-IN")}.`,
+      message: `A concession of â‚¹${Number(data.concessionAmount).toLocaleString("en-IN")} was applied to "${updated.title}". Updated balance due: â‚¹${Number(updated.outstandingAmount).toLocaleString("en-IN")}.`,
       category: "FEE",
     });
     return updated;
@@ -5515,10 +5943,13 @@ const ALLOCATION_STUDENT_SELECT = {
   currentSection: true,
 } as const;
 
-export async function getHostelAllocations(institutionId: string) {
+export async function getHostelAllocations(institutionId: string, divisionId?: string) {
   try {
     const list = await db.hostelAllocation.findMany({
-      where: { institutionId },
+      where: {
+        institutionId,
+        ...(divisionId ? { student: { currentDivisionId: divisionId } } : {}),
+      },
       include: { student: { select: ALLOCATION_STUDENT_SELECT } },
       orderBy: { allocatedDate: "desc" },
     });
@@ -5563,7 +5994,7 @@ export async function createHostelAllocation(
   );
 
   try {
-    return await db.$transaction(
+    const allocation = await db.$transaction(
       async (tx) => {
         await acquireAllocationLock(tx, "hostel_alloc", institutionId, data.hostelName, data.roomNumber);
 
@@ -5614,6 +6045,21 @@ export async function createHostelAllocation(
       },
       { maxWait: 10000, timeout: 15000 }
     );
+
+    const wardenDetails = data.wardenName
+      ? ` Warden: ${data.wardenName}${data.wardenContact ? ` (${data.wardenContact})` : ""}.`
+      : "";
+    try {
+      await notifyStudentAndParents({
+        institutionId,
+        studentIds: [data.studentId],
+        title: "Hostel Room Allocated",
+        message: `You have been allocated ${data.hostelName}, Room ${data.roomNumber}, Bed ${data.bedNumber}.${wardenDetails}`,
+        category: "SYSTEM",
+      });
+    } catch {}
+
+    return allocation;
   } catch (err: any) {
     if (err?.code === "P2002") {
       throw new Error("Student already has an active hostel allocation. Transfer or vacate first.");
@@ -5623,12 +6069,28 @@ export async function createHostelAllocation(
 }
 
 export async function deleteHostelAllocation(institutionId: string, id: string) {
+  const target = await db.hostelAllocation.findFirst({
+    where: { id, institutionId },
+    select: { id: true, studentId: true, hostelName: true, roomNumber: true, bedNumber: true },
+  });
+  if (!target) {
+    throw new Error("Hostel allocation not found or access denied.");
+  }
   const result = await db.hostelAllocation.deleteMany({
     where: { id, institutionId },
   });
   if (result.count === 0) {
     throw new Error("Hostel allocation not found or access denied.");
   }
+  try {
+    await notifyStudentAndParents({
+      institutionId,
+      studentIds: [target.studentId],
+      title: "Hostel Allocation Removed",
+      message: `Your hostel allocation has been removed: ${target.hostelName}, Room ${target.roomNumber}, Bed ${target.bedNumber}.`,
+      category: "GENERAL",
+    });
+  } catch {}
   return { success: true };
 }
 
@@ -5655,6 +6117,15 @@ export async function vacateHostelBed(institutionId: string, id: string, adminUs
       )
     `;
   } catch {}
+  try {
+    await notifyStudentAndParents({
+      institutionId,
+      studentIds: [target.studentId],
+      title: "Hostel Bed Vacated",
+      message: `Your hostel bed has been vacated: ${target.hostelName}, Room ${target.roomNumber}, Bed ${target.bedNumber}.`,
+      category: "GENERAL",
+    });
+  } catch {}
   return { success: true, message: `Bed ${target.bedNumber} in ${target.hostelName} Room ${target.roomNumber} vacated.` };
 }
 
@@ -5662,10 +6133,13 @@ export async function vacateHostelBed(institutionId: string, id: string, adminUs
 // 20. TRANSPORT
 // ----------------------------------------------------------------------------
 
-export async function getTransportAllocations(institutionId: string) {
+export async function getTransportAllocations(institutionId: string, divisionId?: string) {
   try {
     const list = await db.transportAllocation.findMany({
-      where: { institutionId },
+      where: {
+        institutionId,
+        ...(divisionId ? { student: { currentDivisionId: divisionId } } : {}),
+      },
       include: { student: { select: ALLOCATION_STUDENT_SELECT } },
       orderBy: { routeNumber: "asc" },
     });
@@ -5707,7 +6181,7 @@ export async function createTransportAllocation(
   const capacity = catalogMatch?.capacity || data.vehicleCapacity || 40;
 
   try {
-    return await db.$transaction(
+    const allocation = await db.$transaction(
       async (tx) => {
         await acquireAllocationLock(tx, "transport_alloc", institutionId, data.routeNumber, data.vehicleNumber);
 
@@ -5749,6 +6223,17 @@ export async function createTransportAllocation(
       },
       { maxWait: 10000, timeout: 15000 }
     );
+
+    await notifyTransportAssignment({
+      institutionId,
+      studentIds: [data.studentId],
+      routeName: data.routeName,
+      vehicleNumber: data.vehicleNumber,
+      pickupPoint: data.pickupPoint,
+      pickupTime: data.pickupTime,
+    });
+
+    return allocation;
   } catch (err: any) {
     if (err?.code === "P2002") {
       throw new Error("Student already has an active transport allocation. Revoke existing allocation first.");
@@ -5843,6 +6328,7 @@ export async function processFeeRefund(
   if (!data.reason?.trim()) throw new Error("Refund reason is required.");
 
   return await db.$transaction(async (tx) => {
+    await acquireInstitutionAdvisoryLock(tx, institutionId, "fee_refund");
     const payment = await tx.feePayment.findFirst({
       where: { id: data.paymentId, institutionId },
       include: { invoice: true, student: true },
@@ -5854,7 +6340,15 @@ export async function processFeeRefund(
       throw new Error("Only successful payments can be refunded.");
     }
     if (data.amount > payment.amount) {
-      throw new Error(`Refund amount (₹${data.amount}) exceeds original payment (₹${payment.amount}).`);
+      throw new Error(`Refund amount (â‚¹${data.amount}) exceeds original payment (â‚¹${payment.amount}).`);
+    }
+
+    await lockFeeInvoiceForUpdate(tx, payment.invoiceId, institutionId);
+    const lockedInvoice = await tx.feeInvoice.findFirst({
+      where: { id: payment.invoiceId, institutionId },
+    });
+    if (!lockedInvoice) {
+      throw new Error("Fee invoice not found or does not belong to this institution.");
     }
 
     const key = `fee_refunds:${institutionId}`;
@@ -5866,11 +6360,11 @@ export async function processFeeRefund(
 
     if (alreadyRefunded + data.amount > payment.amount) {
       throw new Error(
-        `Total refunded (₹${alreadyRefunded + data.amount}) exceeds payment amount (₹${payment.amount}).`
+        `Total refunded (â‚¹${alreadyRefunded + data.amount}) exceeds payment amount (â‚¹${payment.amount}).`
       );
     }
 
-    const invoice = payment.invoice;
+    const invoice = lockedInvoice;
     const newPaid = Math.max(0, invoice.paidAmount - data.amount);
     const newOutstanding = Math.min(invoice.totalAmount, invoice.outstandingAmount + data.amount);
     const newStatus = newOutstanding === 0 ? "PAID" : newPaid > 0 ? "PARTIAL" : "UNPAID";
@@ -5920,7 +6414,7 @@ export async function processFeeRefund(
       institutionId,
       studentIds: [refundRecord.studentId],
       title: `Fee Refund Processed: ${refundRecord.invoiceNumber}`,
-      message: `A fee refund of ₹${Number(refundRecord.amount).toLocaleString("en-IN")} for invoice ${refundRecord.invoiceNumber} has been processed (${refundRecord.reason}).`,
+      message: `A fee refund of â‚¹${Number(refundRecord.amount).toLocaleString("en-IN")} for invoice ${refundRecord.invoiceNumber} has been processed (${refundRecord.reason}).`,
       category: "FEE",
     });
     return refundRecord;
@@ -6011,7 +6505,7 @@ export async function transferHostelAllocation(
 
   for (let attempt = 1; attempt <= MAX_TRANSFER_LOCK_ATTEMPTS; attempt++) {
     try {
-      return await db.$transaction(
+      const updated = await db.$transaction(
         async (tx) => {
           const initial = await tx.hostelAllocation.findFirst({
             where: { id: allocationId, institutionId },
@@ -6118,6 +6612,21 @@ export async function transferHostelAllocation(
         },
         { maxWait: 10000, timeout: 15000 }
       );
+
+      const wardenInfo = updated.wardenName
+        ? ` Warden: ${updated.wardenName}${updated.wardenContact ? ` (${updated.wardenContact})` : ""}.`
+        : "";
+      try {
+        await notifyStudentAndParents({
+          institutionId,
+          studentIds: [updated.studentId],
+          title: "Hostel Room Updated",
+          message: `Your hostel allocation has been updated to ${data.hostelName}, Room ${data.roomNumber}, Bed ${data.bedNumber}.${wardenInfo}`,
+          category: "SYSTEM",
+        });
+      } catch {}
+
+      return updated;
     } catch (err) {
       if (err instanceof SourceRoomChangedError) {
         if (attempt < MAX_TRANSFER_LOCK_ATTEMPTS) {
@@ -6323,6 +6832,11 @@ export async function getEvents(institutionId: string) {
     const list = await db.event.findMany({
       where: { institutionId },
       orderBy: { eventDate: "asc" },
+      include: {
+        hostTeacher: {
+          include: { user: true },
+        },
+      },
     });
     return list || [];
   } catch (err: any) {
@@ -6340,8 +6854,22 @@ export async function createEvent(
     eventDate: Date;
     venue: string;
     organizer: string;
+    hostTeacherId?: string;
   }
 ) {
+  let hostTeacher: any = null;
+  if (data.hostTeacherId) {
+    hostTeacher = await db.teacher.findFirst({
+      where: { id: data.hostTeacherId, institutionId },
+      include: { user: true },
+    });
+    if (!hostTeacher) {
+      const err: any = new Error("Selected host faculty is not a teacher in this institution.");
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
   const event = await db.event.create({
     data: {
       institutionId,
@@ -6351,6 +6879,12 @@ export async function createEvent(
       eventDate: data.eventDate,
       venue: data.venue,
       organizer: data.organizer,
+      hostTeacherId: data.hostTeacherId || null,
+    },
+    include: {
+      hostTeacher: {
+        include: { user: true },
+      },
     },
   });
 
@@ -6364,6 +6898,21 @@ export async function createEvent(
     });
   } catch (notifErr: any) {
     console.warn("[createEvent] Notification warning:", notifErr?.message || notifErr);
+  }
+
+  // Notify the host teacher if one is assigned
+  if (hostTeacher?.userId) {
+    try {
+      await sendNotification({
+        institutionId,
+        title: "You are assigned as Campus Event Host",
+        message: `You have been assigned as the host faculty for "${event.title}" on ${new Date(event.eventDate).toLocaleDateString("en-IN")} at ${event.venue}.`,
+        category: "EVENT",
+        recipientUserIds: [hostTeacher.userId],
+      });
+    } catch (notifErr: any) {
+      console.warn("[createEvent] Host teacher notification warning:", notifErr?.message || notifErr);
+    }
   }
 
   return event;
@@ -6688,7 +7237,7 @@ export async function getApprovalRequests(institutionId: string, status?: string
         requestType: "STUDENT_ADMISSION",
         status: app.status === "SUBMITTED" || app.status === "UNDER_REVIEW" ? "PENDING" : app.status,
         title: `Admission Application: ${app.fullName}`,
-        description: `Application #${app.applicationNumber} • Course: ${app.course?.name || "General"} (${app.academicYear?.name || "Academic Year"})`,
+        description: `Application #${app.applicationNumber} â€¢ Course: ${app.course?.name || "General"} (${app.academicYear?.name || "Academic Year"})`,
         adminRemarks: extra?.remarks || (app as any).remarks || undefined,
         createdAt: app.createdAt,
         reviewedAt: (app as any).reviewedAt || undefined,
@@ -6837,9 +7386,12 @@ export async function processApprovalRequest(
 
     // Status is APPROVED: Execute Atomic Student & User Provisioning
     const result = await db.$transaction(async (tx) => {
+      await lockAdmissionForUpdate(tx, requestId, institutionId);
+      await acquireInstitutionAdvisoryLock(tx, institutionId, "student_number");
+
       // Re-validate and ensure exclusive processing
-      const app = await tx.admissionApplication.findUnique({
-        where: { id: requestId },
+      const app = await tx.admissionApplication.findFirst({
+        where: { id: requestId, institutionId },
       });
       if (!app || (app.status !== "SUBMITTED" && app.status !== "UNDER_REVIEW")) {
         if (app?.status === "APPROVED") {
@@ -6922,8 +7474,9 @@ export async function processApprovalRequest(
         });
       }
 
-      // If student profile does not exist yet, generate collision-free rollNumber & admissionNumber
+      // If student profile does not exist yet, enforce capacity and generate collision-free rollNumber & admissionNumber
       if (!student) {
+        await assertStudentRegistrationCapacity(tx, institutionId);
         const existingStudentCount = await tx.student.count({
           where: { institutionId },
         });
@@ -7159,9 +7712,15 @@ export async function processApprovalRequest(
         }
       }
 
-      await tx.$executeRaw`
-        UPDATE admission_applications SET remarks = ${adminRemarks || "Application approved. Student enrolled."}, "reviewedByUserId" = ${effectiveReviewerUserId}, "reviewedAt" = NOW() WHERE id = ${requestId}
-      `;
+      try {
+        await tx.$executeRaw`
+          UPDATE admission_applications
+          SET remarks = ${adminRemarks || "Application approved. Student enrolled."}, "reviewedByUserId" = ${effectiveReviewerUserId}, "reviewedAt" = NOW()
+          WHERE id = ${requestId} AND "institutionId" = ${institutionId}
+        `;
+      } catch (err: any) {
+        console.warn("[processApprovalRequest] Non-blocking remarks/reviewer metadata sync:", err?.message || err);
+      }
 
       // Audit log
       await recordAuditLog(tx, {
@@ -7342,60 +7901,26 @@ export async function archiveOrDeleteStudent(
     throw new Error("Student not found or access denied.");
   }
 
-  // Check for tenant-scoped dependent records (attendance, fees, exams)
+  // Check for tenant-scoped dependent records without swallowing errors
+  const dependentChecks: Array<{ label: string; check: () => Promise<number> }> = [
+    { label: "attendance records", check: () => db.attendanceRecord.count({ where: { studentId, institutionId } }) },
+    { label: "fee payment records", check: () => db.feePayment.count({ where: { studentId, institutionId } }) },
+    { label: "fee invoice records", check: () => db.feeInvoice.count({ where: { studentId, institutionId } }) },
+    { label: "examination results", check: () => db.examResult.count({ where: { studentId, institutionId } }) },
+    { label: "enrollment records", check: () => db.enrollment.count({ where: { studentId, institutionId } }) },
+    { label: "assessment records", check: () => db.assessmentRecord.count({ where: { studentId, institutionId } }) },
+  ];
+
   let hasHistoricalRecords = false;
   let dependentReason = "";
 
-  try {
-    let count = 0;
-    try {
-      count = await db.attendanceRecord.count({ where: { studentId, institutionId } });
-    } catch {
-      const attCount: any[] = await db.$queryRaw`
-        SELECT count(*) as count FROM attendance_records WHERE "studentId" = ${studentId} AND "institutionId" = ${institutionId}
-      `;
-      count = parseInt(attCount[0]?.count || "0", 10);
-    }
+  for (const dep of dependentChecks) {
+    const count = await dep.check();
     if (count > 0) {
       hasHistoricalRecords = true;
-      dependentReason = "attendance records";
+      dependentReason = dep.label;
+      break;
     }
-  } catch {}
-
-  if (!hasHistoricalRecords) {
-    try {
-      let count = 0;
-      try {
-        count = await db.feePayment.count({ where: { studentId, institutionId } });
-      } catch {
-        const feeCount: any[] = await db.$queryRaw`
-          SELECT count(*) as count FROM fee_payments WHERE "studentId" = ${studentId} AND "institutionId" = ${institutionId}
-        `;
-        count = parseInt(feeCount[0]?.count || "0", 10);
-      }
-      if (count > 0) {
-        hasHistoricalRecords = true;
-        dependentReason = "fee payment records";
-      }
-    } catch {}
-  }
-
-  if (!hasHistoricalRecords) {
-    try {
-      let count = 0;
-      try {
-        count = await db.examResult.count({ where: { studentId, institutionId } });
-      } catch {
-        const examCount: any[] = await db.$queryRaw`
-          SELECT count(*) as count FROM exam_results WHERE "studentId" = ${studentId} AND "institutionId" = ${institutionId}
-        `;
-        count = parseInt(examCount[0]?.count || "0", 10);
-      }
-      if (count > 0) {
-        hasHistoricalRecords = true;
-        dependentReason = "examination results";
-      }
-    } catch {}
   }
 
   if (hasHistoricalRecords && mode === "DELETE") {
@@ -8143,7 +8668,24 @@ export async function getCampusServicesOverview(institutionId: string) {
 // 24. ROLES, PERMISSIONS & AUDIT LOGS
 // ----------------------------------------------------------------------------
 
-export async function getAuditLogs(institutionId: string, take = 50) {
+export async function getAuditLogsCount(institutionId: string): Promise<number> {
+  try {
+    const rows: Array<{ total: number }> = await db.$queryRaw`
+      SELECT (
+        (SELECT COUNT(*)::int FROM audit_logs WHERE "institutionId"::text = ${institutionId}) +
+        (SELECT COUNT(*)::int FROM "AuditLog" WHERE "institutionId"::text = ${institutionId})
+      )::int AS total;
+    `;
+    return rows?.[0]?.total ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function getAuditLogs(institutionId: string, take = 50, page = 1) {
+  const safeTake = clampLimit(take, 50, 100);
+  const safePage = clampPage(page, 1);
+  const offset = (safePage - 1) * safeTake;
   try {
     const rawList: any = await db.$queryRaw`
       SELECT
@@ -8171,8 +8713,9 @@ export async function getAuditLogs(institutionId: string, take = 50) {
         "ipAddress"
       FROM "AuditLog"
       WHERE "institutionId"::text = ${institutionId}
-      ORDER BY "createdAt" DESC
-      LIMIT ${take};
+      ORDER BY "createdAt" DESC, id DESC
+      LIMIT ${safeTake}
+      OFFSET ${offset};
     `;
 
     if (rawList && Array.isArray(rawList)) {
@@ -8220,7 +8763,17 @@ export async function createAuditLog(data: {
 // ----------------------------------------------------------------------------
 // 25. GATE MANAGEMENT & CAMPUS SECURITY
 // ----------------------------------------------------------------------------
-export async function getCampusInOutLogs(institutionId: string, take = 50) {
+export async function getCampusInOutLogsCount(institutionId: string): Promise<number> {
+  try {
+    return await db.campusInOutLog.count({ where: { institutionId } });
+  } catch {
+    return 0;
+  }
+}
+
+export async function getCampusInOutLogs(institutionId: string, take = 50, skip = 0) {
+  const safeTake = clampLimit(take, 50, 100);
+  const safeSkip = typeof skip === "number" && Number.isFinite(skip) && skip >= 0 ? Math.floor(skip) : 0;
   try {
     return await db.campusInOutLog.findMany({
       where: { institutionId },
@@ -8229,8 +8782,9 @@ export async function getCampusInOutLogs(institutionId: string, take = 50) {
           select: { id: true, fullName: true, rollNumber: true },
         },
       },
-      orderBy: { timestamp: "desc" },
-      take,
+      orderBy: [{ timestamp: "desc" }, { id: "desc" }],
+      skip: safeSkip,
+      take: safeTake,
     });
   } catch (err: any) {
     console.warn("Campus in-out log query fallback:", err.message);
@@ -8262,7 +8816,7 @@ export async function createCampusInOutLog(
 // Safe registry for visitor passes
 const globalVisitorPassRegistry: Map<string, any[]> = new Map();
 
-export async function getVisitorPasses(institutionId: string, take = 50) {
+function ensureVisitorPassesList(institutionId: string): any[] {
   let list = globalVisitorPassRegistry.get(institutionId);
   if (!list) {
     list = [
@@ -8320,7 +8874,18 @@ export async function getVisitorPasses(institutionId: string, take = 50) {
     ];
     setBoundedMap(globalVisitorPassRegistry, institutionId, list, 200);
   }
-  return list.slice(0, take);
+  return list;
+}
+
+export async function getVisitorPassesCount(institutionId: string): Promise<number> {
+  return ensureVisitorPassesList(institutionId).length;
+}
+
+export async function getVisitorPasses(institutionId: string, take = 50, skip = 0) {
+  const safeTake = clampLimit(take, 50, 100);
+  const safeSkip = typeof skip === "number" && Number.isFinite(skip) && skip >= 0 ? Math.floor(skip) : 0;
+  const list = ensureVisitorPassesList(institutionId);
+  return list.slice(safeSkip, safeSkip + safeTake);
 }
 
 export async function createVisitorPass(
@@ -8750,4 +9315,5 @@ export async function getAdminAssignments(institutionId: string) {
     return [];
   }
 }
+
 

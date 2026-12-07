@@ -181,10 +181,11 @@ export async function PUT(req: NextRequest) {
             }
           }
 
-          const activeEnrollmentIds = Array.from(activeByStudent.values()).map((e) => e.id);
-          if (activeEnrollmentIds.length > 0) {
+          // Close ALL active enrollments for promoted students (prevents stale duplicate ACTIVE rows)
+          const allActiveEnrollmentIds = activeEnrollments.map((e) => e.id);
+          if (allActiveEnrollmentIds.length > 0) {
             await tx.enrollment.updateMany({
-              where: { id: { in: activeEnrollmentIds }, institutionId },
+              where: { id: { in: allActiveEnrollmentIds }, institutionId, status: "ACTIVE" },
               data: {
                 status: "PROMOTED",
                 completedDate: new Date(),
@@ -214,13 +215,13 @@ export async function PUT(req: NextRequest) {
         }
 
         const batchUpdated = await tx.promotionBatch.updateMany({
-          where: { id: targetBatchId, institutionId },
+          where: { id: targetBatchId, institutionId, status: { not: "EXECUTED" } },
           data: {
             status: "EXECUTED",
           },
         });
         if (batchUpdated.count === 0) {
-          throw new Error("Promotion batch not found or access denied.");
+          throw new Error("Promotion batch was already executed or access denied.");
         }
       });
 

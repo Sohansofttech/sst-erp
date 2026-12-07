@@ -139,6 +139,30 @@ export function validateAcademicSettings(settings: any): DivisionBrandingSetting
 }
 
 /**
+ * Computes division counts using direct child-table counts.
+ *
+ * Several child tables (Student, Course, Enrollment, FeeInvoice) store
+ * institutionId as TEXT in some databases while InstitutionDivision and other
+ * children use UUID. A composite (divisionId, institutionId) `_count` join then
+ * raises Postgres 42883 (uuid = text). Counting each child table directly avoids
+ * that join while preserving the `_count` response shape.
+ */
+async function getDivisionCounts(institutionId: string, divisionId: string) {
+  const [classes, departments, courses, students, enrollments, feeInvoices, staffAssignments, memberships] =
+    await Promise.all([
+      db.class.count({ where: { institutionId, divisionId } }),
+      db.department.count({ where: { institutionId, divisionId } }),
+      db.course.count({ where: { institutionId, divisionId } }),
+      db.student.count({ where: { institutionId, currentDivisionId: divisionId } }),
+      db.enrollment.count({ where: { institutionId, divisionId } }),
+      db.feeInvoice.count({ where: { institutionId, divisionId } }),
+      db.staffDivisionAssignment.count({ where: { institutionId, divisionId } }),
+      db.divisionMembership.count({ where: { institutionId, divisionId } }),
+    ]);
+  return { classes, departments, courses, students, enrollments, feeInvoices, staffAssignments, memberships };
+}
+
+/**
  * Lists divisions belonging to the verified institution.
  */
 export async function listDivisions(
@@ -168,26 +192,20 @@ export async function listDivisions(
 
   const divisions = await db.institutionDivision.findMany({
     where,
-    include: options.includeCounts
-      ? {
-          _count: {
-            select: {
-              classes: true,
-              departments: true,
-              courses: true,
-              students: true,
-              enrollments: true,
-              feeInvoices: true,
-              staffAssignments: true,
-              memberships: true,
-            },
-          },
-        }
-      : undefined,
     orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
   });
 
-  return divisions;
+  if (!options.includeCounts) {
+    return divisions;
+  }
+
+  // Attach counts without any cross-type composite join.
+  return await Promise.all(
+    divisions.map(async (division) => ({
+      ...division,
+      _count: await getDivisionCounts(institutionId, division.id),
+    }))
+  );
 }
 
 /**
@@ -199,27 +217,16 @@ export async function getDivisionById(institutionId: string, divisionId: string)
       id: divisionId,
       institutionId,
     },
-    include: {
-      _count: {
-        select: {
-          classes: true,
-          students: true,
-          enrollments: true,
-          feeInvoices: true,
-          staffAssignments: true,
-          memberships: true,
-          departments: true,
-          courses: true,
-        },
-      },
-    },
   });
 
   if (!division) {
     throw new ForbiddenError("Division not found in this institution.");
   }
 
-  return division;
+  return {
+    ...division,
+    _count: await getDivisionCounts(institutionId, division.id),
+  };
 }
 
 /**
@@ -310,15 +317,11 @@ export async function createDivision(
         logoUrl: input.logoUrl?.trim() || null,
         academicSettings: cleanSettings ? (cleanSettings as any) : undefined,
       },
-      include: {
-        _count: {
-          select: {
-            classes: true,
-            students: true,
-            enrollments: true,
-          },
-        },
-      },
+      // NOTE: Do NOT include a `_count` projection here. A newly created division
+      // always has zero related rows, and the composite (divisionId, institutionId)
+      // _count join breaks on databases where child tables (Student, Course) store
+      // institutionId as TEXT while InstitutionDivision.institutionId is UUID
+      // (Postgres error 42883: operator does not exist: uuid = text).
     });
 
     return created;

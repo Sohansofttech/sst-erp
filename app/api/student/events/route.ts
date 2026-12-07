@@ -13,6 +13,7 @@ export async function GET(req: NextRequest) {
         institutionId: session.institutionId,
       },
       orderBy: { eventDate: "asc" },
+      take: 100,
     });
 
     return NextResponse.json({

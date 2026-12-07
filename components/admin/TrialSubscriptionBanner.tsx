@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import React from "react";
 import Link from "next/link";
@@ -8,11 +8,9 @@ import { Badge } from "@/components/ui/badge";
 import {
   Sparkles,
   Clock,
-  Calendar,
   AlertTriangle,
   ArrowRight,
   ShieldCheck,
-  CheckCircle2,
   CreditCard,
 } from "lucide-react";
 
@@ -99,11 +97,11 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
                 </p>
                 <p className="text-[11px] text-red-700">
                   Started {startDateFormatted}
-                  {subscription.endsAt ? ` · Scheduled end ${expiryDateFormatted}` : ""}
+                  {subscription.endsAt ? ` Â· Scheduled end ${expiryDateFormatted}` : ""}
                 </p>
               </div>
             </div>
-            <Link href="/subscription">
+            <Link href="/subscriptions">
               <Button className="bg-red-700 hover:bg-red-800 text-white font-semibold text-xs h-9 px-4">
                 <CreditCard className="w-4 h-4 mr-1.5" /> Review Subscription
               </Button>
@@ -163,16 +161,16 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
                 </p>
                 <div className="flex flex-wrap items-center gap-4 pt-1 text-[11px] text-[#92400E]">
                   <span><strong>Start Date:</strong> {startDateFormatted}</span>
-                  <span>•</span>
+                  <span>â€¢</span>
                   <span><strong>Expiry Date:</strong> {expiryDateFormatted}</span>
-                  <span>•</span>
+                  <span>â€¢</span>
                   <span><strong>Remaining Days:</strong> 0 days</span>
                 </div>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0 self-end md:self-center">
-              <Link href="/subscription">
+              <Link href="/subscriptions">
                 <Button className="bg-[#F5A000] hover:bg-[#D98E00] text-white font-bold text-xs h-9 px-4 shadow-sm">
                   <CreditCard className="w-4 h-4 mr-1.5" /> Upgrade / Activate Subscription
                 </Button>
@@ -218,16 +216,16 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
 
                 <div className="flex flex-wrap items-center gap-4 pt-1 text-[11px] text-[#CBD5E1]">
                   <span><strong className="text-white">Trial Started:</strong> {startDateFormatted}</span>
-                  <span>•</span>
+                  <span>â€¢</span>
                   <span><strong className="text-white">Trial Expiry:</strong> {expiryDateFormatted}</span>
-                  <span>•</span>
+                  <span>â€¢</span>
                   <span><strong className="text-white">Status:</strong> {subscription.statusLabel || "Free Trial"}</span>
                 </div>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0 self-start lg:self-center">
-              <Link href="/subscription">
+              <Link href="/subscriptions">
                 <Button className="bg-[#F5A000] hover:bg-[#D98E00] text-white font-bold text-xs h-9 px-4 shadow-sm">
                   View Subscription & Upgrade <ArrowRight className="w-3.5 h-3.5 ml-1.5" />
                 </Button>
@@ -253,7 +251,7 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
               {subscription.statusLabel}
             </Badge>
           </div>
-          <Link href="/subscription" className="text-[#F5A000] hover:underline font-semibold flex items-center gap-1">
+          <Link href="/subscriptions" className="text-[#F5A000] hover:underline font-semibold flex items-center gap-1">
             Manage Subscription <ArrowRight className="w-3 h-3" />
           </Link>
         </div>
@@ -261,3 +259,4 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
     </Card>
   );
 };
+

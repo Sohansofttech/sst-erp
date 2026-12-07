@@ -76,6 +76,7 @@ export async function GET(req: NextRequest) {
         assessmentName: { startsWith: "MONTESSORI:" },
       },
       orderBy: { conductedDate: "desc" },
+      take: 1000,
     });
 
     // Parse observations from assessment records
@@ -197,51 +198,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Resolve or find default subject for Montessori developmental record
-    let subject = await db.subject.findFirst({
-      where: { institutionId },
-    });
-
-    if (!subject) {
-      subject = await db.subject.create({
-        data: {
-          institutionId,
-          name: "Early Childhood Development",
-          code: "MONT-ECD",
-          type: "CORE_THEORY",
-          credits: 1,
-        },
-      });
-    }
-
-    // Resolve enrollment
-    let enrollmentId = student.enrollments[0]?.id;
-    if (!enrollmentId) {
-      // Find or create active enrollment for student
-      const ay = await db.academicYear.findFirst({
-        where: { institutionId },
-        orderBy: { startDate: "desc" },
-      });
-      if (ay) {
-        const enr = await (db.enrollment as any).create({
-          data: {
-            institutionId,
-            studentId,
-            academicYearId: ay.id,
-            status: "ACTIVE",
-          },
-        });
-        enrollmentId = enr.id;
-      }
-    }
-
-    if (!enrollmentId) {
-      return NextResponse.json(
-        { success: false, error: "Cannot record milestone without an active academic year enrollment." },
-        { status: 400 }
-      );
-    }
-
+    // Persist subject/enrollment lookup/creation and milestone observation atomically
     const assessmentIdentifier = `MONTESSORI:${milestoneId}::${milestoneDef.title}`;
     const scoreVal = status === "MASTERED" ? 3 : status === "WORKING_ON" ? 2 : 1;
     const observationPayload = JSON.stringify({
@@ -252,27 +209,66 @@ export async function POST(req: NextRequest) {
       recordedAt: new Date().toISOString(),
     });
 
-    // Tenant-safe persistence: Check if observation already exists for this student & milestone
-    const existing = await db.assessmentRecord.findFirst({
-      where: {
-        institutionId,
-        studentId,
-        assessmentName: assessmentIdentifier,
-      },
-    });
+    const savedRecord = await db.$transaction(async (tx) => {
+      let subject = await tx.subject.findFirst({
+        where: { institutionId },
+      });
 
-    let savedRecord;
-    if (existing) {
-      savedRecord = await db.assessmentRecord.update({
-        where: { id: existing.id },
-        data: {
-          marksObtained: scoreVal,
-          remarks: observationPayload,
-          conductedDate: new Date(),
+      if (!subject) {
+        subject = await tx.subject.create({
+          data: {
+            institutionId,
+            name: "Early Childhood Development",
+            code: "MONT-ECD",
+            type: "CORE_THEORY",
+            credits: 1,
+          },
+        });
+      }
+
+      let enrollmentId = student.enrollments[0]?.id;
+      if (!enrollmentId) {
+        const ay = await tx.academicYear.findFirst({
+          where: { institutionId },
+          orderBy: { startDate: "desc" },
+        });
+        if (ay) {
+          const enr = await (tx.enrollment as any).create({
+            data: {
+              institutionId,
+              studentId,
+              academicYearId: ay.id,
+              status: "ACTIVE",
+            },
+          });
+          enrollmentId = enr.id;
+        }
+      }
+
+      if (!enrollmentId) {
+        throw new Error("NO_ACTIVE_ENROLLMENT");
+      }
+
+      const existing = await tx.assessmentRecord.findFirst({
+        where: {
+          institutionId,
+          studentId,
+          assessmentName: assessmentIdentifier,
         },
       });
-    } else {
-      savedRecord = await db.assessmentRecord.create({
+
+      if (existing) {
+        return tx.assessmentRecord.update({
+          where: { id: existing.id },
+          data: {
+            marksObtained: scoreVal,
+            remarks: observationPayload,
+            conductedDate: new Date(),
+          },
+        });
+      }
+
+      return tx.assessmentRecord.create({
         data: {
           institutionId,
           studentId,
@@ -285,6 +281,18 @@ export async function POST(req: NextRequest) {
           conductedDate: new Date(),
         },
       });
+    }).catch((txErr: unknown) => {
+      if (txErr instanceof Error && txErr.message === "NO_ACTIVE_ENROLLMENT") {
+        return null;
+      }
+      throw txErr;
+    });
+
+    if (!savedRecord) {
+      return NextResponse.json(
+        { success: false, error: "Cannot record milestone without an active academic year enrollment." },
+        { status: 400 }
+      );
     }
 
     return NextResponse.json(

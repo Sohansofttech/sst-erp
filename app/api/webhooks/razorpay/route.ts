@@ -13,6 +13,7 @@ import {
   settleCapturedSubscriptionPayment,
 } from "@/lib/billing/subscription-settlement";
 import { markFeePaymentFailed, settleCapturedFeePayment } from "@/lib/services/fee-payment.service";
+import { attachKnownSubscriptionOrder } from "@/lib/billing/subscription-order-recovery";
 
 const SUBSCRIPTION_WEBHOOK_PROVIDER = "RAZORPAY_SUBSCRIPTION";
 
@@ -132,10 +133,31 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const orderPayment = await db.payment.findUnique({
+    let orderPayment = await db.payment.findUnique({
       where: { providerOrderId: payment.order_id },
       include: { invoice: { select: { id: true, institutionId: true } } },
     });
+    if (!orderPayment) {
+      const recoveryNotes = payment.notes;
+      const invoiceId = typeof recoveryNotes?.invoice_id === "string" ? recoveryNotes.invoice_id.trim() : "";
+      const institutionId = typeof recoveryNotes?.institution_id === "string" ? recoveryNotes.institution_id.trim() : "";
+      const attached = invoiceId && institutionId
+        ? await attachKnownSubscriptionOrder({
+            orderId: payment.order_id,
+            invoiceId,
+            institutionId,
+            amount: payment.amount,
+            currency: payment.currency,
+            notes: recoveryNotes,
+          })
+        : false;
+      if (attached) {
+        orderPayment = await db.payment.findUnique({
+          where: { providerOrderId: payment.order_id },
+          include: { invoice: { select: { id: true, institutionId: true } } },
+        });
+      }
+    }
     if (!orderPayment || orderPayment.provider !== "RAZORPAY_TEST") {
       return NextResponse.json({ success: false, error: "The payment order was not found." }, { status: 404 });
     }

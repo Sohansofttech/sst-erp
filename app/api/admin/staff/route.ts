@@ -42,7 +42,8 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const staff = await getStaff(institutionId);
+    const includeArchived = req.nextUrl.searchParams.get("includeArchived") === "true";
+    const staff = await getStaff(institutionId, { includeArchived });
 
     return NextResponse.json({
       success: true,
@@ -131,7 +132,13 @@ export async function POST(req: NextRequest) {
       invitationSent: (staffMember as any).invitationSent,
       previewUrl: (staffMember as any).previewUrl,
     });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.code === "P2002") {
+      return NextResponse.json(
+        { success: false, error: "A staff member with the same employee ID or email already exists." },
+        { status: 409 }
+      );
+    }
     return apiErrorResponse(error, "Failed to process staff request.");
   }
 }

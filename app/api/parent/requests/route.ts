@@ -34,6 +34,7 @@ export async function GET(req: NextRequest) {
         requestType: "STUDENT_LEAVE",
       },
       orderBy: { createdAt: "desc" },
+      take: 200,
     });
 
     const parsedLeaves: any[] = [];

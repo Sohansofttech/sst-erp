@@ -34,6 +34,7 @@ export async function GET(req: NextRequest) {
           },
         },
         orderBy: { sessionDate: "desc" },
+        take: 100,
       }),
       db.approvalRequest.findMany({
         where: {

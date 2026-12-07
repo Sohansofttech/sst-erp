@@ -2,8 +2,8 @@ import { Suspense } from "react";
 import { verifyPortalPageAccess } from "@/lib/security/portal-page-guard";
 import { PortalLoadingSkeleton } from "@/components/shared/PortalLoadingSkeleton";
 import { PortalShell } from "@/components/layout/PortalLayout";
-import { getPortalBrandingProviderKey } from "@/lib/portal-branding";
 import { PortalBrandingProvider } from "@/components/layout/PortalBrandingProvider";
+import { getPortalBrandingProviderKey } from "@/lib/portal-branding";
 
 async function ParentAccessGuard({ children }: { children: React.ReactNode }) {
   const auth = await verifyPortalPageAccess("PARENT");

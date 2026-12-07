@@ -185,7 +185,10 @@ export async function verifyAdminPageAccess(): Promise<VerifiedAdminPageAuth | n
     redirect(getRoleLandingRoute(liveRole));
   }
 
-  const institutionId = dbUser.institutionId || session.institutionId;
+  if (dbUser.institutionId && session.institutionId && dbUser.institutionId !== session.institutionId) {
+    redirect("/login?error=forbidden");
+  }
+  const institutionId = dbUser.institutionId;
   if (!institutionId) {
     redirect("/admin/login?error=no_institution");
   }

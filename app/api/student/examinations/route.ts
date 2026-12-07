@@ -44,6 +44,7 @@ export async function GET(req: NextRequest) {
         slots: { orderBy: { examDate: "asc" } },
         admitCards: { where: { studentId } },
       },
+      take: 100,
     });
 
     // 2. Hall Ticket (Admit card) details
@@ -61,7 +62,8 @@ export async function GET(req: NextRequest) {
     });
 
     // 3. Past examination results (ONLY published examination schedules)
-    const [results, moderationRecords] = await Promise.all([
+    const RESULTS_LIMIT = 500;
+    const [results, moderationRecords, totalResults] = await Promise.all([
       db.examResult.findMany({
         where: {
           studentId,
@@ -75,6 +77,7 @@ export async function GET(req: NextRequest) {
           examSchedule: true,
         },
         orderBy: { publishedAt: "desc" },
+        take: RESULTS_LIMIT,
       }),
       db.approvalRequest.findMany({
         where: {
@@ -83,6 +86,15 @@ export async function GET(req: NextRequest) {
         },
         select: {
           requestedDataJson: true,
+        },
+      }),
+      db.examResult.count({
+        where: {
+          studentId,
+          institutionId: session.institutionId,
+          examSchedule: {
+            isPublished: true,
+          },
         },
       }),
     ]);
@@ -151,6 +163,11 @@ export async function GET(req: NextRequest) {
         }),
         cgpa,
         supplementaryExams: supplementaryResults,
+        resultsPagination: {
+          limit: RESULTS_LIMIT,
+          total: totalResults,
+          hasMore: totalResults > results.length,
+        },
       },
     }, {
       headers: {

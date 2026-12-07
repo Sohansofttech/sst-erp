@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import db from "@/lib/db";
 import { BillingIntegrationError } from "@/lib/billing/razorpay";
+import { lockFeeInvoiceForUpdate } from "@/lib/db/concurrency";
 
 function paymentMethodLabel(method: unknown) {
   if (typeof method !== "string") return "RAZORPAY";
@@ -33,14 +34,28 @@ export async function settleCapturedFeePayment(input: {
       throw new BillingIntegrationError("The fee payment order was not found.", 404, "FEE_PAYMENT_ORDER_NOT_FOUND");
     }
 
-    if (payment.status === "SUCCESS" && payment.backendVerified) {
-      if (payment.transactionRef !== input.paymentId) {
+    await lockFeeInvoiceForUpdate(tx, payment.invoiceId, payment.institutionId);
+    const [lockedInvoice, lockedPayment] = await Promise.all([
+      tx.feeInvoice.findFirst({
+        where: { id: payment.invoiceId, institutionId: payment.institutionId },
+      }),
+      tx.feePayment.findFirst({
+        where: { id: payment.id, institutionId: payment.institutionId },
+      }),
+    ]);
+    if (!lockedInvoice) {
+      throw new BillingIntegrationError("The fee invoice was not found.", 404, "FEE_INVOICE_NOT_FOUND");
+    }
+    const activePayment = lockedPayment ?? payment;
+
+    if (activePayment.status === "SUCCESS" && activePayment.backendVerified) {
+      if (activePayment.transactionRef !== input.paymentId) {
         throw new BillingIntegrationError("This fee order was already settled with another payment.", 409, "FEE_ORDER_ALREADY_SETTLED");
       }
-      return { alreadyProcessed: true, receiptNumber: (await tx.feeReceipt.findUnique({ where: { feePaymentId: payment.id }, select: { receiptNumber: true } }))?.receiptNumber ?? null };
+      return { alreadyProcessed: true, receiptNumber: (await tx.feeReceipt.findUnique({ where: { feePaymentId: activePayment.id }, select: { receiptNumber: true } }))?.receiptNumber ?? null };
     }
 
-    const amount = Number(payment.amount);
+    const amount = Number(activePayment.amount);
     if (
       input.currency !== "INR" ||
       !Number.isFinite(amount) ||
@@ -50,22 +65,22 @@ export async function settleCapturedFeePayment(input: {
       throw new BillingIntegrationError("The fee payment amount or currency does not match the server invoice.", 409, "FEE_PAYMENT_AMOUNT_MISMATCH");
     }
 
-    if (payment.invoice.institutionId !== payment.institutionId || payment.invoice.studentId !== payment.studentId) {
+    if (lockedInvoice.institutionId !== payment.institutionId || lockedInvoice.studentId !== payment.studentId) {
       throw new BillingIntegrationError("The fee payment belongs to a mismatched invoice or institution.", 409, "FEE_PAYMENT_TENANT_MISMATCH");
     }
 
-    if (payment.invoice.outstandingAmount <= 0) {
+    if (lockedInvoice.outstandingAmount <= 0) {
       throw new BillingIntegrationError("This invoice is already fully settled.", 409, "FEE_INVOICE_ALREADY_PAID");
     }
-    if (amount > payment.invoice.outstandingAmount) {
+    if (amount > lockedInvoice.outstandingAmount) {
       throw new BillingIntegrationError("The payment amount exceeds the invoice's remaining balance.", 409, "FEE_PAYMENT_AMOUNT_EXCEEDS_OUTSTANDING");
     }
 
     const paidAmount = Math.min(
-      payment.invoice.totalAmount,
-      payment.invoice.paidAmount + amount,
+      lockedInvoice.totalAmount,
+      lockedInvoice.paidAmount + amount,
     );
-    const outstandingAmount = Math.max(0, payment.invoice.totalAmount - paidAmount);
+    const outstandingAmount = Math.max(0, lockedInvoice.totalAmount - paidAmount);
 
     const updatedPayment = await tx.feePayment.update({
       where: { id: payment.id },

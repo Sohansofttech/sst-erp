@@ -553,6 +553,7 @@ async function resolveTeacherSessionInternal(
             SELECT id, user_id, institution_id, active_role, expires_at, revoked_at
             FROM teacher_portal_sessions
             WHERE token_hash = ${tokenHash}
+              AND institution_id = ${institution.id}
               AND revoked_at IS NULL
               AND expires_at > NOW()
             LIMIT 1

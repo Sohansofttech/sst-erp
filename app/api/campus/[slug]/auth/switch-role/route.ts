@@ -113,6 +113,7 @@ export async function POST(
             token_hash = ${newTokenHash},
             updated_at = NOW()
         WHERE token_hash = ${oldTokenHash}
+          AND institution_id = ${payload.institutionId}
           AND revoked_at IS NULL
           AND expires_at > NOW()
       `

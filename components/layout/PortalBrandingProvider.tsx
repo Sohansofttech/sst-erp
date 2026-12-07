@@ -28,7 +28,6 @@ export {
 };
 
 const PortalBrandingContext = createContext<PortalBrandingSnapshot | null>(null);
-
 function resolveTheme(
   rawTheme: Partial<InstitutionThemeConfig> | null | undefined,
   primaryColor: string | null | undefined,

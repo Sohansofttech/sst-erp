@@ -138,6 +138,7 @@ export default function SubjectsPage() {
   const [departmentId, setDepartmentId] = useState("");
   const [semester, setSemester] = useState(5);
   const [allocatedTeacherName, setAllocatedTeacherName] = useState("");
+  const [faculty, setFaculty] = useState<any[]>([]);
   const [formError, setFormError] = useState("");
 
   // Filters
@@ -150,11 +151,12 @@ export default function SubjectsPage() {
     try {
       setIsLoading(true);
       setFetchError(null);
-      const [subRes, crsRes, clRes, deptRes] = await Promise.all([
+      const [subRes, crsRes, clRes, deptRes, staffRes] = await Promise.all([
         fetch("/api/admin/academics/subjects"),
         fetch("/api/admin/academics/courses"),
         fetch("/api/admin/academics/classes").catch(() => null),
         fetch("/api/admin/academics/departments").catch(() => null),
+        fetch("/api/admin/staff").catch(() => null),
       ]);
 
       const [subJson, crsJson] = await Promise.all([subRes.json(), crsRes.json()]);
@@ -178,6 +180,15 @@ export default function SubjectsPage() {
         const dJson = await deptRes.json();
         if (dJson.success && dJson.data?.length > 0) {
           setDepartments(dJson.data);
+        }
+      }
+
+      if (staffRes && staffRes.ok) {
+        const sJson = await staffRes.json();
+        if (sJson.success && Array.isArray(sJson.data)) {
+          setFaculty(
+            sJson.data.filter((s: any) => s.role === "TEACHER" || s.role === "HOD")
+          );
         }
       }
 
@@ -670,12 +681,17 @@ export default function SubjectsPage() {
             />
 
             <div className="sm:col-span-2 pt-2 border-t border-[#F1F5F9]">
-              <Input
+              <Select
                 label="Designated Faculty / Subject Instructor"
-                placeholder="e.g. Prof. Sudha Murthy"
                 value={allocatedTeacherName}
+                options={[
+                  { value: "", label: "Unassigned" },
+                  ...faculty.map((f: any) => ({
+                    value: f.fullName || f.name,
+                    label: f.fullName || f.name,
+                  })),
+                ]}
                 onChange={(e) => setAllocatedTeacherName(e.target.value)}
-                leftIcon={<UserCheck className="w-4 h-4" />}
                 helperText="Primary instructor responsible for curriculum delivery and continuous grading"
               />
             </div>

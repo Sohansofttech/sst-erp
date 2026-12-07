@@ -89,6 +89,8 @@ export async function GET(req: NextRequest) {
       include: {
         subject: { select: { id: true, name: true, code: true } },
       },
+      orderBy: { conductedDate: "desc" },
+      take: 1000,
     });
 
     const recordsByStudent = new Map<string, typeof allRecords>();
@@ -105,6 +107,8 @@ export async function GET(req: NextRequest) {
       const allExamResults = await db.examResult.findMany({
         where: { institutionId, studentId: { in: missingRecordStudentIds } },
         include: { subject: { select: { id: true, name: true, code: true } } },
+        orderBy: { publishedAt: "desc" },
+        take: 1000,
       });
       for (const er of allExamResults) {
         const list = examResultsByStudent.get(er.studentId);
@@ -252,12 +256,35 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const subjectIds = Array.from(
+      new Set(
+        subjectScores
+          .map((s: any) => (typeof s?.subjectId === "string" ? s.subjectId.trim() : ""))
+          .filter(Boolean)
+      )
+    );
+    if (subjectIds.length > 0) {
+      const validSubjects = await db.subject.findMany({
+        where: { id: { in: subjectIds }, institutionId },
+        select: { id: true },
+      });
+      const validSet = new Set(validSubjects.map((s) => s.id));
+      const invalidSubjectId = subjectIds.find((id) => !validSet.has(id));
+      if (invalidSubjectId) {
+        return NextResponse.json(
+          { success: false, error: "One or more subjects do not belong to the authenticated institution." },
+          { status: 403 }
+        );
+      }
+    }
+
     const effectiveAssessmentName = `${termName || "Term 1"} Examination`;
 
-    // Persist scores using existing AssessmentRecord model
-    const createdRecords = await Promise.all(
-      subjectScores.map(async (score: any) => {
-        return db.assessmentRecord.create({
+    // Persist scores atomically inside a single transaction
+    const createdRecords = await db.$transaction(async (tx) => {
+      const records = [];
+      for (const score of subjectScores) {
+        const record = await tx.assessmentRecord.create({
           data: {
             institutionId,
             studentId,
@@ -270,8 +297,10 @@ export async function POST(req: NextRequest) {
             conductedDate: new Date(),
           },
         });
-      })
-    );
+        records.push(record);
+      }
+      return records;
+    });
 
     return NextResponse.json(
       {

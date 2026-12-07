@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import {
   KeyRound,
   Mail,
@@ -17,10 +18,13 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/shared/Button";
 
-export default function ForgotPasswordPage() {
-  const [step, setStep] = useState<"request" | "reset">("request");
+function ForgotPasswordContent() {
+  const searchParams = useSearchParams();
+  const initialToken = searchParams.get("token") || "";
+
+  const [step, setStep] = useState<"request" | "reset">(initialToken ? "reset" : "request");
   const [email, setEmail] = useState("");
-  const [token, setToken] = useState("");
+  const [token, setToken] = useState(initialToken);
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
 
@@ -30,7 +34,6 @@ export default function ForgotPasswordPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
-  const [devTokenNotice, setDevTokenNotice] = useState<string | null>(null);
 
   // Strength calculations
   const minLength = newPassword.length >= 8;
@@ -53,7 +56,6 @@ export default function ForgotPasswordPage() {
     e.preventDefault();
     setError(null);
     setSuccess(null);
-    setDevTokenNotice(null);
 
     if (!email || !email.includes("@")) {
       setError("Please enter a valid institution email address.");
@@ -75,10 +77,6 @@ export default function ForgotPasswordPage() {
       }
 
       setSuccess(data.message);
-      if (data.devToken) {
-        setToken(data.devToken);
-        setDevTokenNotice("Verification token generated. Auto-filled for your convenience.");
-      }
       setStep("reset");
     } catch {
       setError("Unable to connect to service. Please check your network connection.");
@@ -184,12 +182,6 @@ export default function ForgotPasswordPage() {
             </div>
           )}
 
-          {devTokenNotice && (
-            <div className="mb-4 p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 text-[11px] font-medium">
-              {devTokenNotice}
-            </div>
-          )}
-
           {step === "request" ? (
             <form onSubmit={handleRequestToken} className="space-y-4">
               <div>
@@ -253,6 +245,7 @@ export default function ForgotPasswordPage() {
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
+                    aria-label={showPassword ? "Hide password" : "Show password"}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-[#788391] hover:text-[#202936] cursor-pointer"
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -306,6 +299,7 @@ export default function ForgotPasswordPage() {
                   <button
                     type="button"
                     onClick={() => setShowConfirm(!showConfirm)}
+                    aria-label={showConfirm ? "Hide password" : "Show password"}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-[#788391] hover:text-[#202936] cursor-pointer"
                   >
                     {showConfirm ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -341,6 +335,14 @@ export default function ForgotPasswordPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function ForgotPasswordPage() {
+  return (
+    <React.Suspense fallback={null}>
+      <ForgotPasswordContent />
+    </React.Suspense>
   );
 }
 

@@ -668,14 +668,14 @@ function mapDbStudentToItem(s: any): StudentItem {
     postalCode: s.postalCode || "",
     academicYearId: s.currentAcademicYearId || s.academicYearId || "",
     academicYearName: s.currentAcademicYear?.name || s.academicYearName || "Current",
-    departmentId: s.departmentId || "",
-    departmentName: s.departmentName || s.currentCourse?.department || "General",
+    departmentId: s.currentDepartmentId || s.departmentId || "",
+    departmentName: s.currentDepartment?.name || s.departmentName || s.currentCourse?.department || "General",
     courseId: s.currentCourseId || s.courseId || "",
     courseName: s.currentCourse?.name || s.courseName || "Course",
     classId: s.currentClassId || s.classId || "",
     className: s.currentClass?.name || s.className || "Class",
-    sectionId: s.sectionId || "",
-    sectionName: s.sectionName || "",
+    sectionId: s.currentSectionId || s.sectionId || "",
+    sectionName: s.currentSectionRel?.name || s.currentSection || s.sectionName || "",
     batch: s.batch || "2026-2030",
     admissionDate: s.admissionDate ? String(s.admissionDate).split("T")[0] : (s.createdAt ? String(s.createdAt).split("T")[0] : "2026-01-01"),
     status: (s.isArchived ? "Archived" : s.status === "ACTIVE" ? "Active" : s.status === "INACTIVE" ? "Inactive" : s.status === "SUSPENDED" ? "Suspended" : s.status === "ALUMNI" ? "Alumni" : "Active") as StudentStatus,
@@ -1060,6 +1060,13 @@ export function InstitutionProvider({
   const institutionKind: InstitutionTypeKey | null =
     isProfileLoading || profileError ? null : profile.institutionType ?? null;
 
+  const pathname = usePathname() || "";
+  const hasAttemptedProfileRefresh = useRef(false);
+  const shouldFetchProfile = useMemo(
+    () => pathname.startsWith("/admin/"),
+    [pathname],
+  );
+
   // Save state helper
   const saveState = useCallback((key: string, data: unknown) => {
     // Phase C: ERP domain entities are database-backed and must not be written to localStorage
@@ -1083,10 +1090,38 @@ export function InstitutionProvider({
   }, []);
 
   const refreshProfile = useCallback(async () => {
+    // Only attempt to fetch the institution profile when:
+    // 1. The current route is an institution-admin route (/admin/...)
+    // This prevents 401 noise on public pages and student/teacher portals.
+    if (!shouldFetchProfile) {
+      setIsProfileLoading(false);
+      setProfileError(null);
+      return;
+    }
+
+    // Prevent repeated fetch attempts after a 401 (session expired or not authenticated).
+    // The component remounts (via provider key change) when a new session is established,
+    // which resets this ref and allows a fresh attempt.
+    if (hasAttemptedProfileRefresh.current) {
+      setIsProfileLoading(false);
+      return;
+    }
+
     try {
       setIsProfileLoading(true);
       setProfileError(null);
-      const res = await fetch("/api/admin/settings", { cache: "no-store" });
+      const res = await fetch("/api/admin/settings", { cache: "no-store", credentials: "include" });
+
+      // 401: no authenticated institution admin session. Do not log console.warn spam,
+      // do not set profileError (genuine auth failures are surfaced by the login flow),
+      // and do not retry. Mark as attempted so we don't hammer the endpoint.
+      if (res.status === 401) {
+        hasAttemptedProfileRefresh.current = true;
+        setIsProfileLoading(false);
+        setProfileError(null);
+        return;
+      }
+
       const json = await res.json();
       if (!res.ok || !json.success || !json.data) {
         throw new Error(json.error || "Failed to load institution settings from server.");
@@ -1122,12 +1157,13 @@ export function InstitutionProvider({
         setTheme(serverProfile.themeConfig);
       }
     } catch (err: any) {
+      hasAttemptedProfileRefresh.current = true;
       console.warn("Could not refresh institution profile from /api/admin/settings:", err);
       setProfileError(err?.message || "Failed to load institution profile from database.");
     } finally {
       setIsProfileLoading(false);
     }
-  }, [saveState]);
+  }, [saveState, shouldFetchProfile]);
 
   // Hydrate authenticated institution profile and settings from backend on mount
   useEffect(() => {
@@ -1148,6 +1184,7 @@ export function InstitutionProvider({
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(updated),
+      credentials: "include",
     });
     const json = await response.json();
     if (!response.ok || !json.success) {
@@ -1172,6 +1209,7 @@ export function InstitutionProvider({
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "RESET" }),
+      credentials: "include",
     });
     const json = await response.json();
     if (!response.ok || !json.success) {
@@ -1195,7 +1233,7 @@ export function InstitutionProvider({
     try {
       setIsAcademicYearsLoading(true);
       setAcademicYearsError(null);
-      const res = await fetch("/api/admin/academics/academic-years");
+      const res = await fetch("/api/admin/academics/academic-years", { credentials: "include" });
       const json = await res.json();
       if (!res.ok || !json.success || !Array.isArray(json.data)) {
         throw new Error(json.error || "Failed to load academic years.");
@@ -1231,7 +1269,7 @@ export function InstitutionProvider({
     try {
       setIsDepartmentsLoading(true);
       setDepartmentsError(null);
-      const res = await fetch("/api/admin/academics/departments");
+      const res = await fetch("/api/admin/academics/departments", { credentials: "include" });
       const json = await res.json();
       if (!res.ok || !json.success || !Array.isArray(json.data)) {
         throw new Error(json.error || "Failed to load departments.");
@@ -1252,7 +1290,7 @@ export function InstitutionProvider({
     try {
       setIsCoursesLoading(true);
       setCoursesError(null);
-      const res = await fetch("/api/admin/academics/courses");
+      const res = await fetch("/api/admin/academics/courses", { credentials: "include" });
       const json = await res.json();
       if (!res.ok || !json.success || !Array.isArray(json.data)) {
         throw new Error(json.error || "Failed to load courses.");
@@ -1273,7 +1311,7 @@ export function InstitutionProvider({
     try {
       setIsClassesLoading(true);
       setClassesError(null);
-      const res = await fetch("/api/admin/academics/classes");
+      const res = await fetch("/api/admin/academics/classes", { credentials: "include" });
       const json = await res.json();
       if (!res.ok || !json.success || !Array.isArray(json.data)) {
         throw new Error(json.error || "Failed to load classes.");
@@ -1294,7 +1332,7 @@ export function InstitutionProvider({
     try {
       setIsSubjectsLoading(true);
       setSubjectsError(null);
-      const res = await fetch("/api/admin/academics/subjects");
+      const res = await fetch("/api/admin/academics/subjects", { credentials: "include" });
       const json = await res.json();
       if (!res.ok || !json.success || !Array.isArray(json.data)) {
         throw new Error(json.error || "Failed to load subjects.");
@@ -1315,7 +1353,7 @@ export function InstitutionProvider({
     try {
       setIsAdmissionsLoading(true);
       setAdmissionsError(null);
-      const res = await fetch("/api/admin/admissions");
+      const res = await fetch("/api/admin/admissions", { credentials: "include" });
       const json = await res.json();
       if (!res.ok || !json.success || !Array.isArray(json.data)) {
         throw new Error(json.error || "Failed to load admissions.");
@@ -1336,12 +1374,25 @@ export function InstitutionProvider({
     try {
       setIsStudentsLoading(true);
       setStudentsError(null);
-      const res = await fetch("/api/admin/students?take=200");
-      const json = await res.json();
-      if (!res.ok || !json.success || !Array.isArray(json.data)) {
-        throw new Error(json.error || "Failed to load students.");
+      const pageSize = 500;
+      let page = 1;
+      let total = Number.POSITIVE_INFINITY;
+      const collected: any[] = [];
+      while (collected.length < total) {
+        const res = await fetch(
+          `/api/admin/students?page=${page}&pageSize=${pageSize}&sort=createdAt&order=desc`,
+          { credentials: "include" }
+        );
+        const json = await res.json();
+        if (!res.ok || !json.success || !Array.isArray(json.data)) {
+          throw new Error(json.error || "Failed to load students.");
+        }
+        collected.push(...json.data);
+        total = typeof json.total === "number" ? json.total : collected.length;
+        if (json.data.length < pageSize) break;
+        page += 1;
       }
-      const mapped = json.data.map(mapDbStudentToItem);
+      const mapped = collected.map(mapDbStudentToItem);
       setStudents(mapped);
       return mapped;
     } catch (err: any) {
@@ -1357,7 +1408,7 @@ export function InstitutionProvider({
     try {
       setIsStaffLoading(true);
       setStaffError(null);
-      const res = await fetch("/api/admin/staff");
+      const res = await fetch("/api/admin/staff?includeArchived=true", { credentials: "include" });
       const json = await res.json();
       if (!res.ok || !json.success || !Array.isArray(json.data)) {
         throw new Error(json.error || "Failed to load staff.");
@@ -1378,7 +1429,7 @@ export function InstitutionProvider({
     try {
       setIsGuardiansLoading(true);
       setGuardiansError(null);
-      const res = await fetch("/api/admin/guardians");
+      const res = await fetch("/api/admin/guardians?includeArchived=true", { credentials: "include" });
       const json = await res.json();
       if (!res.ok || !json.success || !Array.isArray(json.data)) {
         throw new Error(json.error || "Failed to load guardians.");
@@ -1396,7 +1447,6 @@ export function InstitutionProvider({
   }, []);
 
   // Synchronize academic years and route-required entity slices on demand (preventing cross-tenant leaks)
-  const pathname = usePathname() || "";
   const hydratedSlicesRef = useRef<{ tenantId: string | null; loaded: Set<string> }>({
     tenantId: null,
     loaded: new Set(),
@@ -1843,6 +1893,7 @@ export function InstitutionProvider({
           ...data,
           email: data.email?.trim().toLowerCase(),
         }),
+        credentials: "include",
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
@@ -1934,6 +1985,7 @@ export function InstitutionProvider({
           status: "APPROVED",
           adminRemarks: "Application approved and student account provisioned via admissions portal.",
         }),
+        credentials: "include",
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
@@ -2068,7 +2120,7 @@ export function InstitutionProvider({
       try {
         const res = await fetch(
           `/api/admin/students?id=${encodeURIComponent(id)}&mode=${mode}`,
-          { method: "DELETE" }
+          { method: "DELETE", credentials: "include" }
         );
         const json = await res.json();
         if (!res.ok || !json.success) {
@@ -2098,7 +2150,7 @@ export function InstitutionProvider({
       try {
         const res = await fetch(
           `/api/admin/students?id=${encodeURIComponent(id)}&mode=RESTORE`,
-          { method: "DELETE" }
+          { method: "DELETE", credentials: "include" }
         );
         const json = await res.json();
         if (!res.ok || !json.success) {
@@ -2300,7 +2352,7 @@ export function InstitutionProvider({
       try {
         const res = await fetch(
           `/api/admin/guardians?id=${encodeURIComponent(id)}${force ? "&force=true" : ""}`,
-          { method: "DELETE" }
+          { method: "DELETE", credentials: "include" }
         );
         const json = await res.json();
         if (!res.ok || !json.success) {
@@ -2334,6 +2386,7 @@ export function InstitutionProvider({
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ id, action: "RESTORE" }),
+          credentials: "include",
         });
         const json = await res.json();
         if (!res.ok || !json.success) {
@@ -2414,7 +2467,7 @@ export function InstitutionProvider({
       try {
         const res = await fetch(
           `/api/admin/staff?id=${encodeURIComponent(id)}${force ? "&force=true" : ""}`,
-          { method: "DELETE" }
+          { method: "DELETE", credentials: "include" }
         );
         const json = await res.json();
         if (!res.ok || !json.success) {
@@ -2448,6 +2501,7 @@ export function InstitutionProvider({
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ id, action: "RESTORE" }),
+          credentials: "include",
         });
         const json = await res.json();
         if (!res.ok || !json.success) {

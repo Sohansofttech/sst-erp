@@ -20,6 +20,11 @@ import {
   getRolePortalLoginUrl,
 } from "@/lib/services/email.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
+import {
+  buildPaginationMeta,
+  PaginationValidationError,
+  parsePaginationParams,
+} from "@/lib/pagination";
 
 
 async function dispatchSetupEmailSafe(
@@ -126,11 +131,24 @@ export async function GET(req: NextRequest) {
         let department = teacher?.department || searchParams.get("department") || "";
         let role = searchParams.get("role") || status?.role || "TEACHER";
 
-        if (!teacher && isValidUuid(entityId)) {
-          const userRecord = await db.user.findFirst({
-            where: { id: entityId, institutionId },
-            include: { teacherProfile: true },
-          }).catch(() => null);
+        if (!teacher) {
+          // Fallback: resolve via User record when Teacher lookup failed.
+          // Handles non-UUID entity IDs (e.g. synthetic "teach-<userId>" from getStaff auto-healing).
+          let userRecord: any = null;
+
+          if (isValidUuid(entityId)) {
+            userRecord = await db.user.findFirst({
+              where: { id: entityId, institutionId },
+              include: { teacherProfile: true },
+            }).catch(() => null);
+          }
+
+          if (!userRecord && entityId.includes("@")) {
+            userRecord = await db.user.findFirst({
+              where: { email: entityId.trim().toLowerCase(), institutionId },
+              include: { teacherProfile: true },
+            }).catch(() => null);
+          }
 
           if (userRecord) {
             role = userRecord.role || role;
@@ -182,7 +200,8 @@ export async function GET(req: NextRequest) {
             const accounts = await db.guardianAccount.findMany({
               where: { institutionId },
               select: { id: true, userId: true },
-              take: 5000,
+              orderBy: { createdAt: "desc" },
+              take: 500,
             });
             const matched = accounts.find((ga) => ga.id.toLowerCase().endsWith(suffix));
             if (matched) {
@@ -206,6 +225,7 @@ export async function GET(req: NextRequest) {
                 select: { id: true, fullName: true, rollNumber: true },
               },
             },
+            take: 50,
           });
         }
 
@@ -241,27 +261,48 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // Batch status retrieval for list views
+    // Batch status retrieval for list views (bounded & paginated)
     if (type === "batch" && entityType) {
+      let page = 1;
+      let take = 100;
+      let skip = 0;
+      try {
+        ({ page, take, skip } = parsePaginationParams(req.nextUrl.searchParams, {
+          defaultTake: 100,
+          maxTake: 100,
+        }));
+      } catch (err) {
+        if (err instanceof PaginationValidationError) {
+          return NextResponse.json({ success: false, error: err.message }, { status: 400 });
+        }
+        throw err;
+      }
+
       if (entityType === "STUDENT") {
-        const students = await db.student.findMany({
-          where: { institutionId },
-          select: {
-            id: true,
-            userId: true,
-            user: {
-              select: {
-                id: true,
-                email: true,
-                role: true,
-                isActive: true,
-                status: true,
-                passwordHash: true,
-                lastLoginAt: true,
+        const [students, total] = await Promise.all([
+          db.student.findMany({
+            where: { institutionId },
+            select: {
+              id: true,
+              userId: true,
+              user: {
+                select: {
+                  id: true,
+                  email: true,
+                  role: true,
+                  isActive: true,
+                  status: true,
+                  passwordHash: true,
+                  lastLoginAt: true,
+                },
               },
             },
-          },
-        });
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            skip,
+            take,
+          }),
+          db.student.count({ where: { institutionId } }),
+        ]);
 
         const statusMap: Record<string, any> = {};
         for (const s of students) {
@@ -286,11 +327,15 @@ export async function GET(req: NextRequest) {
           };
         }
 
-        return NextResponse.json({ success: true, data: statusMap });
+        return NextResponse.json({
+          success: true,
+          data: statusMap,
+          pagination: buildPaginationMeta(page, take, total),
+        });
       }
 
       if (entityType === "TEACHER") {
-        const [teachers, orphanTeachers] = await Promise.all([
+        const [teachers, teacherTotal, orphanTeachers] = await Promise.all([
           db.teacher.findMany({
             where: { institutionId },
             select: {
@@ -310,7 +355,11 @@ export async function GET(req: NextRequest) {
                 },
               },
             },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            skip,
+            take,
           }),
+          db.teacher.count({ where: { institutionId } }),
           db.user.findMany({
             where: {
               institutionId,
@@ -327,6 +376,8 @@ export async function GET(req: NextRequest) {
               fullName: true,
               role: true,
             },
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            take,
           }).catch(() => []),
         ]);
 
@@ -388,29 +439,39 @@ export async function GET(req: NextRequest) {
           }
         }
 
-        return NextResponse.json({ success: true, data: statusMap });
+        return NextResponse.json({
+          success: true,
+          data: statusMap,
+          pagination: buildPaginationMeta(page, take, teacherTotal),
+        });
       }
 
       if (entityType === "PARENT") {
-        const guardianAccounts = await db.guardianAccount.findMany({
-          where: { institutionId },
-          include: {
-            user: {
-              select: {
-                id: true,
-                email: true,
-                role: true,
-                isActive: true,
-                status: true,
-                passwordHash: true,
-                lastLoginAt: true,
+        const [guardianAccounts, parentTotal] = await Promise.all([
+          db.guardianAccount.findMany({
+            where: { institutionId },
+            include: {
+              user: {
+                select: {
+                  id: true,
+                  email: true,
+                  role: true,
+                  isActive: true,
+                  status: true,
+                  passwordHash: true,
+                  lastLoginAt: true,
+                },
+              },
+              guardianLinks: {
+                select: { isVerified: true, canAccessPortal: true },
               },
             },
-            guardianLinks: {
-              select: { isVerified: true, canAccessPortal: true },
-            },
-          },
-        });
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            skip,
+            take,
+          }),
+          db.guardianAccount.count({ where: { institutionId } }),
+        ]);
 
         const statusMap: Record<string, any> = {};
         for (const g of guardianAccounts) {
@@ -445,7 +506,11 @@ export async function GET(req: NextRequest) {
           };
         }
 
-        return NextResponse.json({ success: true, data: statusMap });
+        return NextResponse.json({
+          success: true,
+          data: statusMap,
+          pagination: buildPaginationMeta(page, take, parentTotal),
+        });
       }
     }
 

@@ -1,6 +1,15 @@
 "use server"
 
 import { AsyncLocalStorage } from "async_hooks"
+import crypto from "node:crypto"
+
+function deterministicApprovalUuid(prefix: string, rawId: string): string {
+  const hash = crypto.createHash("sha256").update(`${prefix}:${rawId}`).digest()
+  hash[6] = (hash[6] & 0x0f) | 0x40
+  hash[8] = (hash[8] & 0x3f) | 0x80
+  const hex = hash.subarray(0, 16).toString("hex")
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
 import type {
   AcademicYear,
   ApprovalStatus,
@@ -1261,47 +1270,86 @@ export async function getClassAllocations(
   }
 
   const classItems = Array.from(classMap.values())
-  const classMetrics = await Promise.all(
-    classItems.map(async (item) => {
-      let count = 0
-      let averageAttendancePercent: number | null = null
-      try {
-        const enrolledStudents = await prisma.students.findMany({
-          where: {
-            institutionId,
-            currentSemester: item.semester,
-            currentSection: item.section,
-            status: "ACTIVE",
-          },
-          select: { id: true },
-        })
-        count = enrolledStudents.length
-
-        if (enrolledStudents.length > 0) {
-          const prismaAttendance =
-            (prisma as any).attendance_records ?? (prisma as any).attendanceRecord
-          const records = await prismaAttendance.findMany({
-            where: {
-              studentId: { in: enrolledStudents.map((s: any) => s.id) },
-              institutionId,
-              date: { gte: attendanceStartDate },
-            },
-            select: {
-              studentId: true,
-              status: true,
-              date: true,
-              subjectId: true,
-            },
-          })
-          const calc = calculateAttendance(records)
-          averageAttendancePercent = calc.hasData ? calc.percentage : null
-        }
-      } catch (err) {
-        console.warn("[getClassAllocations] attendance query error:", err)
-      }
-
-      return { count, averageAttendancePercent }
+  const classMetricsMap = new Map<string, { count: number; averageAttendancePercent: number | null }>()
+  for (const item of classItems) {
+    classMetricsMap.set(`${item.semester}-${item.section}`, {
+      count: 0,
+      averageAttendancePercent: null,
     })
+  }
+
+  try {
+    const classOrFilters = classItems.map((item) => ({
+      currentSemester: item.semester,
+      currentSection: item.section,
+    }))
+    const allEnrolledStudents = await prisma.students.findMany({
+      where: {
+        institutionId,
+        status: "ACTIVE",
+        OR: classOrFilters,
+      },
+      select: {
+        id: true,
+        currentSemester: true,
+        currentSection: true,
+      },
+    })
+
+    const studentsByClassKey = new Map<string, string[]>()
+    const allStudentIds: string[] = []
+    for (const s of allEnrolledStudents as Array<{ id: string; currentSemester: number | null; currentSection: string | null }>) {
+      const key = `${s.currentSemester}-${s.currentSection}`
+      const list = studentsByClassKey.get(key) || []
+      list.push(s.id)
+      studentsByClassKey.set(key, list)
+      allStudentIds.push(s.id)
+    }
+
+    const recordsByStudentId = new Map<string, any[]>()
+    if (allStudentIds.length > 0) {
+      const prismaAttendance =
+        (prisma as any).attendance_records ?? (prisma as any).attendanceRecord
+      const allRecords = await prismaAttendance.findMany({
+        where: {
+          studentId: { in: allStudentIds },
+          institutionId,
+          date: { gte: attendanceStartDate },
+        },
+        select: {
+          studentId: true,
+          status: true,
+          date: true,
+          subjectId: true,
+        },
+      })
+      for (const rec of allRecords) {
+        const list = recordsByStudentId.get(rec.studentId) || []
+        list.push(rec)
+        recordsByStudentId.set(rec.studentId, list)
+      }
+    }
+
+    for (const item of classItems) {
+      const key = `${item.semester}-${item.section}`
+      const studentIds = studentsByClassKey.get(key) || []
+      const classRecords: any[] = []
+      for (const sid of studentIds) {
+        const recs = recordsByStudentId.get(sid)
+        if (recs) classRecords.push(...recs)
+      }
+      const calc = classRecords.length > 0 ? calculateAttendance(classRecords) : null
+      classMetricsMap.set(key, {
+        count: studentIds.length,
+        averageAttendancePercent: calc && calc.hasData ? calc.percentage : null,
+      })
+    }
+  } catch (err) {
+    console.warn("[getClassAllocations] attendance query error:", err)
+  }
+
+  const classMetrics = classItems.map(
+    (item) => classMetricsMap.get(`${item.semester}-${item.section}`) || { count: 0, averageAttendancePercent: null }
   )
 
   const results: ClassAllocation[] = classItems.map((item, index) => {
@@ -2433,6 +2481,12 @@ export async function getInternalAssessments(filters?: {
   const approvalMap = new Map<string, any>()
   for (const apr of dbApprovalRequests) {
     approvalMap.set(apr.id.replace("apr-ia-", ""), apr)
+    if (apr.requestedDataJson) {
+      try {
+        const parsed = JSON.parse(apr.requestedDataJson)
+        if (parsed?.assessmentId) approvalMap.set(String(parsed.assessmentId), apr)
+      } catch {}
+    }
     if (apr.title) {
       const lowerTitle = apr.title.toLowerCase().trim()
       approvalMap.set(lowerTitle, apr)
@@ -2669,7 +2723,8 @@ export async function saveIAMarks(
     )
 
     const toCreate: any[] = []
-    const toUpdate: Array<Promise<any>> = []
+    const toUpdate: Array<{ id: string; marksObtained: number; remarks: string | null }> = []
+    const conductedDate = new Date(assessment.conductedDate)
 
     for (const mark of input.marks) {
       const isAbsent = Boolean(mark.isAbsent)
@@ -2679,16 +2734,11 @@ export async function saveIAMarks(
       const existingRecord: any = existingRecordMap.get(mark.studentId)
 
       if (existingRecord) {
-        toUpdate.push(
-          tx.assessment_records.update({
-            where: { id: existingRecord.id },
-            data: {
-              marksObtained: obtained,
-              remarks,
-              weightage: assessment.weightagePercent,
-            },
-          })
-        )
+        toUpdate.push({
+          id: existingRecord.id,
+          marksObtained: obtained,
+          remarks,
+        })
       } else {
         toCreate.push({
           id: crypto.randomUUID(),
@@ -2701,7 +2751,7 @@ export async function saveIAMarks(
           marksObtained: obtained,
           weightage: assessment.weightagePercent,
           remarks,
-          conductedDate: new Date(assessment.conductedDate),
+          conductedDate,
         })
       }
     }
@@ -2710,13 +2760,24 @@ export async function saveIAMarks(
       await tx.assessment_records.createMany({ data: toCreate })
     }
     if (toUpdate.length > 0) {
-      await Promise.all(toUpdate)
+      await Promise.all(
+        toUpdate.map((u) =>
+          tx.assessment_records.update({
+            where: { id: u.id },
+            data: {
+              marksObtained: u.marksObtained,
+              remarks: u.remarks,
+              weightage: assessment.weightagePercent,
+            },
+          })
+        )
+      )
     }
 
     // Update approval requests workflow state
     if (nextStatus === "submitted") {
       await tx.approval_requests.upsert({
-        where: { id: `apr-ia-${input.assessmentId}` },
+        where: { id: deterministicApprovalUuid("apr-ia", input.assessmentId) },
         update: {
           status: "PENDING",
           requestedDataJson: JSON.stringify({
@@ -2736,7 +2797,7 @@ export async function saveIAMarks(
           }),
         },
         create: {
-          id: `apr-ia-${input.assessmentId}`,
+          id: deterministicApprovalUuid("apr-ia", input.assessmentId),
           institutionId: activeTenantId,
           userId: user.id,
           requestType: "INTERNAL_ASSESSMENT",
@@ -2975,6 +3036,18 @@ export async function createInternalAssessment(
       status: "draft",
     })),
   }
+
+  const targetStudentIds = roster.map((s) => s.studentId).filter(Boolean)
+  if (targetStudentIds.length > 0) {
+    await notifyStudentAndParents({
+      institutionId: activeTenantId,
+      studentIds: targetStudentIds,
+      title: `New Internal Assessment: ${input.title}`,
+      message: `Internal assessment "${input.title}" for ${input.subjectName} (Max Marks: ${input.maxMarks}, Date: ${input.conductedDate}) has been scheduled.`,
+      category: "ACADEMIC",
+    })
+  }
+
   return clone(created)
 }
 
@@ -2993,14 +3066,14 @@ export async function publishInternalAssessment(
   // Persist publication and audit log inside transaction
   await prisma.$transaction(async (tx: any) => {
     await tx.approval_requests.upsert({
-      where: { id: `apr-ia-${assessmentId}` },
+      where: { id: deterministicApprovalUuid("apr-ia", assessmentId) },
       update: {
         status: "APPROVED",
         adminRemarks: "Published to students by faculty.",
         reviewedAt: new Date(),
       },
       create: {
-        id: `apr-ia-${assessmentId}`,
+        id: deterministicApprovalUuid("apr-ia", assessmentId),
         institutionId: activeTenantId,
         userId: user.id,
         requestType: "INTERNAL_ASSESSMENT",
@@ -3070,14 +3143,14 @@ export async function requestIACorrection(
   // Persist correction request and audit log inside transaction
   await prisma.$transaction(async (tx: any) => {
     await tx.approval_requests.upsert({
-      where: { id: `apr-ia-${assessmentId}` },
+      where: { id: deterministicApprovalUuid("apr-ia", assessmentId) },
       update: {
         status: "RETURNED",
         adminRemarks: correctionNote,
         reviewedAt: new Date(),
       },
       create: {
-        id: `apr-ia-${assessmentId}`,
+        id: deterministicApprovalUuid("apr-ia", assessmentId),
         institutionId: activeTenantId,
         userId: user.id,
         requestType: "INTERNAL_ASSESSMENT",
@@ -3618,6 +3691,50 @@ export async function gradeAssignmentSubmission(
 // ---------------------------------------------------------------------------
 // Learning Materials
 // ---------------------------------------------------------------------------
+async function resolveTargetStudentIdsForLms(
+  institutionId: string,
+  opts: { sectionId?: string; section?: string; subjectId?: string }
+): Promise<string[]> {
+  if (opts.sectionId) {
+    const { semester, section } = parseSectionId(opts.sectionId)
+    const secStudents = await prisma.students.findMany({
+      where: {
+        institutionId,
+        currentSemester: semester,
+        currentSection: section,
+        status: "ACTIVE",
+      },
+      select: { id: true },
+    })
+    if (secStudents.length > 0) {
+      return secStudents.map((s: any) => s.id as string)
+    }
+  }
+
+  if (opts.subjectId) {
+    const sub = await prisma.subjects.findFirst({
+      where: { id: opts.subjectId, institutionId },
+      select: { semester: true, courseId: true },
+    })
+    if (sub) {
+      const subStudents = await prisma.students.findMany({
+        where: {
+          institutionId,
+          status: "ACTIVE",
+          ...(sub.semester ? { currentSemester: sub.semester } : {}),
+          ...(opts.section ? { currentSection: opts.section } : {}),
+        },
+        select: { id: true },
+      })
+      if (subStudents.length > 0) {
+        return subStudents.map((s: any) => s.id as string)
+      }
+    }
+  }
+
+  return []
+}
+
 export async function getLearningMaterials(filters?: {
   subjectId?: string
   unit?: string
@@ -3802,6 +3919,22 @@ export async function createLearningMaterial(
     fileSizeLabel: input.fileSizeLabel,
     isPublished,
     uploadedAt: new Date().toISOString().slice(0, 10),
+  }
+
+  if (created.isPublished) {
+    const targetStudentIds = await resolveTargetStudentIdsForLms(activeTenantId, {
+      section: input.section,
+      subjectId: validSubjectId,
+    })
+    if (targetStudentIds.length > 0) {
+      await notifyStudentAndParents({
+        institutionId: activeTenantId,
+        studentIds: targetStudentIds,
+        title: `New Study Material: ${input.title}`,
+        message: `New ${input.type} study material for ${input.subjectName} ("${input.title}") has been uploaded to LMS.`,
+        category: "ACADEMIC",
+      })
+    }
   }
 
   return clone(created)
@@ -4150,6 +4283,23 @@ export async function createQuiz(input: CreateQuizInput): Promise<Quiz> {
     totalStudents: secStudents.length,
   }
 
+  if ((input.status ?? "published") === "published") {
+    const targetStudentIds = await resolveTargetStudentIdsForLms(activeTenantId, {
+      sectionId: input.sectionId,
+      section: input.section,
+      subjectId: validSubjectId,
+    })
+    if (targetStudentIds.length > 0) {
+      await notifyStudentAndParents({
+        institutionId: activeTenantId,
+        studentIds: targetStudentIds,
+        title: `New Quiz: ${input.title}`,
+        message: `A new quiz for ${input.subjectName} ("${input.title}", ${input.durationMinutes} mins, ${totalMarks} marks) is available to play in LMS.`,
+        category: "ACADEMIC",
+      })
+    }
+  }
+
   return clone(created)
 }
 
@@ -4240,6 +4390,22 @@ export async function updateQuizStatus(
   const sub = dbQuiz.subject ?? dbQuiz.subjects
   const course = sub?.course ?? sub?.courses
   const rawAttempts = dbQuiz.attempts ?? dbQuiz.quiz_attempts ?? []
+
+  if (status === "published") {
+    const targetStudentIds = await resolveTargetStudentIdsForLms(activeTenantId, {
+      sectionId: (dbQuiz as any)?.sectionId || undefined,
+      subjectId: dbQuiz.subjectId,
+    })
+    if (targetStudentIds.length > 0) {
+      await notifyStudentAndParents({
+        institutionId: activeTenantId,
+        studentIds: targetStudentIds,
+        title: `New Quiz: ${dbQuiz.title}`,
+        message: `Quiz "${dbQuiz.title}" for ${sub?.name ?? "your subject"} (${dbQuiz.durationMinutes} mins, ${totalMarks} marks) is now live in LMS.`,
+        category: "ACADEMIC",
+      })
+    }
+  }
 
   return {
     id: dbQuiz.id,
@@ -4614,14 +4780,14 @@ export async function saveExamHallLog(
   }
 
   await prisma.approval_requests.upsert({
-    where: { id: `apr-hall-${dutyId}` },
+    where: { id: deterministicApprovalUuid("apr-hall", dutyId) },
     update: {
       status: "APPROVED",
       requestedDataJson: JSON.stringify({ dutyId, log }),
       reviewedAt: new Date(),
     },
     create: {
-      id: `apr-hall-${dutyId}`,
+      id: deterministicApprovalUuid("apr-hall", dutyId),
       institutionId: activeTenantId,
       userId: user.id,
       requestType: "EXAM_HALL_LOG",
@@ -5202,13 +5368,13 @@ export async function saveResultMarks(
     })
 
     await tx.approval_requests.upsert({
-      where: { id: `apr-res-${input.resultEntryId}` },
+      where: { id: deterministicApprovalUuid("apr-res", input.resultEntryId) },
       update: {
         status: input.entryStatus ? input.entryStatus.toUpperCase() : "PENDING",
         requestedDataJson: modPayload,
       },
       create: {
-        id: `apr-res-${input.resultEntryId}`,
+        id: deterministicApprovalUuid("apr-res", input.resultEntryId),
         institutionId: activeTenantId,
         userId: user.id,
         requestType: "RESULT_MODERATION",
@@ -5290,13 +5456,13 @@ export async function publishResultEntry(
 
   const pubAprStatus = publicationStatus === "locked" ? "LOCKED" : entryStatus ? entryStatus.toUpperCase() : "APPROVED"
   await prisma.approval_requests.upsert({
-    where: { id: `apr-pub-${resultEntryId}` },
+    where: { id: deterministicApprovalUuid("apr-pub", resultEntryId) },
     update: {
       status: pubAprStatus,
       reviewedAt: new Date(),
     },
     create: {
-      id: `apr-pub-${resultEntryId}`,
+      id: deterministicApprovalUuid("apr-pub", resultEntryId),
       institutionId: activeTenantId,
       userId: user.id,
       requestType: "RESULT_PUBLICATION",

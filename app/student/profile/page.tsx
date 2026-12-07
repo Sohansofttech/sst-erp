@@ -518,14 +518,14 @@ export default function StudentProfilePage() {
 
           {/* Security & Authentication */}
           <Card title="Security & Authentication">
-            <div className="flex flex-col gap-3.5 p-4 rounded-xl border border-[#E5E9EF] bg-slate-50/50 text-xs">
+            <div className="flex flex-col gap-3 p-3.5 rounded-xl border border-[#E5E9EF] bg-slate-50/50 text-xs">
               <div className="flex items-start gap-3">
                 <div className="w-9 h-9 rounded-lg bg-amber-50 border border-amber-200 text-[#F5A000] flex items-center justify-center shrink-0">
                   <Lock className="w-4 h-4" />
                 </div>
-                <div className="space-y-1">
+                <div className="min-w-0">
                   <p className="font-bold text-[#202936]">Account Password</p>
-                  <p className="text-[11px] text-[#64748B] leading-relaxed">
+                  <p className="text-[11px] text-[#788391] leading-relaxed mt-0.5">
                     Regularly update your password to protect your academic records and prevent compromised credentials.
                   </p>
                 </div>
@@ -533,7 +533,7 @@ export default function StudentProfilePage() {
               <Button
                 variant="primary"
                 size="sm"
-                className="w-full bg-[#F5A000] hover:bg-[#E09200] text-white shadow-xs"
+                className="w-full justify-center bg-[#F5A000] hover:bg-[#E09200] text-white shadow-xs whitespace-nowrap"
                 icon={<KeyRound className="w-4 h-4" />}
                 onClick={() => setIsPasswordModalOpen(true)}
               >

@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/session";
 import { assertStudentPasswordChanged, authorizeStudentOrParentAccess } from "@/lib/security/authorize";
-import { submitRequest } from "@/lib/services/approval.service";
 import db from "@/lib/db";
 
 export async function GET(req: NextRequest) {
@@ -22,6 +21,7 @@ export async function GET(req: NextRequest) {
         institutionId: session.institutionId,
       },
       orderBy: { bookingDate: "desc" },
+      take: 100,
     });
 
     return NextResponse.json({
@@ -69,26 +69,48 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const booking = await db.resourceBooking.create({
-      data: {
-        institutionId: session.institutionId,
-        studentId: session.studentId,
-        resourceType,
-        resourceName,
-        bookingDate: new Date(bookingDate),
-        timeSlot,
-        purpose,
-        status: "PENDING",
-      },
-    });
+    if (!session.studentId || !session.institutionId) {
+      return NextResponse.json(
+        { success: false, error: "Student institution context is required." },
+        { status: 403 }
+      );
+    }
+    const studentId = session.studentId;
+    const institutionId = session.institutionId;
 
-    // Also register in shared approval engine
-    await submitRequest({
-      institutionId: session.institutionId,
-      userId: session.userId,
-      requestType: "RESOURCE_BOOKING",
-      title: `Resource Booking: ${resourceName} (${timeSlot})`,
-      data: { bookingId: booking.id, resourceType, resourceName, bookingDate, timeSlot, purpose },
+    const booking = await db.$transaction(async (tx) => {
+      const created = await tx.resourceBooking.create({
+        data: {
+          institutionId,
+          studentId,
+          resourceType,
+          resourceName,
+          bookingDate: new Date(bookingDate),
+          timeSlot,
+          purpose,
+          status: "PENDING",
+        },
+      });
+
+      await tx.approvalRequest.create({
+        data: {
+          institutionId,
+          userId: session.userId,
+          requestType: "RESOURCE_BOOKING",
+          title: `Resource Booking: ${resourceName} (${timeSlot})`,
+          requestedDataJson: JSON.stringify({
+            bookingId: created.id,
+            resourceType,
+            resourceName,
+            bookingDate,
+            timeSlot,
+            purpose,
+          }),
+          status: "PENDING",
+        },
+      });
+
+      return created;
     });
 
     return NextResponse.json({

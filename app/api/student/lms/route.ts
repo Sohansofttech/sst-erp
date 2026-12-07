@@ -35,6 +35,7 @@ export async function GET(req: NextRequest) {
         },
         include: { subject: true },
         orderBy: [{ subject: { code: "asc" } }, { uploadedAt: "desc" }],
+        take: 200,
       }),
       // 2. Assignments
       db.assignment.findMany({
@@ -47,6 +48,7 @@ export async function GET(req: NextRequest) {
           submissions: { where: { studentId } },
         },
         orderBy: { dueDate: "asc" },
+        take: 200,
       }),
       // 3. Quizzes
       db.quiz.findMany({
@@ -60,6 +62,7 @@ export async function GET(req: NextRequest) {
           attempts: { where: { studentId } },
         },
         orderBy: { createdAt: "desc" },
+        take: 200,
       }),
       // 4. Companion config metadata for Quiz / LMS / Assignments
       db.approvalRequest.findMany({
@@ -222,7 +225,6 @@ export async function POST(req: NextRequest) {
 
       const isLate = new Date() > new Date(assignment.dueDate);
       const submissionStatus = isLate ? "LATE" : "SUBMITTED";
-
       const submission = await db.assignmentSubmission.upsert({
         where: {
           assignmentId_studentId: {

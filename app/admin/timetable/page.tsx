@@ -2,6 +2,7 @@
 
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { useInstitution } from "@/lib/store";
+import { useDivision, ALL_DIVISIONS_ID } from "@/lib/division-store";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -41,6 +42,7 @@ const DAYS_OF_WEEK: TimetableDayOfWeek[] = [
 ];
 
 export default function TimetablePage() {
+  const { activeDivisionId } = useDivision();
   const {
     academicYears,
     activeAcademicYear,
@@ -172,8 +174,12 @@ export default function TimetablePage() {
     setLoadingLive(true);
     setLiveError(null);
     try {
+      const divQuery =
+        activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID
+          ? `?divisionId=${encodeURIComponent(activeDivisionId)}`
+          : "";
       const [slotsRes, staffRes, subjectsRes] = await Promise.all([
-        fetch("/api/admin/timetable"),
+        fetch(`/api/admin/timetable${divQuery}`),
         fetch("/api/admin/staff"),
         fetch("/api/admin/academics/subjects"),
       ]);
@@ -248,7 +254,7 @@ export default function TimetablePage() {
     } finally {
       setLoadingLive(false);
     }
-  }, [selectedAYId, currentAY?.name, selectedTermId, selectedCourseId, selectedClassId, activeClass?.name, effectiveSectionId]);
+  }, [selectedAYId, currentAY?.name, selectedTermId, selectedCourseId, selectedClassId, activeClass?.name, effectiveSectionId, activeDivisionId]);
 
   useEffect(() => {
     fetchLiveTimetableData();

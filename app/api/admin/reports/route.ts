@@ -6,6 +6,7 @@ import {
   getHostelAllocations,
   getTransportAllocations,
   getDashboardMetrics,
+  getDailyFeeCollectionSummary,
 } from "@/lib/services/institution-admin.service";
 import { getLibraryCirculationReport } from "@/lib/services/library.service";
 import {
@@ -39,10 +40,23 @@ export async function GET(req: NextRequest) {
 
     // Resolve target division ID
     let targetDivisionId: string | undefined = undefined;
-    if (divisionIdParam && divisionIdParam !== "__ALL__") {
+    if (divisionIdParam === "__ALL__") {
+      if (!context.isInstitutionWideAdmin) {
+        return NextResponse.json(
+          { success: false, error: "Security Violation: Institution-wide reporting requires institution-wide admin access." },
+          { status: 403 }
+        );
+      }
+    } else if (divisionIdParam) {
       targetDivisionId = divisionIdParam;
-    } else if (!context.isInstitutionWideAdmin && context.activeDivisionId) {
-      targetDivisionId = context.activeDivisionId;
+    } else if (!context.isInstitutionWideAdmin) {
+      targetDivisionId = context.activeDivisionId || context.permittedDivisionIds[0];
+      if (!targetDivisionId) {
+        return NextResponse.json(
+          { success: false, error: "Security Violation: No authorized division context available for reporting." },
+          { status: 403 }
+        );
+      }
     }
 
     // Verify division access if targeting a specific division
@@ -63,6 +77,12 @@ export async function GET(req: NextRequest) {
 
     // 1. Consolidated Report across all divisions
     if (reportType === "consolidated" || (!targetDivisionId && reportType === "overview" && context.isInstitutionWideAdmin)) {
+      if (!context.isInstitutionWideAdmin) {
+        return NextResponse.json(
+          { success: false, error: "Security Violation: Consolidated cross-division reports require institution-wide admin access." },
+          { status: 403 }
+        );
+      }
       const consolidated = await getConsolidatedInstitutionReport(institutionId, {
         academicYearId,
         startDate,
@@ -77,7 +97,13 @@ export async function GET(req: NextRequest) {
 
     // 2. Division-Specific Report
     if (reportType === "division" || (targetDivisionId && reportType === "overview")) {
-      const divisionReport = await getDivisionSpecificReport(institutionId, targetDivisionId!, {
+      if (!targetDivisionId) {
+        return NextResponse.json(
+          { success: false, error: "Division ID is required for division-specific reports." },
+          { status: 400 }
+        );
+      }
+      const divisionReport = await getDivisionSpecificReport(institutionId, targetDivisionId, {
         academicYearId,
         classId,
         gradeLevel,
@@ -109,7 +135,7 @@ export async function GET(req: NextRequest) {
       };
       const now = new Date();
 
-      const [totalsAgg, overdueAgg, invoices] = await Promise.all([
+      const [totalsAgg, overdueAgg, invoices, dailyCollection] = await Promise.all([
         db.feeInvoice.aggregate({
           where: financeWhere,
           _count: { _all: true },
@@ -138,6 +164,11 @@ export async function GET(req: NextRequest) {
           orderBy: { createdAt: "desc" },
           take: 500,
         }),
+        getDailyFeeCollectionSummary(
+          institutionId,
+          req.nextUrl.searchParams.get("date") || undefined,
+          targetDivisionId
+        ),
       ]);
 
       const totalBilled = totalsAgg._sum.totalAmount || 0;
@@ -158,6 +189,7 @@ export async function GET(req: NextRequest) {
             totalOverdue,
             collectionRate: totalBilled > 0 ? Number(((totalCollected / totalBilled) * 100).toFixed(1)) : 0,
           },
+          dailyCollection,
           invoices: invoices.map((inv) => ({
             invoiceNumber: inv.invoiceNumber,
             divisionName: inv.division?.name || "Standard",
@@ -175,17 +207,22 @@ export async function GET(req: NextRequest) {
 
     // 4. Academic Exams & Results (with division filtering)
     if (reportType === "academics") {
+      const examResultDivisionWhere = targetDivisionId
+        ? { student: { currentDivisionId: targetDivisionId } }
+        : {};
       const [schedules, totalResults, passedResults] = await Promise.all([
         db.examSchedule.findMany({
           where: {
             institutionId,
+            ...(academicYearId ? { academicYearId } : {}),
             ...(semester ? { semester } : {}),
+            ...(targetDivisionId ? { results: { some: { student: { currentDivisionId: targetDivisionId } } } } : {}),
           },
           include: { slots: true },
           take: 100,
         }),
-        db.examResult.count({ where: { institutionId } }),
-        db.examResult.count({ where: { institutionId, isPassed: true } }),
+        db.examResult.count({ where: { institutionId, ...examResultDivisionWhere } }),
+        db.examResult.count({ where: { institutionId, isPassed: true, ...examResultDivisionWhere } }),
       ]);
 
       const totalExams = schedules.length;
@@ -209,10 +246,11 @@ export async function GET(req: NextRequest) {
 
     // 5. Library Circulation
     if (reportType === "library") {
-      const libReport = await getLibraryCirculationReport(institutionId);
+      const libReport = await getLibraryCirculationReport(institutionId, targetDivisionId);
       return NextResponse.json({
         success: true,
         reportType: "LIBRARY",
+        divisionId: targetDivisionId || "ALL_DIVISIONS",
         data: libReport,
       });
     }
@@ -220,13 +258,14 @@ export async function GET(req: NextRequest) {
     // 6. Campus & Facilities
     if (reportType === "campus") {
       const [hostel, transport] = await Promise.all([
-        getHostelAllocations(institutionId),
-        getTransportAllocations(institutionId),
+        getHostelAllocations(institutionId, targetDivisionId),
+        getTransportAllocations(institutionId, targetDivisionId),
       ]);
 
       return NextResponse.json({
         success: true,
         reportType: "CAMPUS",
+        divisionId: targetDivisionId || "ALL_DIVISIONS",
         data: {
           hostel: {
             totalOccupiedBeds: hostel.length,

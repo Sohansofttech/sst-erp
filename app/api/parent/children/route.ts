@@ -38,6 +38,7 @@ export async function GET(req: NextRequest) {
         isVerified: true,
         canAccessPortal: true,
       },
+      take: 50,
       include: {
         student: {
           select: {

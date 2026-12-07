@@ -33,6 +33,7 @@ export async function GET(req: NextRequest) {
         subject: true,
         selections: { where: { studentId } },
       },
+      take: 200,
     });
 
     return NextResponse.json({

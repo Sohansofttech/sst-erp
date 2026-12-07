@@ -5,11 +5,19 @@ import { test } from "node:test";
 import ts from "typescript";
 import {
   currentInstitutionSubscription,
+  isInstitutionAdminPortalRole,
   institutionPaymentWhere,
   institutionSubscriptionStatus,
   institutionSubscriptionWhere,
   summarizePayments,
 } from "../lib/subscriptions/portal-metrics";
+
+test("the portal recognizes both institution administrator session roles", () => {
+  assert.equal(isInstitutionAdminPortalRole("ADMIN"), true);
+  assert.equal(isInstitutionAdminPortalRole("INSTITUTION_ADMIN"), true);
+  assert.equal(isInstitutionAdminPortalRole("SUPER_ADMIN"), false);
+  assert.equal(isInstitutionAdminPortalRole(undefined), false);
+});
 
 test("institution admin query scopes are bound to the verified institution", () => {
   const scope = { role: "INSTITUTION_ADMIN" as const, institutionId: "institution-a" };

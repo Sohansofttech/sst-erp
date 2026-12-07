@@ -478,7 +478,7 @@ export async function POST(req: NextRequest) {
           guardianId = guardians[0].id;
           const links = await db.$queryRaw<any[]>`
             SELECT "studentId" FROM guardian_links
-            WHERE "guardianAccountId" = ${guardianId} AND "isVerified" = true AND "canAccessPortal" = true
+            WHERE "guardianAccountId" = ${guardianId} AND "institutionId"::text = ${user.institutionId} AND "isVerified" = true AND "canAccessPortal" = true
             LIMIT 1
           `;
           if (links.length > 0) {
@@ -521,7 +521,7 @@ export async function POST(req: NextRequest) {
         const teachers: any[] = await db.$queryRaw`
           SELECT id, "employeeId", department, designation
           FROM teachers
-          WHERE "userId" = ${user.id}
+          WHERE "userId" = ${user.id} AND "institutionId"::text = ${resolvedInstId}
           LIMIT 1
         `;
         teacherRecord = teachers[0] || null;

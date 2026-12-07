@@ -8,6 +8,7 @@ import { db as prisma } from "@/lib/prisma";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import {
   currentInstitutionSubscription,
+  isInstitutionAdminPortalRole,
   institutionPaymentWhere,
   institutionSubscriptionStatus,
   institutionSubscriptionWhere,
@@ -186,7 +187,7 @@ async function getSchemaCapabilities() {
 export async function getSubscriptionPortalScope(): Promise<SubscriptionPortalScope> {
   await connection();
   const session = await getSession();
-  if (session?.role === "ADMIN") {
+  if (isInstitutionAdminPortalRole(session?.role)) {
     const verifiedSession = await requireInstitutionAdminSession();
     return { role: "INSTITUTION_ADMIN", institutionId: verifiedSession.institutionId };
   }

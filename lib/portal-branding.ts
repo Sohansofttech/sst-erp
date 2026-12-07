@@ -27,7 +27,6 @@ export function getPortalBrandingProviderKey(
     branding?.themeConfig ?? null,
   ]);
 }
-
 export function isPortalBrandingSnapshotForSession(
   branding: PortalBrandingSnapshot,
   expectedSessionIdentity: string | null,

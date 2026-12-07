@@ -144,10 +144,22 @@ export async function addLibraryBook(
     description: data.description?.trim(),
   };
 
+  let resolvedActorUserId = actorUserId;
+  if (!resolvedActorUserId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(resolvedActorUserId)) {
+    const fallbackAdmin = await db.user.findFirst({
+      where: { institutionId, isActive: true, role: { in: ["ADMIN", "INSTITUTION_ADMIN"] } },
+      select: { id: true },
+    });
+    if (!fallbackAdmin) {
+      throw new Error("A valid institution administrator userId is required to create a library record.");
+    }
+    resolvedActorUserId = fallbackAdmin.id;
+  }
+
   const record = await db.approvalRequest.create({
     data: {
       institutionId,
-      userId: actorUserId || "admin",
+      userId: resolvedActorUserId,
       requestType: "LIBRARY_BOOK",
       title: data.title.trim(),
       requestedDataJson: JSON.stringify(payload),
@@ -262,85 +274,98 @@ export async function issueBook(
     throw new Error("Book ID and borrower user ID are required to issue a book.");
   }
 
-  // 1. Fetch book record
-  const bookRecord = await db.approvalRequest.findFirst({
-    where: { id: data.bookId, institutionId, requestType: "LIBRARY_BOOK" },
-  });
-
-  if (!bookRecord) {
-    throw new Error("Library book not found or does not belong to your institution.");
-  }
-
-  let bookPayload: any = {};
-  try {
-    bookPayload = JSON.parse(bookRecord.requestedDataJson || "{}");
-  } catch {}
-
-  // 2. Prevent issuing unavailable copies
-  if (Number(bookPayload.availableCopies || 0) <= 0) {
-    throw new Error(`Cannot issue book '${bookRecord.title}': No copies currently available (all copies in circulation).`);
-  }
-
-  // 3. Prevent duplicate active issues of the same book to the same borrower
-  const activeIssues = await db.approvalRequest.findMany({
-    where: {
-      institutionId,
-      requestType: "LIBRARY_ISSUE",
-      userId: data.borrowerUserId,
-      status: "ISSUED" as const,
-    },
-  });
-
-  const duplicateIssue = activeIssues.find((issue) => {
-    try {
-      const p = JSON.parse(issue.requestedDataJson || "{}");
-      return p.bookId === data.bookId;
-    } catch {
-      return false;
+  const { issueRecord, issuePayload } = await db.$transaction(async (tx) => {
+    // Row-lock the book record to serialize concurrent checkouts of the last copy / duplicate issues
+    if (typeof (tx as any).$queryRaw === "function") {
+      await (tx as any).$queryRaw`
+        SELECT id FROM approval_requests
+        WHERE id::text = ${data.bookId} AND "institutionId"::text = ${institutionId}
+        FOR UPDATE
+      `;
     }
-  });
 
-  if (duplicateIssue) {
-    throw new Error(`Borrower '${data.borrowerName}' already has an active copy of '${bookRecord.title}' issued.`);
-  }
+    // 1. Fetch book record inside the locked transaction
+    const bookRecord = await tx.approvalRequest.findFirst({
+      where: { id: data.bookId, institutionId, requestType: "LIBRARY_BOOK" },
+    });
 
-  // 4. Create Issue Record
-  const issueDate = new Date();
-  const days = data.dueDateDays || (data.borrowerRole === "TEACHER" ? 30 : 14);
-  const dueDate = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+    if (!bookRecord) {
+      throw new Error("Library book not found or does not belong to your institution.");
+    }
 
-  const issuePayload = {
-    bookId: data.bookId,
-    bookTitle: bookRecord.title,
-    isbn: bookPayload.isbn || "ISBN",
-    borrowerUserId: data.borrowerUserId,
-    borrowerName: data.borrowerName,
-    borrowerRole: data.borrowerRole,
-    borrowerIdentifier: data.borrowerIdentifier || "N/A",
-    issueDate: issueDate.toISOString(),
-    dueDate: dueDate.toISOString(),
-    status: "ISSUED" as const,
-    fineAmount: 0,
-    issuedByUserId: data.actorUserId,
-    remarks: data.remarks,
-  };
+    let bookPayload: any = {};
+    try {
+      bookPayload = JSON.parse(bookRecord.requestedDataJson || "{}");
+    } catch {}
 
-  const issueRecord = await db.approvalRequest.create({
-    data: {
-      institutionId,
-      userId: data.borrowerUserId,
-      requestType: "LIBRARY_ISSUE",
-      title: `Issued: ${bookRecord.title} to ${data.borrowerName}`,
-      requestedDataJson: JSON.stringify(issuePayload),
+    // 2. Prevent issuing unavailable copies
+    if (Number(bookPayload.availableCopies || 0) <= 0) {
+      throw new Error(`Cannot issue book '${bookRecord.title}': No copies currently available (all copies in circulation).`);
+    }
+
+    // 3. Prevent duplicate active issues of the same book to the same borrower
+    const activeIssues = await tx.approvalRequest.findMany({
+      where: {
+        institutionId,
+        requestType: "LIBRARY_ISSUE",
+        userId: data.borrowerUserId,
+        status: "ISSUED" as const,
+      },
+    });
+
+    const duplicateIssue = activeIssues.find((issue) => {
+      try {
+        const p = JSON.parse(issue.requestedDataJson || "{}");
+        return p.bookId === data.bookId;
+      } catch {
+        return false;
+      }
+    });
+
+    if (duplicateIssue) {
+      throw new Error(`Borrower '${data.borrowerName}' already has an active copy of '${bookRecord.title}' issued.`);
+    }
+
+    // 4. Create Issue Record
+    const issueDate = new Date();
+    const days = data.dueDateDays || (data.borrowerRole === "TEACHER" ? 30 : 14);
+    const dueDate = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+
+    const payload = {
+      bookId: data.bookId,
+      bookTitle: bookRecord.title,
+      isbn: bookPayload.isbn || "ISBN",
+      borrowerUserId: data.borrowerUserId,
+      borrowerName: data.borrowerName,
+      borrowerRole: data.borrowerRole,
+      borrowerIdentifier: data.borrowerIdentifier || "N/A",
+      issueDate: issueDate.toISOString(),
+      dueDate: dueDate.toISOString(),
       status: "ISSUED" as const,
-    },
-  });
+      fineAmount: 0,
+      issuedByUserId: data.actorUserId,
+      remarks: data.remarks,
+    };
 
-  // 5. Decrement available copies
-  bookPayload.availableCopies = Math.max(0, (bookPayload.availableCopies || 1) - 1);
-  await db.approvalRequest.update({
-    where: { id: data.bookId },
-    data: { requestedDataJson: JSON.stringify(bookPayload) },
+    const created = await tx.approvalRequest.create({
+      data: {
+        institutionId,
+        userId: data.borrowerUserId,
+        requestType: "LIBRARY_ISSUE",
+        title: `Issued: ${bookRecord.title} to ${data.borrowerName}`,
+        requestedDataJson: JSON.stringify(payload),
+        status: "ISSUED" as const,
+      },
+    });
+
+    // 5. Decrement available copies atomically in the same transaction
+    bookPayload.availableCopies = Math.max(0, Number(bookPayload.availableCopies || 1) - 1);
+    await tx.approvalRequest.updateMany({
+      where: { id: data.bookId, institutionId },
+      data: { requestedDataJson: JSON.stringify(bookPayload) },
+    });
+
+    return { issueRecord: created, issuePayload: payload };
   });
 
   // 6. Record audit log
@@ -354,7 +379,7 @@ export async function issueBook(
       "LIBRARY_BOOK_ISSUED",
       "BOOK_ISSUE",
       issueRecord.id,
-      JSON.stringify({ bookTitle: bookRecord.title, borrowerName: data.borrowerName, dueDate: dueDate.toISOString() })
+      JSON.stringify({ bookTitle: issuePayload.bookTitle, borrowerName: data.borrowerName, dueDate: issuePayload.dueDate })
     );
   } catch {}
 
@@ -507,11 +532,30 @@ export async function getIssuedBooks(
 /**
  * 7. Get Library Circulation & Inventory Report
  */
-export async function getLibraryCirculationReport(institutionId: string) {
-  const [books, issues] = await Promise.all([
+export async function getLibraryCirculationReport(institutionId: string, divisionId?: string) {
+  const [books, allIssues] = await Promise.all([
     getLibraryBooks(institutionId),
     getIssuedBooks(institutionId),
   ]);
+
+  let issues = allIssues;
+  if (divisionId) {
+    const [divStudents, divMemberships] = await Promise.all([
+      db.student.findMany({
+        where: { institutionId, currentDivisionId: divisionId, userId: { not: null } },
+        select: { userId: true },
+      }),
+      db.divisionMembership.findMany({
+        where: { institutionId, divisionId },
+        select: { userId: true },
+      }),
+    ]);
+    const allowedUserIds = new Set<string>([
+      ...divStudents.map((s) => s.userId).filter((u): u is string => Boolean(u)),
+      ...divMemberships.map((m) => m.userId).filter(Boolean),
+    ]);
+    issues = allIssues.filter((i) => allowedUserIds.has(i.borrowerUserId));
+  }
 
   const totalTitles = books.length;
   const totalCopies = books.reduce((acc, b) => acc + b.totalCopies, 0);

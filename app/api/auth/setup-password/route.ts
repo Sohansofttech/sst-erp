@@ -15,7 +15,8 @@ import {
 import { SessionUser } from "@/types";
 import { getSecureCookieOptions } from "@/lib/auth/cookies";
 import { isInstitutionOperational } from "@/lib/services/institution-lifecycle";
-import { getRoleLandingRoute, isAdminPortalRole } from "@/lib/security/rbac";
+import { isAdminPortalRole } from "@/lib/security/rbac";
+import { resolvePostSetupLoginRedirect } from "@/lib/security/onboarding-redirect";
 import { resolveUserPermissionsFromDb } from "@/lib/security/rbac-server";
 import { assertUserRegistrationCapacity, UserCapacityError } from "@/lib/billing/user-capacity";
 
@@ -333,7 +334,8 @@ export async function POST(req: NextRequest) {
         await db.$executeRaw`
           UPDATE "User"
           SET status = 'ACTIVE'::"UserStatus", "updatedAt" = NOW()
-          WHERE id::text = ${user.id} OR LOWER(email) = LOWER(${user.email})
+          WHERE (id::text = ${user.id} OR LOWER(email) = LOWER(${user.email}))
+            AND "institutionId"::text = ${user.institutionId}
         `;
       } catch (membershipErr) {
         // Platform table update is safe/non-blocking
@@ -385,17 +387,15 @@ export async function POST(req: NextRequest) {
       ? await resolveUserPermissionsFromDb(user.id, user.institutionId, userRoleUpper)
       : { assignedRoles: [userRoleUpper], permissions: [] };
 
-    let redirectUrl = "/dashboard";
-    if (isAdminPortalRole(userRoleUpper)) {
-      redirectUrl = getRoleLandingRoute(userRoleUpper);
-    } else if (userRoleUpper === "TEACHER") {
-      redirectUrl = institutionSlug ? `/campus/${institutionSlug}/teacher` : "/login";
-    } else if (userRoleUpper === "HOD") {
-      redirectUrl = institutionSlug ? `/campus/${institutionSlug}/teacher/hod` : "/login";
-    } else if (userRoleUpper === "PARENT" || userRoleUpper === "GUARDIAN") {
-      redirectUrl = "/parent/dashboard";
-    } else if (userRoleUpper === "STUDENT") {
-      redirectUrl = "/student/dashboard";
+    // Redirect to the role-specific LOGIN page (never a dashboard) so the user
+    // signs in with their newly configured password. The role is derived from
+    // the token-linked account on the server, never from the browser.
+    const redirectUrl = resolvePostSetupLoginRedirect(userRoleUpper);
+    if (!redirectUrl) {
+      return NextResponse.json(
+        { success: false, error: "Unable to determine a valid portal for this account role." },
+        { status: 400 }
+      );
     }
 
     // Generate active session so user is immediately logged in upon setting password

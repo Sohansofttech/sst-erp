@@ -1,4 +1,10 @@
+import crypto from "crypto";
+import QRCode from "qrcode";
 import { NextRequest, NextResponse } from "next/server";
+import db from "@/lib/db";
+import { buildUpiPaymentUri } from "@/lib/fees/offline-collection";
+import { PaymentGatewayService } from "@/lib/services/payment-gateway.service";
+import { resolveAuthorizedDivisionFilter } from "@/lib/security/division-context";
 import { resolveAdminContext, requireActiveSubscription, handleAdminApiError } from "@/lib/security/admin-auth";
 import { ForbiddenError } from "@/lib/auth/session";
 import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
@@ -6,6 +12,8 @@ import {
   getFeeInvoices,
   createFeeInvoice,
   recordFeePayment,
+  getDailyFeeCollectionSummary,
+  recordAuditLog,
   assignFeeStructure,
   applyFeeConcession,
   getFeeStructures,
@@ -18,14 +26,14 @@ import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, {
+    const { context: { institutionId }, divisionId } = await resolveAuthorizedDivisionFilter(req, {
       requiredPermission: PERMISSIONS.FEES_READ,
     });
     await requireReadReq(req, institutionId);
     const studentId = req.nextUrl.searchParams.get("studentId") || undefined;
     const statusFilter = req.nextUrl.searchParams.get("status") || undefined;
 
-    let invoices = await getFeeInvoices(institutionId, studentId);
+    let invoices = await getFeeInvoices(institutionId, studentId, divisionId);
 
     const now = new Date();
     // Summary metrics across all institution invoices
@@ -46,9 +54,12 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const [structures, refunds] = await Promise.all([
+    const dateParam = req.nextUrl.searchParams.get("date") || undefined;
+    const [structures, refunds, dailyCollection, upiConfig] = await Promise.all([
       getFeeStructures(institutionId),
       getFeeRefunds(institutionId),
+      getDailyFeeCollectionSummary(institutionId, dateParam, divisionId),
+      PaymentGatewayService.getInstitutionUpiConfig(institutionId),
     ]);
 
     return NextResponse.json({
@@ -57,6 +68,8 @@ export async function GET(req: NextRequest) {
         invoices,
         structures,
         refunds,
+        dailyCollection,
+        upiConfig,
         summary: {
           totalInvoices: invoices.length,
           totalBilled,
@@ -180,6 +193,64 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    // 2D. Generate Dynamic Invoice-Specific UPI QR (Does NOT mark invoice paid)
+    if (body.type === "GENERATE_UPI_QR") {
+      if (!body.invoiceId || !body.amount) {
+        return NextResponse.json({ success: false, error: "Invoice ID and amount are required." }, { status: 400 });
+      }
+      const reqAmount = parseFloat(body.amount);
+      if (!Number.isFinite(reqAmount) || reqAmount <= 0) {
+        return NextResponse.json({ success: false, error: "Amount must be greater than zero." }, { status: 400 });
+      }
+      const [invoice, upiConfig, institution] = await Promise.all([
+        db.feeInvoice.findFirst({
+          where: { id: body.invoiceId, institutionId },
+          include: { student: { select: { id: true, fullName: true, admissionNumber: true } } },
+        }),
+        PaymentGatewayService.getInstitutionUpiConfig(institutionId),
+        db.institution.findUnique({ where: { id: institutionId }, select: { name: true } }),
+      ]);
+      if (!invoice) {
+        return NextResponse.json({ success: false, error: "Fee invoice not found for this institution." }, { status: 404 });
+      }
+      if (invoice.outstandingAmount <= 0 || reqAmount > invoice.outstandingAmount + 0.001) {
+        return NextResponse.json({ success: false, error: "Requested UPI QR amount exceeds remaining balance." }, { status: 400 });
+      }
+      if (!upiConfig.isEnabled || !upiConfig.upiId) {
+        return NextResponse.json({ success: false, error: "Institution UPI collection is not configured or is disabled." }, { status: 400 });
+      }
+      const paymentRef = `UPI-${invoice.invoiceNumber || "INV"}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+      const upiUri = buildUpiPaymentUri({
+        upiId: upiConfig.upiId,
+        displayName: upiConfig.displayName || institution?.name || "Institution Fee Counter",
+        amount: reqAmount,
+        invoiceNumber: invoice.invoiceNumber,
+        paymentRef,
+      });
+      const qrDataUrl = await QRCode.toDataURL(upiUri, { width: 240, margin: 2 });
+      await recordAuditLog(db, {
+        institutionId,
+        userId,
+        action: "OFFLINE_UPI_QR_GENERATED",
+        entityType: "FEE_INVOICE",
+        entityId: invoice.id,
+        newValuesJson: JSON.stringify({ invoiceNumber: invoice.invoiceNumber, amount: reqAmount, paymentRef }),
+      });
+      return NextResponse.json({
+        success: true,
+        data: {
+          upiUri,
+          qrDataUrl,
+          paymentRef,
+          amount: reqAmount,
+          invoiceNumber: invoice.invoiceNumber,
+          studentName: invoice.student?.fullName || "Student",
+          merchantName: upiConfig.displayName || institution?.name || "Institution Fee Counter",
+          upiId: upiConfig.upiId,
+        },
+      });
+    }
+
     // 3. Record Offline / Authorized Payment
     if (body.type === "PAYMENT") {
       if (!body.invoiceId || !body.studentId || !body.amount || !body.paymentMethod) {
@@ -189,13 +260,25 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const txRef = body.transactionRef || `OFFLINE-PAY-${Date.now()}`;
+      const methodUpper = String(body.paymentMethod).trim().toUpperCase();
+      const txRef = typeof body.transactionRef === "string" && body.transactionRef.trim()
+        ? body.transactionRef.trim()
+        : methodUpper === "CASH"
+          ? `CASH-${Date.now()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`
+          : "";
       const paymentResult = await recordFeePayment(institutionId, {
         invoiceId: body.invoiceId,
         studentId: body.studentId,
         amount: parseFloat(body.amount),
         paymentMethod: body.paymentMethod,
         transactionRef: txRef,
+        actorUserId: userId,
+        remarks: typeof body.remarks === "string" ? body.remarks.trim() : undefined,
+        terminalId: typeof body.terminalId === "string" ? body.terminalId.trim() : undefined,
+        cardNetwork: typeof body.cardNetwork === "string" ? body.cardNetwork.trim() : undefined,
+        authCode: typeof body.authCode === "string" ? body.authCode.trim() : undefined,
+        confirmed: body.confirmed !== undefined ? Boolean(body.confirmed) : true,
+        idempotencyKey: typeof body.idempotencyKey === "string" ? body.idempotencyKey.trim() : undefined,
       });
 
       return NextResponse.json({

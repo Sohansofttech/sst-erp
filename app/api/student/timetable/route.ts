@@ -37,6 +37,7 @@ export async function GET(req: NextRequest) {
           teacher: { include: { user: { select: { fullName: true } } } },
         },
         orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+        take: 100,
       }),
       db.approvalRequest.findMany({
         where: {

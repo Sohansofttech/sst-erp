@@ -1,5 +1,14 @@
 import "dotenv/config"
-import { prisma } from "../lib/prisma"
+import { PrismaClient } from "@prisma/client"
+import { PrismaPg } from "@prisma/adapter-pg"
+import { Pool } from "pg"
+import { wrapWithMapping } from "../lib/prisma"
+import { abortIfNotLocalTestDb } from "./seed"
+
+let rawPrisma: PrismaClient | undefined
+let seedPool: Pool | undefined
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let prisma: any
 
 interface SeedStudentSpec {
   fullName: string
@@ -71,6 +80,10 @@ const SECTION_11A_SEEDS: SeedStudentSpec[] = [
 ]
 
 async function main() {
+  abortIfNotLocalTestDb()
+  seedPool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: false })
+  rawPrisma = new PrismaClient({ adapter: new PrismaPg(seedPool) })
+  prisma = wrapWithMapping(rawPrisma)
   console.log("🌱 Starting database seeding...")
 
   // ---------------------------------------------------------------------------
@@ -285,10 +298,7 @@ async function main() {
   // ---------------------------------------------------------------------------
   const teacherUser = await prisma.users.upsert({
     where: {
-      institutionId_email: {
-        institutionId: institution.id,
-        email: "ananya.sharma@vidyaniketan.edu.in",
-      },
+      email: "ananya.sharma@vidyaniketan.edu.in",
     },
     update: {
       fullName: "Dr. Ananya Sharma",
@@ -338,10 +348,7 @@ async function main() {
   // ---------------------------------------------------------------------------
   const rajeshUser = await prisma.users.upsert({
     where: {
-      institutionId_email: {
-        institutionId: institution.id,
-        email: "rajesh.verma@vidyaniketan.edu.in",
-      },
+      email: "rajesh.verma@vidyaniketan.edu.in",
     },
     update: {
       fullName: "Prof. Rajesh Verma",
@@ -391,27 +398,27 @@ async function main() {
   // ---------------------------------------------------------------------------
   const timetableSlots = [
     // Monday
-    { id: "tt-mon-1", day: "Monday", start: "08:30", end: "09:15", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "A", room: "B-204" },
-    { id: "tt-mon-2", day: "Monday", start: "09:15", end: "10:00", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "B", room: "B-205" },
-    { id: "tt-mon-4", day: "Monday", start: "11:00", end: "11:45", sub: "sub_demo_math_11", crs: "course_demo_math", sem: 2, sec: "A", room: "C-102" },
-    { id: "tt-mon-6", day: "Monday", start: "13:15", end: "14:00", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "A", room: "Math Lab" },
+    { id: "tt-mon-1", day: "MONDAY", start: "08:30", end: "09:15", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "A", room: "B-204" },
+    { id: "tt-mon-2", day: "MONDAY", start: "09:15", end: "10:00", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "B", room: "B-205" },
+    { id: "tt-mon-4", day: "MONDAY", start: "11:00", end: "11:45", sub: "sub_demo_math_11", crs: "course_demo_math", sem: 2, sec: "A", room: "C-102" },
+    { id: "tt-mon-6", day: "MONDAY", start: "13:15", end: "14:00", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "A", room: "Math Lab" },
     // Tuesday
-    { id: "tt-tue-1", day: "Tuesday", start: "08:30", end: "09:15", sub: "sub_demo_math_11", crs: "course_demo_math", sem: 2, sec: "A", room: "C-102" },
-    { id: "tt-tue-3", day: "Tuesday", start: "10:15", end: "11:00", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "A", room: "B-204" },
-    { id: "tt-tue-5", day: "Tuesday", start: "11:45", end: "12:30", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "B", room: "B-205" },
+    { id: "tt-tue-1", day: "TUESDAY", start: "08:30", end: "09:15", sub: "sub_demo_math_11", crs: "course_demo_math", sem: 2, sec: "A", room: "C-102" },
+    { id: "tt-tue-3", day: "TUESDAY", start: "10:15", end: "11:00", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "A", room: "B-204" },
+    { id: "tt-tue-5", day: "TUESDAY", start: "11:45", end: "12:30", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "B", room: "B-205" },
     // Wednesday
-    { id: "tt-wed-2", day: "Wednesday", start: "09:15", end: "10:00", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "A", room: "B-204" },
-    { id: "tt-wed-3", day: "Wednesday", start: "10:15", end: "11:00", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "B", room: "B-205" },
-    { id: "tt-wed-5", day: "Wednesday", start: "11:45", end: "12:30", sub: "sub_demo_math_11", crs: "course_demo_math", sem: 2, sec: "A", room: "C-102" },
+    { id: "tt-wed-2", day: "WEDNESDAY", start: "09:15", end: "10:00", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "A", room: "B-204" },
+    { id: "tt-wed-3", day: "WEDNESDAY", start: "10:15", end: "11:00", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "B", room: "B-205" },
+    { id: "tt-wed-5", day: "WEDNESDAY", start: "11:45", end: "12:30", sub: "sub_demo_math_11", crs: "course_demo_math", sem: 2, sec: "A", room: "C-102" },
     // Thursday
-    { id: "tt-thu-1", day: "Thursday", start: "08:30", end: "09:15", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "B", room: "B-205" },
-    { id: "tt-thu-2", day: "Thursday", start: "09:15", end: "10:00", sub: "sub_demo_math_11", crs: "course_demo_math", sem: 2, sec: "A", room: "C-102" },
-    { id: "tt-thu-4", day: "Thursday", start: "11:00", end: "11:45", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "A", room: "B-204" },
-    { id: "tt-thu-7", day: "Thursday", start: "14:00", end: "14:45", sub: "sub_demo_mentor", crs: "course_demo_math", sem: 1, sec: "A", room: "B-204" },
+    { id: "tt-thu-1", day: "THURSDAY", start: "08:30", end: "09:15", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "B", room: "B-205" },
+    { id: "tt-thu-2", day: "THURSDAY", start: "09:15", end: "10:00", sub: "sub_demo_math_11", crs: "course_demo_math", sem: 2, sec: "A", room: "C-102" },
+    { id: "tt-thu-4", day: "THURSDAY", start: "11:00", end: "11:45", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "A", room: "B-204" },
+    { id: "tt-thu-7", day: "THURSDAY", start: "14:00", end: "14:45", sub: "sub_demo_mentor", crs: "course_demo_math", sem: 1, sec: "A", room: "B-204" },
     // Friday
-    { id: "tt-fri-1", day: "Friday", start: "08:30", end: "09:15", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "A", room: "B-204" },
-    { id: "tt-fri-3", day: "Friday", start: "10:15", end: "11:00", sub: "sub_demo_math_11", crs: "course_demo_math", sem: 2, sec: "A", room: "C-102" },
-    { id: "tt-fri-6", day: "Friday", start: "13:15", end: "14:00", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "B", room: "B-205" },
+    { id: "tt-fri-1", day: "FRIDAY", start: "08:30", end: "09:15", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "A", room: "B-204" },
+    { id: "tt-fri-3", day: "FRIDAY", start: "10:15", end: "11:00", sub: "sub_demo_math_11", crs: "course_demo_math", sem: 2, sec: "A", room: "C-102" },
+    { id: "tt-fri-6", day: "FRIDAY", start: "13:15", end: "14:00", sub: "sub_demo_math_10", crs: "course_demo_math", sem: 1, sec: "B", room: "B-205" },
   ]
 
   for (const slot of timetableSlots) {
@@ -496,10 +503,7 @@ async function main() {
       // Student user
       const studentUser = await prisma.users.upsert({
         where: {
-          institutionId_email: {
-            institutionId: institution.id,
-            email,
-          },
+          email,
         },
         update: {
           fullName: seed.fullName,
@@ -584,10 +588,7 @@ async function main() {
 
       const guardianUser = await prisma.users.upsert({
         where: {
-          institutionId_email: {
-            institutionId: institution.id,
-            email: guardianEmail,
-          },
+          email: guardianEmail,
         },
         update: {
           fullName: seed.guardianName,
@@ -1670,11 +1671,20 @@ async function main() {
   console.log("🎉 All Teacher Portal baseline & roster records seeded successfully!")
 }
 
-main()
-  .catch((e) => {
-    console.error("❌ Error while seeding database:", e)
-    process.exit(1)
-  })
-  .finally(async () => {
-    await prisma.$disconnect()
-  })
+const isMainScript = Boolean(
+  typeof require !== "undefined" && require.main === module
+    ? true
+    : process.argv[1]?.replace(/\\/g, "/").endsWith("prisma/seed-teacher.ts")
+)
+
+if (isMainScript) {
+  main()
+    .catch((e) => {
+      console.error("❌ Error while seeding database:", e)
+      process.exit(1)
+    })
+    .finally(async () => {
+      if (rawPrisma) await rawPrisma.$disconnect()
+      if (seedPool) await seedPool.end()
+    })
+}
