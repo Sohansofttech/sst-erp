@@ -131,11 +131,24 @@ export async function GET(req: NextRequest) {
         let department = teacher?.department || searchParams.get("department") || "";
         let role = searchParams.get("role") || status?.role || "TEACHER";
 
-        if (!teacher && isValidUuid(entityId)) {
-          const userRecord = await db.user.findFirst({
-            where: { id: entityId, institutionId },
-            include: { teacherProfile: true },
-          }).catch(() => null);
+        if (!teacher) {
+          // Fallback: resolve via User record when Teacher lookup failed.
+          // Handles non-UUID entity IDs (e.g. synthetic "teach-<userId>" from getStaff auto-healing).
+          let userRecord: any = null;
+
+          if (isValidUuid(entityId)) {
+            userRecord = await db.user.findFirst({
+              where: { id: entityId, institutionId },
+              include: { teacherProfile: true },
+            }).catch(() => null);
+          }
+
+          if (!userRecord && entityId.includes("@")) {
+            userRecord = await db.user.findFirst({
+              where: { email: entityId.trim().toLowerCase(), institutionId },
+              include: { teacherProfile: true },
+            }).catch(() => null);
+          }
 
           if (userRecord) {
             role = userRecord.role || role;

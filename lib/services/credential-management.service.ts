@@ -509,20 +509,45 @@ export async function issueTeacherCredentials(
     });
   }
 
-  if (!existingTeacher && (teacherId || userId)) {
-    const targetUserId = userId || (isValidUuid(teacherId) ? teacherId : undefined);
-    if (targetUserId) {
-      const fallbackUser = await db.user.findFirst({
-        where: {
-          institutionId,
-          id: targetUserId,
-        },
+  if (!existingTeacher) {
+    // Fallback: resolve via User record when Teacher lookup failed.
+    // Handles synthetic non-UUID teacher IDs (e.g. "teach-<userId>" from getStaff auto-healing)
+    // and cases where a User with TEACHER role exists but no Teacher record was created yet.
+    let fallbackUser: any = null;
+
+    if (userId && isValidUuid(userId)) {
+      fallbackUser = await db.user.findFirst({
+        where: { institutionId, id: userId },
         include: { teacherProfile: true },
       }).catch(() => null);
+    }
 
-      if (fallbackUser?.teacherProfile) {
+    if (!fallbackUser && email && email.includes("@")) {
+      fallbackUser = await db.user.findFirst({
+        where: { institutionId, email: email.trim().toLowerCase() },
+        include: { teacherProfile: true },
+      }).catch(() => null);
+    }
+
+    if (!fallbackUser && employeeId) {
+      const teacherByEmpId = await db.teacher.findFirst({
+        where: { institutionId, employeeId },
+        include: { user: true },
+      }).catch(() => null);
+      if (teacherByEmpId?.user) {
+        fallbackUser = teacherByEmpId.user;
+      } else {
+        fallbackUser = await db.user.findFirst({
+          where: { institutionId, email: employeeId.includes("@") ? employeeId.trim().toLowerCase() : undefined },
+          include: { teacherProfile: true },
+        }).catch(() => null);
+      }
+    }
+
+    if (fallbackUser) {
+      if (fallbackUser.teacherProfile) {
         existingTeacher = fallbackUser.teacherProfile;
-      } else if (fallbackUser && fallbackUser.role === "TEACHER") {
+      } else if (fallbackUser.role === "TEACHER" || fallbackUser.role === "HOD") {
         existingTeacher = await db.teacher.create({
           data: {
             institutionId,
@@ -1312,20 +1337,30 @@ export async function getUserCredentialStatus(
     if (teacher) {
       resolvedEntity = teacher;
       user = teacher.user;
-    } else if (isValidUuid(entityId)) {
-      const fallbackUser = await db.user.findFirst({
-        where: {
-          institutionId,
-          id: entityId,
-        },
-        include: { teacherProfile: true },
-      }).catch(() => null);
+    } else {
+      // Fallback: resolve via User record when Teacher lookup failed.
+      // Handles non-UUID entity IDs (e.g. synthetic "teach-<userId>" from getStaff auto-healing).
+      let fallbackUser: any = null;
+
+      if (isValidUuid(entityId)) {
+        fallbackUser = await db.user.findFirst({
+          where: { institutionId, id: entityId },
+          include: { teacherProfile: true },
+        }).catch(() => null);
+      }
+
+      if (!fallbackUser && entityId.includes("@")) {
+        fallbackUser = await db.user.findFirst({
+          where: { institutionId, email: entityId.trim().toLowerCase() },
+          include: { teacherProfile: true },
+        }).catch(() => null);
+      }
 
       if (fallbackUser) {
         user = fallbackUser;
         if (fallbackUser.teacherProfile) {
           resolvedEntity = fallbackUser.teacherProfile;
-        } else if (fallbackUser.role === "TEACHER") {
+        } else if (fallbackUser.role === "TEACHER" || fallbackUser.role === "HOD") {
           resolvedEntity = {
             id: fallbackUser.id,
             userId: fallbackUser.id,
