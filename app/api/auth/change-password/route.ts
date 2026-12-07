@@ -19,7 +19,8 @@ export async function POST(req: NextRequest) {
     const { currentPassword, newPassword, confirmPassword } = body;
 
     // 1. Basic presence validation
-    if (!currentPassword) {
+    const allowSkipCurrentPassword = session.mustChangePassword === true;
+    if (!currentPassword && !allowSkipCurrentPassword) {
       return NextResponse.json(
         { success: false, error: "Current password is required." },
         { status: 400 }
@@ -40,7 +41,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (currentPassword === newPassword) {
+    if (currentPassword && currentPassword === newPassword) {
       return NextResponse.json(
         { success: false, error: "New password must be different from current password." },
         { status: 400 }
@@ -60,12 +61,23 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 3. Verify current password
-    const isCurrentValid = await verifyPassword(currentPassword, user.passwordHash);
-    if (!isCurrentValid) {
+    // 3. Verify current password (unless user is in mandatory temporary/forgot-password reset state)
+    if (currentPassword) {
+      const isCurrentValid = await verifyPassword(currentPassword, user.passwordHash);
+      if (!isCurrentValid) {
+        return NextResponse.json(
+          { success: false, error: "Current password is incorrect." },
+          { status: 401 }
+        );
+      }
+    }
+
+    // Ensure new password differs from the currently stored password hash
+    const isSameAsStored = await verifyPassword(newPassword, user.passwordHash);
+    if (isSameAsStored) {
       return NextResponse.json(
-        { success: false, error: "Current password is incorrect." },
-        { status: 401 }
+        { success: false, error: "New password must be different from current password." },
+        { status: 400 }
       );
     }
 

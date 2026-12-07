@@ -58,7 +58,8 @@ export function StudentParentDashboard() {
     e.preventDefault();
     setPwdError(null);
     setPwdSuccess(null);
-    if (!pwdCurrent || !pwdNew || !pwdConfirm) {
+    const isMandatoryPwd = Boolean(session?.mustChangePassword);
+    if ((!isMandatoryPwd && !pwdCurrent) || !pwdNew || !pwdConfirm) {
       setPwdError("Please fill in all password fields.");
       return;
     }
@@ -66,8 +67,13 @@ export function StudentParentDashboard() {
       setPwdError("New passwords do not match.");
       return;
     }
-    if (pwdNew.length < 8) {
-      setPwdError("New password must be at least 8 characters long.");
+    const minLength = pwdNew.length >= 8;
+    const hasUpper = /[A-Z]/.test(pwdNew);
+    const hasLower = /[a-z]/.test(pwdNew);
+    const hasNumber = /[0-9]/.test(pwdNew);
+    const hasSpecial = /[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?`~]/.test(pwdNew);
+    if (!minLength || !hasUpper || !hasLower || !hasNumber || !hasSpecial) {
+      setPwdError("New password must be at least 8 characters and include uppercase, lowercase, number, and symbol.");
       return;
     }
 
@@ -77,7 +83,7 @@ export function StudentParentDashboard() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          currentPassword: pwdCurrent,
+          ...(pwdCurrent ? { currentPassword: pwdCurrent } : {}),
           newPassword: pwdNew,
           confirmPassword: pwdConfirm,
         }),
@@ -272,6 +278,7 @@ export function StudentParentDashboard() {
     notifications,
     recentResults,
     cgpa,
+    hostelAllocation,
   } = data || {};
 
   // Dynamically derive enrolled courses from real API data (subjectWiseAttendance, todaySchedule, recentResults)
@@ -961,6 +968,58 @@ export function StudentParentDashboard() {
                 </div>
               )}
 
+              {/* Hostel Allocation Summary */}
+              {hostelAllocation && (
+                <Card
+                  title={
+                    <div className="flex items-center gap-2">
+                      <MapPin className="w-4 h-4 text-[#123B5A]" />
+                      <span>Hostel Room Allocation</span>
+                    </div>
+                  }
+                  subtitle="Assigned residential accommodation"
+                >
+                  <div className="space-y-2.5">
+                    <div className="p-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#123B5A]">
+                          {hostelAllocation.hostelName}
+                        </span>
+                        <Badge variant="success" size="sm">Allocated</Badge>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <div>
+                          <span className="text-[#64748B] block text-[11px]">Room #</span>
+                          <span className="font-semibold text-[#1E293B]">{hostelAllocation.roomNumber}</span>
+                        </div>
+                        <div>
+                          <span className="text-[#64748B] block text-[11px]">Bed #</span>
+                          <span className="font-semibold text-[#1E293B]">{hostelAllocation.bedNumber}</span>
+                        </div>
+                      </div>
+                      {(hostelAllocation.wardenName || hostelAllocation.wardenContact) && (
+                        <div className="pt-1.5 border-t border-[#E2E8F0] text-[11px] text-[#64748B]">
+                          {hostelAllocation.wardenName && (
+                            <p>Warden: <span className="font-medium text-[#1E293B]">{hostelAllocation.wardenName}</span></p>
+                          )}
+                          {hostelAllocation.wardenContact && (
+                            <p>Contact: <span className="font-medium text-[#1E293B]">{hostelAllocation.wardenContact}</span></p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    {!isParent && (
+                      <Link
+                        href="/student/campus-services"
+                        className="text-xs font-semibold text-[#123B5A] hover:underline inline-flex items-center gap-1"
+                      >
+                        View in Campus Services <ArrowRight className="w-3.5 h-3.5" />
+                      </Link>
+                    )}
+                  </div>
+                </Card>
+              )}
+
               {/* Announcements & Institutional Circulars */}
               <Card
                 title={
@@ -1077,16 +1136,18 @@ export function StudentParentDashboard() {
             )}
 
             <form onSubmit={handlePasswordChange} className="space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Current / Temporary Password</label>
-                <input
-                  type="password"
-                  value={pwdCurrent}
-                  onChange={(e) => setPwdCurrent(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
-                  required
-                />
-              </div>
+              {!session?.mustChangePassword && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Current Password</label>
+                  <input
+                    type="password"
+                    value={pwdCurrent}
+                    onChange={(e) => setPwdCurrent(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                    required
+                  />
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">New Password</label>
                 <input

@@ -1,4 +1,4 @@
-﻿import crypto from "crypto";
+import crypto from "crypto";
 import db from "@/lib/db";
 import { sendAnnouncementNotification, sendPasswordSetupInvitation, sendRoleCredentialInvitation, getAppBaseUrl, getRolePortalLoginUrl } from "./email.service";
 import { sendNotification, notifyStudentAndParents, notifyAdmissionApplicant, notifyTransportAssignment, notifySubjectAllocation } from "./notification.service";
@@ -5774,13 +5774,16 @@ export async function createHostelAllocation(
       { maxWait: 10000, timeout: 15000 }
     );
 
+    const wardenDetails = data.wardenName
+      ? ` Warden: ${data.wardenName}${data.wardenContact ? ` (${data.wardenContact})` : ""}.`
+      : "";
     try {
       await notifyStudentAndParents({
         institutionId,
         studentIds: [data.studentId],
-        title: "Hostel Allocation",
-        message: `A hostel bed has been allocated to you: ${data.hostelName}, Room ${data.roomNumber}, Bed ${data.bedNumber}.`,
-        category: "GENERAL",
+        title: "Hostel Room Allocated",
+        message: `You have been allocated ${data.hostelName}, Room ${data.roomNumber}, Bed ${data.bedNumber}.${wardenDetails}`,
+        category: "SYSTEM",
       });
     } catch {}
 
@@ -6338,13 +6341,16 @@ export async function transferHostelAllocation(
         { maxWait: 10000, timeout: 15000 }
       );
 
+      const wardenInfo = updated.wardenName
+        ? ` Warden: ${updated.wardenName}${updated.wardenContact ? ` (${updated.wardenContact})` : ""}.`
+        : "";
       try {
         await notifyStudentAndParents({
           institutionId,
           studentIds: [updated.studentId],
-          title: "Hostel Room Changed",
-          message: `You have been moved to ${data.hostelName}, Room ${data.roomNumber}, Bed ${data.bedNumber}.`,
-          category: "GENERAL",
+          title: "Hostel Room Updated",
+          message: `Your hostel allocation has been updated to ${data.hostelName}, Room ${data.roomNumber}, Bed ${data.bedNumber}.${wardenInfo}`,
+          category: "SYSTEM",
         });
       } catch {}
 

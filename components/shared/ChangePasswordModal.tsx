@@ -52,7 +52,7 @@ export function ChangePasswordModal({
     setErrorMessage(null);
     setSuccessMessage(null);
 
-    if (!currentPassword) {
+    if (!isMandatory && !currentPassword) {
       setErrorMessage("Please enter your current password.");
       return;
     }
@@ -78,7 +78,7 @@ export function ChangePasswordModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          currentPassword,
+          ...(currentPassword ? { currentPassword } : {}),
           newPassword,
           confirmPassword,
         }),
@@ -149,30 +149,32 @@ export function ChangePasswordModal({
             </div>
           )}
 
-          {/* Current Password */}
-          <div>
-            <label className="block text-xs font-bold text-[#202936] mb-1.5">
-              Current Password
-            </label>
-            <div className="relative">
-              <input
-                type={showCurrent ? "text" : "password"}
-                autoComplete="current-password"
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                placeholder="Enter current password"
-                className="w-full h-10 px-3.5 pr-10 text-xs rounded-xl border border-[#E5E9EF] bg-slate-50/50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F5A000]/30 focus:border-[#F5A000] text-[#202936]"
-                required
-              />
-              <button
-                type="button"
-                onClick={() => setShowCurrent(!showCurrent)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-[#788391] hover:text-[#202936] cursor-pointer"
-              >
-                {showCurrent ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
+          {/* Current Password (not required when updating from temporary/forgot-password state) */}
+          {!isMandatory && (
+            <div>
+              <label className="block text-xs font-bold text-[#202936] mb-1.5">
+                Current Password
+              </label>
+              <div className="relative">
+                <input
+                  type={showCurrent ? "text" : "password"}
+                  autoComplete="current-password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Enter current password"
+                  className="w-full h-10 px-3.5 pr-10 text-xs rounded-xl border border-[#E5E9EF] bg-slate-50/50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F5A000]/30 focus:border-[#F5A000] text-[#202936]"
+                  required
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCurrent(!showCurrent)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#788391] hover:text-[#202936] cursor-pointer"
+                >
+                  {showCurrent ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           {/* New Password */}
           <div>
