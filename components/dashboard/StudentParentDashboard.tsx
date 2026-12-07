@@ -279,6 +279,9 @@ export function StudentParentDashboard() {
     recentResults,
     cgpa,
     hostelAllocation,
+    quizzes,
+    studyMaterials,
+    internalAssessments,
   } = data || {};
 
   // Dynamically derive enrolled courses from real API data (subjectWiseAttendance, todaySchedule, recentResults)
@@ -804,7 +807,7 @@ export function StudentParentDashboard() {
                 title="Active Assignments & LMS Tasks"
                 subtitle="Upcoming submission deadlines"
                 action={
-                  <Link href="/student/lms">
+                  <Link href="/student/lms?tab=ASSIGNMENTS">
                     <Button variant="ghost" size="sm" icon={<ArrowRight className="w-4 h-4" />}>
                       LMS Portal
                     </Button>
@@ -819,8 +822,9 @@ export function StudentParentDashboard() {
                       const dueDate = item?.dueDate ? new Date(item.dueDate) : null;
                       const dueStr = dueDate && !isNaN(dueDate.getTime()) ? dueDate.toLocaleDateString() : "TBD";
                       return (
-                        <div
+                        <Link
                           key={item.id}
+                          href="/student/lms?tab=ASSIGNMENTS"
                           className="p-3.5 rounded-xl border border-[#E2E8F0] flex items-center justify-between bg-white hover:border-[#123B5A]/30 transition-all shadow-xs"
                         >
                           <div className="flex items-center gap-3">
@@ -841,7 +845,138 @@ export function StudentParentDashboard() {
                               <span>Due {dueStr}</span>
                             </div>
                           </div>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                )}
+              </Card>
+
+              {/* Quizzes & Interactive Assessments */}
+              <Card
+                title="Quizzes & Practice Tests"
+                subtitle="Timed quizzes ready to attempt in LMS"
+                action={
+                  <Link href="/student/lms?tab=QUIZZES">
+                    <Button variant="ghost" size="sm" icon={<ArrowRight className="w-4 h-4" />}>
+                      Play Quizzes
+                    </Button>
+                  </Link>
+                }
+              >
+                {!Array.isArray(quizzes) || quizzes.length === 0 ? (
+                  <p className="text-xs text-[#64748B] py-4 text-center">No quizzes published yet.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {quizzes.map((q: any) => (
+                      <div
+                        key={q.id}
+                        className="p-3.5 rounded-xl border border-[#E2E8F0] flex items-center justify-between gap-3 bg-white hover:border-[#123B5A]/30 transition-all shadow-xs"
+                      >
+                        <div className="min-w-0">
+                          <h4 className="text-sm font-semibold text-[#1E293B] truncate">{q.title}</h4>
+                          <p className="text-xs text-[#64748B]">
+                            {q.subjectName} • {q.durationMinutes} mins • {q.totalPoints} marks
+                          </p>
                         </div>
+                        <div className="shrink-0 flex items-center gap-2">
+                          {q.isAttempted ? (
+                            <Badge variant="success" size="sm">
+                              Score: {q.score ?? 0}/{q.totalPoints}
+                            </Badge>
+                          ) : !isParent ? (
+                            <Link href="/student/lms?tab=QUIZZES">
+                              <Button size="sm" variant="primary" className="bg-[#123B5A] text-white hover:bg-[#0E2E47]">
+                                Play Quiz
+                              </Button>
+                            </Link>
+                          ) : (
+                            <Badge variant="warning" size="sm">Pending</Badge>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Card>
+
+              {/* Study Materials (LMS) */}
+              <Card
+                title="Study Materials (LMS)"
+                subtitle="Course notes, slides & reference documents"
+                action={
+                  <Link href="/student/lms?tab=MATERIALS">
+                    <Button variant="ghost" size="sm" icon={<ArrowRight className="w-4 h-4" />}>
+                      All Materials
+                    </Button>
+                  </Link>
+                }
+              >
+                {!Array.isArray(studyMaterials) || studyMaterials.length === 0 ? (
+                  <p className="text-xs text-[#64748B] py-4 text-center">No study materials uploaded yet.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {studyMaterials.map((m: any) => (
+                      <Link
+                        key={m.id}
+                        href="/student/lms?tab=MATERIALS"
+                        className="p-3.5 rounded-xl border border-[#E2E8F0] flex items-center justify-between gap-3 bg-white hover:border-[#123B5A]/30 transition-all shadow-xs"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-9 h-9 rounded-lg bg-blue-50 text-[#123B5A] flex items-center justify-center shrink-0">
+                            <FileText className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <h4 className="text-sm font-semibold text-[#1E293B] truncate">{m.title}</h4>
+                            <p className="text-xs text-[#64748B] truncate">
+                              {m.subjectName} • Unit {m.unitNumber || 1}
+                            </p>
+                          </div>
+                        </div>
+                        <Badge variant="neutral" size="sm">{m.fileType || "Material"}</Badge>
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </Card>
+
+              {/* Internal Assessments */}
+              <Card
+                title="Internal Assessments"
+                subtitle="Scheduled tests & internal assessment marks"
+                action={
+                  <Link href={isParent ? "/parent/results" : "/student/assessments"}>
+                    <Button variant="ghost" size="sm" icon={<ArrowRight className="w-4 h-4" />}>
+                      View All
+                    </Button>
+                  </Link>
+                }
+              >
+                {!Array.isArray(internalAssessments) || internalAssessments.length === 0 ? (
+                  <p className="text-xs text-[#64748B] py-4 text-center">No internal assessments recorded yet.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {internalAssessments.map((ia: any) => {
+                      const iaDate = ia?.conductedDate ? new Date(ia.conductedDate) : null;
+                      const iaDateStr = iaDate && !isNaN(iaDate.getTime()) ? iaDate.toLocaleDateString() : "Scheduled";
+                      return (
+                        <Link
+                          key={ia.id}
+                          href={isParent ? "/parent/results" : "/student/assessments"}
+                          className="p-3.5 rounded-xl border border-[#E2E8F0] flex items-center justify-between gap-3 bg-white hover:border-[#123B5A]/30 transition-all shadow-xs"
+                        >
+                          <div className="min-w-0">
+                            <h4 className="text-sm font-semibold text-[#1E293B] truncate">{ia.title}</h4>
+                            <p className="text-xs text-[#64748B] truncate">
+                              {ia.subjectName} • {iaDateStr}
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <Badge variant="brand" size="sm">
+                              {ia.marksObtained ?? 0} / {ia.maxMarks}
+                            </Badge>
+                          </div>
+                        </Link>
                       );
                     })}
                   </div>
