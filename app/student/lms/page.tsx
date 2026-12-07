@@ -50,6 +50,12 @@ export default function StudentLmsPage() {
   };
 
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      const paramTab = new URLSearchParams(window.location.search).get("tab")?.toUpperCase();
+      if (paramTab === "MATERIALS" || paramTab === "ASSIGNMENTS" || paramTab === "QUIZZES") {
+        setTab(paramTab);
+      }
+    }
     fetchLms();
     const handleChildChanged = () => {
       fetchLms();

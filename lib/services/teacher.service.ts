@@ -2540,6 +2540,18 @@ export async function createInternalAssessment(
       status: "draft",
     })),
   }
+
+  const targetStudentIds = roster.map((s) => s.studentId).filter(Boolean)
+  if (targetStudentIds.length > 0) {
+    await notifyStudentAndParents({
+      institutionId: activeTenantId,
+      studentIds: targetStudentIds,
+      title: `New Internal Assessment: ${input.title}`,
+      message: `Internal assessment "${input.title}" for ${input.subjectName} (Max Marks: ${input.maxMarks}, Date: ${input.conductedDate}) has been scheduled.`,
+      category: "ACADEMIC",
+    })
+  }
+
   return clone(created)
 }
 
@@ -3143,6 +3155,50 @@ export async function gradeAssignmentSubmission(
 // ---------------------------------------------------------------------------
 // Learning Materials
 // ---------------------------------------------------------------------------
+async function resolveTargetStudentIdsForLms(
+  institutionId: string,
+  opts: { sectionId?: string; section?: string; subjectId?: string }
+): Promise<string[]> {
+  if (opts.sectionId) {
+    const { semester, section } = parseSectionId(opts.sectionId)
+    const secStudents = await prisma.students.findMany({
+      where: {
+        institutionId,
+        currentSemester: semester,
+        currentSection: section,
+        status: "ACTIVE",
+      },
+      select: { id: true },
+    })
+    if (secStudents.length > 0) {
+      return secStudents.map((s: any) => s.id as string)
+    }
+  }
+
+  if (opts.subjectId) {
+    const sub = await prisma.subjects.findFirst({
+      where: { id: opts.subjectId, institutionId },
+      select: { semester: true, courseId: true },
+    })
+    if (sub) {
+      const subStudents = await prisma.students.findMany({
+        where: {
+          institutionId,
+          status: "ACTIVE",
+          ...(sub.semester ? { currentSemester: sub.semester } : {}),
+          ...(opts.section ? { currentSection: opts.section } : {}),
+        },
+        select: { id: true },
+      })
+      if (subStudents.length > 0) {
+        return subStudents.map((s: any) => s.id as string)
+      }
+    }
+  }
+
+  return []
+}
+
 export async function getLearningMaterials(filters?: {
   subjectId?: string
   unit?: string
@@ -3268,6 +3324,22 @@ export async function createLearningMaterial(
     fileSizeLabel: input.fileSizeLabel,
     isPublished: input.isPublished ?? true,
     uploadedAt: new Date().toISOString().slice(0, 10),
+  }
+
+  if (created.isPublished) {
+    const targetStudentIds = await resolveTargetStudentIdsForLms(activeTenantId, {
+      section: input.section,
+      subjectId: validSubjectId,
+    })
+    if (targetStudentIds.length > 0) {
+      await notifyStudentAndParents({
+        institutionId: activeTenantId,
+        studentIds: targetStudentIds,
+        title: `New Study Material: ${input.title}`,
+        message: `New ${input.type} study material for ${input.subjectName} ("${input.title}") has been uploaded to LMS.`,
+        category: "ACADEMIC",
+      })
+    }
   }
 
   return clone(created)
@@ -3514,6 +3586,23 @@ export async function createQuiz(input: CreateQuizInput): Promise<Quiz> {
     totalStudents: 18,
   }
 
+  if ((input.status ?? "published") === "published") {
+    const targetStudentIds = await resolveTargetStudentIdsForLms(activeTenantId, {
+      sectionId: input.sectionId,
+      section: input.section,
+      subjectId: validSubjectId,
+    })
+    if (targetStudentIds.length > 0) {
+      await notifyStudentAndParents({
+        institutionId: activeTenantId,
+        studentIds: targetStudentIds,
+        title: `New Quiz: ${input.title}`,
+        message: `A new quiz for ${input.subjectName} ("${input.title}", ${input.durationMinutes} mins, ${totalMarks} marks) is available to play in LMS.`,
+        category: "ACADEMIC",
+      })
+    }
+  }
+
   return clone(created)
 }
 
@@ -3568,6 +3657,22 @@ export async function updateQuizStatus(
   const sub = dbQuiz.subject ?? dbQuiz.subjects
   const course = sub?.course ?? sub?.courses
   const rawAttempts = dbQuiz.attempts ?? dbQuiz.quiz_attempts ?? []
+
+  if (status === "published") {
+    const targetStudentIds = await resolveTargetStudentIdsForLms(activeTenantId, {
+      sectionId: (dbQuiz as any)?.sectionId || undefined,
+      subjectId: dbQuiz.subjectId,
+    })
+    if (targetStudentIds.length > 0) {
+      await notifyStudentAndParents({
+        institutionId: activeTenantId,
+        studentIds: targetStudentIds,
+        title: `New Quiz: ${dbQuiz.title}`,
+        message: `Quiz "${dbQuiz.title}" for ${sub?.name ?? "your subject"} (${dbQuiz.durationMinutes} mins, ${totalMarks} marks) is now live in LMS.`,
+        category: "ACADEMIC",
+      })
+    }
+  }
 
   return {
     id: dbQuiz.id,

@@ -104,6 +104,9 @@ export async function GET(req: NextRequest) {
       notifications,
       allResults,
       hostelAllocation,
+      quizzes,
+      studyMaterials,
+      internalAssessments,
     ] = await Promise.all([
       // 2. Attendance summary (bounded to latest 500 records)
       db.attendanceRecord.findMany({
@@ -215,6 +218,44 @@ export async function GET(req: NextRequest) {
           wardenContact: true,
           allocatedDate: true,
         },
+      }),
+      // 10. Recent quizzes for student's semester
+      db.quiz.findMany({
+        where: {
+          institutionId: session.institutionId,
+          subject: { semester: student.currentSemester },
+        },
+        include: {
+          subject: { select: { code: true, name: true } },
+          attempts: { where: { studentId }, select: { id: true, score: true, submittedAt: true } },
+          _count: { select: { questions: true } },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 5,
+      }),
+      // 11. Recent study materials for student's semester
+      db.lmsCourseMaterial.findMany({
+        where: {
+          institutionId: session.institutionId,
+          subject: { semester: student.currentSemester },
+        },
+        include: {
+          subject: { select: { code: true, name: true } },
+        },
+        orderBy: { uploadedAt: "desc" },
+        take: 5,
+      }),
+      // 12. Recent internal assessments for student
+      db.assessmentRecord.findMany({
+        where: {
+          studentId,
+          institutionId: session.institutionId,
+        },
+        include: {
+          subject: { select: { code: true, name: true } },
+        },
+        orderBy: { conductedDate: "desc" },
+        take: 5,
       }),
     ]);
 
@@ -346,6 +387,41 @@ export async function GET(req: NextRequest) {
               allocatedDate: hostelAllocation.allocatedDate,
             }
           : null,
+        quizzes: quizzes.map((q) => {
+          const attempt = q.attempts?.[0];
+          return {
+            id: q.id,
+            title: q.title,
+            subjectCode: q.subject?.code || "SUB",
+            subjectName: q.subject?.name || "Subject",
+            durationMinutes: q.durationMinutes,
+            totalPoints: q.totalPoints,
+            questionCount: q._count?.questions || 0,
+            isAttempted: Boolean(attempt),
+            score: attempt?.score ?? null,
+            createdAt: q.createdAt,
+          };
+        }),
+        studyMaterials: studyMaterials.map((m) => ({
+          id: m.id,
+          title: m.title,
+          fileType: m.fileType,
+          fileUrl: m.fileUrl,
+          unitNumber: m.unitNumber,
+          subjectCode: m.subject?.code || "SUB",
+          subjectName: m.subject?.name || "Subject",
+          uploadedAt: m.uploadedAt,
+        })),
+        internalAssessments: internalAssessments.map((ia) => ({
+          id: ia.id,
+          title: ia.assessmentName,
+          subjectCode: ia.subject?.code || "SUB",
+          subjectName: ia.subject?.name || "Subject",
+          maxMarks: ia.maxMarks,
+          marksObtained: ia.marksObtained,
+          weightage: ia.weightage,
+          conductedDate: ia.conductedDate,
+        })),
       },
     }, {
       headers: {
