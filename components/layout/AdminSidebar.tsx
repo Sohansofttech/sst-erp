@@ -423,6 +423,21 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                     <Users className="w-4 h-4 shrink-0 text-white" />
                     <span>Student Directory (Read-Only)</span>
                   </Link>
+                  {hasPermission(userPermissions, PERMISSIONS.FEES_READ, userRole) && (
+                    <Link
+                      href="/admin/fees?tab=collection"
+                      onClick={onClose}
+                      className={cn(
+                        "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
+                        pathname.startsWith("/admin/fees")
+                          ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
+                          : "text-white hover:bg-white/10 hover:text-white"
+                      )}
+                    >
+                      <CreditCard className="w-4 h-4 shrink-0 text-white" />
+                      <span>Offline Fee Counter</span>
+                    </Link>
+                  )}
                 </>
               )}
             </>
