@@ -6,6 +6,7 @@ import {
   MaskedGatewayConfig,
   DecryptedGatewayConfig,
   PaymentPreferences,
+  InstitutionUpiConfig,
   SaveGatewayConfigInput,
   RazorpayCredentials,
   CashfreeCredentials,
@@ -18,6 +19,7 @@ import {
 } from "../security/encryption";
 import { RazorpayAdapter } from "./payments/razorpay.adapter";
 import { CashfreeAdapter } from "./payments/cashfree.adapter";
+import { isValidUpiVpa } from "../fees/offline-collection";
 import { recordAudit } from "./audit.service";
 import { addBoundedSet, setBoundedMap } from "../cache/bounded-cache";
 
@@ -603,6 +605,94 @@ export class PaymentGatewayService {
         update: {
           value: updated as any,
           updatedAt: new Date(),
+        },
+      });
+    } catch {}
+
+    return updated;
+  }
+
+  /**
+   * Retrieves institution-level offline UPI QR configuration (never hardcoded).
+   */
+  static async getInstitutionUpiConfig(institutionId: string): Promise<InstitutionUpiConfig> {
+    const defaultConfig: InstitutionUpiConfig = {
+      upiId: null,
+      displayName: null,
+      isEnabled: false,
+    };
+    try {
+      const row: any = await db.platformSetting.findUnique({
+        where: { key: `upi_config:${institutionId}` },
+      });
+      if (row?.value) {
+        const parsed = typeof row.value === "string" ? JSON.parse(row.value) : row.value;
+        return {
+          upiId: typeof parsed?.upiId === "string" && parsed.upiId.trim() ? parsed.upiId.trim() : null,
+          displayName: typeof parsed?.displayName === "string" && parsed.displayName.trim() ? parsed.displayName.trim() : null,
+          isEnabled: Boolean(parsed?.isEnabled && parsed?.upiId),
+        };
+      }
+    } catch {}
+    return defaultConfig;
+  }
+
+  /**
+   * Saves institution-level offline UPI QR configuration with VPA validation and audit trail.
+   */
+  static async saveInstitutionUpiConfig(
+    institutionId: string,
+    input: { upiId?: string | null; displayName?: string | null; isEnabled?: boolean },
+    actorUserId?: string
+  ): Promise<InstitutionUpiConfig> {
+    const current = await this.getInstitutionUpiConfig(institutionId);
+    const nextUpiId =
+      input.upiId !== undefined ? (input.upiId ? input.upiId.trim() : null) : current.upiId;
+    const nextDisplayName =
+      input.displayName !== undefined
+        ? (input.displayName ? input.displayName.trim() : null)
+        : current.displayName;
+    const nextEnabled =
+      input.isEnabled !== undefined ? Boolean(input.isEnabled) : current.isEnabled;
+
+    if (nextEnabled && !isValidUpiVpa(nextUpiId)) {
+      throw new Error("A valid institution UPI ID (e.g. account@bank) is required to enable UPI collection.");
+    }
+    if (nextUpiId && !isValidUpiVpa(nextUpiId)) {
+      throw new Error("Invalid UPI ID format. Expected format like merchant@bank.");
+    }
+
+    const updated: InstitutionUpiConfig = {
+      upiId: nextUpiId,
+      displayName: nextDisplayName,
+      isEnabled: Boolean(nextEnabled && nextUpiId),
+    };
+
+    await db.platformSetting.upsert({
+      where: { key: `upi_config:${institutionId}` },
+      create: {
+        key: `upi_config:${institutionId}`,
+        value: updated as any,
+        description: `Offline UPI QR config for institution ${institutionId}`,
+      },
+      update: {
+        value: updated as any,
+        updatedAt: new Date(),
+      },
+    });
+
+    try {
+      await db.auditLog.create({
+        data: {
+          institutionId,
+          userId: actorUserId || "admin",
+          action: "INSTITUTION_UPI_CONFIG_UPDATED",
+          entityType: "PAYMENT_SETTINGS",
+          entityId: institutionId,
+          newValuesJson: JSON.stringify({
+            upiIdConfigured: Boolean(updated.upiId),
+            isEnabled: updated.isEnabled,
+          }),
         },
       });
     } catch {}

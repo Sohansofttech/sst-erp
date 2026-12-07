@@ -16,12 +16,14 @@ export async function GET(req: NextRequest) {
 
     const gateways = await PaymentGatewayService.getInstitutionGateways(institutionId);
     const preferences = await PaymentGatewayService.getPaymentPreferences(institutionId);
+    const upiConfig = await PaymentGatewayService.getInstitutionUpiConfig(institutionId);
 
     return NextResponse.json({
       success: true,
       data: {
         gateways,
         preferences,
+        upiConfig,
       },
     });
   } catch (err) {
@@ -123,6 +125,21 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({
           success: true,
           message: "Payment preferences updated.",
+          data: updated,
+        });
+      }
+
+      case "UPDATE_UPI_CONFIG": {
+        const { upiId, displayName, isEnabled } = body;
+        const updated = await PaymentGatewayService.saveInstitutionUpiConfig(
+          institutionId,
+          { upiId, displayName, isEnabled },
+          userId
+        );
+
+        return NextResponse.json({
+          success: true,
+          message: "Institution UPI collection settings updated.",
           data: updated,
         });
       }

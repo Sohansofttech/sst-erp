@@ -6,6 +6,7 @@ import {
   getHostelAllocations,
   getTransportAllocations,
   getDashboardMetrics,
+  getDailyFeeCollectionSummary,
 } from "@/lib/services/institution-admin.service";
 import { getLibraryCirculationReport } from "@/lib/services/library.service";
 import {
@@ -134,7 +135,7 @@ export async function GET(req: NextRequest) {
       };
       const now = new Date();
 
-      const [totalsAgg, overdueAgg, invoices] = await Promise.all([
+      const [totalsAgg, overdueAgg, invoices, dailyCollection] = await Promise.all([
         db.feeInvoice.aggregate({
           where: financeWhere,
           _count: { _all: true },
@@ -163,6 +164,11 @@ export async function GET(req: NextRequest) {
           orderBy: { createdAt: "desc" },
           take: 500,
         }),
+        getDailyFeeCollectionSummary(
+          institutionId,
+          req.nextUrl.searchParams.get("date") || undefined,
+          targetDivisionId
+        ),
       ]);
 
       const totalBilled = totalsAgg._sum.totalAmount || 0;
@@ -183,6 +189,7 @@ export async function GET(req: NextRequest) {
             totalOverdue,
             collectionRate: totalBilled > 0 ? Number(((totalCollected / totalBilled) * 100).toFixed(1)) : 0,
           },
+          dailyCollection,
           invoices: invoices.map((inv) => ({
             invoiceNumber: inv.invoiceNumber,
             divisionName: inv.division?.name || "Standard",

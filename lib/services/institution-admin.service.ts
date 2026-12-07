@@ -12,6 +12,7 @@ import {
   lockAdmissionForUpdate,
   lockFeeInvoiceForUpdate,
 } from "@/lib/db/concurrency";
+import { validateOfflinePaymentInput, resolveOfflineChannel } from "@/lib/fees/offline-collection";
 import { assertUserRegistrationCapacity } from "@/lib/billing/user-capacity";
 import {
   loadAllPersistedFeedbacks,
@@ -5278,6 +5279,25 @@ export async function getFeeInvoices(institutionId: string, studentId?: string, 
             fullName: true,
             rollNumber: true,
             admissionNumber: true,
+            currentSemester: true,
+            currentSection: true,
+            currentCourse: {
+              select: {
+                name: true,
+                code: true,
+              },
+            },
+            guardianLinks: {
+              where: { isVerified: true },
+              select: {
+                guardianAccount: {
+                  select: {
+                    fullName: true,
+                    phone: true,
+                  },
+                },
+              },
+            },
           },
         },
         items: true,
@@ -5358,95 +5378,284 @@ export async function recordFeePayment(
     amount: number;
     paymentMethod: string;
     transactionRef: string;
+    actorUserId?: string;
+    remarks?: string;
+    terminalId?: string;
+    cardNetwork?: string;
+    authCode?: string;
+    confirmed?: boolean;
+    idempotencyKey?: string;
   }
 ) {
-  if (!data.amount || data.amount <= 0) {
-    throw new Error("Payment amount must be greater than zero.");
-  }
   if (!data.invoiceId) {
     throw new Error("Invoice ID is required to record a fee payment.");
   }
-  if (!data.paymentMethod) {
-    throw new Error("Payment method is required.");
-  }
 
-  return await db.$transaction(async (tx) => {
-    await lockFeeInvoiceForUpdate(tx, data.invoiceId, institutionId);
-    const invoice = await tx.feeInvoice.findFirst({
-      where: { id: data.invoiceId, institutionId },
-    });
+  try {
+    return await db.$transaction(async (tx) => {
+      await lockFeeInvoiceForUpdate(tx, data.invoiceId, institutionId);
+      const invoice = await tx.feeInvoice.findFirst({
+        where: { id: data.invoiceId, institutionId },
+      });
 
-    if (!invoice) {
-      throw new Error("Fee invoice not found or does not belong to this institution.");
-    }
+      if (!invoice) {
+        throw new Error("Fee invoice not found or does not belong to this institution.");
+      }
 
-    if (invoice.status === "PAID" || invoice.outstandingAmount <= 0) {
-      throw new Error(`Invoice ${invoice.invoiceNumber || data.invoiceId} is already fully settled.`);
-    }
+      if (data.studentId && invoice.studentId !== data.studentId) {
+        throw new Error("Fee invoice does not belong to the specified student.");
+      }
 
-    if (data.amount > invoice.outstandingAmount) {
-      throw new Error(`Payment amount (â‚¹${data.amount}) exceeds outstanding balance (â‚¹${invoice.outstandingAmount}).`);
-    }
+      if (invoice.status === "PAID" || invoice.outstandingAmount <= 0) {
+        throw new Error(`Invoice ${invoice.invoiceNumber || data.invoiceId} is already fully settled.`);
+      }
 
-    if (data.transactionRef) {
+      const validated = validateOfflinePaymentInput({
+        paymentMethod: data.paymentMethod,
+        amount: data.amount,
+        outstandingAmount: invoice.outstandingAmount,
+        transactionRef: data.transactionRef,
+        confirmed: data.confirmed,
+        remarks: data.remarks,
+        terminalId: data.terminalId,
+        cardNetwork: data.cardNetwork,
+        authCode: data.authCode,
+      });
+
+      const finalTransactionRef =
+        validated.transactionRef ||
+        `${validated.channel || "OFFLINE"}-${Date.now()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+
       const existingTx = await tx.feePayment.findFirst({
-        where: { transactionRef: data.transactionRef, institutionId },
+        where: { transactionRef: finalTransactionRef, institutionId },
       });
       if (existingTx) {
-        throw new Error(`Duplicate payment transaction reference: ${data.transactionRef} has already been recorded.`);
+        if (data.idempotencyKey && existingTx.gatewayOrderId === data.idempotencyKey) {
+          const existingReceipt = await tx.feeReceipt.findUnique({
+            where: { feePaymentId: existingTx.id },
+          });
+          return {
+            payment: existingTx,
+            receipt: existingReceipt!,
+            studentId: invoice.studentId,
+            invoiceTitle: invoice.title,
+            invoiceNumber: invoice.invoiceNumber,
+            previousPaid: invoice.paidAmount,
+            remainingBalance: invoice.outstandingAmount,
+            alreadyProcessed: true,
+          };
+        }
+        throw new Error(`Duplicate payment transaction reference: ${finalTransactionRef} has already been recorded.`);
       }
-    }
 
-    const payment = await tx.feePayment.create({
-      data: {
-        institutionId,
-        invoiceId: data.invoiceId,
+      const payment = await tx.feePayment.create({
+        data: {
+          institutionId,
+          invoiceId: data.invoiceId,
+          studentId: data.studentId || invoice.studentId,
+          amount: data.amount,
+          paymentMethod: validated.normalizedMethod,
+          transactionRef: finalTransactionRef,
+          gatewayOrderId: data.idempotencyKey || null,
+          status: "SUCCESS",
+          backendVerified: true,
+          verifiedAt: new Date(),
+        },
+      });
+
+      const receiptNumber = `REC-${new Date().getFullYear()}-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
+
+      const receipt = await tx.feeReceipt.create({
+        data: {
+          institutionId,
+          feePaymentId: payment.id,
+          receiptNumber,
+          amountPaid: data.amount,
+          paymentMode: validated.normalizedMethod,
+        },
+      });
+
+      const previousPaid = invoice.paidAmount;
+      const newPaid = Math.min(invoice.totalAmount, previousPaid + data.amount);
+      const newOutstanding = Math.max(0, invoice.totalAmount - newPaid);
+      const newStatus = newOutstanding === 0 ? "PAID" : "PARTIAL";
+
+      await tx.feeInvoice.update({
+        where: { id: data.invoiceId },
+        data: {
+          paidAmount: newPaid,
+          outstandingAmount: newOutstanding,
+          status: newStatus,
+        },
+      });
+
+      if (typeof (tx as any).$executeRaw === "function") {
+        await recordAuditLog(tx, {
+          institutionId,
+          userId: data.actorUserId || "admin",
+          action: "OFFLINE_FEE_PAYMENT_CONFIRMED",
+          entityType: "FEE_PAYMENT",
+          entityId: payment.id,
+          newValuesJson: JSON.stringify({
+            invoiceId: data.invoiceId,
+            invoiceNumber: invoice.invoiceNumber,
+            studentId: invoice.studentId,
+            receiptNumber,
+            amount: data.amount,
+            previousPaid,
+            remainingBalance: newOutstanding,
+            paymentMethod: validated.normalizedMethod,
+            channel: validated.channel,
+            transactionRef: finalTransactionRef,
+            remarks: data.remarks || null,
+            terminalId: data.terminalId || null,
+            cardNetwork: data.cardNetwork || null,
+            authCode: data.authCode || null,
+            cashierUserId: data.actorUserId || null,
+          }),
+        });
+      }
+
+      return {
+        payment,
+        receipt,
         studentId: data.studentId || invoice.studentId,
-        amount: data.amount,
-        paymentMethod: data.paymentMethod,
-        transactionRef: data.transactionRef || `TXN-${Date.now()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`,
-        status: "SUCCESS",
-        backendVerified: true,
-        verifiedAt: new Date(),
-      },
+        invoiceTitle: invoice.title,
+        invoiceNumber: invoice.invoiceNumber,
+        previousPaid,
+        remainingBalance: newOutstanding,
+        alreadyProcessed: false,
+      };
+    }).then(async (result) => {
+      if (!result.alreadyProcessed) {
+        await notifyStudentAndParents({
+          institutionId,
+          studentIds: [result.studentId],
+          title: `Fee Payment Confirmed: ${result.receipt.receiptNumber}`,
+          message: `Payment of ₹${Number(data.amount).toLocaleString("en-IN")} for ${result.invoiceTitle} (${data.paymentMethod}) has been recorded. Receipt ${result.receipt.receiptNumber} generated.`,
+          category: "FEE",
+        });
+      }
+      return {
+        payment: result.payment,
+        receipt: result.receipt,
+        previousPaid: result.previousPaid,
+        remainingBalance: result.remainingBalance,
+        invoiceNumber: result.invoiceNumber,
+        cashierUserId: data.actorUserId || null,
+      };
     });
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      throw new Error(`Duplicate payment transaction reference: ${data.transactionRef} has already been recorded.`);
+    }
+    throw err;
+  }
+}
 
-    const receiptNumber = `REC-${new Date().getFullYear()}-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
+export async function getDailyFeeCollectionSummary(
+  institutionId: string,
+  dateStr?: string,
+  divisionId?: string
+) {
+  const targetDate = dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
+    ? dateStr
+    : new Date().toISOString().slice(0, 10);
+  const dayStart = new Date(`${targetDate}T00:00:00.000Z`);
+  const dayEnd = new Date(`${targetDate}T23:59:59.999Z`);
 
-    const receipt = await tx.feeReceipt.create({
-      data: {
+  const baseWhere: any = {
+    institutionId,
+    createdAt: { gte: dayStart, lte: dayEnd },
+    ...(divisionId
+      ? {
+          invoice: {
+            OR: [
+              { divisionId },
+              { divisionId: null, student: { currentDivisionId: divisionId } },
+            ],
+          },
+        }
+      : {}),
+  };
+
+  const [confirmedPayments, pendingOrFailedCount, auditEntries] = await Promise.all([
+    db.feePayment.findMany({
+      where: { ...baseWhere, status: "SUCCESS" },
+      select: {
+        id: true,
+        amount: true,
+        paymentMethod: true,
+        transactionRef: true,
+        createdAt: true,
+      },
+    }),
+    db.feePayment.count({
+      where: { ...baseWhere, status: { in: ["PENDING", "FAILED"] } },
+    }),
+    db.auditLog.findMany({
+      where: {
         institutionId,
-        feePaymentId: payment.id,
-        receiptNumber,
-        amountPaid: data.amount,
-        paymentMode: data.paymentMethod,
+        action: "OFFLINE_FEE_PAYMENT_CONFIRMED",
+        createdAt: { gte: dayStart, lte: dayEnd },
       },
-    });
-
-    const newPaid = invoice.paidAmount + data.amount;
-    const newOutstanding = Math.max(0, invoice.totalAmount - newPaid);
-    const newStatus = newOutstanding === 0 ? "PAID" : "PARTIAL";
-
-    await tx.feeInvoice.update({
-      where: { id: data.invoiceId },
-      data: {
-        paidAmount: newPaid,
-        outstandingAmount: newOutstanding,
-        status: newStatus,
+      select: {
+        entityId: true,
+        userId: true,
+        user: { select: { fullName: true, email: true } },
       },
-    });
+    }),
+  ]);
 
-    return { payment, receipt, studentId: data.studentId || invoice.studentId, invoiceTitle: invoice.title };
-  }).then(async (result) => {
-    await notifyStudentAndParents({
-      institutionId,
-      studentIds: [result.studentId],
-      title: `Fee Payment Confirmed: ${result.receipt.receiptNumber}`,
-      message: `Payment of â‚¹${Number(data.amount).toLocaleString("en-IN")} for ${result.invoiceTitle} (${data.paymentMethod}) has been recorded. Receipt ${result.receipt.receiptNumber} generated.`,
-      category: "FEE",
-    });
-    return { payment: result.payment, receipt: result.receipt };
-  });
+  const cashierByPaymentId = new Map<string, { userId: string; name: string }>();
+  for (const log of auditEntries) {
+    if (log.entityId) {
+      cashierByPaymentId.set(log.entityId, {
+        userId: log.userId || "admin",
+        name: log.user?.fullName || log.user?.email || log.userId || "Admin",
+      });
+    }
+  }
+
+  let totalCash = 0;
+  let totalCard = 0;
+  let totalUpi = 0;
+  let totalOtherOnline = 0;
+  const cashierTotals = new Map<string, { cashierId: string; cashierName: string; amount: number; count: number }>();
+
+  for (const p of confirmedPayments) {
+    const amt = Number(p.amount || 0);
+    const channel = resolveOfflineChannel(p.paymentMethod);
+    if (channel === "CASH") totalCash += amt;
+    else if (channel === "CARD") totalCard += amt;
+    else if (channel === "UPI") totalUpi += amt;
+    else totalOtherOnline += amt;
+
+    const cashier = cashierByPaymentId.get(p.id);
+    if (cashier) {
+      const existing = cashierTotals.get(cashier.userId) || {
+        cashierId: cashier.userId,
+        cashierName: cashier.name,
+        amount: 0,
+        count: 0,
+      };
+      existing.amount += amt;
+      existing.count += 1;
+      cashierTotals.set(cashier.userId, existing);
+    }
+  }
+
+  return {
+    date: targetDate,
+    totalCash,
+    totalCard,
+    totalUpi,
+    totalOtherOnline,
+    overallCollection: totalCash + totalCard + totalUpi + totalOtherOnline,
+    transactionCount: confirmedPayments.length,
+    pendingOrFailedCount,
+    cashierBreakdown: Array.from(cashierTotals.values()),
+  };
 }
 
 export async function assignFeeStructure(
