@@ -34,7 +34,6 @@ function ForgotPasswordContent() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
-  const [devTokenNotice, setDevTokenNotice] = useState<string | null>(null);
 
   // Strength calculations
   const minLength = newPassword.length >= 8;
@@ -57,7 +56,6 @@ function ForgotPasswordContent() {
     e.preventDefault();
     setError(null);
     setSuccess(null);
-    setDevTokenNotice(null);
 
     if (!email || !email.includes("@")) {
       setError("Please enter a valid institution email address.");
@@ -79,10 +77,6 @@ function ForgotPasswordContent() {
       }
 
       setSuccess(data.message);
-      if (data.devToken) {
-        setToken(data.devToken);
-        setDevTokenNotice("Verification token generated. Auto-filled for your convenience.");
-      }
       setStep("reset");
     } catch {
       setError("Unable to connect to service. Please check your network connection.");
@@ -185,12 +179,6 @@ function ForgotPasswordContent() {
             <div className="mb-4 flex items-start gap-2.5 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold">
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{success}</span>
-            </div>
-          )}
-
-          {devTokenNotice && (
-            <div className="mb-4 p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 text-[11px] font-medium">
-              {devTokenNotice}
             </div>
           )}
 
