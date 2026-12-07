@@ -1060,6 +1060,8 @@ export function InstitutionProvider({
   const institutionKind: InstitutionTypeKey | null =
     isProfileLoading || profileError ? null : profile.institutionType ?? null;
 
+  const hasAttemptedProfileRefresh = useRef(false);
+
   // Save state helper
   const saveState = useCallback((key: string, data: unknown) => {
     // Phase C: ERP domain entities are database-backed and must not be written to localStorage
@@ -1083,10 +1085,41 @@ export function InstitutionProvider({
   }, []);
 
   const refreshProfile = useCallback(async () => {
+    // Only attempt to fetch the institution profile when:
+    // 1. The current route is an institution-admin route (/admin/...)
+    // 2. A server-seeded initialProfile exists (session was already verified server-side)
+    // This prevents 401 noise on login pages, public pages, and student/teacher portals.
+    const isAdminRoute =
+      typeof window !== "undefined" && window.location.pathname.startsWith("/admin/");
+    if (!isAdminRoute || !initialProfile) {
+      setIsProfileLoading(false);
+      setProfileError(null);
+      return;
+    }
+
+    // Prevent repeated fetch attempts after a 401 (session expired or not authenticated).
+    // The component remounts (via provider key change) when a new session is established,
+    // which resets this ref and allows a fresh attempt.
+    if (hasAttemptedProfileRefresh.current) {
+      setIsProfileLoading(false);
+      return;
+    }
+
     try {
       setIsProfileLoading(true);
       setProfileError(null);
       const res = await fetch("/api/admin/settings", { cache: "no-store" });
+
+      // 401: no authenticated institution admin session. Do not log console.warn spam,
+      // do not set profileError (genuine auth failures are surfaced by the login flow),
+      // and do not retry. Mark as attempted so we don't hammer the endpoint.
+      if (res.status === 401) {
+        hasAttemptedProfileRefresh.current = true;
+        setIsProfileLoading(false);
+        setProfileError(null);
+        return;
+      }
+
       const json = await res.json();
       if (!res.ok || !json.success || !json.data) {
         throw new Error(json.error || "Failed to load institution settings from server.");
@@ -1122,12 +1155,13 @@ export function InstitutionProvider({
         setTheme(serverProfile.themeConfig);
       }
     } catch (err: any) {
+      hasAttemptedProfileRefresh.current = true;
       console.warn("Could not refresh institution profile from /api/admin/settings:", err);
       setProfileError(err?.message || "Failed to load institution profile from database.");
     } finally {
       setIsProfileLoading(false);
     }
-  }, [saveState]);
+  }, [saveState, initialProfile]);
 
   // Hydrate authenticated institution profile and settings from backend on mount
   useEffect(() => {
