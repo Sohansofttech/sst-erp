@@ -269,8 +269,22 @@ test("AccountantSidebar and departmental AdminSidebar highlight strictly one mat
     { pathname: "/admin/fees", search: "tab=refunds", expectedHref: "/admin/fees?tab=refunds" },
     { pathname: "/admin/reports", search: "", expectedHref: "/admin/reports?type=finance" },
     { pathname: "/admin/reports", search: "type=finance", expectedHref: "/admin/reports?type=finance" },
+    { pathname: "/admin/reports", search: "type=daily", expectedHref: "/admin/reports?type=daily" },
     { pathname: "/admin/reports", search: "type=expenses", expectedHref: "/admin/reports?type=expenses" },
   ];
+
+  // Verify required 6-item hierarchy order + Settings button
+  const fullSidebarMarkup = renderWithRoute("/admin/fees", "tab=collection", accountantAuth);
+  const idxDash = fullSidebarMarkup.indexOf(">Dashboard<");
+  const idxFin = fullSidebarMarkup.indexOf(">Finance &amp; Accounts<");
+  const idxDir = fullSidebarMarkup.indexOf(">Student Directory<");
+  const idxCounter = fullSidebarMarkup.indexOf(">Offline Fee Counter<");
+  const idxReports = fullSidebarMarkup.indexOf(">Reports<");
+  const idxSettings = fullSidebarMarkup.indexOf(">Settings<");
+  assert.ok(
+    idxDash > 0 && idxFin > idxDash && idxDir > idxFin && idxCounter > idxDir && idxReports > idxCounter && idxSettings > idxReports,
+    "AccountantSidebar renders exact 6-item hierarchy: Dashboard -> Finance & Accounts -> Student Directory -> Offline Fee Counter -> Reports -> Settings",
+  );
 
   for (const r of routes) {
     const markup = renderWithRoute(r.pathname, r.search, accountantAuth);

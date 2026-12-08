@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useSyncExternalStore } from "react";
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
@@ -8,11 +8,18 @@ import {
   ChevronDown,
   CreditCard,
   Home,
+  KeyRound,
+  LogOut,
   Receipt,
+  Settings,
+  ShieldCheck,
   Users,
   X,
 } from "lucide-react";
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
+import { ChangePasswordModal } from "@/components/shared/ChangePasswordModal";
+import { Modal } from "@/components/ui/modal";
+import { Button } from "@/components/ui/button";
 import { useInstitution } from "@/lib/store";
 import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
 import { cn } from "@/lib/utils";
@@ -108,7 +115,10 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
   const canFinanceReport = hasPermission(userPermissions, PERMISSIONS.REPORTS_FINANCE, userRole);
   const canExpenseRead = hasPermission(userPermissions, PERMISSIONS.EXPENSE_READ, userRole);
   const canExpenseReport = hasPermission(userPermissions, PERMISSIONS.EXPENSE_REPORT, userRole);
-  const canReportsGroup = canExpenseRead || canExpenseReport;
+  const canReportsGroup = canFinanceReport || canExpenseRead || canExpenseReport;
+
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
 
   const isFeesRoute = cleanPathname === "/admin/fees";
   const isReportsRoute =
@@ -127,14 +137,17 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
   const isConcessionsActive = isFeesRoute && currentTab === "concessions";
   const isRefundsActive = isFeesRoute && currentTab === "refunds";
 
+  const isDailyCollectionReportActive =
+    isReportsRoute && canFinanceReport && reportType === "daily";
   const isFinanceReportActive =
     isReportsRoute &&
     canFinanceReport &&
-    (reportType === "finance" || reportType !== "expenses");
+    reportType !== "daily" &&
+    reportType !== "expenses";
   const isExpenseReportActive =
     isReportsRoute &&
     canExpenseReport &&
-    (reportType === "expenses" || (!canFinanceReport && reportType !== "finance"));
+    (reportType === "expenses" || (!canFinanceReport && reportType !== "finance" && reportType !== "daily"));
   const isExpensesActive =
     cleanPathname === "/admin/expenses" || cleanPathname.startsWith("/admin/expenses/");
   const isStudentsActive =
@@ -151,7 +164,8 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
     isConcessionsActive ||
     isRefundsActive ||
     isFinanceReportActive;
-  const isReportsGroupActive = isExpenseReportActive || isExpensesActive;
+  const isReportsGroupActive =
+    isDailyCollectionReportActive || isExpenseReportActive || isExpensesActive;
 
   // Keep SSR and the first client hydration render identical via getServerGroupPrefsSnapshot,
   // then read persisted sessionStorage preferences safely after hydration.
@@ -248,9 +262,25 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
   ].filter((item) => item.visible);
 
   const reportSubItems = [
+    { href: "/admin/reports?type=daily", label: "Daily Collection", active: isDailyCollectionReportActive, visible: canFinanceReport },
     { href: "/admin/expenses", label: "Expense Ledger", active: isExpensesActive, visible: canExpenseRead },
     { href: "/admin/reports?type=expenses", label: "Expense Reports", active: isExpenseReportActive, visible: canExpenseReport },
   ].filter((item) => item.visible);
+
+  const handleSignOut = async () => {
+    try {
+      if (typeof window !== "undefined") {
+        localStorage.removeItem("erp_token");
+        localStorage.removeItem("erp_user");
+        localStorage.removeItem("erp_institution_name");
+        localStorage.removeItem("sst_erp_inst_admin_profile");
+      }
+      await fetch("/api/auth/me", { method: "POST", credentials: "include" });
+      window.location.href = "/login";
+    } catch {
+      window.location.href = "/login";
+    }
+  };
 
   return (
     <>
@@ -293,6 +323,9 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
               </span>
               <span className="text-[10.5px] font-medium text-[#93A8C4] block truncate mt-0.5">
                 {profile?.code ? `${profile.code} • ${erpSubtitle}` : erpSubtitle}
+              </span>
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#60A5FA] block mt-0.5">
+                Accountant
               </span>
             </div>
           </Link>
@@ -471,8 +504,75 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
               </div>
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={() => setIsSettingsOpen(true)}
+            aria-haspopup="dialog"
+            aria-expanded={isSettingsOpen}
+            className={cn(
+              "w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA]",
+              isSettingsOpen
+                ? "bg-[#166FE5] text-white font-semibold shadow-xs"
+                : "text-[#E2E8F0] hover:bg-white/10 hover:text-white",
+            )}
+          >
+            <Settings className="w-4 h-4 shrink-0 text-white" />
+            <span>Settings</span>
+          </button>
         </nav>
       </aside>
+
+      <Modal
+        isOpen={isSettingsOpen}
+        onClose={() => setIsSettingsOpen(false)}
+        title="Account & Security Settings"
+      >
+        <div className="space-y-4 text-xs">
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 space-y-1.5">
+            <div className="flex items-center gap-1.5 font-bold text-[#123B5A]">
+              <ShieldCheck className="w-4 h-4 text-[#166FE5]" />
+              <span>Accountant Portal Access</span>
+            </div>
+            <p className="text-[#475569]">
+              Institution: <strong className="text-[#1E293B]">{profile?.name || "Campus Portal"}</strong>
+              {profile?.code ? ` (${profile.code})` : ""}
+            </p>
+            <p className="text-[#64748B]">
+              Institution-wide settings and role governance are restricted to Institution Administrators.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#E2E8F0] pt-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setIsSettingsOpen(false);
+                setIsPasswordModalOpen(true);
+              }}
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              Security &amp; Password
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void handleSignOut()}
+              className="text-[#DC2626] border-red-200 hover:bg-red-50"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <ChangePasswordModal
+        isOpen={isPasswordModalOpen}
+        onClose={() => setIsPasswordModalOpen(false)}
+      />
     </>
   );
 };

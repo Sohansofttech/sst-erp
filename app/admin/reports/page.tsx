@@ -30,7 +30,7 @@ import { ALL_DIVISIONS_ID, useDivision } from "@/lib/division-store";
 import { useInstitution } from "@/lib/store";
 import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
 
-type ReportTab = "finance" | "expenses";
+type ReportTab = "finance" | "daily" | "expenses";
 
 interface FinanceReportData {
   summary: {
@@ -104,7 +104,9 @@ function ReportTypeSync({
   const typeParam = (searchParams.get("type") || "").toLowerCase();
 
   useEffect(() => {
-    if (typeParam === "expenses" && canExpense) {
+    if (typeParam === "daily" && canFinance) {
+      onSelect("daily");
+    } else if (typeParam === "expenses" && canExpense) {
       onSelect("expenses");
     } else if (typeParam === "finance" && canFinance) {
       onSelect("finance");
@@ -165,13 +167,13 @@ export default function AdminReportsPage() {
   );
 
   const fetchReport = useCallback(async () => {
-    if (reportTab === "finance" && !canFinance) return;
+    if ((reportTab === "finance" || reportTab === "daily") && !canFinance) return;
     if (reportTab === "expenses" && !canExpense) return;
 
     setLoading(true);
     setError("");
     try {
-      if (reportTab === "finance") {
+      if (reportTab === "finance" || reportTab === "daily") {
         const params = buildFinanceQueryParams();
         const res = await fetch(`/api/admin/reports?${params.toString()}`);
         const json = await res.json();
@@ -294,7 +296,11 @@ export default function AdminReportsPage() {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-3 border-b border-[#E2E8F0]">
         <div>
           <h1 className="text-2xl font-extrabold text-[#123B5A] tracking-tight">
-            {reportTab === "finance" ? "Financial Reports" : "Expense Reports"}
+            {reportTab === "finance"
+              ? "Financial Reports"
+              : reportTab === "daily"
+                ? "Daily Collection Report"
+                : "Expense Reports"}
           </h1>
           <p className="text-sm text-[#64748B] mt-1">
             Institution-scoped fee collection, invoice realization, and expenditure analytics
@@ -325,18 +331,32 @@ export default function AdminReportsPage() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="inline-flex items-center gap-1.5 rounded-xl bg-[#F1F5F9] p-1.5 border border-[#E2E8F0]">
           {canFinance && (
-            <button
-              type="button"
-              onClick={() => handleTabChange("finance")}
-              className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
-                reportTab === "finance"
-                  ? "bg-[#123B5A] text-white shadow-xs"
-                  : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
-              }`}
-            >
-              <TrendingUp className="w-3.5 h-3.5" />
-              Financial Reports
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => handleTabChange("finance")}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                  reportTab === "finance"
+                    ? "bg-[#123B5A] text-white shadow-xs"
+                    : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
+                }`}
+              >
+                <TrendingUp className="w-3.5 h-3.5" />
+                Financial Reports
+              </button>
+              <button
+                type="button"
+                onClick={() => handleTabChange("daily")}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                  reportTab === "daily"
+                    ? "bg-[#123B5A] text-white shadow-xs"
+                    : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Daily Collection
+              </button>
+            </>
           )}
           {canExpense && (
             <button
@@ -410,6 +430,44 @@ export default function AdminReportsPage() {
         <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-[#CBD5E1] bg-white py-14 text-sm text-[#64748B]">
           <LoaderCircle className="w-4 h-4 animate-spin" />
           Loading report data...
+        </div>
+      ) : reportTab === "daily" && financeReport ? (
+        <div className="space-y-6">
+          <Card className="border-[#E2E8F0]">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-bold text-[#123B5A] flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-[#16A34A]" />
+                Daily Counter Collection Summary
+                {financeReport.dailyCollection?.date ? ` (${financeReport.dailyCollection.date})` : ""}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="rounded-lg bg-[#F8FAFC] p-3">
+                <span className="text-[#64748B] block">Cash</span>
+                <strong className="text-[#1E293B]">
+                  {currency(financeReport.dailyCollection?.totalCash)}
+                </strong>
+              </div>
+              <div className="rounded-lg bg-[#F8FAFC] p-3">
+                <span className="text-[#64748B] block">Card / POS</span>
+                <strong className="text-[#1E293B]">
+                  {currency(financeReport.dailyCollection?.totalCard)}
+                </strong>
+              </div>
+              <div className="rounded-lg bg-[#F8FAFC] p-3">
+                <span className="text-[#64748B] block">UPI</span>
+                <strong className="text-[#1E293B]">
+                  {currency(financeReport.dailyCollection?.totalUpi)}
+                </strong>
+              </div>
+              <div className="rounded-lg bg-[#F8FAFC] p-3">
+                <span className="text-[#64748B] block">Overall</span>
+                <strong className="text-[#123B5A]">
+                  {currency(financeReport.dailyCollection?.overallCollection)}
+                </strong>
+              </div>
+            </CardContent>
+          </Card>
         </div>
       ) : reportTab === "finance" && financeReport ? (
         <div className="space-y-6">
