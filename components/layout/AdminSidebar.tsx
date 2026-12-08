@@ -208,7 +208,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
         </div>
 
         {/* Navigation Items (Scrollable independently with white icons and text) */}
-        <div className="flex-1 overflow-y-auto px-3 py-3 space-y-1">
+        <div className="sst-sidebar-nav flex-1 overflow-y-auto px-3 py-3 space-y-1">
           {!isRoleResolved ? (
             <div className="space-y-2 px-2 py-2" aria-label="Loading navigation">
               <div className="h-7 rounded-lg bg-white/10 animate-pulse" />

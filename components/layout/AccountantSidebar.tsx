@@ -340,7 +340,7 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1.5" aria-label="Primary">
+        <nav className="sst-sidebar-nav flex-1 overflow-y-auto px-3 py-4 space-y-1.5" aria-label="Primary">
           {canFees && (
             <Link
               href="/admin/fees"

@@ -187,7 +187,7 @@ function SidebarContent({
       {/* Grouped Navigation */}
       <nav
         aria-label="Portal Navigation"
-        className="flex-1 space-y-4 overflow-y-auto px-3 py-3"
+        className="sst-sidebar-nav flex-1 space-y-4 overflow-y-auto px-3 py-3"
       >
         {groups.map((group) => {
           const isOpen = openGroups[group.id] ?? true
