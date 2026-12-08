@@ -407,7 +407,7 @@ export default function FeesFinancePage() {
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
-              {tab.label}
+              <span>{tab.label}</span>
             </button>
           );
         })}
