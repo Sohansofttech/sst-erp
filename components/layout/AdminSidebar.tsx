@@ -2,11 +2,12 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useInstitution } from "@/lib/store";
 import { useDivision, ALL_DIVISIONS_ID } from "@/lib/division-store";
 import { cn } from "@/lib/utils";
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
+import { AccountantSidebar } from "./AccountantSidebar";
 import { getTerminology, isFeatureEnabled } from "@/lib/institution-type-config";
 import {
   getRoleLandingRoute,
@@ -93,8 +94,18 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   userPermissions = [],
 }) => {
   const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const cleanFeePath = (pathname || "/").replace(/\/+$/, "") || "/";
+  const feeTabParam = (searchParams?.get("tab") || "").toLowerCase();
+  const feeViewParam = (searchParams?.get("view") || "").toLowerCase();
+  const reportTypeParam = (searchParams?.get("type") || "").toLowerCase();
+  const isDeptOfflineCounterActive =
+    cleanFeePath === "/admin/fees" && feeTabParam === "collection" && feeViewParam === "counter";
+  const isDeptFinanceHeaderActive =
+    cleanFeePath === "/admin/fees" && feeTabParam === "" && feeViewParam !== "counter";
   const { profile, activeAcademicYear, isAcademicYearsLoading, institutionKind } = useInstitution();
   const isRoleResolved = Boolean(userRole && userRole.trim().length > 0);
+  const isAccountant = isRoleResolved && (userRole || "").toUpperCase() === "ACCOUNTANT";
   const isDeptStaff = isRoleResolved && isDepartmentalRole(userRole);
   const homeHref = !isRoleResolved ? "/admin" : isDeptStaff ? getRoleLandingRoute(userRole) : "/admin";
   const badgeText = !isRoleResolved
@@ -141,6 +152,17 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
     { href: "/admin/audit-logs", label: "Audit Logs", icon: History },
     { href: "/admin/support", label: "Support & Helpdesk", icon: HelpCircle },
   ];
+
+  if (isAccountant) {
+    return (
+      <AccountantSidebar
+        isOpen={isOpen}
+        onClose={onClose}
+        userRole={userRole}
+        userPermissions={userPermissions}
+      />
+    );
+  }
 
   return (
     <>
@@ -256,7 +278,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                     onClick={onClose}
                     className={cn(
                       "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
-                      pathname.startsWith("/admin/fees")
+                      isDeptFinanceHeaderActive
                         ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
                         : "text-white hover:bg-white/10 hover:text-white"
                     )}
@@ -266,19 +288,24 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                   </Link>
                   <div className="ml-4 pl-3 border-l border-white/10 space-y-0.5 py-0.5">
                     {[
-                      { href: "/admin/fees?tab=overview", label: "Overview" },
-                      { href: "/admin/fees?tab=structures", label: "Fee Structures" },
-                      { href: "/admin/fees?tab=collection", label: "Fee Collection" },
-                      { href: "/admin/fees?tab=invoices", label: "Invoices" },
-                      { href: "/admin/fees?tab=receipts", label: "Payments & Receipts" },
-                      { href: "/admin/fees?tab=concessions", label: "Concessions" },
-                      { href: "/admin/fees?tab=refunds", label: "Refunds" },
+                      { href: "/admin/fees?tab=overview", label: "Overview", active: cleanFeePath === "/admin/fees" && feeTabParam === "overview" },
+                      { href: "/admin/fees?tab=structures", label: "Fee Structures", active: cleanFeePath === "/admin/fees" && feeTabParam === "structures" },
+                      { href: "/admin/fees?tab=collection", label: "Fee Collection", active: cleanFeePath === "/admin/fees" && feeTabParam === "collection" && feeViewParam !== "counter" },
+                      { href: "/admin/fees?tab=invoices", label: "Invoices", active: cleanFeePath === "/admin/fees" && feeTabParam === "invoices" },
+                      { href: "/admin/fees?tab=receipts", label: "Payments & Receipts", active: cleanFeePath === "/admin/fees" && feeTabParam === "receipts" },
+                      { href: "/admin/fees?tab=concessions", label: "Concessions", active: cleanFeePath === "/admin/fees" && feeTabParam === "concessions" },
+                      { href: "/admin/fees?tab=refunds", label: "Refunds", active: cleanFeePath === "/admin/fees" && feeTabParam === "refunds" },
                     ].map((sub) => (
                       <Link
                         key={sub.href}
                         href={sub.href}
                         onClick={onClose}
-                        className="block px-2.5 py-1 rounded-md text-[11px] text-[#E2E8F0] hover:bg-white/10 hover:text-white transition-colors"
+                        className={cn(
+                          "block px-2.5 py-1 rounded-md text-[11px] transition-colors",
+                          sub.active
+                            ? "bg-[var(--admin-active-nav,#F5A000)] text-white font-semibold shadow-xs"
+                            : "text-[#E2E8F0] hover:bg-white/10 hover:text-white"
+                        )}
                       >
                         {sub.label}
                       </Link>
@@ -287,7 +314,12 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                       <Link
                         href="/admin/reports?type=finance"
                         onClick={onClose}
-                        className="block px-2.5 py-1 rounded-md text-[11px] text-[#E2E8F0] hover:bg-white/10 hover:text-white transition-colors"
+                        className={cn(
+                          "block px-2.5 py-1 rounded-md text-[11px] transition-colors",
+                          cleanFeePath.startsWith("/admin/reports") && reportTypeParam !== "expenses"
+                            ? "bg-[var(--admin-active-nav,#F5A000)] text-white font-semibold shadow-xs"
+                            : "text-[#E2E8F0] hover:bg-white/10 hover:text-white"
+                        )}
                       >
                         Financial Reports
                       </Link>
@@ -418,11 +450,11 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                   </Link>
                   {hasPermission(userPermissions, PERMISSIONS.FEES_READ, userRole) && (
                     <Link
-                      href="/admin/fees?tab=collection"
+                      href="/admin/fees?tab=collection&view=counter"
                       onClick={onClose}
                       className={cn(
                         "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
-                        pathname.startsWith("/admin/fees")
+                        isDeptOfflineCounterActive
                           ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
                           : "text-white hover:bg-white/10 hover:text-white"
                       )}

@@ -58,9 +58,10 @@ export function buildFeeCollectionStudentWhere(
       { rollNumber: { contains: search, mode: "insensitive" } },
       { phone: { contains: search, mode: "insensitive" } },
       {
-        guardians: {
+        guardianLinks: {
           some: {
-            guardian: { fullName: { contains: search, mode: "insensitive" } },
+            institutionId,
+            guardianAccount: { fullName: { contains: search, mode: "insensitive" } },
           },
         },
       },
@@ -168,12 +169,13 @@ export async function searchFeeCollectionStudents(
             currentAcademicYear: { select: { id: true, name: true } },
             currentClass: { select: { id: true, name: true } },
             currentSectionRel: { select: { id: true, name: true } },
-            guardians: {
+            guardianLinks: {
+              where: { institutionId },
               select: {
                 relationship: true,
-                guardian: { select: { fullName: true, phone: true } },
+                guardianAccount: { select: { fullName: true, phone: true } },
               },
-              orderBy: { createdAt: "asc" },
+              orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
               take: 1,
             },
           },
@@ -229,7 +231,7 @@ export async function searchFeeCollectionStudents(
   return {
     students: students.map((student) => {
       const invoices = groupedByStudent.get(student.id) || [];
-      const primaryGuardian = student.guardians[0];
+      const primaryGuardian = student.guardianLinks[0];
       return {
         id: student.id,
         fullName:
@@ -243,8 +245,8 @@ export async function searchFeeCollectionStudents(
         academicYearName: student.currentAcademicYear?.name || null,
         className: student.currentClass?.name || null,
         sectionName: student.currentSectionRel?.name || null,
-        guardianName: primaryGuardian?.guardian.fullName || null,
-        guardianPhone: primaryGuardian?.guardian.phone || null,
+        guardianName: primaryGuardian?.guardianAccount.fullName || null,
+        guardianPhone: primaryGuardian?.guardianAccount.phone || null,
         feeStatus: getStudentFeeStatus(invoices, overdueStudentIds.has(student.id)),
         outstandingAmount: invoices.reduce(
           (total, invoice) => total + invoice.outstandingAmount,
@@ -280,19 +282,19 @@ export async function getFeeCollectionStudentDetails(
       currentAcademicYear: { select: { id: true, name: true } },
       currentClass: { select: { id: true, name: true } },
       currentSectionRel: { select: { id: true, name: true } },
-      guardians: {
+      guardianLinks: {
+        where: { institutionId },
         select: {
           relationship: true,
-          guardian: {
+          guardianAccount: {
             select: {
               fullName: true,
               phone: true,
-              alternatePhone: true,
-              email: true,
+              user: { select: { email: true } },
             },
           },
         },
-        orderBy: { createdAt: "asc" },
+        orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
       },
       feeInvoices: {
         where: { institutionId },
@@ -359,12 +361,12 @@ export async function getFeeCollectionStudentDetails(
     academicYear: student.currentAcademicYear,
     class: student.currentClass,
     section: student.currentSectionRel,
-    guardians: student.guardians.map((link) => ({
-      name: link.guardian.fullName,
+    guardians: student.guardianLinks.map((link) => ({
+      name: link.guardianAccount.fullName,
       relationship: link.relationship,
-      phone: link.guardian.phone,
-      alternatePhone: link.guardian.alternatePhone,
-      email: link.guardian.email,
+      phone: link.guardianAccount.phone,
+      alternatePhone: null,
+      email: link.guardianAccount.user?.email || null,
     })),
     invoices,
   };
