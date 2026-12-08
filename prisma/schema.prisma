@@ -4063,7 +4063,7 @@ enum ExpensePaymentMode {
 
 model ExpenseCategory {
   id            String   @id @default(uuid()) @db.Uuid
-  institutionId String   @db.Uuid
+  institutionId String
   institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   name          String
   code          String
@@ -4081,7 +4081,7 @@ model ExpenseCategory {
 
 model ExpenseVendor {
   id            String   @id @default(uuid()) @db.Uuid
-  institutionId String   @db.Uuid
+  institutionId String
   institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   name          String
   contactPerson String?
@@ -4100,7 +4100,7 @@ model ExpenseVendor {
 
 model Expense {
   id              String   @id @default(uuid()) @db.Uuid
-  institutionId   String   @db.Uuid
+  institutionId   String
   institution     Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   categoryId      String?  @db.Uuid
   category        ExpenseCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)

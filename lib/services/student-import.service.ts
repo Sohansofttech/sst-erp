@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import ExcelJS from "exceljs";
+import * as XLSX from "xlsx";
 import db from "@/lib/db";
 import { MAX_IMPORT_FILE_BYTES, MAX_IMPORT_ROWS } from "@/lib/constants/student-import";
 import { recordAuditLog } from "./institution-admin.service";
@@ -7,8 +8,8 @@ import { recordAuditLog } from "./institution-admin.service";
 export { MAX_IMPORT_FILE_BYTES, MAX_IMPORT_ROWS } from "@/lib/constants/student-import";
 export const IMPORT_BATCH_SIZE = 75;
 
-export const ALLOWED_IMPORT_EXTENSIONS = [".csv", ".xlsx"] as const;
-export const BLOCKED_MACRO_EXTENSIONS = [".xlsm", ".xlsb", ".xltm", ".xls", ".xla", ".xlam"] as const;
+export const ALLOWED_IMPORT_EXTENSIONS = [".csv", ".xlsx", ".xls"] as const;
+export const BLOCKED_MACRO_EXTENSIONS = [".xlsm", ".xlsb", ".xltm", ".xla", ".xlam"] as const;
 
 export const IMPORT_TARGET_FIELDS = [
   { key: "fullName", label: "Full Name", required: true },
@@ -24,6 +25,8 @@ export const IMPORT_TARGET_FIELDS = [
   { key: "semester", label: "Semester", required: false },
   { key: "section", label: "Section", required: false },
   { key: "batch", label: "Batch", required: false },
+  { key: "satsNumber", label: "SATS Number", required: false },
+  { key: "className", label: "Class / PUC / Standard", required: false },
   { key: "addressLine", label: "Address", required: false },
   { key: "city", label: "City", required: false },
   { key: "state", label: "State", required: false },
@@ -34,14 +37,28 @@ export type ImportTargetField = (typeof IMPORT_TARGET_FIELDS)[number]["key"];
 export type ImportRowAction = "CREATE" | "UPDATE" | "SKIP";
 
 export interface ParsedSpreadsheetResult {
-  fileType: "CSV" | "XLSX";
+  fileType: "CSV" | "XLSX" | "XLS";
   headers: string[];
   rows: Record<string, string>[];
   suggestedMapping: Partial<Record<ImportTargetField, string>>;
+  worksheetCount: number;
+  worksheetNames: string[];
+  worksheetSummaries: WorksheetSummary[];
+}
+
+export interface WorksheetSummary {
+  name: string;
+  purpose: "STUDENT_ROSTER" | "RECEIPTS" | "EXPENSES" | "SUMMARY" | "SMS_LOG" | "PAYMENTS" | "ACADEMIC_YEARS" | "SYSTEM_LOG" | "SMS_CREDITS" | "OTHER";
+  totalRows: number;
+  studentRecords: number;
+  nonStudentRecords: number;
+  reason: string;
 }
 
 export interface MappedStudentRow {
   rowNumber: number;
+  sourceSheet?: string;
+  sourceRow?: number;
   fullName: string;
   rollNumber: string;
   admissionNumber: string;
@@ -55,6 +72,8 @@ export interface MappedStudentRow {
   semester?: string;
   section?: string;
   batch?: string;
+  satsNumber?: string;
+  className?: string;
   addressLine?: string;
   city?: string;
   state?: string;
@@ -105,15 +124,15 @@ export interface ImportErrorEntry {
 }
 
 const HEADER_ALIASES: Record<ImportTargetField, string[]> = {
-  fullName: ["fullname", "full_name", "name", "studentname", "student_name"],
-  rollNumber: ["rollnumber", "roll_number", "rollno", "roll_no", "roll"],
-  admissionNumber: ["admissionnumber", "admission_number", "admissionno", "admission_no", "admno"],
+  fullName: ["fullname", "full_name", "name", "studentname", "student_name", "student", "learnername", "learner_name", "column1"],
+  rollNumber: ["rollnumber", "roll_number", "rollno", "roll_no", "roll", "registernumber", "register_no", "register", "registerno", "universityrollno"],
+  admissionNumber: ["admissionnumber", "admission_number", "admissionno", "admission_no", "admno", "admission", "studentadmissionnumber", "student_admission_no", "admissionsatsnumber"],
   email: ["email", "emailaddress", "email_address", "studentemail"],
   phone: ["phone", "phonenumber", "phone_number", "mobile", "mobileno", "contact"],
   gender: ["gender", "sex"],
-  dateOfBirth: ["dateofbirth", "date_of_birth", "dob", "birthdate"],
+  dateOfBirth: ["dateofbirth", "date_of_birth", "dob", "birthdate", "registereddatofbirth"],
   academicYear: ["academicyear", "academic_year", "academicyearid", "ay", "year"],
-  courseCode: ["coursecode", "course_code", "course", "program", "courseid"],
+  courseCode: ["coursecode", "course_code", "course", "program", "courseid", "enrolledcoursecode"],
   department: ["department", "departmentcode", "department_code", "dept", "deptcode", "departmentname", "department_name"],
   semester: ["semester", "sem", "currentsemester"],
   section: ["section", "sec", "currentsection"],
@@ -122,6 +141,8 @@ const HEADER_ALIASES: Record<ImportTargetField, string[]> = {
   city: ["city"],
   state: ["state"],
   postalCode: ["postalcode", "postal_code", "pincode", "zip"],
+  satsNumber: ["satsnumber", "sats_no", "satsno", "sats", "satsid", "satssnumber", "admissionsatsnumber"],
+  className: ["class", "standard", "grade", "pucc", "puc", "1stpuc", "2ndpuc", "classname", "courseclass"],
 };
 
 function normalizeHeader(h: string): string {
@@ -228,26 +249,6 @@ export function parseCsvText(csvText: string): { headers: string[]; rows: Record
   return { headers, rows };
 }
 
-function extractExcelCellValue(cellValue: ExcelJS.CellValue): string {
-  if (cellValue === null || cellValue === undefined) return "";
-  if (cellValue instanceof Date) {
-    return cellValue.toISOString().slice(0, 10);
-  }
-  if (typeof cellValue === "object") {
-    if ("result" in cellValue && cellValue.result !== undefined && cellValue.result !== null) {
-      return String(cellValue.result).trim();
-    }
-    if ("text" in cellValue && typeof cellValue.text === "string") {
-      return cellValue.text.trim();
-    }
-    if ("richText" in cellValue && Array.isArray(cellValue.richText)) {
-      return cellValue.richText.map((rt: any) => rt.text).join("").trim();
-    }
-    return "";
-  }
-  return String(cellValue).trim();
-}
-
 export async function parseImportFileBuffer(
   fileName: string,
   mimeType: string,
@@ -256,13 +257,14 @@ export async function parseImportFileBuffer(
   const lowerName = (fileName || "").trim().toLowerCase();
 
   if (BLOCKED_MACRO_EXTENSIONS.some((ext) => lowerName.endsWith(ext))) {
-    throw createImportValidationError("Macro-enabled or legacy Excel formats (.xlsm, .xlsb, .xls) are not permitted. Please upload .csv or .xlsx.");
+    throw createImportValidationError("Macro-enabled Excel formats (.xlsm, .xlsb, .xltm, .xla, .xlam) are not permitted.");
   }
 
   const isCsv = lowerName.endsWith(".csv");
   const isXlsx = lowerName.endsWith(".xlsx");
-  if (!isCsv && !isXlsx) {
-    throw createImportValidationError("Unsupported file extension. Only .csv and .xlsx files are accepted.");
+  const isXls = lowerName.endsWith(".xls");
+  if (!isCsv && !isXlsx && !isXls) {
+    throw createImportValidationError("Unsupported file extension. Only .csv, .xlsx and .xls files are accepted.");
   }
 
   if (buffer.byteLength === 0) {
@@ -292,55 +294,260 @@ export async function parseImportFileBuffer(
       headers,
       rows,
       suggestedMapping: detectColumnMapping(headers),
+      worksheetCount: 1,
+      worksheetNames: ["CSV"],
+      worksheetSummaries: [{
+        name: "CSV",
+        purpose: "STUDENT_ROSTER",
+        totalRows: rows.length,
+        studentRecords: rows.length,
+        nonStudentRecords: 0,
+        reason: "CSV rows processed as a student roster.",
+      }],
     };
   }
 
-  const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(buffer as any);
-  const sheet = workbook.worksheets[0];
-  if (!sheet || sheet.rowCount < 1) {
-    throw createImportValidationError("Uploaded XLSX workbook has no readable worksheet.");
+  let workbook: XLSX.WorkBook;
+  try {
+    workbook = XLSX.read(buffer, {
+      type: "buffer",
+      cellDates: true,
+      cellNF: true,
+      sheetStubs: false,
+    });
+  } catch (error) {
+    throw createImportValidationError(`Could not read the Excel workbook: ${error instanceof Error ? error.message : "Invalid workbook."}`);
   }
 
-  const headerRow = sheet.getRow(1);
-  const headers: string[] = [];
-  headerRow.eachCell({ includeEmpty: false }, (cell: ExcelJS.Cell, colNumber: number) => {
-    headers[colNumber - 1] = extractExcelCellValue(cell.value) || `Column_${colNumber}`;
-  });
-  const normalizedHeaders = headers.filter((h) => h && h.length > 0);
-  if (normalizedHeaders.length === 0) {
-    throw createImportValidationError("Worksheet header row is empty.");
+  if (!workbook.SheetNames.length) {
+    throw createImportValidationError("Uploaded Excel workbook has no worksheets.");
   }
 
   const rows: Record<string, string>[] = [];
-  for (let r = 2; r <= sheet.rowCount; r++) {
-    const row = sheet.getRow(r);
-    const obj: Record<string, string> = {};
-    let hasValue = false;
-    for (let c = 0; c < headers.length; c++) {
-      const header = headers[c];
-      if (!header) continue;
-      const val = extractExcelCellValue(row.getCell(c + 1).value);
-      if (val.length > 0) hasValue = true;
-      obj[header] = val;
-    }
-    if (hasValue) {
-      rows.push(obj);
-      if (rows.length > MAX_IMPORT_ROWS) {
-        throw createImportValidationError(`File exceeds maximum supported limit of ${MAX_IMPORT_ROWS.toLocaleString()} rows.`);
+  const worksheetSummaries: WorksheetSummary[] = [];
+  let sequentialRowNumber = 2;
+
+  const classifyWorksheet = (name: string): WorksheetSummary["purpose"] => {
+    const n = normalizeHeader(name);
+    if ((n.includes("fee") && n.includes("class")) || n.includes("classxi") || n.includes("classxii")) return "STUDENT_ROSTER";
+    if (n.includes("student") || n.includes("roster") || n === "sheet12") return "STUDENT_ROSTER";
+    if (n.includes("receipt") || n.includes("receipts")) return "RECEIPTS";
+    if (n.includes("expense")) return "EXPENSES";
+    if (n === "total" || n.includes("summary") || n.includes("consolidated")) return "SUMMARY";
+    if (n.includes("smslog") || n.includes("sms_log")) return "SMS_LOG";
+    if (n.includes("payment") || n.includes("zoho")) return "PAYMENTS";
+    if (n.includes("academicyear") || n.includes("academic_year")) return "ACADEMIC_YEARS";
+    if (n.includes("systemlog") || n.includes("log")) return "SYSTEM_LOG";
+    if (n.includes("smscredit")) return "SMS_CREDITS";
+    return "OTHER";
+  };
+
+  for (const worksheetName of workbook.SheetNames) {
+    const worksheet = workbook.Sheets[worksheetName];
+    if (!worksheet) continue;
+    const matrix = XLSX.utils.sheet_to_json<(string | number | boolean | Date | null)[]>(
+      worksheet,
+      { header: 1, defval: "", raw: false, blankrows: false }
+    );
+    for (const merge of worksheet["!merges"] || []) {
+      const top = matrix[merge.s.r]?.[merge.s.c];
+      if (top === undefined || top === null || String(top).trim() === "") continue;
+      for (let rr = merge.s.r; rr <= merge.e.r; rr++) {
+        if (!matrix[rr]) matrix[rr] = [];
+        for (let cc = merge.s.c; cc <= merge.e.c; cc++) {
+          if (String(matrix[rr][cc] ?? "").trim() === "") matrix[rr][cc] = top;
+        }
       }
     }
+    if (matrix.length === 0) {
+      worksheetSummaries.push({
+        name: worksheetName,
+        purpose: classifyWorksheet(worksheetName),
+        totalRows: 0,
+        studentRecords: 0,
+        nonStudentRecords: 0,
+        reason: "Worksheet is empty.",
+      });
+      continue;
+    }
+
+    let purpose = classifyWorksheet(worksheetName);
+    if (purpose === "OTHER") {
+      let fallbackHeaderScore = 0;
+      for (let r = 0; r < Math.min(matrix.length, 50); r++) {
+        const normalized = matrix[r].map((value) => normalizeHeader(String(value ?? "")));
+        if (normalized.some((h) => h.includes("studentname") || h === "name" || h === "fullname")) fallbackHeaderScore += 4;
+        if (normalized.some((h) => h.includes("admission") || h.includes("sats"))) fallbackHeaderScore += 3;
+        if (normalized.some((h) => h.includes("roll") || h.includes("register"))) fallbackHeaderScore += 2;
+      }
+      if (fallbackHeaderScore >= 5) purpose = "STUDENT_ROSTER";
+    }
+    if (purpose === "STUDENT_ROSTER" && normalizeHeader(worksheetName) === "sheet12") {
+      const sheet12Header = matrix[0]?.map((value) => normalizeHeader(String(value ?? ""))) || [];
+      const isSheet12NameList = sheet12Header.filter((header) => header === "name").length >= 2;
+      if (!isSheet12NameList) {
+        let nonStudentCount = 0;
+        for (const values of matrix) {
+          if (values.some((value) => normalizeImportCellValue(value).length > 0)) nonStudentCount++;
+        }
+        worksheetSummaries.push({
+          name: worksheetName,
+          purpose: "OTHER",
+          totalRows: nonStudentCount,
+          studentRecords: 0,
+          nonStudentRecords: nonStudentCount,
+          reason: "Sheet12 did not contain a recognized repeated name-column layout.",
+        });
+        continue;
+      }
+      let sheet12StudentCount = 0;
+      for (let r = 1; r < matrix.length; r++) {
+        const values = matrix[r];
+        for (const nameColumn of [1, 4, 7]) {
+          const fullName = normalizeImportCellValue(values[nameColumn]);
+          if (!fullName) continue;
+          const obj: Record<string, string> = {
+            "Student Name": fullName,
+            "Class": "II PUC",
+            __sourceSheet: "Sheet12",
+            __sourceRow: String(r + 1),
+            __rowNumber: String(sequentialRowNumber++),
+          };
+          rows.push(obj);
+          sheet12StudentCount++;
+          if (rows.length > MAX_IMPORT_ROWS) {
+            throw createImportValidationError(`Workbook exceeds maximum supported limit of ${MAX_IMPORT_ROWS.toLocaleString()} rows.`);
+          }
+        }
+      }
+      worksheetSummaries.push({
+        name: worksheetName,
+        purpose,
+        totalRows: Math.max(0, matrix.length - 1),
+        studentRecords: sheet12StudentCount,
+        nonStudentRecords: Math.max(0, matrix.length - 1 - sheet12StudentCount),
+        reason: `${sheet12StudentCount} names found in three reference columns; missing identifiers use provisional values.`,
+      });
+      continue;
+    }
+    if (purpose !== "STUDENT_ROSTER") {
+      let nonStudentCount = 0;
+      for (const values of matrix) {
+        if (values.some((value) => normalizeImportCellValue(value).length > 0)) nonStudentCount++;
+      }
+      const exclusionReasons: Record<WorksheetSummary["purpose"], string> = {
+        STUDENT_ROSTER: "Student roster.",
+        RECEIPTS: "Receipt/payment records are excluded from student creation.",
+        EXPENSES: "Expense records are excluded from student creation.",
+        SUMMARY: "Summary rows are excluded from student creation.",
+        SMS_LOG: "SMS log records are excluded from student creation.",
+        PAYMENTS: "Payment transactions are excluded from student creation.",
+        ACADEMIC_YEARS: "Academic-year configuration rows are excluded from student creation.",
+        SYSTEM_LOG: "System log entries are excluded from student creation.",
+        SMS_CREDITS: "SMS billing/credit rows are excluded from student creation.",
+        OTHER: "Worksheet did not contain a recognized student roster header.",
+      };
+      worksheetSummaries.push({
+        name: worksheetName,
+        purpose,
+        totalRows: nonStudentCount,
+        studentRecords: 0,
+        nonStudentRecords: nonStudentCount,
+        reason: exclusionReasons[purpose],
+      });
+      continue;
+    }
+
+    let headerRowIndex = -1;
+    let headers: string[] = [];
+    let bestScore = -1;
+    const headerAliases = Object.values(HEADER_ALIASES).flat().map(normalizeHeader);
+    for (let r = 0; r < Math.min(matrix.length, 50); r++) {
+      const candidate = matrix[r].map((v) => String(v ?? "").trim());
+      const normalized = candidate.map(normalizeHeader);
+      let score = 0;
+      for (const header of normalized) {
+        if (headerAliases.includes(header)) score += 3;
+      }
+      if (normalized.some((h) => h.includes("studentname") || h === "name" || h === "fullname")) score += 3;
+      if (normalized.some((h) => h.includes("admission") || h.includes("sats"))) score += 3;
+      if (normalized.some((h) => h.includes("roll") || h.includes("register"))) score += 2;
+      if (normalized.some((h) => h.includes("fee") || h.includes("paid") || h.includes("balance"))) score += 1;
+      if (score > bestScore) {
+        bestScore = score;
+        headerRowIndex = r;
+        headers = candidate.map((h, idx) => h || `Column_${idx + 1}`);
+      }
+    }
+    if (headerRowIndex < 0 || bestScore < 4) {
+      worksheetSummaries.push({
+        name: worksheetName,
+        purpose,
+        totalRows: matrix.length,
+        studentRecords: 0,
+        nonStudentRecords: matrix.filter((values) => values.some((value) => normalizeImportCellValue(value))).length,
+        reason: "No reliable student header row was found.",
+      });
+      continue;
+    }
+
+    const uniqueHeaders = headers.map((header, idx) => {
+      const base = header || `Column_${idx + 1}`;
+      let unique = base;
+      let suffix = 2;
+      const seen = new Set(headers.slice(0, idx));
+      while (seen.has(unique)) unique = `${base}_${suffix++}`;
+      return unique;
+    });
+    let studentRecordCount = 0;
+    let nonStudentRecordCount = 0;
+    for (let r = headerRowIndex + 1; r < matrix.length; r++) {
+      const obj: Record<string, string> = {};
+      let hasValue = false;
+      const values = matrix[r];
+      for (let c = 0; c < uniqueHeaders.length; c++) {
+        const val = normalizeImportCellValue(values[c]);
+        if (val) hasValue = true;
+        obj[uniqueHeaders[c]] = val;
+      }
+      if (!hasValue) continue;
+      const summaryRow = values.map((value) => normalizeHeader(String(value ?? ""))).join(" ");
+      if (/^(total|grandtotal|subtotal|summary)/.test(summaryRow.replace(/\s/g, ""))) {
+        nonStudentRecordCount++;
+        continue;
+      }
+      obj.__sourceSheet = worksheetName;
+      obj.__sourceRow = String(r + 1);
+      obj.__rowNumber = String(sequentialRowNumber++);
+      rows.push(obj);
+      studentRecordCount++;
+      if (rows.length > MAX_IMPORT_ROWS) {
+        throw createImportValidationError(`Workbook exceeds maximum supported limit of ${MAX_IMPORT_ROWS.toLocaleString()} rows.`);
+      }
+    }
+    worksheetSummaries.push({
+      name: worksheetName,
+      purpose,
+      totalRows: matrix.length - headerRowIndex - 1,
+      studentRecords: studentRecordCount,
+      nonStudentRecords: nonStudentRecordCount,
+      reason: `${studentRecordCount} candidate student rows found in ${worksheetName}.`,
+    });
   }
 
-  if (rows.length === 0) {
-    throw createImportValidationError("Uploaded XLSX file contains headers but no student data rows.");
-  }
+  const normalizedHeaders = Array.from(new Set(rows.flatMap((row) =>
+    Object.keys(row).filter((key) => !key.startsWith("__"))
+  )));
+  const suggestedMapping = detectColumnMapping(normalizedHeaders);
 
   return {
-    fileType: "XLSX",
+    fileType: isXls ? "XLS" : "XLSX",
     headers: normalizedHeaders,
     rows,
-    suggestedMapping: detectColumnMapping(normalizedHeaders),
+    suggestedMapping,
+    worksheetCount: workbook.SheetNames.length,
+    worksheetNames: workbook.SheetNames,
+    worksheetSummaries,
   };
 }
 
@@ -372,8 +579,11 @@ export function normalizeMappedImportRows(rows: Record<string, unknown>[]): Mapp
   return rows.map((raw, idx) => {
     const clean = (key: ImportTargetField): string => normalizeImportCellValue(raw[key]);
     const rowNum = Number(raw.rowNumber);
+    const sourceRow = Number(raw.sourceRow);
     return {
       rowNumber: Number.isInteger(rowNum) && rowNum >= 2 ? rowNum : idx + 2,
+      sourceSheet: typeof raw.sourceSheet === "string" ? raw.sourceSheet : undefined,
+      sourceRow: Number.isInteger(sourceRow) && sourceRow >= 1 ? sourceRow : undefined,
       fullName: clean("fullName"),
       rollNumber: clean("rollNumber"),
       admissionNumber: clean("admissionNumber"),
@@ -391,6 +601,8 @@ export function normalizeMappedImportRows(rows: Record<string, unknown>[]): Mapp
       city: clean("city") || undefined,
       state: clean("state") || undefined,
       postalCode: clean("postalCode") || undefined,
+      satsNumber: clean("satsNumber") || undefined,
+      className: clean("className") || undefined,
     };
   });
 }
@@ -402,14 +614,39 @@ export function applyColumnMapping(
   return rawRows.map((raw, idx) => {
     const get = (field: ImportTargetField): string => {
       const colName = mapping[field];
-      if (!colName) return "";
-      return normalizeImportCellValue(raw[colName]);
+      if (colName) {
+        const exact = normalizeImportCellValue(raw[colName]);
+        if (exact) return exact;
+      }
+      const aliases = HEADER_ALIASES[field].map(normalizeHeader);
+      for (const [rawName, value] of Object.entries(raw)) {
+        if (rawName.startsWith("__")) continue;
+        if (aliases.includes(normalizeHeader(rawName))) {
+          const resolved = normalizeImportCellValue(value);
+          if (resolved) return resolved;
+        }
+      }
+      return "";
     };
+    const fullName = get("fullName");
+    const satsNumber = get("satsNumber");
+    let rollNumber = get("rollNumber");
+    let admissionNumber = get("admissionNumber");
+    if (!admissionNumber && satsNumber) admissionNumber = satsNumber;
+    if (!rollNumber) rollNumber = satsNumber || admissionNumber;
+    if (!rollNumber && !admissionNumber && fullName) {
+      const cryptoHash = crypto.createHash("sha256").update(fullName.trim().toLowerCase()).digest("hex").slice(0, 12).toUpperCase();
+      rollNumber = `TEMP-R-${cryptoHash}`;
+      admissionNumber = `TEMP-A-${cryptoHash}`;
+    }
+    const internalRowNumber = Number(raw.__rowNumber);
     return {
-      rowNumber: idx + 2, // 1-indexed header + 1
-      fullName: get("fullName"),
-      rollNumber: get("rollNumber"),
-      admissionNumber: get("admissionNumber"),
+      rowNumber: Number.isInteger(internalRowNumber) && internalRowNumber >= 2 ? internalRowNumber : idx + 2,
+      sourceSheet: raw.__sourceSheet || undefined,
+      sourceRow: Number(raw.__sourceRow) > 0 ? Number(raw.__sourceRow) : undefined,
+      fullName,
+      rollNumber,
+      admissionNumber,
       email: get("email") || undefined,
       phone: get("phone") || undefined,
       gender: get("gender") || undefined,
@@ -424,6 +661,8 @@ export function applyColumnMapping(
       city: get("city") || undefined,
       state: get("state") || undefined,
       postalCode: get("postalCode") || undefined,
+      satsNumber: get("satsNumber") || undefined,
+      className: get("className") || undefined,
     };
   });
 }
@@ -860,7 +1099,7 @@ export async function createImportJob(params: {
   institutionId: string;
   actorUserId: string;
   fileName: string;
-  fileType: "CSV" | "XLSX";
+  fileType: "CSV" | "XLSX" | "XLS";
   totalRows: number;
 }) {
   const job = await db.studentImportJob.create({

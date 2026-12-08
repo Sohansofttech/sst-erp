@@ -86,6 +86,7 @@ export function getAuthorizedAdminLandingRoute(role: string, permissions: string
   const availableRoutes = [
     "/admin/admissions",
     "/admin/fees",
+    "/admin/expenses",
     "/admin/hostel",
     "/admin/transport",
     "/admin/students",

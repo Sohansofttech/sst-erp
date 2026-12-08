@@ -10,7 +10,7 @@ CREATE TYPE "ExpensePaymentMode" AS ENUM ('CASH', 'UPI', 'CARD', 'NET_BANKING', 
 -- CreateTable
 CREATE TABLE "expense_categories" (
     "id" UUID NOT NULL,
-    "institutionId" UUID NOT NULL,
+    "institutionId" TEXT NOT NULL,
     "name" TEXT NOT NULL,
     "code" TEXT NOT NULL,
     "description" TEXT,
@@ -24,7 +24,7 @@ CREATE TABLE "expense_categories" (
 -- CreateTable
 CREATE TABLE "expense_vendors" (
     "id" UUID NOT NULL,
-    "institutionId" UUID NOT NULL,
+    "institutionId" TEXT NOT NULL,
     "name" TEXT NOT NULL,
     "contactPerson" TEXT,
     "phone" TEXT,
@@ -39,7 +39,7 @@ CREATE TABLE "expense_vendors" (
 -- CreateTable
 CREATE TABLE "expenses" (
     "id" UUID NOT NULL,
-    "institutionId" UUID NOT NULL,
+    "institutionId" TEXT NOT NULL,
     "categoryId" UUID,
     "vendorId" UUID,
     "title" TEXT NOT NULL,
@@ -102,5 +102,8 @@ ALTER TABLE "expenses" ADD CONSTRAINT "expenses_institutionId_fkey" FOREIGN KEY 
 ALTER TABLE "expenses" ADD CONSTRAINT "expenses_categoryId_fkey" FOREIGN KEY ("categoryId") REFERENCES "expense_categories"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "expenses" ADD CONSTRAINT "expenses_vendorId_fkey" FOREIGN KEY ("vendorId") REFERENCES "expense_vendors"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "expenses"
+ADD CONSTRAINT "expenses_vendorId_fkey"
+FOREIGN KEY ("vendorId") REFERENCES "expense_vendors"("id")
+ON DELETE SET NULL ON UPDATE CASCADE;
 

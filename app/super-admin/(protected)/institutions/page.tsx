@@ -11,6 +11,7 @@ import { openInstitutionSupportPortal } from "./actions";
 import { getInstitutionPortalUrl } from "@/lib/super-admin/institution-portal";
 import { getPortalAccessMessage, isPortalAccessIssue } from "@/lib/super-admin/portal-access-message";
 import { z } from "zod";
+import { managedPlatformInstitutionWhere } from "@/lib/subscriptions/portal-metrics";
 
 const pageSize = 20;
 export const instant = false;
@@ -29,7 +30,7 @@ export default async function InstitutionsPage({ searchParams }: { searchParams:
   const type = ["SCHOOL", "COLLEGE", "ACADEMY", "OTHER"].includes(rawType ?? "") ? rawType as "SCHOOL" | "COLLEGE" | "ACADEMY" | "OTHER" : undefined;
   const status = ["PENDING", "ACTIVE", "SUSPENDED"].includes(rawStatus ?? "") ? rawStatus as "PENDING" | "ACTIVE" | "SUSPENDED" : undefined;
   const where = {
-    archivedAt: null,
+    ...managedPlatformInstitutionWhere,
     ...(type ? { type } : {}),
     ...(status ? { status } : {}),
     ...(search ? { OR: [{ name: { contains: search, mode: "insensitive" as const } }, { slug: { contains: search, mode: "insensitive" as const } }, { code: { contains: search, mode: "insensitive" as const } }] } : {}),

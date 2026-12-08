@@ -13,10 +13,10 @@ import {
   TableHead,
   TableRow,
   TableCell,
-  TableEmpty,
 } from "@/components/ui/table";
 import { useAdminRole, useAdminPermissions } from "@/components/layout/AdminLayout";
 import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
+import { useRouter, useSearchParams } from "next/navigation";
 
 type ExpenseStatus = "PENDING" | "APPROVED" | "REJECTED";
 type PaymentStatus = "UNPAID" | "PAID";
@@ -72,6 +72,14 @@ const PAY_TONE: Record<PaymentStatus, string> = {
   PAID: "bg-emerald-100 text-emerald-800",
 };
 
+const formatInr = (value: string | number) =>
+  new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: "INR",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number(value || 0));
+
 const emptyForm = {
   title: "",
   amount: "",
@@ -84,7 +92,51 @@ const emptyForm = {
   notes: "",
 };
 
+function ExpenseReportBars({
+  title,
+  items,
+}: {
+  title: string;
+  items: { label: string; value: number }[];
+}) {
+  if (items.length === 0) {
+    return (
+      <div className="bg-white rounded-xl border border-[#E2E8F0] p-4">
+        <h3 className="text-sm font-bold text-[#1E293B] mb-3">{title}</h3>
+        <div className="min-h-32 flex items-center justify-center text-xs text-[#64748B]">
+          No data for this report.
+        </div>
+      </div>
+    );
+  }
+
+  const maxValue = Math.max(...items.map((item) => item.value), 1);
+  return (
+    <div className="bg-white rounded-xl border border-[#E2E8F0] p-4">
+      <h3 className="text-sm font-bold text-[#1E293B] mb-4">{title}</h3>
+      <div className="space-y-3">
+        {items.map((item) => (
+          <div key={item.label} className="space-y-1">
+            <div className="flex items-center justify-between gap-3 text-xs">
+              <span className="truncate text-[#64748B]" title={item.label}>{item.label}</span>
+              <span className="shrink-0 font-bold text-[#1E293B]">{formatInr(item.value)}</span>
+            </div>
+            <div className="h-2.5 overflow-hidden rounded-full bg-[#EEF2F6]">
+              <div
+                className="h-full rounded-full bg-[#F5A000] transition-all"
+                style={{ width: `${Math.max((item.value / maxValue) * 100, item.value > 0 ? 3 : 0)}%` }}
+              />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function ExpensesPage() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const role = useAdminRole();
   const permissions = useAdminPermissions();
   const canRead = hasPermission(permissions, PERMISSIONS.EXPENSE_READ, role);
@@ -100,6 +152,7 @@ export default function ExpensesPage() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [loading, setLoading] = useState(true);
+  const [reportLoading, setReportLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [search, setSearch] = useState("");
@@ -116,10 +169,19 @@ export default function ExpensesPage() {
   const [form, setForm] = useState<any>(emptyForm);
   const [saving, setSaving] = useState(false);
   const [detail, setDetail] = useState<Expense | null>(null);
+  const activeView: "expenses" | "reports" =
+    searchParams.get("view") === "reports" && canReport ? "reports" : "expenses";
 
   const [manage, setManage] = useState<"category" | "vendor" | null>(null);
   const [manageName, setManageName] = useState("");
   const [manageCode, setManageCode] = useState("");
+  const [sortBy, setSortBy] = useState("expenseDate");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [expenseImportOpen, setExpenseImportOpen] = useState(false);
+  const [expenseImportFileName, setExpenseImportFileName] = useState("");
+  const [expenseImportRows, setExpenseImportRows] = useState<any[]>([]);
+  const [expenseImportLoading, setExpenseImportLoading] = useState(false);
+  const [expenseImportResult, setExpenseImportResult] = useState<{ imported: number; skipped: number; failed: number; failures: { sourceRow: number; reason: string }[] } | null>(null);
 
   const buildQuery = useCallback(() => {
     const sp = new URLSearchParams();
@@ -132,8 +194,10 @@ export default function ExpensesPage() {
     if (dateTo) sp.set("dateTo", dateTo);
     sp.set("page", String(page));
     sp.set("limit", "20");
+    sp.set("sortBy", sortBy);
+    sp.set("sortDir", sortDir);
     return sp;
-  }, [search, status, paymentStatus, categoryId, vendorId, dateFrom, dateTo, page]);
+  }, [search, status, paymentStatus, categoryId, vendorId, dateFrom, dateTo, page, sortBy, sortDir]);
 
   const load = useCallback(async () => {
     if (!canRead) {
@@ -141,31 +205,52 @@ export default function ExpensesPage() {
       return;
     }
     setLoading(true);
+    setReportLoading(canReport);
     setError(null);
     try {
       const [listRes, catRes, venRes, repRes] = await Promise.all([
         fetch(`/api/admin/expenses?${buildQuery().toString()}`),
         fetch("/api/admin/expenses/categories"),
         fetch("/api/admin/expenses/vendors"),
-        canReport ? fetch(`/api/admin/reports/expenses?dateFrom=${dateFrom}&dateTo=${dateTo}`) : Promise.resolve(null),
+        canReport ? fetch(`/api/admin/reports/expenses?${buildQuery().toString()}`) : Promise.resolve(null),
       ]);
       const listJson = await listRes.json();
       if (!listRes.ok) throw new Error(listJson.error || "Failed to load expenses.");
       setExpenses(listJson.data || []);
       setPagination(listJson.pagination || { page: 1, limit: 20, total: 0, totalPages: 1 });
-      if (catRes.ok) setCategories((await catRes.json()).data || []);
-      if (venRes.ok) setVendors((await venRes.json()).data || []);
-      if (repRes && repRes.ok) setReport((await repRes.json()).data || null);
+      if (catRes.ok) {
+        const catJson = await catRes.json();
+        setCategories(Array.isArray(catJson.data) ? catJson.data : []);
+      } else {
+        setCategories([]);
+      }
+      if (venRes.ok) {
+        const venJson = await venRes.json();
+        setVendors(Array.isArray(venJson.data) ? venJson.data : []);
+      } else {
+        setVendors([]);
+      }
+      if (repRes && repRes.ok) {
+        const repJson = await repRes.json();
+        setReport(repJson.success ? (repJson.data || null) : null);
+      } else {
+        setReport(null);
+      }
     } catch (e: any) {
       setError(e.message || "Failed to load expenses.");
     } finally {
       setLoading(false);
+      setReportLoading(false);
     }
   }, [buildQuery, canRead, canReport, dateFrom, dateTo]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const navigateToView = (view: "expenses" | "reports") => {
+    router.push(view === "reports" ? "/admin/expenses?view=reports" : "/admin/expenses");
+  };
 
   const resetFilters = () => {
     setSearch("");
@@ -176,6 +261,8 @@ export default function ExpensesPage() {
     setDateFrom("");
     setDateTo("");
     setPage(1);
+    setSortBy("expenseDate");
+    setSortDir("desc");
   };
 
   const openCreate = () => {
@@ -254,6 +341,51 @@ export default function ExpensesPage() {
     }
   };
 
+  const previewExpenseWorkbook = async (file: File) => {
+    setExpenseImportLoading(true);
+    setError(null);
+    setExpenseImportResult(null);
+    setExpenseImportFileName(file.name);
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const res = await fetch("/api/admin/expenses/import", {
+        method: "POST",
+        credentials: "include",
+        body: formData,
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.error || "Failed to preview expenses.");
+      setExpenseImportRows(json.data.rows || []);
+    } catch (e: any) {
+      setError(e.message || "Failed to preview expenses.");
+    } finally {
+      setExpenseImportLoading(false);
+    }
+  };
+
+  const importExpenseWorkbook = async () => {
+    if (expenseImportRows.length === 0) return;
+    setExpenseImportLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/admin/expenses/import", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rows: expenseImportRows }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.error || "Failed to import expenses.");
+      setExpenseImportResult(json.data);
+      await load();
+    } catch (e: any) {
+      setError(e.message || "Failed to import expenses.");
+    } finally {
+      setExpenseImportLoading(false);
+    }
+  };
+
   const exportHref = useMemo(() => `/api/admin/expenses/export?${buildQuery().toString()}`, [buildQuery]);
 
   if (!canRead) {
@@ -267,8 +399,8 @@ export default function ExpensesPage() {
   return (
     <div className="p-4 sm:p-6 space-y-6">
       <PageHeader
-        title="Expense Management"
-        subtitle="Track, approve and settle institutional expenses."
+        title="Expenses"
+        subtitle="Manage and track institutional expenses."
         action={
           <div className="flex flex-wrap gap-2">
             {canReport && (
@@ -279,9 +411,14 @@ export default function ExpensesPage() {
               </a>
             )}
             {canWrite && (
-              <Button size="sm" onClick={openCreate}>
-                New Expense
-              </Button>
+              <>
+                <Button variant="outline" size="sm" onClick={() => setExpenseImportOpen(true)}>
+                  Import Excel
+                </Button>
+                <Button size="sm" onClick={openCreate}>
+                  Add Expense
+                </Button>
+              </>
             )}
           </div>
         }
@@ -289,15 +426,72 @@ export default function ExpensesPage() {
 
       {error && <ErrorState description={error} onRetry={load} />}
 
-      {report && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          <StatCard label="Total Expenses" value={`₹${report.summary.total}`} tone="primary" />
-          <StatCard label="Pending Approval" value={`₹${report.summary.pendingApproval}`} tone="warning" />
-          <StatCard label="Approved Unpaid" value={`₹${report.summary.approvedUnpaid}`} tone="teal" />
-          <StatCard label="Paid" value={`₹${report.summary.paid}`} tone="success" />
+      {canReport && (
+        <div className="flex items-center gap-2 border-b border-[#E2E8F0]">
+          <button
+            type="button"
+            onClick={() => navigateToView("expenses")}
+            className={`pb-3 px-4 text-xs font-bold border-b-2 ${
+              activeView === "expenses"
+                ? "border-[#F5A000] text-[#F5A000]"
+                : "border-transparent text-[#64748B]"
+            }`}
+          >
+            Expense Records
+          </button>
+          <button
+            type="button"
+            onClick={() => navigateToView("reports")}
+            className={`pb-3 px-4 text-xs font-bold border-b-2 ${
+              activeView === "reports"
+                ? "border-[#F5A000] text-[#F5A000]"
+                : "border-transparent text-[#64748B]"
+            }`}
+          >
+            Expense Reports
+          </button>
         </div>
       )}
 
+      {activeView === "reports" && reportLoading && (
+        <LoadingState />
+      )}
+
+      {activeView === "reports" && report && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          <StatCard label="Total Expenses" value={formatInr(report.summary.total)} tone="primary" />
+          <StatCard label="Pending Approval" value={formatInr(report.summary.pendingApproval)} tone="warning" />
+          <StatCard label="Approved Unpaid" value={formatInr(report.summary.approvedUnpaid)} tone="teal" />
+          <StatCard label="Paid" value={formatInr(report.summary.paid)} tone="success" />
+        </div>
+      )}
+
+      {activeView === "reports" && report && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <ExpenseReportBars
+            title="Monthly Totals"
+            items={report.monthly.map((row) => ({ label: row.month, value: Number(row.total) }))}
+          />
+          <ExpenseReportBars
+            title="By Category"
+            items={report.byCategory.map((row) => ({ label: row.name, value: Number(row.total) }))}
+          />
+          <ExpenseReportBars
+            title="By Vendor"
+            items={report.byVendor.map((row) => ({ label: row.name, value: Number(row.total) }))}
+          />
+        </div>
+      )}
+
+      {activeView === "reports" && !reportLoading && (!report || report.summary.count === 0) && (
+        <EmptyState
+          title="No expense report data"
+          description="No saved expense records are available for the selected filters."
+        />
+      )}
+
+      {activeView === "expenses" && (
+        <>
       <div className="bg-white rounded-xl border border-[#E2E8F0] p-4 space-y-3">
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <Input placeholder="Search title / reference / notes" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
@@ -323,6 +517,21 @@ export default function ExpensesPage() {
           />
           <Input type="date" value={dateFrom} onChange={(e) => { setDateFrom(e.target.value); setPage(1); }} />
           <Input type="date" value={dateTo} onChange={(e) => { setDateTo(e.target.value); setPage(1); }} />
+          <NativeSelect
+            options={[
+              { value: "expenseDate", label: "Sort: Expense Date" },
+              { value: "amount", label: "Sort: Amount" },
+              { value: "title", label: "Sort: Title" },
+              { value: "createdAt", label: "Sort: Created" },
+            ]}
+            value={sortBy}
+            onChange={(e) => { setSortBy(e.target.value); setPage(1); }}
+          />
+          <NativeSelect
+            options={[{ value: "desc", label: "Descending" }, { value: "asc", label: "Ascending" }]}
+            value={sortDir}
+            onChange={(e) => { setSortDir(e.target.value as "asc" | "desc"); setPage(1); }}
+          />
           <Button variant="ghost" size="sm" onClick={resetFilters}>
             Clear
           </Button>
@@ -340,7 +549,6 @@ export default function ExpensesPage() {
           )}
         </div>
       </div>
-
       <div className="bg-white rounded-xl border border-[#E2E8F0] overflow-hidden">
         {loading ? (
           <div className="p-6">
@@ -353,11 +561,10 @@ export default function ExpensesPage() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Title</TableHead>
+                  <TableHead>Vendor Name</TableHead>
+                  <TableHead>Reference Number</TableHead>
                   <TableHead>Amount</TableHead>
-                  <TableHead>Category</TableHead>
-                  <TableHead>Vendor</TableHead>
-                  <TableHead>Date</TableHead>
+                  <TableHead>Expense Date</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead>Payment</TableHead>
                   <TableHead className="text-right">Actions</TableHead>
@@ -366,13 +573,12 @@ export default function ExpensesPage() {
               <TableBody>
                 {expenses.map((e) => (
                   <TableRow key={e.id} className={e.isArchived ? "opacity-60" : ""}>
-                    <TableCell className="font-medium">{e.title}</TableCell>
+                    <TableCell className="font-medium">{e.vendor?.name || e.title}</TableCell>
+                    <TableCell>{e.referenceNumber || "—"}</TableCell>
                     <TableCell>
-                      {e.currency} {Number(e.amount).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                      INR {Number(e.amount).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                     </TableCell>
-                    <TableCell>{e.category?.name || "—"}</TableCell>
-                    <TableCell>{e.vendor?.name || "—"}</TableCell>
-                    <TableCell>{e.expenseDate.slice(0, 10)}</TableCell>
+                    <TableCell>{new Date(e.expenseDate).toLocaleDateString("en-IN")}</TableCell>
                     <TableCell>
                       <span className={`px-2 py-0.5 rounded text-xs font-semibold ${STATUS_TONE[e.status]}`}>{e.status}</span>
                     </TableCell>
@@ -429,6 +635,107 @@ export default function ExpensesPage() {
           </div>
         </div>
       </div>
+        </>
+      )}
+
+      <Modal
+        isOpen={expenseImportOpen}
+        onClose={() => {
+          if (expenseImportLoading) return;
+          setExpenseImportOpen(false);
+          setExpenseImportRows([]);
+          setExpenseImportResult(null);
+          setExpenseImportFileName("");
+        }}
+        title="Import Expenses from Excel"
+        maxWidth="2xl"
+        footer={
+          <div className="flex w-full items-center justify-end gap-2">
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setExpenseImportOpen(false);
+                setExpenseImportRows([]);
+                setExpenseImportResult(null);
+                setExpenseImportFileName("");
+              }}
+              disabled={expenseImportLoading}
+            >
+              Close
+            </Button>
+            {expenseImportRows.length > 0 && !expenseImportResult && (
+              <Button
+                isLoading={expenseImportLoading}
+                disabled={!expenseImportRows.some((row) => row.status === "VALID")}
+                onClick={importExpenseWorkbook}
+              >
+                Import Valid Expenses
+              </Button>
+            )}
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-[#64748B]">
+            Upload an .xlsx or .xls workbook containing an <strong>Expenses</strong> worksheet.
+          </p>
+          <input
+            type="file"
+            accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+            disabled={expenseImportLoading}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) void previewExpenseWorkbook(file);
+              event.target.value = "";
+            }}
+            className="block w-full text-sm"
+          />
+          {expenseImportLoading && <LoadingState />}
+          {expenseImportFileName && expenseImportRows.length > 0 && (
+            <div className="space-y-3">
+              <p className="text-xs font-semibold text-[#475569]">
+                Preview: {expenseImportFileName} · Valid {expenseImportRows.filter((row) => row.status === "VALID").length} ·
+                Duplicates {expenseImportRows.filter((row) => row.status === "DUPLICATE").length} ·
+                Invalid {expenseImportRows.filter((row) => row.status === "INVALID").length}
+              </p>
+              <div className="max-h-72 overflow-auto border rounded-lg">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Excel Row</TableHead>
+                      <TableHead>Vendor Name</TableHead>
+                      <TableHead>Reference</TableHead>
+                      <TableHead>Amount</TableHead>
+                      <TableHead>Date</TableHead>
+                      <TableHead>Status</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {expenseImportRows.map((row) => (
+                      <TableRow key={row.sourceRow}>
+                        <TableCell>{row.sourceRow}</TableCell>
+                        <TableCell>{row.vendorName || "—"}</TableCell>
+                        <TableCell>{row.referenceNumber || "—"}</TableCell>
+                        <TableCell>{row.amount ? `INR ${Number(row.amount).toLocaleString("en-IN", { minimumFractionDigits: 2 })}` : "—"}</TableCell>
+                        <TableCell>{row.expenseDate || "—"}</TableCell>
+                        <TableCell>
+                          <span className="block font-semibold">{row.status}</span>
+                          {row.reason && <span className="text-xs text-[#64748B]">{row.reason}</span>}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </div>
+          )}
+          {expenseImportResult && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+              Imported: {expenseImportResult.imported} · Skipped duplicates: {expenseImportResult.skipped} · Failed: {expenseImportResult.failed}
+            </div>
+          )}
+        </div>
+      </Modal>
 
       <Modal
         isOpen={formOpen}

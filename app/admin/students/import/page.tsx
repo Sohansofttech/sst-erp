@@ -90,7 +90,11 @@ function BulkStudentImportContent() {
 
   const [step, setStep] = useState<"upload" | "map_preview" | "confirm" | "progress" | "complete">("upload");
   const [fileName, setFileName] = useState("");
-  const [fileType, setFileType] = useState<"CSV" | "XLSX">("CSV");
+  const [fileType, setFileType] = useState<"CSV" | "XLSX" | "XLS" | "PDF">("CSV");
+  const [worksheetCount, setWorksheetCount] = useState(0);
+  const [worksheetNames, setWorksheetNames] = useState<string[]>([]);
+  const [pdfRows, setPdfRows] = useState<any[]>([]);
+  const [pdfInstitutionId, setPdfInstitutionId] = useState("");
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [headers, setHeaders] = useState<string[]>([]);
@@ -158,12 +162,13 @@ function BulkStudentImportContent() {
   const handleFileUpload = async (file: File) => {
     setErrorMsg(null);
     const lowerName = file.name.toLowerCase();
-    if (!lowerName.endsWith(".csv") && !lowerName.endsWith(".xlsx")) {
-      setErrorMsg("Unsupported file format. Please choose a .csv or .xlsx student file.");
+    if (!lowerName.endsWith(".csv") && !lowerName.endsWith(".xlsx") && !lowerName.endsWith(".xls") && !lowerName.endsWith(".pdf")) {
+      setErrorMsg("Unsupported file format. Please choose a .pdf, .csv, .xlsx or .xls student file.");
       return;
     }
-    if (file.size > MAX_IMPORT_FILE_BYTES) {
-      setErrorMsg(`File exceeds the ${MAX_IMPORT_FILE_BYTES / (1024 * 1024)} MB limit.`);
+    const maxBytes = lowerName.endsWith(".pdf") ? 10 * 1024 * 1024 : MAX_IMPORT_FILE_BYTES;
+    if (file.size > maxBytes) {
+      setErrorMsg(`File exceeds the ${maxBytes / (1024 * 1024)} MB limit.`);
       return;
     }
 
@@ -173,6 +178,63 @@ function BulkStudentImportContent() {
     try {
       const formData = new FormData();
       formData.append("file", file);
+      if (lowerName.endsWith(".pdf")) {
+        const pdfRes = await fetch("/api/admin/students/import/pdf", {
+          method: "POST",
+          credentials: "include",
+          body: formData,
+        });
+        const pdfJson = await pdfRes.json();
+        if (!pdfRes.ok || !pdfJson.success) {
+          setErrorMsg(pdfJson.error || "Failed to parse uploaded PDF.");
+          return;
+        }
+        const pdfResults = (pdfJson.results || []).map((result: any, index: number) => {
+          const row = result.row || {};
+          const status = result.status === "valid"
+            ? "VALID"
+            : result.status === "skipped"
+              ? "EXISTING_STUDENT"
+              : "ERROR";
+          return {
+            rowNumber: index + 2,
+            status,
+            errors: result.issues || [],
+            data: {
+              rowNumber: index + 2,
+              fullName: row.name || "",
+              rollNumber: result.mapped?.rollNumber || row.rollNumber || "",
+              admissionNumber: result.mapped?.admissionNumber || row.admissionNumber || row.sourceAdmission || "",
+              phone: row.phone || undefined,
+              dateOfBirth: result.mapped?.dateOfBirth || row.dateOfBirth || undefined,
+              courseCode: row.course || undefined,
+            },
+            recommendedAction: status === "EXISTING_STUDENT" ? "SKIP" : status === "VALID" ? "CREATE" : "SKIP",
+          };
+        });
+        setPdfRows(pdfJson.results?.map((result: any) => result.row).filter(Boolean) || []);
+        setPdfInstitutionId(pdfJson.institution?.id || "");
+        setFileName(pdfJson.institution?.name ? `${file.name}` : file.name);
+        setFileType("PDF");
+        setWorksheetCount(1);
+        setWorksheetNames(["PDF Roster"]);
+        setHeaders(["Name", "Roll Number", "Admission Number", "Phone", "Date of Birth", "Course"]);
+        setMapping({});
+        setValidationResults(pdfResults);
+        syncDecisionsFromResults(pdfResults);
+        setSummary({
+          total: pdfResults.length,
+          valid: pdfResults.filter((r: any) => r.status === "VALID").length,
+          duplicatesInFile: 0,
+          existingStudents: pdfResults.filter((r: any) => r.status === "EXISTING_STUDENT").length,
+          errors: pdfResults.filter((r: any) => r.status === "ERROR").length,
+        });
+        setStep("map_preview");
+        setHasUnsavedEdits(false);
+        setEditingRowNumber(null);
+        setPreviewFilter("ALL");
+        return;
+      }
       const res = await fetch("/api/admin/students/import/validate", {
         method: "POST",
         credentials: "include",
@@ -186,6 +248,8 @@ function BulkStudentImportContent() {
       setFileName(json.data.fileName);
       setFileType(json.data.fileType);
       setHeaders(json.data.headers || []);
+      setWorksheetCount(json.data.worksheetCount || 1);
+      setWorksheetNames(json.data.worksheetNames || []);
       setMapping(json.data.mapping || {});
       const resultsList = json.data.results || [];
       setValidationResults(resultsList);
@@ -356,6 +420,46 @@ function BulkStudentImportContent() {
   ) => {
     setStep("progress");
     setErrorMsg(null);
+    if (fileType === "PDF") {
+      if (!pdfInstitutionId || pdfRows.length === 0) {
+        setErrorMsg("Upload the PDF again before importing.");
+        setStep("confirm");
+        return;
+      }
+      setProgress({ processed: 0, total: pdfRows.length, succeeded: 0, skipped: 0, failed: 0 });
+      try {
+        const res = await fetch("/api/admin/students/import/pdf", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "import",
+            expectedInstitutionId: pdfInstitutionId,
+            rows: pdfRows,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          throw new Error(json.error || "PDF import failed.");
+        }
+        const result = json.data;
+        setProgress({
+          processed: pdfRows.length,
+          total: pdfRows.length,
+          succeeded: result.submitted || 0,
+          skipped: result.skipped || 0,
+          failed: result.failed || 0,
+        });
+        setCompletionErrors([]);
+        setStep("complete");
+        loadHistory();
+        return;
+      } catch (error: any) {
+        setErrorMsg(error?.message || "PDF import failed.");
+        setStep("confirm");
+        return;
+      }
+    }
     let currentJobId = existingJobId || jobId;
 
     if (!currentJobId) {
@@ -625,7 +729,7 @@ function BulkStudentImportContent() {
             <Badge variant="neutral">Staging &amp; Review</Badge>
           </div>
           <p className="text-xs sm:text-sm text-slate-600 max-w-2xl">
-            Upload CSV or Excel rosters, validate identifiers and academic references, review create vs update decisions, and submit batches for Institution Admin approval.
+            Upload PDF, CSV, XLSX or XLS rosters, validate identifiers and academic references, review create vs update decisions, and submit batches for Institution Admin approval.
           </p>
         </div>
 
@@ -942,16 +1046,18 @@ function BulkStudentImportContent() {
                     </p>
                     <p className="text-xs text-slate-500 mt-1.5 max-w-md">
                       Supported formats: <strong className="text-slate-700">.csv</strong> and{" "}
-                      <strong className="text-slate-700">.xlsx</strong> only. Up to{" "}
-                      {MAX_IMPORT_FILE_BYTES / (1024 * 1024)} MB and 10,000 rows per upload. Macro-enabled
-                      files (.xlsm, .xlsb, .xls) are blocked.
+                      <strong className="text-slate-700">.xlsx</strong>,{" "}
+                      <strong className="text-slate-700">.xls</strong>, and{" "}
+                      <strong className="text-slate-700">.pdf</strong>. Excel and CSV files support up to{" "}
+                      {MAX_IMPORT_FILE_BYTES / (1024 * 1024)} MB and 10,000 rows; PDFs support up to 10 MB.
+                      Macro-enabled files (.xlsm, .xlsb) are blocked.
                     </p>
 
                     <input
                       ref={fileInputRef}
                       type="file"
-                      accept=".csv,.xlsx"
-                      aria-label="Choose a CSV or XLSX student roster file"
+                      accept=".pdf,.csv,.xlsx,.xls,application/pdf,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                      aria-label="Choose a PDF, CSV, XLS or XLSX student roster file"
                       className="hidden"
                       disabled={loading}
                       onChange={(e) => {
@@ -1065,6 +1171,12 @@ function BulkStudentImportContent() {
                   <p className="text-xs text-slate-500 mt-0.5">
                     Verify mapped columns, correct invalid fields inline, and choose whether matched records update existing profiles.
                   </p>
+                  {worksheetCount > 0 && (
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      {worksheetCount} worksheet(s) detected
+                      {worksheetNames.length > 0 ? `: ${worksheetNames.join(", ")}` : ""}
+                    </p>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Button variant="outline" size="sm" onClick={() => setStep("upload")}>
@@ -1142,7 +1254,11 @@ function BulkStudentImportContent() {
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                    <div className="text-[11px] font-medium text-slate-500 uppercase">Worksheets</div>
+                    <div className="text-xl font-bold text-slate-900 mt-0.5">{worksheetCount || 1}</div>
+                  </div>
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
                     <div className="text-[11px] font-medium text-slate-500 uppercase">Total Rows</div>
                     <div className="text-xl font-bold text-slate-900 mt-0.5">{summary.total}</div>

@@ -53,6 +53,7 @@ import type {
 } from "@/lib/subscriptions/portal-data";
 import { useSubscriptionPortalRole } from "@/components/subscriptions/SubscriptionPortalShell";
 import type { PlanCatalogue } from "@/lib/subscriptions/management-types";
+import { isManagedPlatformInstitution } from "@/lib/subscriptions/portal-metrics";
 
 const InstitutionActions = dynamic(
   () => import("@/components/subscriptions/Management").then((m) => m.InstitutionActions),
@@ -644,13 +645,19 @@ function LiveInstitutionsSection({
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [sort, setSort] = useState("institution");
+  const [recordView, setRecordView] = useState("managed");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<PortalInstitutionRecord | null>(null);
+  const countedRecords = isInstitutionAdmin ? data.records : data.records.filter(isManagedPlatformInstitution);
   const filtered = useMemo(() => {
     const rows = data.records.filter((item) => {
+      const inView = isInstitutionAdmin
+        || (recordView === "managed" && isManagedPlatformInstitution(item))
+        || (recordView === "erp" && item.recordSource === "ERP_ONLY")
+        || (recordView === "archived" && item.recordSource === "PLATFORM" && item.archived);
       const textMatches = `${item.institution} ${item.code} ${item.administrator} ${item.plan}`.toLowerCase().includes(search.toLowerCase());
       const normalizedStatus = item.archived ? "archived" : item.subscriptionStatus.toLowerCase();
-      return textMatches && (status === "all" || normalizedStatus === status.toLowerCase());
+      return inView && textMatches && (status === "all" || normalizedStatus === status.toLowerCase());
     });
     return rows.sort((a, b) => {
       if (sort === "usage") {
@@ -660,11 +667,11 @@ function LiveInstitutionsSection({
       }
       return a.institution.localeCompare(b.institution);
     });
-  }, [data.records, search, sort, status]);
+  }, [data.records, isInstitutionAdmin, recordView, search, sort, status]);
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
   const pageRows = filtered.slice((page - 1) * pageSize, page * pageSize);
-  const activeCount = data.records.filter((item) => item.subscriptionStatus === "ACTIVE").length;
-  const noSubscriptionCount = data.records.filter((item) => item.subscriptionStatus === "NO_SUBSCRIPTION").length;
+  const activeCount = countedRecords.filter((item) => item.subscriptionStatus === "ACTIVE").length;
+  const noSubscriptionCount = countedRecords.filter((item) => item.subscriptionStatus === "NO_SUBSCRIPTION").length;
 
   return (
     <div className="sc-page">
@@ -676,17 +683,20 @@ function LiveInstitutionsSection({
       />
       {data.error && <DataErrorNotice message={data.error} />}
       {data.warnings.length > 0 && <DataErrorNotice message={`${data.warnings.join(" ")} Some fields are marked unavailable rather than estimated.`} />}
-      {data.records.some((item) => !item.billingLinked) && <p className="sc-data-notice">Some ERP institutions are not linked to the platform billing table. They are listed for review but cannot receive a plan until their records are reconciled.</p>}
+      {!isInstitutionAdmin && data.records.some((item) => item.recordSource === "ERP_ONLY") && <p className="sc-data-notice">ERP-only institutions are available separately for review and are not included in the institution total. They cannot receive a plan until their records are reconciled.</p>}
       {!data.studentLimitAvailable && data.records.length > 0 && <p className="sc-data-notice">Student Limit is unavailable in the current database schema. No capacity values are estimated.</p>}
       <div className="sc-stat-grid">
-        <StatCard icon={Building2} label={isInstitutionAdmin ? "My institution" : "Institutions"} value={data.error ? "Unavailable" : data.records.length.toLocaleString("en-IN")} note="Institution records" tone="blue" />
-        <StatCard icon={BadgeCheck} label="Active subscriptions" value={data.subscriptionDataAvailable ? activeCount.toLocaleString("en-IN") : "Unavailable"} note="Existing subscription records" tone="green" />
+        <StatCard icon={Building2} label={isInstitutionAdmin ? "My institution" : "Institutions"} value={data.error ? "Unavailable" : countedRecords.length.toLocaleString("en-IN")} note={isInstitutionAdmin ? "Institution records" : "Non-archived platform institutions"} tone="blue" />
+        <StatCard icon={BadgeCheck} label="Institutions with active subscription" value={data.subscriptionDataAvailable ? activeCount.toLocaleString("en-IN") : "Unavailable"} note="Current institution assignments" tone="green" />
         <StatCard icon={Package} label="Without subscription" value={data.subscriptionDataAvailable ? noSubscriptionCount.toLocaleString("en-IN") : "Unavailable"} note="Institutions remain listed" tone="violet" />
         <StatCard icon={GraduationCap} label="Student counts" value={data.studentCountsAvailable ? "Available" : "Unavailable"} note="Counted by institution ID" tone="orange" />
       </div>
       <section className="sc-card">
         <CardHeading title={isInstitutionAdmin ? "My institution record" : "Institution register"} subtitle="No institution is omitted for having no subscription." />
         <div className="sc-toolbar">
+          {!isInstitutionAdmin && <select aria-label="Institution record view" className="sc-select" onChange={(event) => { setRecordView(event.target.value); setStatus("all"); setPage(1); }} value={recordView}>
+            <option value="managed">Current platform institutions</option><option value="erp">ERP-only institutions</option><option value="archived">Archived platform institutions</option>
+          </select>}
           <label className="sc-search"><Search aria-hidden="true" size={15} /><input className="sc-input" onChange={(event) => { setSearch(event.target.value); setPage(1); }} placeholder="Search institution, code, administrator or plan..." value={search} /></label>
           <select aria-label="Filter by subscription status" className="sc-select" onChange={(event) => { setStatus(event.target.value); setPage(1); }} value={status}>
             <option value="all">All statuses</option><option value="ACTIVE">Active</option><option value="PAST_DUE">Past due</option><option value="EXPIRED">Expired</option><option value="NO_SUBSCRIPTION">No subscription</option><option value="NOT_LINKED">Not linked</option><option value="archived">Archived</option>

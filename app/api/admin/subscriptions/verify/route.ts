@@ -6,6 +6,7 @@ import { requireInstitutionAdminSession } from "@/lib/security/admin-auth";
 import {
   BillingIntegrationError,
   fetchRazorpayPayment,
+  getRazorpayProvider,
   verifyCheckoutSignature,
 } from "@/lib/billing/razorpay";
 import {
@@ -94,7 +95,7 @@ export async function POST(req: NextRequest) {
         });
       }
     }
-    if (!payment || payment.provider !== "RAZORPAY_TEST" || payment.invoice.institutionId !== institutionId.data) {
+    if (!payment || payment.provider !== getRazorpayProvider() || payment.invoice.institutionId !== institutionId.data) {
       return NextResponse.json({ success: false, error: "The payment order was not found." }, { status: 404 });
     }
 

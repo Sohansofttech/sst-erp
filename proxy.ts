@@ -331,5 +331,7 @@ export const config = {
     "/api/:path*",
     "/admin/:path*",
     "/super-admin/:path*",
+    "/subscriptions/:path*",
+    "/billing-handoff/:path*",
   ],
 }

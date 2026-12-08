@@ -8,7 +8,7 @@ import db from "@/lib/db";
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId } = await requireActiveSubscription(req, { requiredPermission: PERMISSIONS.ADMIN_ALL });
+    const { institutionId, userId } = await requireActiveSubscription(req, { requiredPermission: PERMISSIONS.STUDENTS_IMPORT });
     await requireWriteReq(req, institutionId);
     if (!userId) return NextResponse.json({ success: false, error: "The authenticated user is unavailable." }, { status: 401 });
     if ((req.headers.get("content-type") || "").includes("multipart/form-data")) {

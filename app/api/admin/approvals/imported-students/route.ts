@@ -30,6 +30,10 @@ const actionSchema = z.discriminatedUnion("action", [
     action: z.literal("RETRY_EMAILS"),
     outboxJobIds: z.array(z.string().uuid()).min(1).max(100).optional(),
   }),
+  z.object({
+    action: z.literal("APPROVE_JOB"),
+    importJobId: z.string().uuid(),
+  }),
 ]);
 
 function assertFullApproverRole(userRole: string) {
@@ -93,6 +97,35 @@ export async function POST(req: NextRequest) {
         outboxJobIds: parsed.data.outboxJobIds,
       });
       return NextResponse.json({ success: true, data: dispatch });
+    }
+
+    if (parsed.data.action === "APPROVE_JOB") {
+      const records = await listImportedStudentApprovals(context.institutionId, {
+        importJobId: parsed.data.importJobId,
+        status: "PENDING_APPROVAL",
+        take: 250,
+      });
+      const recordIds = records.records.map((record) => record.id);
+      if (recordIds.length === 0) {
+        return NextResponse.json({
+          success: true,
+          data: {
+            approvedCount: 0,
+            skippedCount: 0,
+            failedCount: 0,
+            rejectedCount: 0,
+            results: [],
+            alreadyProcessed: true,
+          },
+        });
+      }
+      const result = await adjudicateImportedStudentRecords({
+        institutionId: context.institutionId,
+        recordIds,
+        decision: "APPROVE",
+        actorUserId: context.userId,
+      });
+      return NextResponse.json({ success: true, data: result });
     }
 
     const result = await adjudicateImportedStudentRecords({

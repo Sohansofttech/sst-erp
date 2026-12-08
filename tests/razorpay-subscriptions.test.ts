@@ -6,6 +6,8 @@ import {
   BillingIntegrationError,
   createRazorpayOrder,
   fetchRazorpayPayment,
+  getRazorpayProvider,
+  getSubscriptionRazorpayConfiguration,
   verifyCheckoutSignature,
   verifyWebhookSignature,
 } from "../lib/billing/razorpay";
@@ -28,6 +30,52 @@ function setTestCredentials() {
   process.env.RAZORPAY_KEY_SECRET = fakeCredentials.keySecret;
   process.env.RAZORPAY_WEBHOOK_SECRET = fakeCredentials.webhookSecret;
 }
+
+test("subscription live payments require explicit production activation and a matching key mode", (t) => {
+  const keys = ["NODE_ENV", "APP_ENV", "VERCEL_ENV", "RAZORPAY_SUBSCRIPTION_MODE", "RAZORPAY_SUBSCRIPTION_LIVE_ENABLED", "RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET", "RAZORPAY_WEBHOOK_SECRET"] as const;
+  const saved = new Map(keys.map((key) => [key, process.env[key]]));
+  t.after(() => {
+    for (const key of keys) {
+      const value = saved.get(key);
+      if (value === undefined) delete process.env[key];
+      else Object.assign(process.env, { [key]: value });
+    }
+  });
+  Object.assign(process.env, { NODE_ENV: "development", RAZORPAY_SUBSCRIPTION_MODE: "test" });
+  delete process.env.APP_ENV;
+  delete process.env.VERCEL_ENV;
+  setTestCredentials();
+  assert.equal(getSubscriptionRazorpayConfiguration().mode, "test");
+  assert.equal(getRazorpayProvider(), "RAZORPAY_TEST");
+
+  Object.assign(process.env, { NODE_ENV: "production", RAZORPAY_SUBSCRIPTION_MODE: "live", RAZORPAY_KEY_ID: "rzp_live_fake", RAZORPAY_SUBSCRIPTION_LIVE_ENABLED: "false" });
+  assert.throws(() => getSubscriptionRazorpayConfiguration(), (error: unknown) =>
+    error instanceof BillingIntegrationError && error.code === "RAZORPAY_LIVE_NOT_ENABLED");
+  const body = "{}";
+  const signature = createHmac("sha256", fakeCredentials.webhookSecret).update(body).digest("hex");
+  assert.equal(verifyWebhookSignature(body, signature), true);
+
+  process.env.RAZORPAY_SUBSCRIPTION_LIVE_ENABLED = "true";
+  assert.equal(getSubscriptionRazorpayConfiguration().provider, "RAZORPAY_LIVE");
+  process.env.VERCEL_ENV = "preview";
+  assert.throws(() => getSubscriptionRazorpayConfiguration(), (error: unknown) =>
+    error instanceof BillingIntegrationError && error.code === "RAZORPAY_LIVE_NOT_ENABLED");
+  delete process.env.VERCEL_ENV;
+  process.env.APP_ENV = "staging";
+  assert.throws(() => getSubscriptionRazorpayConfiguration(), (error: unknown) =>
+    error instanceof BillingIntegrationError && error.code === "RAZORPAY_LIVE_NOT_ENABLED");
+  delete process.env.APP_ENV;
+  process.env.RAZORPAY_KEY_ID = fakeCredentials.keyId;
+  assert.throws(() => getSubscriptionRazorpayConfiguration(), (error: unknown) =>
+    error instanceof BillingIntegrationError && error.code === "RAZORPAY_MODE_MISMATCH");
+  process.env.RAZORPAY_SUBSCRIPTION_MODE = "test";
+  delete process.env.RAZORPAY_WEBHOOK_SECRET;
+  assert.throws(() => getSubscriptionRazorpayConfiguration(), (error: unknown) =>
+    error instanceof BillingIntegrationError && error.code === "RAZORPAY_WEBHOOK_NOT_CONFIGURED");
+  Object.assign(process.env, { NODE_ENV: "development", RAZORPAY_SUBSCRIPTION_MODE: "live" });
+  assert.throws(() => getSubscriptionRazorpayConfiguration(), (error: unknown) =>
+    error instanceof BillingIntegrationError && error.code === "RAZORPAY_LIVE_NOT_ENABLED");
+});
 
 test("retries only local order persistence and recognizes a committed write with a lost acknowledgement", async () => {
   let creates = 0;
@@ -267,6 +315,9 @@ function makeSettlementTransaction(paymentStatus: "PENDING" | "SUCCEEDED" = "PEN
         return {};
       },
     },
+    subscriptionCheckoutRequest: {
+      updateMany: async () => ({ count: 1 }),
+    },
     invoice: {
       update: async () => {
         writes.invoice += 1;
@@ -302,6 +353,14 @@ test("settles a captured payment once and rejects mismatched invoice totals", as
     (error: unknown) => error instanceof BillingIntegrationError && error.code === "PAYMENT_AMOUNT_MISMATCH",
   );
   assert.deepEqual(mismatch.writes, { payment: 0, subscription: 0, event: 0, invoice: 0 });
+
+  const otherMode = makeSettlementTransaction();
+  otherMode.payment.provider = "RAZORPAY_LIVE";
+  await assert.rejects(
+    () => settleCapturedSubscriptionPaymentInTransaction(otherMode.transaction, input),
+    (error: unknown) => error instanceof BillingIntegrationError && error.code === "PAYMENT_ORDER_NOT_FOUND",
+  );
+  assert.deepEqual(otherMode.writes, { payment: 0, subscription: 0, event: 0, invoice: 0 });
 });
 
 test("settlement activates the pending plan assignment instead of creating a duplicate", async () => {

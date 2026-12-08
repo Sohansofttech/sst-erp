@@ -4,10 +4,13 @@ import { connection } from "next/server";
 import { Prisma } from "@prisma/client";
 import { getSession } from "@/lib/auth/session";
 import { requireInstitutionAdminSession } from "@/lib/security/admin-auth";
-import { db as prisma } from "@/lib/prisma";
+import { db } from "@/lib/prisma";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
+import { prisma as superAdminDb } from "@/lib/super-admin/prisma";
 import {
   currentInstitutionSubscription,
+  countManagedPlatformInstitutions,
+  expiredSubscriptionWhere,
   isInstitutionAdminPortalRole,
   institutionPaymentWhere,
   institutionSubscriptionStatus,
@@ -20,6 +23,7 @@ export type SubscriptionPortalScope =
 
 export type PortalInstitutionRecord = {
   id: string;
+  recordSource: "PLATFORM" | "ERP_ONLY";
   billingLinked: boolean;
   reconciliationAvailable: boolean;
   /** Stored institution type (COLLEGE, SCHOOL, ACADEMY or legacy OTHER); used to offer only compatible plans. */
@@ -162,7 +166,11 @@ function asDate(value: Date | string | null | undefined): string | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString().slice(0, 10);
 }
 
-async function getSchemaCapabilities() {
+function portalDb(scope: SubscriptionPortalScope) {
+  return scope.role === "SUPER_ADMIN" ? superAdminDb : db;
+}
+
+async function getSchemaCapabilities(prisma: ReturnType<typeof portalDb>) {
   try {
     const columns: Array<{ table_name: string; column_name: string }> = await prisma.$queryRaw`
       SELECT table_name, column_name
@@ -214,7 +222,8 @@ function transactionFromRow(row: PaymentRow, orderIdAvailable: boolean): PortalT
 }
 
 async function queryPayments(scope: SubscriptionPortalScope, take?: number) {
-  const capabilities = await getSchemaCapabilities();
+  const prisma = portalDb(scope);
+  const capabilities = await getSchemaCapabilities(prisma);
   const select = {
     id: true,
     invoiceId: true,
@@ -259,10 +268,11 @@ export async function getPortalPaymentList(scope: SubscriptionPortalScope): Prom
 }
 
 export async function getPortalInstitutionList(scope: SubscriptionPortalScope): Promise<PortalInstitutionListData> {
+  const prisma = portalDb(scope);
   const institutionId = scope.role === "INSTITUTION_ADMIN" ? scope.institutionId : undefined;
   await connection();
   const now = new Date();
-  const capabilities = await getSchemaCapabilities();
+  const capabilities = await getSchemaCapabilities(prisma);
   const subscriptionSelect = {
     id: true,
     institutionId: true,
@@ -465,6 +475,7 @@ export async function getPortalInstitutionList(scope: SubscriptionPortalScope): 
 
     return {
       id: institution.id,
+      recordSource: "PLATFORM",
       billingLinked: legacyInstitutionIds.has(institution.id),
       reconciliationAvailable: false,
       institutionType: institution.type,
@@ -495,11 +506,12 @@ export async function getPortalInstitutionList(scope: SubscriptionPortalScope): 
       paymentStatus: paymentsResult.error
         ? "UNAVAILABLE"
         : latestPayment?.status ?? "NO_PAYMENT_RECORD",
-      archived: Boolean(institution.archivedAt),
+      archived: Boolean(institution.archivedAt) || institution.status === "ARCHIVED",
     };
   });
   records.push(...(legacyInstitutionsResult.value ?? []).map((institution): PortalInstitutionRecord => ({
     id: institution.id,
+    recordSource: "ERP_ONLY",
     billingLinked: false,
     reconciliationAvailable: true,
     institutionType: institution.type ?? "COLLEGE",
@@ -548,6 +560,7 @@ export async function getPortalInstitutionList(scope: SubscriptionPortalScope): 
 }
 
 export async function getPortalOverview(scope: SubscriptionPortalScope): Promise<PortalOverviewData> {
+  const prisma = portalDb(scope);
   const institutionId = scope.role === "INSTITUTION_ADMIN" ? scope.institutionId : undefined;
   await connection();
   const now = new Date();
@@ -568,10 +581,7 @@ export async function getPortalOverview(scope: SubscriptionPortalScope): Promise
   const [institutionData, institutionCount, recentPayments, paymentStats, subscriptionStats] = await Promise.all([
     institutionId ? getPortalInstitutionList(scope) : Promise.resolve(null),
     capture("institution overview", scope.role === "SUPER_ADMIN"
-      ? Promise.all([
-          prisma.platformInstitution.count(),
-          prisma.$queryRaw<Array<{ count: bigint }>>`SELECT count(*) AS count FROM institutions e WHERE NOT EXISTS (SELECT 1 FROM "Institution" p WHERE p.id::text = e.id::text)`,
-        ]).then(([count, legacy]) => count + Number(legacy[0].count))
+      ? countManagedPlatformInstitutions(prisma.platformInstitution)
       : prisma.platformInstitution.count({ where: { id: institutionId } })),
     queryPayments(scope, 5),
     capture("payment overview", Promise.all([
@@ -584,7 +594,7 @@ export async function getPortalOverview(scope: SubscriptionPortalScope): Promise
     capture("subscription overview", Promise.all([
       prisma.institutionSubscription.count({ where: { ...subscriptionScope, ...current } }),
       prisma.institutionSubscription.count({ where: { ...subscriptionScope, status: "PAST_DUE" } }),
-      prisma.institutionSubscription.count({ where: { ...subscriptionScope, OR: [{ status: "EXPIRED" }, { status: "ACTIVE", endsAt: { lte: now } }] } }),
+      prisma.institutionSubscription.count({ where: { ...subscriptionScope, ...expiredSubscriptionWhere(now) } }),
       Promise.all(months.map(({ start, end }) => prisma.institutionSubscription.count({ where: { ...subscriptionScope, createdAt: { gte: start, lt: end } } }))),
       prisma.institutionSubscription.findMany({ where: { ...subscriptionScope, ...current, OR: [
         { renewsAt: { gte: now, lte: renewalEnd } },

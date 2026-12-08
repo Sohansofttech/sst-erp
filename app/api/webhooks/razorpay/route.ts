@@ -5,6 +5,7 @@ import db from "@/lib/db";
 import {
   BillingIntegrationError,
   fetchRazorpayPayment,
+  getRazorpayProvider,
   verifyWebhookSignature,
 } from "@/lib/billing/razorpay";
 import { PaymentGatewayService } from "@/lib/services/payment-gateway.service";
@@ -158,7 +159,7 @@ export async function POST(req: NextRequest) {
         });
       }
     }
-    if (!orderPayment || orderPayment.provider !== "RAZORPAY_TEST") {
+    if (!orderPayment || orderPayment.provider !== getRazorpayProvider()) {
       return NextResponse.json({ success: false, error: "The payment order was not found." }, { status: 404 });
     }
 

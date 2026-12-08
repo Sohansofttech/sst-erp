@@ -1,6 +1,7 @@
 import "server-only";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/super-admin/prisma";
+import { expiredSubscriptionWhere, managedPlatformInstitutionWhere } from "@/lib/subscriptions/portal-metrics";
 
 type TimelinePoint = {
   label: string;
@@ -68,7 +69,7 @@ export async function getDashboardSummary(filter?: { from?: Date; until?: Date }
     prisma.student.count(),
     prisma.platformUser.count(),
     prisma.institutionSubscription.count({ where: activeSubscriptionWhere }),
-    prisma.institutionSubscription.count({ where: { OR: [{ status: "EXPIRED" }, { status: "ACTIVE", endsAt: { lte: now } }] } }),
+    prisma.institutionSubscription.count({ where: expiredSubscriptionWhere(now) }),
     prisma.platformInstitution.findMany({
       where: activityPeriod,
       orderBy: { createdAt: "desc" },
@@ -128,7 +129,7 @@ export async function getDashboardSummary(filter?: { from?: Date; until?: Date }
     }),
     prisma.institutionSubscription.groupBy({ by: ["status"], _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.status, value: item._count._all }))),
     prisma.payment.groupBy({ by: ["status"], _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.status, value: item._count._all }))),
-    prisma.platformInstitution.groupBy({ by: ["status"], _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.status, value: item._count._all }))),
+    prisma.platformInstitution.groupBy({ by: ["status"], where: managedPlatformInstitutionWhere, _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.status, value: item._count._all }))),
     prisma.platformInstitution.groupBy({ by: ["onboardingStage"], _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.onboardingStage, value: item._count._all }))),
     prisma.platformInstitution.findMany({
       where: { archivedAt: null },

@@ -1,4 +1,32 @@
+import type { Prisma } from "@prisma/client";
 import type { SubscriptionPortalScope } from "@/lib/subscriptions/portal-data";
+
+export const managedPlatformInstitutionWhere = {
+  archivedAt: null,
+  status: { not: "ARCHIVED" },
+} satisfies Prisma.PlatformInstitutionWhereInput;
+
+export async function countManagedPlatformInstitutions(institutions: {
+  count: (args: { where: typeof managedPlatformInstitutionWhere }) => PromiseLike<number>;
+}) {
+  return institutions.count({ where: managedPlatformInstitutionWhere });
+}
+
+export function isManagedPlatformInstitution(institution: {
+  recordSource: "PLATFORM" | "ERP_ONLY";
+  archived: boolean;
+}) {
+  return institution.recordSource === "PLATFORM" && !institution.archived;
+}
+
+export function expiredSubscriptionWhere(now: Date) {
+  return {
+    OR: [
+      { status: "EXPIRED" as const },
+      { status: { in: ["ACTIVE" as const, "TRIALING" as const] }, endsAt: { lte: now } },
+    ],
+  };
+}
 
 type SubscribablePeriod = {
   startsAt: Date;

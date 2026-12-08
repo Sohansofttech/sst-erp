@@ -163,6 +163,13 @@ test("Expense module: lifecycle, isolation, workflow, audit, export, precision",
     const report = await svc.getExpenseReport(instA, {});
     assert.ok(report.summary.total);
     assert.equal(report.summary.count, 3);
+    assert.equal(report.summary.total, "4284.56");
+    assert.equal(report.summary.pendingApproval, "3000.00");
+    assert.equal(report.summary.approvedUnpaid, "0.00");
+    assert.equal(report.summary.paid, "1234.56");
+    assert.ok(report.monthly.some((row) => row.month === "2026-06" && row.total === "4284.56"));
+    assert.ok(report.byVendor.some((row) => row.name === "Beereshwara & Co"));
+    assert.ok(report.byCategory.some((row) => row.name === "Utilities" || row.name === "Uncategorized"));
 
     // --- permissions catalog ---
     assert.ok(DEFAULT_ROLE_PERMISSIONS.ACCOUNTANT.includes(PERMISSIONS.EXPENSE_APPROVE));

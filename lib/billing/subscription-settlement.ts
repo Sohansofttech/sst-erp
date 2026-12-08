@@ -1,7 +1,7 @@
 import "server-only";
 import { Prisma } from "@prisma/client";
 import db from "@/lib/db";
-import { BillingIntegrationError } from "@/lib/billing/razorpay";
+import { BillingIntegrationError, getRazorpayProvider } from "@/lib/billing/razorpay";
 import {
   FREE_TRIAL_PLAN_CODE,
   getFreeTrialEnd,
@@ -223,11 +223,12 @@ export async function settleCapturedSubscriptionPaymentInTransaction(
   tx: Prisma.TransactionClient,
   input: SettleCapturedSubscriptionPaymentInput,
 ) {
+  const provider = getRazorpayProvider();
   const initialPayment = await tx.payment.findUnique({
     where: { providerOrderId: input.orderId },
     include: { invoice: true },
   });
-  if (!initialPayment || initialPayment.provider !== "RAZORPAY_TEST") {
+  if (!initialPayment || initialPayment.provider !== provider) {
     throw new BillingIntegrationError("The payment order was not found.", 404, "PAYMENT_ORDER_NOT_FOUND");
   }
   if (input.expectedInstitutionId && initialPayment.invoice.institutionId !== input.expectedInstitutionId) {
@@ -255,7 +256,7 @@ export async function settleCapturedSubscriptionPaymentInTransaction(
         include: { invoice: true },
       })
     : initialPayment;
-  if (!payment || payment.provider !== "RAZORPAY_TEST") {
+  if (!payment || payment.provider !== provider) {
     throw new BillingIntegrationError("The payment order was not found.", 404, "PAYMENT_ORDER_NOT_FOUND");
   }
   if (input.expectedInstitutionId && payment.invoice.institutionId !== input.expectedInstitutionId) {
@@ -389,6 +390,7 @@ export async function markSubscriptionPaymentFailedInTransaction(
   failedPaymentId?: string | null,
   expectedInstitutionId?: string | null,
 ) {
+  const provider = getRazorpayProvider();
   const sanitizedReason = (reason || "Payment failed").slice(0, 300);
   const rawTx = tx as unknown as {
     $queryRaw?: (query: Prisma.Sql) => Promise<unknown>;
@@ -397,7 +399,7 @@ export async function markSubscriptionPaymentFailedInTransaction(
 
   if (!failedPaymentId && !expectedInstitutionId && typeof rawTx.$queryRaw !== "function" && !canInspectPayment) {
     const result = await tx.payment.updateMany({
-      where: { providerOrderId: orderId, provider: "RAZORPAY_TEST", status: "PENDING", providerReference: null },
+      where: { providerOrderId: orderId, provider, status: "PENDING", providerReference: null },
       data: {
         status: "FAILED",
         failureReason: sanitizedReason,
@@ -413,7 +415,7 @@ export async function markSubscriptionPaymentFailedInTransaction(
       })
     : null;
   if (canInspectPayment) {
-    if (!initial || initial.provider !== "RAZORPAY_TEST") return 0;
+    if (!initial || initial.provider !== provider) return 0;
     if (expectedInstitutionId && initial.invoice.institutionId !== expectedInstitutionId) {
       throw new BillingIntegrationError("Payment institution metadata does not match the invoice.", 409, "PAYMENT_TENANT_MISMATCH");
     }
@@ -432,7 +434,7 @@ export async function markSubscriptionPaymentFailedInTransaction(
     : initial;
 
   if (canInspectPayment) {
-    if (!locked || locked.provider !== "RAZORPAY_TEST") return 0;
+    if (!locked || locked.provider !== provider) return 0;
     if (
       locked.status === "SUCCEEDED" ||
       locked.status === "REFUNDED" ||
@@ -460,7 +462,7 @@ export async function markSubscriptionPaymentFailedInTransaction(
     const result = await tx.payment.updateMany({
       where: {
         id: locked.id,
-        provider: "RAZORPAY_TEST",
+        provider,
         status: { in: allowedStatuses },
         providerReference: null,
       },
@@ -474,7 +476,7 @@ export async function markSubscriptionPaymentFailedInTransaction(
   }
 
   const result = await tx.payment.updateMany({
-    where: { providerOrderId: orderId, provider: "RAZORPAY_TEST", status: "PENDING", providerReference: null },
+    where: { providerOrderId: orderId, provider, status: "PENDING", providerReference: null },
     data: {
       status: "FAILED",
       failureReason: sanitizedReason,

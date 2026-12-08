@@ -744,6 +744,15 @@ export default function StudentsPage() {
     loadStudentsFromApi();
   }, [loadStudentsFromApi]);
 
+  useEffect(() => {
+    const handleImportComplete = () => {
+      void loadStudentsFromApi();
+      void refreshBatchStatus();
+    };
+    window.addEventListener("sst:student-import-complete", handleImportComplete);
+    return () => window.removeEventListener("sst:student-import-complete", handleImportComplete);
+  }, [loadStudentsFromApi, refreshBatchStatus]);
+
   const handleCredentialStatusUpdated = (entityId: string, updatedStatus: PortalAccountStatus, userId?: string) => {
     updateStudent(entityId, {
       portalStatus: updatedStatus as any,

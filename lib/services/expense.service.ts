@@ -12,8 +12,10 @@
  */
 
 import { Prisma, ExpenseStatus, ExpensePaymentStatus, ExpensePaymentMode } from "@prisma/client";
+import crypto from "crypto";
 import db from "@/lib/db";
 import { recordAudit } from "@/lib/services/audit.service";
+import * as XLSX from "xlsx";
 
 const AUDIT_ENTITY = "EXPENSE";
 
@@ -207,6 +209,248 @@ export async function getExpenseById(institutionId: string, id: string) {
   });
   if (!expense) throw httpError(404, "Expense not found in this institution.");
   return expense;
+}
+
+export interface ExpenseWorkbookPreviewRow {
+  sourceRow: number;
+  vendorName: string;
+  referenceNumber: string;
+  title: string;
+  amount: string;
+  expenseDate: string;
+  status: "VALID" | "DUPLICATE" | "INVALID";
+  reason: string;
+}
+
+function normalizeWorkbookHeader(value: unknown) {
+  return String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function parseWorkbookAmount(value: unknown): string | null {
+  const cleaned = String(value ?? "")
+    .replace(/[₹$€£,\s]/g, "")
+    .replace(/[^0-9.-]/g, "");
+  if (!cleaned) return null;
+  const amount = Number(cleaned);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+  return amount.toFixed(2);
+}
+
+function parseWorkbookDate(value: unknown): string | null {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return value.toISOString().slice(0, 10);
+  }
+  const text = String(value ?? "").trim();
+  if (!text) return null;
+  const ddmmyyyy = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (ddmmyyyy) {
+    const [, dd, mm, yyyy] = ddmmyyyy;
+    const date = new Date(Date.UTC(Number(yyyy), Number(mm) - 1, Number(dd)));
+    if (
+      date.getUTCFullYear() === Number(yyyy) &&
+      date.getUTCMonth() === Number(mm) - 1 &&
+      date.getUTCDate() === Number(dd)
+    ) {
+      return date.toISOString().slice(0, 10);
+    }
+  }
+  const parsed = new Date(text);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString().slice(0, 10);
+}
+
+export async function previewExpenseWorkbook(institutionId: string, buffer: Buffer) {
+  let workbook: XLSX.WorkBook;
+  try {
+    workbook = XLSX.read(buffer, { type: "buffer", cellDates: true, raw: false });
+  } catch {
+    throw httpError(400, "Could not read the uploaded Excel workbook.");
+  }
+  const sheet = workbook.Sheets["Expenses"];
+  if (!sheet) {
+    throw httpError(400, 'Workbook does not contain an "Expenses" worksheet.');
+  }
+  const matrix = XLSX.utils.sheet_to_json<(string | number | boolean | Date | null)[]>(
+    sheet,
+    { header: 1, defval: "", raw: false, blankrows: false }
+  );
+  if (matrix.length === 0) {
+    throw httpError(400, "The Expenses worksheet is empty.");
+  }
+
+  let headerRowIndex = -1;
+  let columnMap: Record<"vendor" | "reference" | "amount" | "date", number> | null = null;
+  for (let r = 0; r < Math.min(matrix.length, 25); r++) {
+    const normalized = matrix[r].map(normalizeWorkbookHeader);
+    const vendor = normalized.findIndex((h) => h.includes("vendor") || h.includes("name"));
+    const reference = normalized.findIndex((h) => h.includes("reference") || h.includes("ref"));
+    const amount = normalized.findIndex((h) => h.includes("amount") || h.includes("fee"));
+    const date = normalized.findIndex((h) => h === "date" || h.includes("expense"));
+    if (vendor >= 0 && amount >= 0 && date >= 0) {
+      headerRowIndex = r;
+      columnMap = {
+        vendor,
+        reference: reference >= 0 ? reference : -1,
+        amount,
+        date,
+      };
+      break;
+    }
+  }
+  if (headerRowIndex < 0 || !columnMap) {
+    throw httpError(400, "Could not identify Vendor Name, Amount and Date columns in the Expenses worksheet.");
+  }
+
+  const existing = await db.expense.findMany({
+    where: { institutionId, isArchived: false },
+    include: { vendor: true },
+  });
+
+  const duplicateKeys = new Set(
+    existing.map((expense) => [
+      (expense.vendor?.name || "").trim().toLowerCase(),
+      expense.referenceNumber?.trim().toLowerCase() || "",
+      Number(expense.amount.toString()).toFixed(2),
+      expense.expenseDate.toISOString().slice(0, 10),
+    ].join("|"))
+  );
+
+  const rows: ExpenseWorkbookPreviewRow[] = [];
+  for (let r = headerRowIndex + 1; r < matrix.length; r++) {
+    const values = matrix[r];
+    const vendorName = String(values[columnMap.vendor] ?? "").trim();
+    const referenceNumber = columnMap.reference >= 0 ? String(values[columnMap.reference] ?? "").trim() : "";
+    const amount = parseWorkbookAmount(values[columnMap.amount]);
+    const expenseDate = parseWorkbookDate(values[columnMap.date]);
+    if (!vendorName && !referenceNumber && !amount && !expenseDate) continue;
+    if (/^(total|subtotal|grand total)/i.test(vendorName) || /^(total|subtotal|grand total)/i.test(referenceNumber)) continue;
+
+    if (!vendorName) {
+      rows.push({ sourceRow: r + 1, vendorName: "", referenceNumber, title: referenceNumber, amount: amount || "", expenseDate: expenseDate || "", status: "INVALID", reason: "Vendor Name is required." });
+      continue;
+    }
+    if (!amount) {
+      rows.push({ sourceRow: r + 1, vendorName, referenceNumber, title: referenceNumber || vendorName, amount: "", expenseDate: expenseDate || "", status: "INVALID", reason: "Amount is missing or invalid." });
+      continue;
+    }
+    if (!expenseDate) {
+      rows.push({ sourceRow: r + 1, vendorName, referenceNumber, title: referenceNumber || vendorName, amount, expenseDate: "", status: "INVALID", reason: "Expense date is missing or invalid." });
+      continue;
+    }
+
+    const title = referenceNumber || vendorName;
+    const key = [vendorName.toLowerCase(), referenceNumber.toLowerCase(), Number(amount).toFixed(2), expenseDate].join("|");
+    if (duplicateKeys.has(key)) {
+      rows.push({ sourceRow: r + 1, vendorName, referenceNumber, title, amount, expenseDate, status: "DUPLICATE", reason: "A matching expense already exists." });
+    } else {
+      rows.push({ sourceRow: r + 1, vendorName, referenceNumber, title, amount, expenseDate, status: "VALID", reason: "" });
+    }
+  }
+
+  return {
+    fileName: "",
+    worksheetName: "Expenses",
+    headerRow: headerRowIndex + 1,
+    rows,
+  };
+}
+
+export async function importExpenseWorkbook(
+  institutionId: string,
+  actorUserId: string | undefined,
+  rows: ExpenseWorkbookPreviewRow[]
+) {
+  if (!Array.isArray(rows) || rows.length === 0) {
+    throw httpError(400, "No expense rows were provided.");
+  }
+  if (rows.length > 10000) {
+    throw httpError(400, "A maximum of 10,000 expense rows can be imported at once.");
+  }
+
+  let imported = 0;
+  let skipped = 0;
+  let failed = 0;
+  const failures: Array<{ sourceRow: number; reason: string }> = [];
+
+  await db.$transaction(async (tx) => {
+    for (const row of rows) {
+      try {
+        if (row.status !== "VALID") {
+          skipped++;
+          continue;
+        }
+        const vendorName = row.vendorName.trim();
+        const amount = parsePositiveAmount(row.amount);
+        const expenseDate = parseDate(row.expenseDate);
+        if (!vendorName) {
+          failed++;
+          failures.push({ sourceRow: row.sourceRow, reason: "Vendor Name is required." });
+          continue;
+        }
+
+        let vendor = await tx.expenseVendor.findFirst({
+          where: { institutionId, name: { equals: vendorName, mode: "insensitive" } },
+        });
+        if (!vendor) {
+          vendor = await tx.expenseVendor.create({
+            data: { institutionId, name: vendorName, isActive: true },
+          });
+        }
+
+        const existing = await tx.expense.findFirst({
+          where: {
+            institutionId,
+            vendorId: vendor.id,
+            expenseDate,
+            amount,
+            ...(row.referenceNumber ? { referenceNumber: row.referenceNumber } : {}),
+            isArchived: false,
+          },
+        });
+        if (existing) {
+          skipped++;
+          continue;
+        }
+
+        await tx.expense.create({
+          data: {
+            institutionId,
+            vendorId: vendor.id,
+            title: row.title.trim() || row.referenceNumber || vendorName,
+            amount,
+            currency: "INR",
+            expenseDate,
+            referenceNumber: row.referenceNumber || null,
+            notes: "Imported from Excel Expenses worksheet.",
+            status: ExpenseStatus.PENDING,
+            paymentStatus: ExpensePaymentStatus.UNPAID,
+            paymentMode: ExpensePaymentMode.UNKNOWN,
+            createdBy: actorUserId || null,
+          },
+        });
+        imported++;
+      } catch (error) {
+        failed++;
+        failures.push({
+          sourceRow: row.sourceRow,
+          reason: error instanceof Error ? error.message : "Expense row could not be imported.",
+        });
+      }
+    }
+  });
+
+  await recordAudit({
+    institutionId,
+    actorUserId,
+    action: "IMPORT",
+    entityType: AUDIT_ENTITY,
+    entityId: crypto.randomUUID(),
+    newValues: { imported, skipped, failed, source: "Excel Expenses worksheet" },
+  }).catch(() => {});
+
+  return { imported, skipped, failed, failures };
 }
 
 export interface CreateExpenseInput {
@@ -704,13 +948,8 @@ export interface ExpenseReport {
   byVendor: { vendorId: string | null; name: string; total: string }[];
 }
 
-export async function getExpenseReport(institutionId: string, options: { dateFrom?: Date; dateTo?: Date } = {}): Promise<ExpenseReport> {
-  const baseWhere: any = { institutionId, isArchived: false };
-  if (options.dateFrom || options.dateTo) {
-    baseWhere.expenseDate = {};
-    if (options.dateFrom) baseWhere.expenseDate.gte = options.dateFrom;
-    if (options.dateTo) baseWhere.expenseDate.lte = options.dateTo;
-  }
+export async function getExpenseReport(institutionId: string, options: ListExpensesOptions = {}): Promise<ExpenseReport> {
+  const baseWhere = buildExpenseWhere(institutionId, { ...options, includeArchived: false });
 
   const rows = await db.expense.findMany({
     where: baseWhere,
@@ -726,20 +965,20 @@ export async function getExpenseReport(institutionId: string, options: { dateFro
     },
   });
 
-  const total = new Prisma.Decimal(0);
-  const pendingApproval = new Prisma.Decimal(0);
-  const approvedUnpaid = new Prisma.Decimal(0);
-  const paid = new Prisma.Decimal(0);
+  let total = new Prisma.Decimal(0);
+  let pendingApproval = new Prisma.Decimal(0);
+  let approvedUnpaid = new Prisma.Decimal(0);
+  let paid = new Prisma.Decimal(0);
   const monthlyMap = new Map<string, Prisma.Decimal>();
   const categoryMap = new Map<string, Prisma.Decimal>();
   const vendorMap = new Map<string, Prisma.Decimal>();
 
   for (const r of rows) {
     const amt = new Prisma.Decimal(r.amount);
-    total.add(amt);
-    if (r.status === ExpenseStatus.PENDING) pendingApproval.add(amt);
-    if (r.status === ExpenseStatus.APPROVED && r.paymentStatus === ExpensePaymentStatus.UNPAID) approvedUnpaid.add(amt);
-    if (r.paymentStatus === ExpensePaymentStatus.PAID) paid.add(amt);
+    total = total.add(amt);
+    if (r.status === ExpenseStatus.PENDING) pendingApproval = pendingApproval.add(amt);
+    if (r.status === ExpenseStatus.APPROVED && r.paymentStatus === ExpensePaymentStatus.UNPAID) approvedUnpaid = approvedUnpaid.add(amt);
+    if (r.paymentStatus === ExpensePaymentStatus.PAID) paid = paid.add(amt);
 
     const month = `${r.expenseDate.getUTCFullYear()}-${String(r.expenseDate.getUTCMonth() + 1).padStart(2, "0")}`;
     monthlyMap.set(month, (monthlyMap.get(month) || new Prisma.Decimal(0)).add(amt));

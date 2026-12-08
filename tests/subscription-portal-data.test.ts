@@ -4,7 +4,10 @@ import { join } from "node:path";
 import { test } from "node:test";
 import ts from "typescript";
 import {
+  countManagedPlatformInstitutions,
   currentInstitutionSubscription,
+  expiredSubscriptionWhere,
+  isManagedPlatformInstitution,
   isInstitutionAdminPortalRole,
   institutionPaymentWhere,
   institutionSubscriptionStatus,
@@ -54,12 +57,74 @@ test("verified revenue includes succeeded payments only and groups currencies", 
   ]);
 });
 
+test("overview and register count managed platform institutions once, independent of related records", async () => {
+  const institutions = [
+    { id: "a", status: "ACTIVE", archivedAt: null, subscriptions: ["s1", "s2"], memberships: ["m1", "m2"] },
+    { id: "b", status: "SUSPENDED", archivedAt: null, subscriptions: [], memberships: [] },
+    { id: "c", status: "PENDING", archivedAt: null, subscriptions: [], memberships: [] },
+    { id: "d", status: "ACTIVE", archivedAt: null, subscriptions: [], memberships: [] },
+    { id: "e", status: "ARCHIVED", archivedAt: null, subscriptions: [], memberships: [] },
+    { id: "f", status: "ACTIVE", archivedAt: new Date("2025-01-01"), subscriptions: [], memberships: [] },
+  ];
+  const count = await countManagedPlatformInstitutions({
+    count: async ({ where }) => {
+      assert.deepEqual(where, { archivedAt: null, status: { not: "ARCHIVED" } });
+      return institutions.filter((item) => item.archivedAt === null && item.status !== where.status.not).length;
+    },
+  });
+  const register = [
+    ...institutions.map((item) => ({
+      recordSource: "PLATFORM" as const,
+      archived: item.archivedAt !== null || item.status === "ARCHIVED",
+    })),
+    { recordSource: "ERP_ONLY" as const, archived: false },
+  ];
+  assert.equal(count, 4);
+  assert.equal(register.filter(isManagedPlatformInstitution).length, count);
+  await assert.rejects(countManagedPlatformInstitutions({
+    count: async () => { throw new Error("Database unavailable"); },
+  }), /Database unavailable/);
+  const portal = readFileSync(join(process.cwd(), "lib/subscriptions/portal-data.ts"), "utf8");
+  const ui = readFileSync(join(process.cwd(), "components/subscriptions/SubscriptionSection.tsx"), "utf8");
+  const management = readFileSync(join(process.cwd(), "app/super-admin/(protected)/institutions/page.tsx"), "utf8");
+  const dashboard = readFileSync(join(process.cwd(), "lib/super-admin/dashboard.ts"), "utf8");
+  assert.match(portal, /countManagedPlatformInstitutions\(prisma\.platformInstitution\)/);
+  assert.match(portal, /archived: Boolean\(institution\.archivedAt\) \|\| institution\.status === "ARCHIVED"/);
+  assert.match(ui, /data\.records\.filter\(isManagedPlatformInstitution\)/);
+  assert.match(management, /\.\.\.managedPlatformInstitutionWhere/);
+  assert.match(dashboard, /where: managedPlatformInstitutionWhere/);
+});
+
+test("expired subscription metric includes elapsed trials as well as elapsed active and recorded expired subscriptions", () => {
+  const now = new Date("2026-01-01");
+  const [recorded, elapsed] = expiredSubscriptionWhere(now).OR;
+  assert.ok("endsAt" in elapsed && elapsed.endsAt);
+  const subscriptions = [
+    { status: "EXPIRED", endsAt: null },
+    { status: "ACTIVE", endsAt: new Date("2025-01-01") },
+    { status: "TRIALING", endsAt: now },
+    { status: "TRIALING", endsAt: new Date("2027-01-01") },
+    { status: "PAST_DUE", endsAt: new Date("2025-01-01") },
+    { status: "CANCELED", endsAt: new Date("2025-01-01") },
+  ];
+  assert.equal(subscriptions.filter((subscription) =>
+    subscription.status === recorded.status
+      || (typeof elapsed.status === "object"
+        && elapsed.status.in.some((status) => status === subscription.status)
+        && subscription.endsAt !== null
+        && subscription.endsAt <= elapsed.endsAt.lte),
+  ).length, 3);
+});
+
 test("overview uses scoped totals and bounded recent and monthly queries", () => {
   const source = readFileSync(join(process.cwd(), "lib/subscriptions/portal-data.ts"), "utf8");
   const overview = source.slice(source.indexOf("export async function getPortalOverview"));
   assert.match(overview, /queryPayments\(scope, 5\)/);
   assert.match(overview, /where: paymentScope, _count/);
   assert.match(overview, /where: \{ \.\.\.paymentScope, status: "SUCCEEDED" \}, _sum/);
+  assert.match(overview, /institutionSubscription\.count\(\{ where: \{ \.\.\.subscriptionScope, \.\.\.current \} \}\)/);
+  assert.match(overview, /institutionSubscription\.count\(\{ where: \{ \.\.\.subscriptionScope, status: "PAST_DUE" \} \}\)/);
+  assert.match(overview, /institutionSubscription\.count\(\{ where: \{ \.\.\.subscriptionScope, \.\.\.expiredSubscriptionWhere\(now\) \} \}\)/);
   assert.match(overview, /paidAt: \{ gte: start, lt: end \}/);
   assert.match(overview, /createdAt: \{ gte: start, lt: end \}/);
   assert.match(overview, /where: subscriptionScope, orderBy:.*take: 5/);
