@@ -106,6 +106,7 @@ export const ChildSelector: React.FC<ChildSelectorProps> = ({
             const isSelected = item.student.id === (activeChild?.student.id);
             return (
               <button
+                data-button-style="preserve"
                 key={item.student.id}
                 onClick={() => {
                   if (typeof window !== "undefined") {

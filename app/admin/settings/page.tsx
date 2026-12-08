@@ -473,6 +473,7 @@ export default function InstitutionSettingsPage() {
 
                   return (
                     <button
+                      data-button-style="preserve"
                       key={key}
                       type="button"
                       onClick={() => applyPreset(key)}

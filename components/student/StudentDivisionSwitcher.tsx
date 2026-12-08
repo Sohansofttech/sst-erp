@@ -109,6 +109,7 @@ export function StudentDivisionSwitcher({ studentId }: { studentId?: string }) {
               const isSelected = enr.divisionId === activeDivisionId;
               return (
                 <button
+                  data-button-style="preserve"
                   key={enr.enrollmentId}
                   onClick={() => handleSelectDivision(enr.divisionId)}
                   className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-left text-xs text-[#1E293B] hover:bg-slate-50 transition-colors cursor-pointer"

@@ -178,6 +178,7 @@ export function ParentChildDivisionSwitcher({
                 const isSelected = c.student.id === activeChildId;
                 return (
                   <button
+                    data-button-style="preserve"
                     key={c.linkId}
                     role="option"
                     aria-selected={isSelected}
@@ -238,6 +239,7 @@ export function ParentChildDivisionSwitcher({
                   const isSelected = d.divisionId === activeDivisionId;
                   return (
                     <button
+                      data-button-style="preserve"
                       key={d.enrollmentId}
                       role="option"
                       aria-selected={isSelected}

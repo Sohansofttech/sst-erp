@@ -770,36 +770,39 @@
   justify-content: center;
   gap: 7px;
   padding: 0 12px;
-  border: 1px solid #dfe5ec;
-  border-radius: 7px;
+  border: 1px solid rgb(148 163 184 / 36%);
+  border-radius: 9999px;
   color: #53647a;
-  background: #fff;
+  background: rgb(255 255 255 / 72%);
   cursor: pointer;
   font: inherit;
   font-size: 10px;
   font-weight: 680;
   text-decoration: none;
-  transition: color 140ms ease, border-color 140ms ease, background 140ms ease, transform 140ms ease;
+  box-shadow: 0 4px 12px rgb(15 23 42 / 9%), inset 0 1px 0 rgb(255 255 255 / 65%);
+  backdrop-filter: blur(10px) saturate(130%);
+  transition: color 180ms ease, border-color 180ms ease, background 180ms ease, box-shadow 180ms ease, transform 180ms ease;
 }
 
 .sc-button:hover:not(:disabled) {
   transform: translateY(-1px);
-  border-color: #d3a579;
-  color: #994c14;
-  background: #fffaf5;
+  border-color: rgb(217 119 6 / 45%);
+  color: #854d0e;
+  background: rgb(255 251 235 / 88%);
+  box-shadow: 0 7px 18px rgb(15 23 42 / 14%), inset 0 1px 0 rgb(255 255 255 / 78%);
 }
 
 .sc-button-primary {
-  border-color: #d87522;
-  color: #fff;
-  background: linear-gradient(135deg, #ed963f, #df741d);
-  box-shadow: 0 3px 8px #df741d26;
+  border-color: rgb(255 255 255 / 42%);
+  color: #123B5A;
+  background: linear-gradient(180deg, #ffc34d 0%, #f5a000 46%, #e09200 100%);
+  box-shadow: 0 5px 14px rgb(180 83 9 / 22%), inset 0 1px 0 rgb(255 255 255 / 52%);
 }
 
 .sc-button-primary:hover:not(:disabled) {
-  border-color: #c96919;
-  color: #fff;
-  background: #d96f1c;
+  border-color: rgb(255 255 255 / 60%);
+  color: #123B5A;
+  background: linear-gradient(180deg, #ffd06b 0%, #e99600 52%, #e09200 100%);
 }
 
 .sc-button:disabled {
@@ -809,10 +812,16 @@
 
 .sc-button-quiet {
   min-height: 30px;
-  padding: 0 8px;
-  border-color: transparent;
-  background: transparent;
+  padding: 0 10px;
+  border-color: rgb(148 163 184 / 30%);
+  background: rgb(255 255 255 / 50%);
+  box-shadow: 0 2px 7px rgb(15 23 42 / 7%), inset 0 1px 0 rgb(255 255 255 / 60%);
 }
+
+.sc-button:active:not(:disabled) { transform: scale(.985); }
+.sc-button:focus-visible { outline: 3px solid rgb(245 160 0 / 42%); outline-offset: 2px; }
+.dark .sc-button:not(.sc-button-primary) { border-color:rgb(255 255 255 / 20%); background:rgb(30 41 59 / 78%); color:#f8fafc; }
+.dark .sc-button-primary { border-color:rgb(255 255 255 / 38%); background:linear-gradient(180deg,#ffc34d 0%,#f5a000 46%,#e09200 100%); color:#123B5A; }
 
 .sc-table-wrap {
   width: 100%;

@@ -542,8 +542,8 @@ export function InstitutionSubscriptions({
           <div className="flex items-center justify-between gap-3 text-sm text-slate-600">
             <span>{transactionPagination.total} payments · page {transactionPagination.page} of {transactionPagination.pageCount}</span>
             <div className="flex gap-2">
-              {transactionPagination.page > 1 && <Link className="rounded border border-slate-300 px-3 py-1.5" href={transactionPageHref(transactionPagination.page - 1)}>Previous</Link>}
-              {transactionPagination.page < transactionPagination.pageCount && <Link className="rounded border border-slate-300 px-3 py-1.5" href={transactionPageHref(transactionPagination.page + 1)}>Next</Link>}
+              {transactionPagination.page > 1 && <Link data-slot="button" data-variant="secondary" data-size="sm" className="sst-action-button rounded-full border border-slate-300 bg-card/75 px-3 py-1.5 text-foreground" href={transactionPageHref(transactionPagination.page - 1)}>Previous</Link>}
+              {transactionPagination.page < transactionPagination.pageCount && <Link data-slot="button" data-variant="secondary" data-size="sm" className="sst-action-button rounded-full border border-slate-300 bg-card/75 px-3 py-1.5 text-foreground" href={transactionPageHref(transactionPagination.page + 1)}>Next</Link>}
             </div>
           </div>
         </section>
