@@ -98,9 +98,10 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
   const searchParams = useSearchParams();
   const { profile, institutionKind } = useInstitution();
 
-  const currentTab = (searchParams.get("tab") || "").toLowerCase();
-  const currentView = (searchParams.get("view") || "").toLowerCase();
-  const reportType = (searchParams.get("type") || "").toLowerCase();
+  const cleanPathname = (pathname || "/").replace(/\/+$/, "") || "/";
+  const currentTab = (searchParams?.get("tab") || "").toLowerCase();
+  const currentView = (searchParams?.get("view") || "").toLowerCase();
+  const reportType = (searchParams?.get("type") || "").toLowerCase();
 
   const canFees = hasPermission(userPermissions, PERMISSIONS.FEES_READ, userRole);
   const canStudents = hasPermission(userPermissions, PERMISSIONS.STUDENTS_READ, userRole);
@@ -109,36 +110,53 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
   const canExpenseReport = hasPermission(userPermissions, PERMISSIONS.EXPENSE_REPORT, userRole);
   const canReportsGroup = canExpenseRead || canExpenseReport;
 
+  const isFeesRoute = cleanPathname === "/admin/fees";
+  const isReportsRoute =
+    cleanPathname === "/admin/reports" || cleanPathname.startsWith("/admin/reports/");
+
   const isOfflineCounterActive =
-    pathname === "/admin/fees" && currentTab === "collection" && currentView === "counter";
-  const isDashboardActive = pathname === "/admin/fees" && currentTab === "";
-  const isOverviewActive = pathname === "/admin/fees" && currentTab === "overview";
+    isFeesRoute && currentTab === "collection" && currentView === "counter";
+  const isDashboardActive =
+    isFeesRoute && currentTab === "" && currentView !== "counter";
+  const isOverviewActive = isFeesRoute && currentTab === "overview";
   const isFeeCollectionActive =
-    pathname === "/admin/fees" && currentTab === "collection" && currentView !== "counter";
-  const isInvoicesActive = pathname === "/admin/fees" && currentTab === "invoices";
-  const isStructuresActive = pathname === "/admin/fees" && currentTab === "structures";
-  const isReceiptsActive = pathname === "/admin/fees" && currentTab === "receipts";
-  const isConcessionsActive = pathname === "/admin/fees" && currentTab === "concessions";
-  const isRefundsActive = pathname === "/admin/fees" && currentTab === "refunds";
+    isFeesRoute && currentTab === "collection" && currentView !== "counter";
+  const isInvoicesActive = isFeesRoute && currentTab === "invoices";
+  const isStructuresActive = isFeesRoute && currentTab === "structures";
+  const isReceiptsActive = isFeesRoute && currentTab === "receipts";
+  const isConcessionsActive = isFeesRoute && currentTab === "concessions";
+  const isRefundsActive = isFeesRoute && currentTab === "refunds";
 
   const isFinanceReportActive =
-    pathname.startsWith("/admin/reports") && reportType !== "expenses";
+    isReportsRoute &&
+    canFinanceReport &&
+    (reportType === "finance" || reportType !== "expenses");
   const isExpenseReportActive =
-    pathname.startsWith("/admin/reports") && reportType === "expenses";
-  const isExpensesActive = pathname.startsWith("/admin/expenses");
+    isReportsRoute &&
+    canExpenseReport &&
+    (reportType === "expenses" || (!canFinanceReport && reportType !== "finance"));
+  const isExpensesActive =
+    cleanPathname === "/admin/expenses" || cleanPathname.startsWith("/admin/expenses/");
   const isStudentsActive =
-    pathname === "/admin/students" ||
-    (pathname.startsWith("/admin/students/") && !pathname.startsWith("/admin/students/import"));
+    cleanPathname === "/admin/students" ||
+    (cleanPathname.startsWith("/admin/students/") &&
+      !cleanPathname.startsWith("/admin/students/import"));
 
   const isFinanceGroupActive =
-    (pathname === "/admin/fees" && currentTab !== "" && !isOfflineCounterActive) ||
+    isOverviewActive ||
+    isStructuresActive ||
+    isFeeCollectionActive ||
+    isInvoicesActive ||
+    isReceiptsActive ||
+    isConcessionsActive ||
+    isRefundsActive ||
     isFinanceReportActive;
   const isReportsGroupActive = isExpenseReportActive || isExpensesActive;
 
   // Keep SSR and the first client hydration render identical via getServerGroupPrefsSnapshot,
   // then read persisted sessionStorage preferences safely after hydration.
-  const routeSearch = searchParams.toString();
-  const currentRouteKey = routeSearch ? `${pathname}?${routeSearch}` : pathname;
+  const routeSearch = searchParams?.toString() || "";
+  const currentRouteKey = routeSearch ? `${cleanPathname}?${routeSearch}` : cleanPathname;
   const groupPrefs = useSyncExternalStore(
     subscribeGroupPrefs,
     readSessionGroupPrefs,
@@ -334,6 +352,7 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
 
               <div
                 id="accountant-finance-submenu"
+                aria-hidden={!financeOpen}
                 className={cn(
                   "grid transition-[grid-template-rows,opacity] duration-200 ease-out",
                   financeOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
@@ -423,6 +442,7 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
 
               <div
                 id="accountant-reports-submenu"
+                aria-hidden={!reportsOpen}
                 className={cn(
                   "grid transition-[grid-template-rows,opacity] duration-200 ease-out",
                   reportsOpen ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",

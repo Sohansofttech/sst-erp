@@ -251,3 +251,60 @@ test("AccountantSidebar avoids browser-only initial state, uses hydration-safe s
     /href="\/admin\/expenses"[^>]*tabindex="0"|tabindex="0"[^>]*href="\/admin\/expenses"/i,
   );
 });
+
+test("AccountantSidebar and departmental AdminSidebar highlight strictly one matching item per fee/report route", () => {
+  const routes: Array<{ pathname: string; search: string; expectedHref: string }> = [
+    { pathname: "/admin/fees", search: "", expectedHref: "/admin/fees" },
+    { pathname: "/admin/fees", search: "tab=overview", expectedHref: "/admin/fees?tab=overview" },
+    { pathname: "/admin/fees", search: "tab=structures", expectedHref: "/admin/fees?tab=structures" },
+    { pathname: "/admin/fees", search: "tab=collection", expectedHref: "/admin/fees?tab=collection" },
+    {
+      pathname: "/admin/fees",
+      search: "tab=collection&view=counter",
+      expectedHref: "/admin/fees?tab=collection&amp;view=counter",
+    },
+    { pathname: "/admin/fees", search: "tab=invoices", expectedHref: "/admin/fees?tab=invoices" },
+    { pathname: "/admin/fees", search: "tab=receipts", expectedHref: "/admin/fees?tab=receipts" },
+    { pathname: "/admin/fees", search: "tab=concessions", expectedHref: "/admin/fees?tab=concessions" },
+    { pathname: "/admin/fees", search: "tab=refunds", expectedHref: "/admin/fees?tab=refunds" },
+    { pathname: "/admin/reports", search: "", expectedHref: "/admin/reports?type=finance" },
+    { pathname: "/admin/reports", search: "type=finance", expectedHref: "/admin/reports?type=finance" },
+    { pathname: "/admin/reports", search: "type=expenses", expectedHref: "/admin/reports?type=expenses" },
+  ];
+
+  for (const r of routes) {
+    const markup = renderWithRoute(r.pathname, r.search, accountantAuth);
+    const activeLinks = [...markup.matchAll(/<a[^>]*class="[^"]*bg-\[#166FE5\][^"]*"[^>]*href="([^"]+)"|<a[^>]*href="([^"]+)"[^>]*class="[^"]*bg-\[#166FE5\][^"]*"/g)]
+      .map((m) => m[1] || m[2]);
+    assert.deepEqual(
+      activeLinks,
+      [r.expectedHref],
+      `Expected only ${r.expectedHref} active for ${r.pathname}?${r.search}, got ${JSON.stringify(activeLinks)}`,
+    );
+  }
+
+  // Departmental AdminSidebar fallback (non-ACCOUNTANT role granted fees:read) must also never double-highlight Finance & Accounts + Offline Fee Counter on /admin/fees?tab=collection
+  const deptFeeAuth: VerifiedAdminPageAuth = {
+    ...accountantAuth,
+    userId: "dept-fee-1",
+    role: "ADMISSIONS_OFFICER",
+    permissions: [PERMISSIONS.FEES_READ, PERMISSIONS.STUDENTS_READ, PERMISSIONS.REPORTS_FINANCE],
+    fullName: "Dept User",
+  };
+  const deptCollectionMarkup = renderWithRoute("/admin/fees", "tab=collection", deptFeeAuth);
+  assert.doesNotMatch(deptCollectionMarkup, /Accountant Portal Navigation/);
+  const deptCounterLinkOnCollection =
+    deptCollectionMarkup.match(/<a[^>]*href="\/admin\/fees\?tab=collection&amp;view=counter"[^>]*>/)?.[0] || "";
+  const deptFinanceParentOnCollection =
+    deptCollectionMarkup.match(/<a[^>]*href="\/admin\/fees"[^>]*>/)?.[0] || "";
+  const deptFeeCollectionSubOnCollection =
+    deptCollectionMarkup.match(/<a[^>]*href="\/admin\/fees\?tab=collection"[^>]*>/)?.[0] || "";
+  assert.doesNotMatch(deptCounterLinkOnCollection, /bg-\[var\(--admin-active-nav/);
+  assert.doesNotMatch(deptFinanceParentOnCollection, /bg-\[var\(--admin-active-nav/);
+  assert.match(deptFeeCollectionSubOnCollection, /bg-\[var\(--admin-active-nav/);
+
+  const deptCounterMarkup = renderWithRoute("/admin/fees", "tab=collection&view=counter", deptFeeAuth);
+  const deptCounterLinkOnCounter =
+    deptCounterMarkup.match(/<a[^>]*href="\/admin\/fees\?tab=collection&amp;view=counter"[^>]*>/)?.[0] || "";
+  assert.match(deptCounterLinkOnCounter, /bg-\[var\(--admin-active-nav/);
+});
