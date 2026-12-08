@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
@@ -25,6 +25,68 @@ interface AccountantSidebarProps {
 }
 
 const NAV_STATE_STORAGE_KEY = "sst_accountant_sidebar_groups";
+const GROUP_PREFS_EVENT = "sst-accountant-sidebar-prefs-change";
+
+interface SidebarGroupPrefs {
+  finance?: boolean;
+  reports?: boolean;
+  financeToggledRoute?: string;
+  reportsToggledRoute?: string;
+}
+
+const SERVER_GROUP_PREFS: SidebarGroupPrefs = {};
+let cachedRawPrefs: string | null | undefined;
+let cachedParsedPrefs: SidebarGroupPrefs = SERVER_GROUP_PREFS;
+
+function readSessionGroupPrefs(): SidebarGroupPrefs {
+  if (typeof window === "undefined") return SERVER_GROUP_PREFS;
+  try {
+    const raw = window.sessionStorage.getItem(NAV_STATE_STORAGE_KEY);
+    if (raw === cachedRawPrefs) return cachedParsedPrefs;
+    cachedRawPrefs = raw;
+    if (!raw) {
+      cachedParsedPrefs = SERVER_GROUP_PREFS;
+      return cachedParsedPrefs;
+    }
+    const parsed = JSON.parse(raw) as SidebarGroupPrefs;
+    if (parsed && typeof parsed === "object") {
+      cachedParsedPrefs = parsed;
+      return cachedParsedPrefs;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  cachedParsedPrefs = SERVER_GROUP_PREFS;
+  return cachedParsedPrefs;
+}
+
+function writeSessionGroupPrefs(next: SidebarGroupPrefs) {
+  if (typeof window === "undefined") return;
+  try {
+    const serialized = JSON.stringify(next);
+    window.sessionStorage.setItem(NAV_STATE_STORAGE_KEY, serialized);
+    cachedRawPrefs = serialized;
+    cachedParsedPrefs = next;
+  } catch {
+    cachedParsedPrefs = next;
+  }
+  window.dispatchEvent(new Event(GROUP_PREFS_EVENT));
+}
+
+function subscribeGroupPrefs(callback: () => void) {
+  if (typeof window === "undefined") return () => {};
+  const handler = () => callback();
+  window.addEventListener("storage", handler);
+  window.addEventListener(GROUP_PREFS_EVENT, handler);
+  return () => {
+    window.removeEventListener("storage", handler);
+    window.removeEventListener(GROUP_PREFS_EVENT, handler);
+  };
+}
+
+function getServerGroupPrefsSnapshot(): SidebarGroupPrefs {
+  return SERVER_GROUP_PREFS;
+}
 
 export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
   isOpen,
@@ -73,24 +135,29 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
     isFinanceReportActive;
   const isReportsGroupActive = isExpenseReportActive || isExpensesActive;
 
-  // Store user toggle overrides keyed by active group state so child navigation auto-expands cleanly
-  const [groupPrefs, setGroupPrefs] = useState<{
-    finance?: boolean;
-    reports?: boolean;
-  }>(() => {
-    if (typeof window === "undefined") return {};
-    try {
-      const saved = window.sessionStorage.getItem(NAV_STATE_STORAGE_KEY);
-      return saved ? (JSON.parse(saved) as { finance?: boolean; reports?: boolean }) : {};
-    } catch {
-      return {};
-    }
-  });
+  // Keep SSR and the first client hydration render identical via getServerGroupPrefsSnapshot,
+  // then read persisted sessionStorage preferences safely after hydration.
+  const routeSearch = searchParams.toString();
+  const currentRouteKey = routeSearch ? `${pathname}?${routeSearch}` : pathname;
+  const groupPrefs = useSyncExternalStore(
+    subscribeGroupPrefs,
+    readSessionGroupPrefs,
+    getServerGroupPrefsSnapshot,
+  );
 
-  const financeOpen =
-    typeof groupPrefs.finance === "boolean" ? groupPrefs.finance : isFinanceGroupActive || true;
-  const reportsOpen =
-    typeof groupPrefs.reports === "boolean" ? groupPrefs.reports : isReportsGroupActive;
+  const financeManuallyClosedHere =
+    groupPrefs.finance === false &&
+    (!isFinanceGroupActive || groupPrefs.financeToggledRoute === currentRouteKey);
+  const financeOpen = !financeManuallyClosedHere;
+
+  const reportsManuallyClosedHere =
+    groupPrefs.reports === false &&
+    (!isReportsGroupActive || groupPrefs.reportsToggledRoute === currentRouteKey);
+  const reportsOpen = isReportsGroupActive
+    ? !reportsManuallyClosedHere
+    : typeof groupPrefs.reports === "boolean"
+      ? groupPrefs.reports
+      : false;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -101,36 +168,32 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isOpen, onClose]);
 
-  const persistGroupState = (next: { finance?: boolean; reports?: boolean }) => {
-    if (typeof window === "undefined") return;
-    try {
-      window.sessionStorage.setItem(NAV_STATE_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore storage errors
-    }
-  };
-
   const toggleFinance = () => {
-    setGroupPrefs((prev) => {
-      const next = { ...prev, finance: !financeOpen };
-      persistGroupState(next);
-      return next;
+    const current = readSessionGroupPrefs();
+    writeSessionGroupPrefs({
+      ...current,
+      finance: !financeOpen,
+      financeToggledRoute: currentRouteKey,
     });
   };
 
   const toggleReports = () => {
-    setGroupPrefs((prev) => {
-      const next = { ...prev, reports: !reportsOpen };
-      persistGroupState(next);
-      return next;
+    const current = readSessionGroupPrefs();
+    writeSessionGroupPrefs({
+      ...current,
+      reports: !reportsOpen,
+      reportsToggledRoute: currentRouteKey,
     });
   };
 
   const ensureGroupOpenOnChildClick = (group: "finance" | "reports") => {
-    setGroupPrefs((prev) => {
-      const next = { ...prev, [group]: true };
-      persistGroupState(next);
-      return next;
+    const current = readSessionGroupPrefs();
+    writeSessionGroupPrefs({
+      ...current,
+      [group]: true,
+      ...(group === "finance"
+        ? { financeToggledRoute: undefined }
+        : { reportsToggledRoute: undefined }),
     });
     onClose();
   };

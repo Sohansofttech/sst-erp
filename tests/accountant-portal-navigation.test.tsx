@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderToStaticMarkup, renderToString } from "react-dom/server";
 import {
   AppRouterContext,
   type AppRouterInstance,
@@ -164,4 +166,88 @@ test("Institution Admin continues to render full AdminSidebar unchanged", () => 
   const adminMarkup = renderWithRoute("/admin", "", adminAuth);
   assert.match(adminMarkup, /Main Administration/);
   assert.doesNotMatch(adminMarkup, /Accountant Portal Navigation/);
+});
+
+test("AccountantSidebar avoids browser-only initial state, uses hydration-safe snapshot, and renders accessible expand/collapse attributes", () => {
+  const sidebarSource = readFileSync(
+    path.join(process.cwd(), "components", "layout", "AccountantSidebar.tsx"),
+    "utf8",
+  );
+  assert.doesNotMatch(sidebarSource, /suppressHydrationWarning/);
+  assert.doesNotMatch(sidebarSource, /useState[^(]*\([^)]*window/);
+  assert.match(sidebarSource, /useSyncExternalStore/);
+  assert.match(sidebarSource, /getServerGroupPrefsSnapshot/);
+
+  // Simulate sessionStorage already populated in window before SSR/hydration snapshot check
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  (globalThis as Record<string, unknown>).window = {
+    sessionStorage: {
+      getItem: () => JSON.stringify({ finance: false, reports: true }),
+      setItem: () => {},
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => true,
+  };
+  try {
+    const serverDash = renderToString(
+      <AppRouterContext.Provider value={testRouter}>
+        <PathnameContext.Provider value="/admin/fees">
+          <SearchParamsContext.Provider value={new URLSearchParams("")}>
+            <AdminLayout initialAuth={accountantAuth}>
+              <div />
+            </AdminLayout>
+          </SearchParamsContext.Provider>
+        </PathnameContext.Provider>
+      </AppRouterContext.Provider>,
+    );
+    // Finance starts expanded with matching aria-expanded="true", grid-rows-[1fr], and tabIndex="0"
+    assert.match(
+      serverDash,
+      /<button[^>]*aria-expanded="true"[^>]*aria-controls="accountant-finance-submenu"/,
+    );
+    assert.match(
+      serverDash,
+      /id="accountant-finance-submenu"[^>]*grid-rows-\[1fr\]/,
+    );
+    assert.match(
+      serverDash,
+      /href="\/admin\/fees\?tab=overview"[^>]*tabindex="0"|tabindex="0"[^>]*href="\/admin\/fees\?tab=overview"/i,
+    );
+
+    // Reports starts collapsed on Dashboard (/admin/fees) with aria-expanded="false", grid-rows-[0fr], tabIndex="-1"
+    assert.match(
+      serverDash,
+      /<button[^>]*aria-expanded="false"[^>]*aria-controls="accountant-reports-submenu"/,
+    );
+    assert.match(
+      serverDash,
+      /id="accountant-reports-submenu"[^>]*grid-rows-\[0fr\]/,
+    );
+    assert.match(
+      serverDash,
+      /href="\/admin\/expenses"[^>]*tabindex="-1"|tabindex="-1"[^>]*href="\/admin\/expenses"/i,
+    );
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
+  }
+
+  // On /admin/expenses, Reports group expands consistently on SSR & initial client render
+  const expenseRouteMarkup = renderWithRoute("/admin/expenses", "", accountantAuth);
+  assert.match(
+    expenseRouteMarkup,
+    /<button[^>]*aria-expanded="true"[^>]*aria-controls="accountant-reports-submenu"/,
+  );
+  assert.match(
+    expenseRouteMarkup,
+    /id="accountant-reports-submenu"[^>]*grid-rows-\[1fr\]/,
+  );
+  assert.match(
+    expenseRouteMarkup,
+    /href="\/admin\/expenses"[^>]*tabindex="0"|tabindex="0"[^>]*href="\/admin\/expenses"/i,
+  );
 });
