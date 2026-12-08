@@ -91,9 +91,16 @@ export function getPortalBrandingSnapshot(
   const sessionRole = session.role.toUpperCase();
   if (
     !institutionId ||
-    (sessionRole !== "STUDENT" && sessionRole !== "PARENT" && sessionRole !== "GUARDIAN")
+    (sessionRole !== "STUDENT" &&
+      sessionRole !== "PARENT" &&
+      sessionRole !== "GUARDIAN" &&
+      sessionRole !== "SECURITY_GUARD" &&
+      sessionRole !== "SECURITY_SUPERVISOR")
   ) return null;
-  const role = sessionRole === "GUARDIAN" ? "PARENT" : sessionRole;
+  const role: PortalBrandingSnapshot["role"] =
+    sessionRole === "GUARDIAN"
+      ? "PARENT"
+      : (sessionRole as PortalBrandingSnapshot["role"]);
 
   const rawTheme = branding?.themeConfig ?? institution?.themeConfig;
   return {

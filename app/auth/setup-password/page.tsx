@@ -69,38 +69,40 @@ function SetupPasswordForm() {
       });
       const data = await res.json();
 
-      if (data.success) {
-        setSuccess(true);
-        setTimeout(() => {
-          if (typeof data.redirectUrl === "string" && data.redirectUrl.startsWith("/")) {
-            router.push(data.redirectUrl);
-            return;
-          }
-          const roleUpper = (data.role || "").toUpperCase();
-          if (isAdminPortalRole(roleUpper)) {
-            router.push(getRoleLandingRoute(roleUpper));
-          } else if (roleUpper === "TEACHER") {
-            const institutionSlug = (data.institutionSlug || "").trim();
-            if (institutionSlug) {
-              router.push(`/campus/${institutionSlug}/teacher`);
-            } else {
-              router.push("/login");
+        if (data.success) {
+          setSuccess(true);
+          setTimeout(() => {
+            if (typeof data.redirectUrl === "string" && data.redirectUrl.startsWith("/")) {
+              router.push(data.redirectUrl);
+              return;
             }
-          } else if (roleUpper === "HOD") {
-            const institutionSlug = (data.institutionSlug || "").trim();
-            if (institutionSlug) {
-              router.push(`/campus/${institutionSlug}/teacher/hod`);
+            const roleUpper = (data.role || "").toUpperCase();
+            if (isAdminPortalRole(roleUpper)) {
+              router.push(getRoleLandingRoute(roleUpper));
+            } else if (roleUpper === "SECURITY_SUPERVISOR" || roleUpper === "SECURITY_GUARD") {
+              router.push("/security/dashboard");
+            } else if (roleUpper === "TEACHER") {
+              const institutionSlug = (data.institutionSlug || "").trim();
+              if (institutionSlug) {
+                router.push(`/campus/${institutionSlug}/teacher`);
+              } else {
+                router.push("/login");
+              }
+            } else if (roleUpper === "HOD") {
+              const institutionSlug = (data.institutionSlug || "").trim();
+              if (institutionSlug) {
+                router.push(`/campus/${institutionSlug}/teacher/hod`);
+              } else {
+                router.push("/login");
+              }
+            } else if (roleUpper === "PARENT" || roleUpper === "GUARDIAN") {
+              router.push("/parent/dashboard");
+            } else if (roleUpper === "STUDENT") {
+              router.push("/student/dashboard");
             } else {
-              router.push("/login");
+              router.push("/dashboard");
             }
-          } else if (roleUpper === "PARENT" || roleUpper === "GUARDIAN") {
-            router.push("/parent/dashboard");
-          } else if (roleUpper === "STUDENT") {
-            router.push("/student/dashboard");
-          } else {
-            router.push("/dashboard");
-          }
-        }, 1500);
+          }, 1500);
       } else {
         setError(data.error || "Failed to set up password.");
       }

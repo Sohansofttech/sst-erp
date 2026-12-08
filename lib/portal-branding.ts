@@ -4,7 +4,7 @@ export interface PortalBrandingSnapshot {
   institutionId: string;
   fullName: string;
   email: string;
-  role: "STUDENT" | "PARENT";
+  role: "STUDENT" | "PARENT" | "SECURITY_GUARD" | "SECURITY_SUPERVISOR";
   institutionName: string;
   institutionCode: string | null;
   institutionLogo: string | null;

@@ -20,7 +20,8 @@ import {
   CalendarDays,
   CircleDollarSign,
   FileText,
-
+  ShieldCheck,
+  AlertTriangle,
   Package,
   Settings,
   Users2,
@@ -30,7 +31,7 @@ import {
 } from "lucide-react";
 
 interface SidebarProps {
-  portalType?: "STUDENT" | "PARENT" | "INSTITUTION_ADMIN" | "SUPER_ADMIN";
+  portalType?: "STUDENT" | "PARENT" | "INSTITUTION_ADMIN" | "SUPER_ADMIN" | "SECURITY";
   isOpen: boolean;
   onClose: () => void;
   selectedChildId?: string;
@@ -60,6 +61,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const isParent = userRole === "PARENT";
   const isInstitutionAdmin = userRole === "INSTITUTION_ADMIN";
+  const isSecurity = userRole === "SECURITY";
 
   // Role-Aware Navigation: Separated Parent-Specific vs Student-Specific routes
   const studentNavItems = [
@@ -87,6 +89,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { label: "Requests & Inquiries", href: "/parent/requests", icon: MessageSquare },
   ];
 
+  const securityNavItems = [
+    { label: "Dashboard", href: "/security/dashboard", icon: LayoutDashboard },
+    { label: "Visitor Passes", href: "/security/visitors", icon: Users2 },
+    { label: "Campus Logs", href: "/security/campus-logs", icon: FileText },
+    { label: "Gate Pass Verification", href: "/security/gate-pass-verification", icon: ShieldCheck },
+    { label: "Incidents", href: "/security/incidents", icon: AlertTriangle },
+    { label: "Duty & Shifts", href: "/security/duty-shifts", icon: Calendar },
+    { label: "Security Reports", href: "/security/reports", icon: FileText },
+    { label: "Student In & Out", href: "/security/student-movement", icon: Users2 },
+  ];
+
   // Navigation items for Subscription Center (Super Admin)
   const subscriptionNavItems = [
     { label: "Overview", href: "/subscriptions", icon: LayoutDashboard },
@@ -107,7 +120,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       : subscriptionNavItems
     : isParent
       ? parentNavItems
-      : studentNavItems;
+      : userRole === "SECURITY"
+        ? securityNavItems
+        : studentNavItems;
 
   // Examinations & Results is strictly restricted to Student accounts (hidden from Parents)
   const displayNavItems = navItems.filter((item) => {
@@ -156,7 +171,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       >
         {/* Brand / Logo Area (Fixed Top, h-16 px-5) */}
         <div className="flex items-center justify-between h-16 px-5 border-b border-white/15 bg-black/15 shrink-0">
-          <Link href={isParent ? "/parent/dashboard" : "/student/dashboard"} className="flex items-center gap-2.5 min-w-0">
+          <Link href={isParent ? "/parent/dashboard" : isSecurity ? "/security/dashboard" : "/student/dashboard"} className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-[var(--portal-accent,#F5A000)] text-[var(--portal-accent-text,#FFFFFF)] flex items-center justify-center font-black text-base shadow-xs shrink-0 overflow-hidden">
               <InstitutionLogo
                 logoUrl={institutionLogo}
@@ -170,13 +185,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {institutionName}
               </span>
               <span className="text-[10px] uppercase font-bold text-white/65 tracking-wider block">
-                {isInstitutionAdmin ? "Institution Admin" : isParent ? "Parent Portal" : "Student Portal"}
+                {isInstitutionAdmin ? "Institution Admin" : isSecurity ? "Security Portal" : isParent ? "Parent Portal" : "Student Portal"}
               </span>
             </div>
           </Link>
           <div className="flex items-center gap-1.5 shrink-0">
             <span className="text-[10px] font-semibold bg-white/15 text-inherit border border-white/20 px-1.5 py-0.5 rounded">
-              {isInstitutionAdmin ? "Institution Admin" : isParent ? "Parent" : "Student"}
+              {isInstitutionAdmin ? "Institution Admin" : isSecurity ? "Security" : isParent ? "Parent" : "Student"}
             </span>
             <button
               onClick={onClose}
@@ -214,7 +229,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Navigation Items (px-3 py-3 space-y-1, px-3 py-2 rounded-lg text-xs font-semibold) */}
         <div className="flex-1 overflow-y-auto px-3 py-3 space-y-1">
           <div className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-white/60">
-            {isInstitutionAdmin ? "Institution Administration" : isParent ? "Parent Navigation" : "Academic Navigation"}
+            {isInstitutionAdmin ? "Institution Administration" : isSecurity ? "Security Operations" : isParent ? "Parent Navigation" : "Academic Navigation"}
           </div>
 
           {displayNavItems.map((item) => {

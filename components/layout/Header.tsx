@@ -11,7 +11,7 @@ import { StudentDivisionSwitcher } from "@/components/student/StudentDivisionSwi
 import { ParentChildDivisionSwitcher } from "@/components/parent/ParentChildDivisionSwitcher";
 
 interface HeaderProps {
-  portalType: "STUDENT" | "PARENT" | "INSTITUTION_ADMIN" | "SUPER_ADMIN";
+  portalType: "STUDENT" | "PARENT" | "INSTITUTION_ADMIN" | "SUPER_ADMIN" | "SECURITY";
   userFullName?: string;
   userRole?: string;
   userEmail?: string;
@@ -86,9 +86,11 @@ export const Header: React.FC<HeaderProps> = ({
                 ? "Institution Subscription Center"
                 : portalType === "SUPER_ADMIN"
                   ? "Subscription Center"
-                  : portalType === "STUDENT"
-                    ? "Student Portal"
-                    : "Parent Portal"}
+                  : portalType === "SECURITY"
+                    ? "Security Portal"
+                    : portalType === "STUDENT"
+                      ? "Student Portal"
+                      : "Parent Portal"}
               {institutionCode ? ` • ${institutionCode}` : ""}
               {academicYearName ? ` • AY ${academicYearName}` : ""}
             </p>
@@ -97,6 +99,7 @@ export const Header: React.FC<HeaderProps> = ({
             {(() => {
               if (portalType === "INSTITUTION_ADMIN") return "Institution Admin";
               if (portalType === "SUPER_ADMIN") return "Super Admin";
+              if (portalType === "SECURITY") return "Security";
               return portalType === "STUDENT" ? "Active Student" : "Active Parent";
             })()}
           </span>

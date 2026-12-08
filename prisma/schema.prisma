@@ -155,6 +155,7 @@ model Institution {
   enrollments           Enrollment[]
   attendanceRecords     AttendanceRecord[]
   campusInOutLogs       CampusInOutLog[]
+  visitorPasses         VisitorPass[]
   biometricDevices      BiometricDevice[]
   studentBiometricCredentials StudentBiometricCredential[]
   biometricEventReceipts BiometricEventReceipt[]
@@ -309,6 +310,9 @@ model User {
 
   attendanceCorrections          AttendanceCorrectionAudit[] @relation("UserAttendanceCorrections")
   facultyAttendanceVerifications FacultyAttendance[]        @relation("UserFacultyAttendanceVerifications")
+
+  issuedVisitorPasses            VisitorPass[]               @relation("VisitorPassIssuedBy")
+  checkedOutVisitorPasses        VisitorPass[]               @relation("VisitorPassCheckedOutBy")
 
   requestedExamOverrides         ExamEligibilityOverride[]  @relation("OverrideRequestedByUser")
   approvedExamOverrides          ExamEligibilityOverride[]  @relation("OverrideApprovedByUser")
@@ -2477,6 +2481,41 @@ model CampusInOutLog {
 
   @@index([institutionId, studentId, timestamp])
   @@map("campus_in_out_logs")
+}
+
+// -------------------------------------------------------------
+// VISITOR MANAGEMENT
+// -------------------------------------------------------------
+model VisitorPass {
+  id             String    @id @default(uuid()) @db.Uuid
+  institutionId  String
+  passNumber     String
+  visitorName    String
+  phoneNumber    String
+  idProofType    String?
+  idProofNumber  String?
+  organization   String?
+  purpose        String
+  hostName       String
+  hostDepartment String?
+  gateName       String?
+  vehicleNumber  String?
+  checkInTime    DateTime  @default(now())
+  checkOutTime   DateTime?
+  status         String    @default("CHECKED_IN")
+  issuedBy       String?
+  checkedOutBy   String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  institution    Institution @relation(fields: [institutionId], references: [id], onDelete: Restrict)
+  issuedByUser   User?       @relation("VisitorPassIssuedBy", fields: [issuedBy], references: [id], onDelete: SetNull)
+  checkedOutByUser User?     @relation("VisitorPassCheckedOutBy", fields: [checkedOutBy], references: [id], onDelete: SetNull)
+
+  @@unique([institutionId, passNumber])
+  @@index([institutionId, status])
+  @@index([institutionId, checkInTime])
+  @@map("visitor_passes")
 }
 
 // -------------------------------------------------------------
