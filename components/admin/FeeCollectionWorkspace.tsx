@@ -230,7 +230,7 @@ export function FeeCollectionWorkspace({
       description: string; amount: number; balance: number; status: string;
       receiptNumber?: string | null;
     }>;
-    summary: { totalInvoiced: number; totalPaid: number; totalOutstanding: number; currentBalance: number };
+    summary: { totalInvoiced: number; totalPaid: number; totalRefunded?: number; totalOutstanding: number; currentBalance: number };
   } | null>(null);
   const [ledgerLoading, setLedgerLoading] = useState(false);
   const [ledgerError, setLedgerError] = useState("");
@@ -567,9 +567,10 @@ export function FeeCollectionWorkspace({
     if (!ledgerData) return null;
     return (
       <div>
-        <div className="grid grid-cols-4 gap-3 mb-4">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
           <div className="rounded-lg border border-[#E2E8F0] p-3"><p className="text-[10px] font-semibold text-[#64748B] uppercase">Total Invoiced</p><p className="text-sm font-bold text-[#1E293B]">{currency(ledgerData.summary.totalInvoiced)}</p></div>
           <div className="rounded-lg border border-[#E2E8F0] p-3"><p className="text-[10px] font-semibold text-[#64748B] uppercase">Total Paid</p><p className="text-sm font-bold text-[#1E293B]">{currency(ledgerData.summary.totalPaid)}</p></div>
+          <div className="rounded-lg border border-[#E2E8F0] p-3"><p className="text-[10px] font-semibold text-[#64748B] uppercase">Total Refunded</p><p className="text-sm font-bold text-amber-700">{currency(ledgerData.summary.totalRefunded || 0)}</p></div>
           <div className="rounded-lg border border-[#E2E8F0] p-3"><p className="text-[10px] font-semibold text-[#64748B] uppercase">Outstanding</p><p className="text-sm font-bold text-red-600">{currency(ledgerData.summary.totalOutstanding)}</p></div>
           <div className="rounded-lg border border-[#E2E8F0] p-3"><p className="text-[10px] font-semibold text-[#64748B] uppercase">Current Balance</p><p className="text-sm font-bold text-[#123B5A]">{currency(ledgerData.summary.currentBalance)}</p></div>
         </div>

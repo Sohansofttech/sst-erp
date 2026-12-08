@@ -41,6 +41,15 @@ interface FinanceReportData {
     totalOverdue: number;
     collectionRate: number;
   };
+  pagination?: {
+    page: number;
+    pageSize: number;
+    total: number;
+    totalPages: number;
+    showingFrom: number;
+    showingTo: number;
+    isTruncated: boolean;
+  };
   dailyCollection?: {
     date?: string;
     totalCash?: number;
@@ -124,12 +133,36 @@ export default function AdminReportsPage() {
   );
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
+  const [financePage, setFinancePage] = useState(1);
+  const [exportingCsv, setExportingCsv] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [financeReport, setFinanceReport] = useState<FinanceReportData | null>(null);
   const [expenseReport, setExpenseReport] = useState<ExpenseReportData | null>(null);
 
   const activeAcademicYearId = activeAcademicYear?.id || "";
+
+  const buildFinanceQueryParams = useCallback(
+    (overrides?: { page?: number; pageSize?: number; all?: boolean }) => {
+      const params = new URLSearchParams({ type: "finance" });
+      if (activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID) {
+        params.set("divisionId", activeDivisionId);
+      }
+      if (activeAcademicYearId) {
+        params.set("academicYearId", activeAcademicYearId);
+      }
+      if (startDate) params.set("startDate", startDate);
+      if (endDate) params.set("endDate", endDate);
+      if (overrides?.all) {
+        params.set("all", "1");
+      } else {
+        params.set("page", String(overrides?.page ?? financePage));
+        params.set("pageSize", String(overrides?.pageSize ?? 100));
+      }
+      return params;
+    },
+    [activeDivisionId, activeAcademicYearId, startDate, endDate, financePage],
+  );
 
   const fetchReport = useCallback(async () => {
     if (reportTab === "finance" && !canFinance) return;
@@ -139,16 +172,7 @@ export default function AdminReportsPage() {
     setError("");
     try {
       if (reportTab === "finance") {
-        const params = new URLSearchParams({ type: "finance" });
-        if (activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID) {
-          params.set("divisionId", activeDivisionId);
-        }
-        if (activeAcademicYearId) {
-          params.set("academicYearId", activeAcademicYearId);
-        }
-        if (startDate) params.set("startDate", startDate);
-        if (endDate) params.set("endDate", endDate);
-
+        const params = buildFinanceQueryParams();
         const res = await fetch(`/api/admin/reports?${params.toString()}`);
         const json = await res.json();
         if (!res.ok || !json.success) {
@@ -173,7 +197,7 @@ export default function AdminReportsPage() {
     } finally {
       setLoading(false);
     }
-  }, [reportTab, canFinance, canExpense, activeDivisionId, activeAcademicYearId, startDate, endDate]);
+  }, [reportTab, canFinance, canExpense, buildFinanceQueryParams, startDate, endDate]);
 
   useEffect(() => {
     let cancelled = false;
@@ -191,42 +215,60 @@ export default function AdminReportsPage() {
     router.replace(`/admin/reports?type=${nextTab}`, { scroll: false });
   };
 
-  const exportFinanceCsv = () => {
+  const exportFinanceCsv = async () => {
     if (!financeReport) return;
-    const headers = [
-      "Invoice Number",
-      "Student",
-      "Roll Number",
-      "Division",
-      "Total Amount",
-      "Paid Amount",
-      "Outstanding Amount",
-      "Status",
-      "Due Date",
-    ];
-    const rows = financeReport.invoices.map((inv) => [
-      inv.invoiceNumber,
-      inv.studentName,
-      inv.rollNumber,
-      inv.divisionName,
-      inv.totalAmount.toFixed(2),
-      inv.paidAmount.toFixed(2),
-      inv.outstandingAmount.toFixed(2),
-      inv.status,
-      new Date(inv.dueDate).toISOString().slice(0, 10),
-    ]);
-    const csv = [headers, ...rows]
-      .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(","))
-      .join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `financial-report-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    setExportingCsv(true);
+    try {
+      let invoicesToExport = financeReport.invoices;
+      if (financeReport.pagination?.isTruncated) {
+        const params = buildFinanceQueryParams({ all: true });
+        const res = await fetch(`/api/admin/reports?${params.toString()}`);
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          throw new Error(json.error || "Unable to export complete financial report.");
+        }
+        invoicesToExport = json.data.invoices || [];
+      }
+
+      const headers = [
+        "Invoice Number",
+        "Student",
+        "Roll Number",
+        "Division",
+        "Total Amount",
+        "Paid Amount",
+        "Outstanding Amount",
+        "Status",
+        "Due Date",
+      ];
+      const rows = invoicesToExport.map((inv) => [
+        inv.invoiceNumber,
+        inv.studentName,
+        inv.rollNumber,
+        inv.divisionName,
+        inv.totalAmount.toFixed(2),
+        inv.paidAmount.toFixed(2),
+        inv.outstandingAmount.toFixed(2),
+        inv.status,
+        new Date(inv.dueDate).toISOString().slice(0, 10),
+      ]);
+      const csv = [headers, ...rows]
+        .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(","))
+        .join("\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `financial-report-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to export financial report.");
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
   if (!canFinance && !canExpense) {
@@ -262,9 +304,15 @@ export default function AdminReportsPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           {reportTab === "finance" && financeReport && (
-            <Button type="button" variant="outline" size="sm" onClick={exportFinanceCsv}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={exportingCsv}
+              onClick={() => void exportFinanceCsv()}
+            >
               <Download className="w-4 h-4" />
-              Export CSV
+              {exportingCsv ? "Exporting..." : "Export CSV"}
             </Button>
           )}
           <Button type="button" variant="outline" size="sm" onClick={() => void fetchReport()}>
@@ -312,7 +360,10 @@ export default function AdminReportsPage() {
             <Input
               type="date"
               value={startDate}
-              onChange={(e) => setStartDate(e.target.value)}
+              onChange={(e) => {
+                setFinancePage(1);
+                setStartDate(e.target.value);
+              }}
               className="mt-1 h-9 text-xs"
             />
           </label>
@@ -321,7 +372,10 @@ export default function AdminReportsPage() {
             <Input
               type="date"
               value={endDate}
-              onChange={(e) => setEndDate(e.target.value)}
+              onChange={(e) => {
+                setFinancePage(1);
+                setEndDate(e.target.value);
+              }}
               className="mt-1 h-9 text-xs"
             />
           </label>
@@ -331,6 +385,7 @@ export default function AdminReportsPage() {
               variant="ghost"
               size="sm"
               onClick={() => {
+                setFinancePage(1);
                 setStartDate("");
                 setEndDate("");
               }}
@@ -439,11 +494,41 @@ export default function AdminReportsPage() {
           )}
 
           <Card className="border-[#E2E8F0]">
-            <CardHeader className="pb-2">
+            <CardHeader className="pb-2 flex flex-row flex-wrap items-center justify-between gap-2">
               <CardTitle className="text-sm font-bold text-[#123B5A] flex items-center gap-2">
                 <BarChart3 className="w-4 h-4" />
-                Fee Invoices Breakdown ({financeReport.invoices.length})
+                {financeReport.pagination?.isTruncated
+                  ? `Fee Invoices Breakdown (Showing ${financeReport.pagination.showingFrom}–${financeReport.pagination.showingTo} of ${financeReport.pagination.total})`
+                  : `Fee Invoices Breakdown (${financeReport.summary.totalInvoices})`}
               </CardTitle>
+              {financeReport.pagination && financeReport.pagination.totalPages > 1 && (
+                <div className="flex items-center gap-2 text-xs text-[#64748B]">
+                  <span>
+                    Page {financeReport.pagination.page} of {financeReport.pagination.totalPages}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={financeReport.pagination.page <= 1 || loading}
+                    onClick={() => setFinancePage((p) => Math.max(1, p - 1))}
+                  >
+                    Previous
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={
+                      financeReport.pagination.page >= financeReport.pagination.totalPages ||
+                      loading
+                    }
+                    onClick={() => setFinancePage((p) => p + 1)}
+                  >
+                    Next
+                  </Button>
+                </div>
+              )}
             </CardHeader>
             <CardContent>
               <div className="overflow-x-auto">
