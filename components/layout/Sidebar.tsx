@@ -212,7 +212,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
         {/* Navigation Items (px-3 py-3 space-y-1, px-3 py-2 rounded-lg text-xs font-semibold) */}
-        <div className="flex-1 overflow-y-auto px-3 py-3 space-y-1">
+        <div className="sst-sidebar-nav flex-1 overflow-y-auto px-3 py-3 space-y-1">
           <div className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-white/60">
             {isInstitutionAdmin ? "Institution Administration" : isParent ? "Parent Navigation" : "Academic Navigation"}
           </div>
