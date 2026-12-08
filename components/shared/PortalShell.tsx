@@ -197,6 +197,7 @@ function SidebarContent({
             <div key={group.id} className="space-y-1">
               {isCollapsible ? (
                 <button
+                  data-button-style="preserve"
                   type="button"
                   onClick={() => toggleGroup(group.id)}
                   className="flex w-full items-center justify-between rounded-lg px-3 py-1 text-left text-[11px] font-bold tracking-wider text-white/60 uppercase transition-colors hover:text-white/90"

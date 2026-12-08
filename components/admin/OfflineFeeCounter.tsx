@@ -579,6 +579,7 @@ export function OfflineFeeCounter({
                 ) : (
                   filteredStudents.map((st) => (
                     <button
+                      data-button-style="preserve"
                       type="button"
                       key={st.studentId}
                       onClick={() => selectStudent(st.studentId)}
@@ -619,6 +620,7 @@ export function OfflineFeeCounter({
               <CardContent className="space-y-2">
                 {activeStudent.invoices.map((inv) => (
                   <button
+                    data-button-style="preserve"
                     type="button"
                     key={inv.id}
                     onClick={() => selectInvoice(inv)}

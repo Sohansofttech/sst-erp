@@ -292,3 +292,152 @@
   --chart-4: #10B981;
   --chart-5: #F59E0B;
 }
+
+/* Shared glass button treatment used by both SST-ERP button components. */
+@layer base {
+.sst-action-button {
+  border-radius: 9999px !important;
+  border-color: color-mix(in srgb, currentColor 18%, transparent) !important;
+  background-clip: padding-box;
+  box-shadow: 0 5px 14px rgb(15 23 42 / 12%), inset 0 1px 0 rgb(255 255 255 / 45%) !important;
+  backdrop-filter: blur(10px) saturate(135%);
+  -webkit-backdrop-filter: blur(10px) saturate(135%);
+  transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease, color 180ms ease, transform 180ms ease !important;
+}
+
+.sst-action-button[data-variant="default"],
+.sst-action-button[data-variant="primary"],
+.sst-action-button[data-variant="accent"] {
+  border-color: color-mix(in srgb, var(--admin-primary-btn, var(--portal-primary-button, #F5A000)) white 42%, transparent) !important;
+  background-color: var(--admin-primary-btn, var(--portal-primary-button, #F5A000)) !important;
+  background-image: linear-gradient(180deg, rgb(255 255 255 / 34%), rgb(255 255 255 / 7%) 46%, rgb(90 48 0 / 10%)) !important;
+  color: var(--admin-primary-btn-text, var(--portal-primary-button-text, #123B5A)) !important;
+}
+
+.sst-action-button[data-variant="secondary"],
+.sst-action-button[data-variant="outline"],
+.sst-action-button[data-variant="ghost"],
+.sst-action-button[data-variant="link"] {
+  border-color: color-mix(in srgb, var(--foreground) 16%, transparent) !important;
+  background-color: color-mix(in srgb, var(--card) 78%, transparent) !important;
+  background-image: linear-gradient(180deg, rgb(255 255 255 / 46%), rgb(255 255 255 / 10%)) !important;
+  color: var(--foreground) !important;
+}
+
+.sst-action-button[data-variant="navy"] {
+  border-color: color-mix(in srgb, var(--admin-sidebar-bg, var(--portal-sidebar-bg, #123B5A)) white 40%, transparent) !important;
+  background-color: var(--admin-sidebar-bg, var(--portal-sidebar-bg, #123B5A)) !important;
+  background-image: linear-gradient(180deg, rgb(255 255 255 / 27%), rgb(255 255 255 / 5%) 50%, rgb(0 0 0 / 10%)) !important;
+  color: var(--admin-sidebar-text, var(--portal-sidebar-text, #fff)) !important;
+}
+
+.sst-action-button[data-variant="teal"] {
+  border-color: rgb(255 255 255 / 40%) !important;
+  background-color: #0f9f91 !important;
+  background-image: linear-gradient(180deg, rgb(255 255 255 / 30%), rgb(255 255 255 / 5%) 48%, rgb(0 0 0 / 9%)) !important;
+  color: #00100e !important;
+}
+
+.sst-action-button[data-variant="danger"],
+.sst-action-button[data-variant="destructive"] {
+  border-color: rgb(255 255 255 / 38%) !important;
+  background-color: #dc2626 !important;
+  background-image: linear-gradient(180deg, rgb(255 255 255 / 6%), rgb(255 255 255 / 2%) 48%, rgb(0 0 0 / 12%)) !important;
+  color: #fff !important;
+}
+
+.sst-action-button[data-size^="icon"] {
+  aspect-ratio: 1;
+  border-radius: 9999px !important;
+  padding: 0 !important;
+}
+
+.sst-action-button:hover:not(:disabled):not([aria-disabled="true"]) {
+  box-shadow: 0 8px 20px rgb(15 23 42 / 17%), inset 0 1px 0 rgb(255 255 255 / 58%) !important;
+  filter: brightness(1.035);
+  transform: translateY(-1px);
+}
+
+.sst-action-button:active:not(:disabled):not([aria-disabled="true"]) {
+  box-shadow: 0 2px 6px rgb(15 23 42 / 14%), inset 0 2px 4px rgb(15 23 42 / 13%) !important;
+  filter: brightness(.98);
+  transform: translateY(0) scale(.985);
+}
+
+.sst-action-button:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--ring) 68%, transparent) !important;
+  outline-offset: 2px;
+}
+
+.sst-action-button:disabled,
+.sst-action-button[aria-disabled="true"] {
+  cursor: not-allowed !important;
+  filter: saturate(.65);
+  opacity: .58 !important;
+  transform: none !important;
+}
+
+/* Legacy native action buttons receive the same finish. Menu choices,
+   switches, backdrops, and selectable cards opt out to keep their geometry. */
+button:not([data-slot="button"]):not([data-button-style="preserve"]):not([role="switch"]):not([role="option"]):not([class~="absolute"]):not(.sc-switch):not(.sa-backdrop):not(.sc-mobile-backdrop):not(.sa-button-primary):not(.sc-button-primary) {
+  border-radius: 9999px !important;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent) !important;
+  background-image: linear-gradient(180deg, rgb(255 255 255 / 6%), rgb(255 255 255 / 2%) 52%, rgb(0 0 0 / 5%)) !important;
+  background-clip: padding-box;
+  box-shadow: 0 4px 12px rgb(15 23 42 / 10%), inset 0 1px 0 rgb(255 255 255 / 42%) !important;
+  backdrop-filter: blur(8px) saturate(125%) !important;
+  -webkit-backdrop-filter: blur(8px) saturate(125%) !important;
+  transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease, color 180ms ease, transform 180ms ease !important;
+}
+
+button[class*="bg-[#F5A000]" i]:not([data-button-style="preserve"]) {
+  color: #123B5A !important;
+}
+
+button:not([data-slot="button"]):not([data-button-style="preserve"]):not([role="switch"]):not([role="option"]):not([class~="absolute"]):not(.sc-switch):not(.sa-backdrop):not(.sc-mobile-backdrop):not(.sa-button-primary):not(.sc-button-primary):hover:not(:disabled) {
+  box-shadow: 0 7px 16px rgb(15 23 42 / 15%), inset 0 1px 0 rgb(255 255 255 / 54%) !important;
+  filter: brightness(1.025) !important;
+}
+
+button:not([data-slot="button"]):not([data-button-style="preserve"]):not([role="switch"]):not([role="option"]):not([class~="absolute"]):not(.sc-switch):not(.sa-backdrop):not(.sc-mobile-backdrop):not(.sa-button-primary):not(.sc-button-primary):active:not(:disabled) {
+  box-shadow: 0 2px 5px rgb(15 23 42 / 14%), inset 0 2px 4px rgb(15 23 42 / 12%) !important;
+  transform: scale(.985) !important;
+}
+
+button:not([data-slot="button"]):not([data-button-style="preserve"]):not([role="switch"]):not([role="option"]):not([class~="absolute"]):not(.sc-switch):not(.sa-backdrop):not(.sc-mobile-backdrop):not(.sa-button-primary):not(.sc-button-primary):focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--ring, #F5A000) 65%, transparent) !important;
+  outline-offset: 2px;
+}
+
+button:not([data-slot="button"]):not([data-button-style="preserve"]):not([role="switch"]):not([role="option"]):not([class~="absolute"]):not(.sc-switch):not(.sa-backdrop):not(.sc-mobile-backdrop):not(.sa-button-primary):not(.sc-button-primary):disabled,
+button:not([data-slot="button"]):not([data-button-style="preserve"]):not([role="switch"]):not([role="option"]):not([class~="absolute"]):not(.sc-switch):not(.sa-backdrop):not(.sc-mobile-backdrop):not(.sa-button-primary):not(.sc-button-primary)[aria-busy="true"] {
+  cursor: not-allowed;
+  filter: saturate(.65);
+  opacity: .58;
+  transform: none;
+}
+
+button:not([data-slot="button"]):not([data-button-style="preserve"]):not([role="switch"]):not([role="option"]):not([class~="absolute"]):not(.sc-switch):not(.sa-backdrop):not(.sc-mobile-backdrop):not(.sa-button-primary):not(.sc-button-primary):has(> svg:only-child) {
+  width: 2.5rem;
+  height: 2.5rem;
+  padding: 0;
+  border-radius: 9999px !important;
+}
+
+.dark .sst-action-button[data-variant="secondary"],
+.dark .sst-action-button[data-variant="outline"],
+.dark .sst-action-button[data-variant="ghost"],
+.dark .sst-action-button[data-variant="link"] {
+  border-color: rgb(255 255 255 / 20%) !important;
+  background-color: rgb(30 41 59 / 78%) !important;
+  background-image: linear-gradient(180deg, rgb(255 255 255 / 14%), rgb(255 255 255 / 3%)) !important;
+  color: var(--foreground) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sst-action-button,
+  button:not([data-slot="button"]):not([data-button-style="preserve"]):not([role="switch"]):not([role="option"]):not([class~="absolute"]):not(.sc-switch):not(.sa-backdrop):not(.sc-mobile-backdrop):not(.sa-button-primary):not(.sc-button-primary) {
+    transition-duration: .01ms !important;
+  }
+}
+}

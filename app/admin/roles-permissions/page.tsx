@@ -307,6 +307,7 @@ export default function RolesPermissionsPage() {
                 const isSelected = role.id === selectedRole?.id;
                 return (
                   <button
+                    data-button-style="preserve"
                     key={role.id}
                     type="button"
                     onClick={() => setSelectedRoleId(role.id)}

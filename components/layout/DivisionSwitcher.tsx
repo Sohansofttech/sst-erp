@@ -197,6 +197,7 @@ export function DivisionSwitcher() {
                 {/* All Divisions option — only for institution-wide admins */}
                 {isInstitutionWideAdmin && (
                   <button
+                    data-button-style="preserve"
                     onClick={() => handleSelect(ALL_DIVISIONS_ID)}
                     className={cn(
                       "w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs text-left transition-colors cursor-pointer",
@@ -226,6 +227,7 @@ export function DivisionSwitcher() {
                   const Icon = cfg?.icon || Building2;
                   return (
                     <button
+                      data-button-style="preserve"
                       key={div.id}
                       onClick={() => handleSelect(div.id)}
                       className={cn(

@@ -486,7 +486,7 @@ export function FeeCollectionWorkspace({
                 const collectable = isInvoiceCollectable(invoice);
                 const active = invoice.id === selectedInvoiceId;
                 return (
-                  <button key={invoice.id} type="button" disabled={!collectable} onClick={() => selectInvoice(invoice)} className={`grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 rounded-lg border p-3 text-left transition-colors ${active ? "border-blue-400 bg-blue-50 ring-1 ring-blue-200" : collectable ? "border-[#E2E8F0] hover:border-blue-200 hover:bg-slate-50" : "cursor-not-allowed border-[#E2E8F0] bg-slate-50 opacity-70"}`}>
+                  <button data-button-style="preserve" key={invoice.id} type="button" disabled={!collectable} onClick={() => selectInvoice(invoice)} className={`grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 rounded-lg border p-3 text-left transition-colors ${active ? "border-blue-400 bg-blue-50 ring-1 ring-blue-200" : collectable ? "border-[#E2E8F0] hover:border-blue-200 hover:bg-slate-50" : "cursor-not-allowed border-[#E2E8F0] bg-slate-50 opacity-70"}`}>
                     <input type="radio" checked={active} disabled={!collectable} readOnly aria-label={`Select invoice ${invoice.invoiceNumber}`} />
                     <span className="min-w-0">
                       <span className="block truncate text-xs font-bold text-[#1E293B]">{invoice.invoiceNumber} · {invoice.title}</span>

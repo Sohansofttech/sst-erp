@@ -25,7 +25,7 @@ export function LoginForm() {
         </div>
         <div className="sa-password-wrap">
           <input id="admin-password" name="password" type={showPassword ? "text" : "password"} autoComplete="current-password" placeholder="Enter your password" required />
-          <button className="sa-password-toggle" type="button" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword}>
+          <button data-button-style="preserve" className="sa-password-toggle" type="button" onClick={() => setShowPassword(!showPassword)} aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword}>
             {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
           </button>
         </div>

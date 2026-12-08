@@ -627,6 +627,7 @@ export default function ApprovalsPage() {
                   const isActiveBatch = selectedImportJobId === batch.id;
                   return (
                     <button
+                      data-button-style="preserve"
                       key={batch.id}
                       type="button"
                       onClick={() => setSelectedImportJobId(isActiveBatch ? "" : batch.id)}

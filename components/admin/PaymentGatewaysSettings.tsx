@@ -298,6 +298,7 @@ export function PaymentGatewaysSettings() {
             <div className="flex items-center gap-3">
               <span className="text-xs font-semibold text-[#334155]">Online Fee Payments:</span>
               <button
+                data-button-style="preserve"
                 type="button"
                 onClick={handleToggleOnlinePayments}
                 className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${

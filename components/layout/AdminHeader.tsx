@@ -243,6 +243,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                     <button
                       type="button"
                       role="menuitem"
+                      data-button-style="preserve"
                       key={ay.id}
                       onClick={() => {
                         setActiveAcademicYear(ay.id);
@@ -339,6 +340,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                 <button
                   type="button"
                   role="menuitem"
+                  data-button-style="preserve"
                   onClick={() => {
                     setShowProfileMenu(false);
                     setIsPasswordModalOpen(true);
@@ -350,6 +352,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                 <button
                   type="button"
                   role="menuitem"
+                  data-button-style="preserve"
                   onClick={() => {
                     setShowProfileMenu(false);
                     handleLogout();

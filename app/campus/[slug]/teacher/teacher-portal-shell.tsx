@@ -374,6 +374,7 @@ function SidebarContent({
             <div key={group.id} className="space-y-1">
               {isCollapsible ? (
                 <button
+                  data-button-style="preserve"
                   type="button"
                   onClick={() => toggleGroup(group.id)}
                   aria-expanded={isOpen}
