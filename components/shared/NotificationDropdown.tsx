@@ -161,7 +161,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
             {unreadCount > 0 && (
               <button
                 onClick={markAllRead}
-                className="inline-flex items-center gap-1 text-[11px] text-[#123B5A] hover:text-[#0F2F48] font-semibold hover:underline cursor-pointer"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap px-2 py-1 text-[11px] text-[#123B5A] hover:text-[#0F2F48] font-semibold hover:underline cursor-pointer"
               >
                 <CheckCheck className="w-3.5 h-3.5" />
                 Mark all read
