@@ -161,16 +161,16 @@ export default function StudentFeesPage() {
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-[#E2E8F0] bg-white px-4 py-3 text-xs text-[#64748B]">
         <span className="font-semibold text-[#123B5A]">Payment policies &amp; support:</span>
-        <Link className="text-[#123B5A] underline underline-offset-2" href="/privacy-policy" target="_blank" rel="noreferrer">
+        <Link className="inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-full border border-[#123B5A]/15 bg-white/70 px-3 py-1.5 text-[#123B5A] no-underline shadow-xs backdrop-blur-md transition-all hover:-translate-y-0.5 hover:bg-white/90 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A000]/50" href="/privacy-policy" target="_blank" rel="noreferrer">
           Privacy Policy
         </Link>
-        <Link className="text-[#123B5A] underline underline-offset-2" href="/terms-and-conditions" target="_blank" rel="noreferrer">
+        <Link className="inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-full border border-[#123B5A]/15 bg-white/70 px-3 py-1.5 text-[#123B5A] no-underline shadow-xs backdrop-blur-md transition-all hover:-translate-y-0.5 hover:bg-white/90 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A000]/50" href="/terms-and-conditions" target="_blank" rel="noreferrer">
           Terms &amp; Conditions
         </Link>
-        <Link className="text-[#123B5A] underline underline-offset-2" href="/refund-cancellation" target="_blank" rel="noreferrer">
+        <Link className="inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-full border border-[#123B5A]/15 bg-white/70 px-3 py-1.5 text-[#123B5A] no-underline shadow-xs backdrop-blur-md transition-all hover:-translate-y-0.5 hover:bg-white/90 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A000]/50" href="/refund-cancellation" target="_blank" rel="noreferrer">
           Refund &amp; Cancellation
         </Link>
-        <Link className="text-[#123B5A] underline underline-offset-2" href="/contact" target="_blank" rel="noreferrer">
+        <Link className="inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-full border border-[#123B5A]/15 bg-white/70 px-3 py-1.5 text-[#123B5A] no-underline shadow-xs backdrop-blur-md transition-all hover:-translate-y-0.5 hover:bg-white/90 hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A000]/50" href="/contact" target="_blank" rel="noreferrer">
           Contact Us
         </Link>
       </div>
