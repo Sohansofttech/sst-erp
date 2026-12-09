@@ -34,8 +34,19 @@ export async function GET(req: NextRequest) {
             studentId,
             institutionId: session.institutionId,
           },
-          include: {
-            items: true,
+          // Explicit legacy-safe select (include would request Stage-1 columns).
+          select: {
+            id: true,
+            invoiceNumber: true,
+            title: true,
+            totalAmount: true,
+            paidAmount: true,
+            outstandingAmount: true,
+            dueDate: true,
+            status: true,
+            items: {
+              select: { id: true, invoiceId: true, description: true, amount: true },
+            },
             enrollment: {
               select: {
                 academicYear: { select: { name: true } },
@@ -53,8 +64,19 @@ export async function GET(req: NextRequest) {
             studentId,
             institutionId: session.institutionId,
           },
-          include: {
-            receipt: true,
+          // Explicit legacy-safe select.
+          select: {
+            id: true,
+            amount: true,
+            paymentMethod: true,
+            transactionRef: true,
+            status: true,
+            backendVerified: true,
+            verifiedAt: true,
+            createdAt: true,
+            receipt: {
+              select: { receiptNumber: true, pdfUrl: true },
+            },
             invoice: { select: { invoiceNumber: true, title: true } },
           },
           orderBy: [{ createdAt: "desc" }, { id: "desc" }],

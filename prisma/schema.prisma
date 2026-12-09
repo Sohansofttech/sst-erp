@@ -167,6 +167,13 @@ model Institution {
   feeInvoices           FeeInvoice[]
   feePayments           FeePayment[]
   feeReceipts           FeeReceipt[]
+  feeHeads              FeeHead[]
+  feeSignatureAssets    FeeSignatureAsset[]
+  feeReceiptConfig      FeeReceiptConfig?
+  feeReceiptSequences   FeeReceiptSequence[]
+  cashierSettlements    CashierDailySettlement[]
+  cashierSettlementAdjustments CashierSettlementAdjustment[]
+  notificationDeliveryLogs NotificationDeliveryLog[]
   lmsMaterials          LmsCourseMaterial[]
   assignments           Assignment[]
   assignmentSubmissions AssignmentSubmission[]
@@ -335,6 +342,16 @@ model User {
   revokedCertificates            IssuedCertificate[]        @relation("CertRevokedByUser")
   certificateAuditLogs           CertificateAuditLog[]      @relation("CertAuditPerformedByUser")
 
+  createdFeeHeads                FeeHead[]                  @relation("FeeHeadCreatedByUser")
+  uploadedFeeSignatureAssets     FeeSignatureAsset[]        @relation("FeeSignatureUploadedByUser")
+  updatedFeeReceiptConfigs       FeeReceiptConfig[]         @relation("FeeReceiptConfigSigUpdatedByUser")
+  collectedFeePayments           FeePayment[]               @relation("FeePaymentCollectedByUser")
+  voidedFeePayments              FeePayment[]               @relation("FeePaymentVoidedByUser")
+  cashierDailySettlements        CashierDailySettlement[]   @relation("CashierSettlementUser")
+  submittedCashierSettlements    CashierDailySettlement[]   @relation("CashierSettlementSubmittedByUser")
+  recordedSettlementAdjustments  CashierSettlementAdjustment[] @relation("CashierAdjustmentRecordedByUser")
+  triggeredNotificationLogs      NotificationDeliveryLog[]  @relation("NotificationLogTriggeredByUser")
+
   @@unique([id, institutionId])
   @@index([status])
   @@index([platformRole])
@@ -443,6 +460,7 @@ model AcademicYear {
 
   enrollments     Enrollment[]
   examSchedules   ExamSchedule[]
+  feeInvoices     FeeInvoice[]
 
   @@unique([institutionId, code])
   @@unique([institutionId, name])
@@ -928,6 +946,7 @@ model Student {
   mentoringRecords      MentoringRecord[]
   logBookEntries        LogBookEntry[]
   feedbacks             Feedback[]
+  notificationDeliveryLogs NotificationDeliveryLog[]
 
   @@unique([institutionId, studentUniqueId])
   @@unique([institutionId, rollNumber])
@@ -2646,6 +2665,9 @@ model FeeInvoice {
   divisionId        String?              @db.Uuid
   studentId         String
   enrollmentId      String?              @db.Uuid
+  // Note: academic_years.id is PostgreSQL TEXT (legacy IDs include non-UUID values like "ay_demo_2025_26").
+  // Prisma uses @db.Uuid to match AcademicYear.id while migration SQL creates TEXT and a composite tenant FK.
+  academicYearId    String?              @db.Uuid
   invoiceNumber     String               // e.g. "INV-2025-001"
   title             String               // e.g. "Semester 5 Tuition & Amenities Fee"
   totalAmount       Float
@@ -2660,12 +2682,14 @@ model FeeInvoice {
   division          InstitutionDivision? @relation("DivisionFeeInvoices", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
   student           Student              @relation(fields: [studentId, institutionId], references: [id, institutionId], onDelete: Restrict)
   enrollment        Enrollment?          @relation(fields: [enrollmentId], references: [id], onDelete: SetNull)
+  academicYear      AcademicYear?        @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: Restrict)
   items             FeeInvoiceItem[]
   payments          FeePayment[]
 
   @@unique([institutionId, invoiceNumber])
   @@index([institutionId, studentId])
   @@index([institutionId, divisionId])
+  @@index([institutionId, academicYearId])
   @@map("fee_invoices")
 }
 
@@ -2682,44 +2706,264 @@ model FeeInvoiceItem {
 }
 
 model FeePayment {
-  id               String        @id @default(uuid()) @db.Uuid
-  institutionId    String
-  invoiceId        String @db.Uuid
-  studentId        String
-  amount           Float
-  paymentMethod    String        // "NET_BANKING", "UPI", "CREDIT_CARD", "DEBIT_CARD"
-  transactionRef   String        @unique // Gateway transaction ID
-  gatewayOrderId   String?
-  gatewaySignature String?       // Cryptographic signature from gateway
-  status           String        @default("PENDING") // PENDING, SUCCESS, FAILED
-  verifiedAt       DateTime?
-  backendVerified  Boolean       @default(false)
-  createdAt        DateTime      @default(now())
+  id                String             @id @default(uuid()) @db.Uuid
+  institutionId     String
+  invoiceId         String             @db.Uuid
+  studentId         String
+  amount            Float
+  paymentMethod     String             // "NET_BANKING", "UPI", "CREDIT_CARD", "DEBIT_CARD", "CASH", "BANK_TRANSFER", "CHEQUE"
+  transactionRef    String             @unique // Gateway or counter transaction ID
+  gatewayOrderId    String?
+  gatewaySignature  String?            // Cryptographic signature from gateway
+  status            String             @default("PENDING") // PENDING, SUCCESS, FAILED
+  verifiedAt        DateTime?
+  backendVerified   Boolean            @default(false)
+  createdAt         DateTime           @default(now())
+  paymentDate       DateTime?
+  referenceDate     DateTime?
+  referenceBank     String?
+  paymentSource     String?            // "FEE_ENTRY", "OFFLINE_COUNTER", "ONLINE"
+  collectedByUserId String?
+  collectedByName   String?
+  remarks           String?
+  signatureAssetId  String?
+  particularsJson   Json?
+  voidedAt          DateTime?
+  voidedByUserId    String?
+  voidReason        String?
 
-  institution      Institution   @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  invoice          FeeInvoice    @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
-  student          Student       @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  receipt          FeeReceipt?
+  institution       Institution        @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  invoice           FeeInvoice         @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  student           Student            @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  collectedByUser   User?              @relation("FeePaymentCollectedByUser", fields: [collectedByUserId], references: [id], onDelete: SetNull)
+  voidedByUser      User?              @relation("FeePaymentVoidedByUser", fields: [voidedByUserId], references: [id], onDelete: SetNull)
+  signatureAsset    FeeSignatureAsset? @relation("FeePaymentSignatureAsset", fields: [signatureAssetId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  receipt           FeeReceipt?
+  notificationLogs  NotificationDeliveryLog[]
+  settlementAdjustments CashierSettlementAdjustment[]
 
+  @@unique([id, institutionId])
   @@index([institutionId, studentId])
+  @@index([institutionId, paymentDate])
+  @@index([institutionId, status, createdAt])
+  @@index([institutionId, paymentMethod, createdAt])
   @@map("fee_payments")
 }
 
 model FeeReceipt {
-  id            String      @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  feePaymentId  String @db.Uuid      @unique
-  receiptNumber String      // e.g. "REC-2025-8831"
-  issuedDate    DateTime    @default(now())
-  amountPaid    Float
-  paymentMode   String
-  pdfUrl        String?
+  id               String             @id @default(uuid()) @db.Uuid
+  // Note: existing FeeReceipt.institutionId is @db.Uuid in Prisma while PostgreSQL column is TEXT.
+  institutionId    String             @db.Uuid
+  feePaymentId     String             @db.Uuid @unique
+  receiptNumber    String             // e.g. "REC-2025-8831" or "CSA26-27/000022"
+  issuedDate       DateTime           @default(now())
+  amountPaid       Float
+  paymentMode      String
+  pdfUrl           String?
+  copyMode         String?            // "SINGLE", "DUAL"
+  generatedByName  String?
+  amountInWords    String?
+  signatureAssetId String?
 
-  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  feePayment    FeePayment  @relation(fields: [feePaymentId], references: [id], onDelete: Cascade)
+  institution      Institution        @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  feePayment       FeePayment         @relation(fields: [feePaymentId], references: [id], onDelete: Cascade)
+  signatureAsset   FeeSignatureAsset? @relation("FeeReceiptSignatureAsset", fields: [signatureAssetId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  notificationLogs NotificationDeliveryLog[]
 
   @@unique([institutionId, receiptNumber])
+  @@unique([id, institutionId])
   @@map("fee_receipts")
+}
+
+model FeeHead {
+  id                 String      @id @default(uuid())
+  institutionId      String
+  code               String
+  name               String
+  description        String?
+  defaultAmountPaise BigInt      @default(0)
+  sortOrder          Int         @default(0)
+  isActive           Boolean     @default(true)
+  createdByUserId    String?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+
+  institution        Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  createdByUser      User?       @relation("FeeHeadCreatedByUser", fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  @@unique([institutionId, code])
+  @@index([institutionId, isActive, sortOrder])
+  @@map("fee_heads")
+}
+
+model FeeSignatureAsset {
+  id               String             @id @default(uuid())
+  institutionId    String
+  uploadedByUserId String?
+  label            String?
+  mimeType         String             @default("image/png")
+  byteLength       Int
+  sha256           String
+  storageProvider  String             @default("DB_DEDUPLICATED") // "DB_DEDUPLICATED", "LOCAL_UPLOAD", "SUPABASE_STORAGE"
+  storageKey       String?
+  imageBase64      String?
+  isActive         Boolean            @default(true)
+  createdAt        DateTime           @default(now())
+
+  institution       Institution        @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  uploadedByUser    User?              @relation("FeeSignatureUploadedByUser", fields: [uploadedByUserId], references: [id], onDelete: SetNull)
+  defaultForConfigs FeeReceiptConfig[] @relation("FeeReceiptConfigDefaultSig")
+  feePayments       FeePayment[]       @relation("FeePaymentSignatureAsset")
+  feeReceipts       FeeReceipt[]       @relation("FeeReceiptSignatureAsset")
+
+  @@unique([institutionId, sha256])
+  @@unique([id, institutionId])
+  @@index([institutionId, isActive])
+  @@map("fee_signature_assets")
+}
+
+model FeeReceiptConfig {
+  id                             String             @id @default(uuid())
+  institutionId                  String             @unique
+  receiptPrefix                  String             @default("REC")
+  includeAcademicYearInNumber    Boolean            @default(true)
+  sequencePadding                Int                @default(6)
+  resetPerAcademicPeriod         Boolean            @default(false)
+  defaultCopyMode                String             @default("DUAL") // "SINGLE", "DUAL"
+  receiptHeading                 String             @default("Academic Fee")
+  headerSubtitle                 String?
+  copyLabelPrimary               String             @default("COLLEGE COPY")
+  copyLabelSecondary             String             @default("STUDENT COPY")
+  singleCopyTopLabel             String             @default("STUDENT DUPLICATE COPY")
+  jurisdictionText               String?
+  legalExemptionNote             String?
+  computerGeneratedNote          String?
+  signatoryLabel                 String?
+  showGeneratedBy                Boolean            @default(true)
+  showWatermark                  Boolean            @default(true)
+  defaultSignatureAssetId        String?
+  authorizedSignatureUpdatedAt   DateTime?
+  authorizedSignatureUpdatedById String?
+  createdAt                      DateTime           @default(now())
+  updatedAt                      DateTime           @updatedAt
+
+  institution                    Institution        @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  defaultSignatureAsset          FeeSignatureAsset? @relation("FeeReceiptConfigDefaultSig", fields: [defaultSignatureAssetId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  authorizedSignatureUpdatedBy   User?              @relation("FeeReceiptConfigSigUpdatedByUser", fields: [authorizedSignatureUpdatedById], references: [id], onDelete: SetNull)
+
+  @@map("fee_receipt_configs")
+}
+
+model FeeReceiptSequence {
+  id                  String      @id @default(uuid())
+  institutionId       String
+  periodKey           String      // e.g. "GLOBAL", "AY:2026-27", "FY:2026-27"
+  nextSequence        Int         @default(1)
+  lastAllocatedNumber String?
+  lastAllocatedAt     DateTime?
+  createdAt           DateTime    @default(now())
+  updatedAt           DateTime    @updatedAt
+
+  institution         Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+
+  @@unique([institutionId, periodKey])
+  @@map("fee_receipt_sequences")
+}
+
+model CashierDailySettlement {
+  id                      String                        @id @default(uuid())
+  institutionId           String
+  businessDate            String                        // YYYY-MM-DD in institution local timezone
+  settlementScope         String                        @default("INSTITUTION") // "INSTITUTION" | "CASHIER"
+  scopeKey                String                        @default("INSTITUTION") // "INSTITUTION" or cashier userId
+  cashierUserId           String?
+  cashierName             String
+  submittedByUserId       String?
+  cashCollectedPaise      BigInt                        @default(0)
+  upiCollectedPaise       BigInt                        @default(0)
+  neftCollectedPaise      BigInt                        @default(0)
+  cardCollectedPaise      BigInt                        @default(0)
+  otherCollectedPaise     BigInt                        @default(0)
+  refundsTotalPaise       BigInt                        @default(0)
+  cashRefundsPaise        BigInt                        @default(0)
+  expectedDrawerCashPaise BigInt                        @default(0) // cashCollectedPaise - cashRefundsPaise
+  netCollectedPaise       BigInt                        @default(0)
+  physicalCashPaise       BigInt                        @default(0)
+  discrepancyPaise        BigInt                        @default(0) // physicalCashPaise - expectedDrawerCashPaise
+  transactionCount        Int                           @default(0)
+  pendingCount            Int                           @default(0)
+  pendingAmountPaise      BigInt                        @default(0)
+  failedCount             Int                           @default(0)
+  unverifiedCount         Int                           @default(0)
+  unverifiedAmountPaise   BigInt                        @default(0)
+  reconciledCashierCount  Int?
+  notes                   String?
+  status                  String                        @default("CLOSED") // "CLOSED" (immutable)
+  submittedAt             DateTime                      @default(now())
+  createdAt               DateTime                      @default(now())
+
+  institution             Institution                   @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  cashierUser             User?                         @relation("CashierSettlementUser", fields: [cashierUserId], references: [id], onDelete: SetNull)
+  submittedByUser         User?                         @relation("CashierSettlementSubmittedByUser", fields: [submittedByUserId], references: [id], onDelete: SetNull)
+  adjustments             CashierSettlementAdjustment[]
+
+  @@unique([institutionId, businessDate, scopeKey])
+  @@unique([id, institutionId])
+  @@index([institutionId, settlementScope, businessDate])
+  @@index([institutionId, submittedAt])
+  @@map("cashier_daily_settlements")
+}
+
+model CashierSettlementAdjustment {
+  id               String                 @id @default(uuid())
+  institutionId    String
+  settlementId     String
+  businessDate     String                 // YYYY-MM-DD
+  adjustmentType   String                 // "POST_CLOSE_PAYMENT" | "POST_CLOSE_REFUND" | "CASH_VARIANCE_EXPLANATION" | "RECONCILIATION_CORRECTION"
+  deltaAmountPaise BigInt
+  relatedPaymentId String?                @db.Uuid
+  reason           String
+  recordedByUserId String?
+  recordedByName   String
+  createdAt        DateTime               @default(now())
+
+  institution      Institution            @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  settlement       CashierDailySettlement @relation(fields: [settlementId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  relatedPayment   FeePayment?            @relation(fields: [relatedPaymentId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  recordedByUser   User?                  @relation("CashierAdjustmentRecordedByUser", fields: [recordedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([institutionId, businessDate, createdAt])
+  @@index([settlementId, institutionId])
+  @@map("cashier_settlement_adjustments")
+}
+
+model NotificationDeliveryLog {
+  id                String      @id @default(uuid())
+  institutionId     String
+  studentId         String?
+  feePaymentId      String?     @db.Uuid
+  feeReceiptId      String?     @db.Uuid
+  channel           String      // "WHATSAPP", "SMS", "EMAIL", "IN_APP"
+  purpose           String      // "FEE_RECEIPT", "DEFAULTER_REMINDER"
+  recipientMasked   String?
+  providerName      String?     // "UNCONFIGURED", "RESEND", etc.
+  status            String      // "DISABLED", "QUEUED", "SENT", "FAILED"
+  errorMessage      String?
+  creditsUsed       Int         @default(0)
+  triggeredByUserId String?
+  createdAt         DateTime    @default(now())
+
+  institution       Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  student           Student?    @relation(fields: [studentId], references: [id], onDelete: SetNull)
+  feePayment        FeePayment? @relation(fields: [feePaymentId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  feeReceipt        FeeReceipt? @relation(fields: [feeReceiptId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  triggeredByUser   User?       @relation("NotificationLogTriggeredByUser", fields: [triggeredByUserId], references: [id], onDelete: SetNull)
+
+  @@index([institutionId, createdAt])
+  @@index([institutionId, status, channel])
+  @@index([feePaymentId, institutionId])
+  @@index([feeReceiptId, institutionId])
+  @@map("notification_delivery_logs")
 }
 
 // -------------------------------------------------------------

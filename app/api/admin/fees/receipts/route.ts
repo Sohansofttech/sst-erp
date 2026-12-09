@@ -8,6 +8,11 @@ import {
 import { PERMISSIONS } from "@/lib/security/rbac";
 import { requireReadReq } from "@/lib/security/support-access";
 import { isValidUuid } from "@/lib/utils/credential-helpers";
+import {
+  loadReceiptPdfModel,
+  renderFeeReceiptHtml,
+  renderFeeReceiptPdf,
+} from "@/lib/services/fee-receipt-pdf.service";
 
 function readText(value: unknown, maxLength = 64) {
   if (typeof value !== "string") return "";
@@ -32,156 +37,36 @@ export async function GET(req: NextRequest) {
     const invoiceId = readText(params.get("invoiceId"), 64);
     const receiptNumber = readText(params.get("receiptNumber"), 64);
     const download = params.get("download") === "1";
+    const print = params.get("print") === "1";
     const page = readInt(params.get("page"), 1);
     const pageSize = readInt(params.get("pageSize"), 20);
 
-    // PDF download path
-    if (download && receiptNumber) {
-      const receipt = await db.feeReceipt.findFirst({
-        where: {
-          institutionId,
-          receiptNumber,
-          feePayment: {
-            institutionId,
-          },
-        },
-        select: {
-          id: true,
-          receiptNumber: true,
-          amountPaid: true,
-          paymentMode: true,
-          issuedDate: true,
-          institution: {
-            select: { name: true },
-          },
-          feePayment: {
-            select: {
-              studentId: true,
-              invoiceId: true,
-              transactionRef: true,
-              status: true,
-              student: {
-                select: {
-                  fullName: true,
-                  firstName: true,
-                  lastName: true,
-                  studentUniqueId: true,
-                  rollNumber: true,
-                  admissionNumber: true,
-                  currentClass: { select: { name: true } },
-                  currentSectionRel: { select: { name: true } },
-                },
-              },
-              invoice: {
-                select: {
-                  invoiceNumber: true,
-                  title: true,
-                  totalAmount: true,
-                  paidAmount: true,
-                  outstandingAmount: true,
-                },
-              },
-            },
-          },
-        },
-      });
-
-      if (!receipt) {
+    // PDF download / print-ready HTML path — shared institution-scoped renderer.
+    if ((download || print) && receiptNumber) {
+      const model = await loadReceiptPdfModel({ institutionId, receiptNumber });
+      if (!model) {
         return NextResponse.json(
           { success: false, error: "Receipt not found in this institution." },
           { status: 404 },
         );
       }
 
-      const { default: PDFDocument } = await import("pdfkit");
-      const doc = new PDFDocument({ margin: 50, size: "A4" });
-
-      const buffers: Buffer[] = [];
-      doc.on("data", (chunk: Buffer) => buffers.push(Buffer.from(chunk)));
-      const pdfCompleted = new Promise<Buffer>((resolve, reject) => {
-        doc.on("end", () => resolve(Buffer.concat(buffers)));
-        doc.on("error", reject);
-      });
-
-      const institutionName = receipt.institution?.name || "SST ERP";
-      const studentName =
-        receipt.feePayment.student.fullName ||
-        [receipt.feePayment.student.firstName, receipt.feePayment.student.lastName]
-          .filter(Boolean)
-          .join(" ") ||
-        "Student";
-      const formatInr = (value: number | null | undefined) =>
-        `INR ${Number(value || 0).toLocaleString("en-IN", {
-          minimumFractionDigits: 2,
-          maximumFractionDigits: 2,
-        })}`;
-
-      // Header
-      doc.fontSize(22).font("Helvetica-Bold").fillColor("#123B5A");
-      doc.text(institutionName, 50, 45, { align: "left" });
-      doc.fontSize(10).fillColor("#64748B");
-      doc.text("Fee Collection Receipt", 50, 70, { align: "right" });
-
-      // Institution info
-      doc.fontSize(12).fillColor("#1E293B").font("Helvetica-Bold");
-      doc.text("OFFICIAL FEE PAYMENT RECEIPT", 50, 95);
-
-      // Receipt details table
-      const startY = 130;
-      const rows: Array<[string, string]> = [
-        ["Receipt Number", receipt.receiptNumber],
-        ["Invoice Number", receipt.feePayment.invoice.invoiceNumber],
-        ["Student Name", studentName],
-        [
-          "Student ID",
-          receipt.feePayment.student.studentUniqueId ||
-            receipt.feePayment.student.rollNumber ||
-            "N/A",
-        ],
-        ["Admission Number", receipt.feePayment.student.admissionNumber || "N/A"],
-        [
-          "Class / Section",
-          `${receipt.feePayment.student.currentClass?.name || "N/A"} / ${receipt.feePayment.student.currentSectionRel?.name || "N/A"}`,
-        ],
-        ["Payment Method", receipt.paymentMode],
-        ["Reference", receipt.feePayment.transactionRef],
-        ["Date / Time", new Date(receipt.issuedDate).toLocaleString("en-IN")],
-        ["Amount Paid", formatInr(receipt.amountPaid)],
-        ["Invoice Title", receipt.feePayment.invoice.title],
-        ["Invoice Total", formatInr(receipt.feePayment.invoice.totalAmount)],
-        [
-          "Remaining Balance",
-          formatInr(receipt.feePayment.invoice.outstandingAmount),
-        ],
-        ["Status", receipt.feePayment.status],
-        ["Collected By", "Authenticated Accountant"],
-      ];
-
-      let y = startY;
-      for (const [label, value] of rows) {
-        doc.fontSize(9).font("Helvetica-Bold").fillColor("#475569");
-        doc.text(label, 50, y, { width: 150, align: "left" });
-        doc.fontSize(9).font("Helvetica").fillColor("#1E293B");
-        doc.text(value, 170, y, { width: 370, align: "left" });
-        y += 18;
+      if (print) {
+        return new NextResponse(renderFeeReceiptHtml(model, { autoPrint: true }), {
+          status: 200,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+          },
+        });
       }
 
-      y += 10;
-      doc.fontSize(8).fillColor("#64748B");
-      doc.text(
-        `This receipt is generated by ${institutionName} and is valid for fee payment records.`,
-        50,
-        y,
-      );
-
-      doc.end();
-      const pdfBuffer = await pdfCompleted;
-
+      const pdfBuffer = await renderFeeReceiptPdf(model);
       return new NextResponse(new Uint8Array(pdfBuffer), {
         status: 200,
         headers: {
           "Content-Type": "application/pdf",
-          "Content-Disposition": `attachment; filename="receipt-${receipt.receiptNumber}.pdf"`,
+          "Content-Disposition": `attachment; filename="receipt-${model.receipt.receiptNumber}.pdf"`,
           "Content-Length": pdfBuffer.length.toString(),
         },
       });

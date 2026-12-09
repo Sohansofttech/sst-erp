@@ -1,7 +1,11 @@
-import crypto from "node:crypto";
 import db from "@/lib/db";
 import { BillingIntegrationError } from "@/lib/billing/razorpay";
 import { lockFeeInvoiceForUpdate } from "@/lib/db/concurrency";
+import {
+  detectFeeSchemaCapabilities,
+  LEGACY_FEE_PAYMENT_SELECT,
+} from "@/lib/fees/schema-capabilities";
+import { issueReceiptForPayment } from "./fee-receipt.service";
 
 function paymentMethodLabel(method: unknown) {
   if (typeof method !== "string") return "RAZORPAY";
@@ -21,13 +25,13 @@ export async function settleCapturedFeePayment(input: {
   gatewaySignature?: string;
 }) {
   return db.$transaction(async (tx) => {
+    const caps = await detectFeeSchemaCapabilities(tx);
     const payment = await tx.feePayment.findFirst({
       where: {
         gatewayOrderId: input.orderId,
       },
-      include: {
-        invoice: true,
-      },
+      // Legacy-safe: `include`/no-select would request Stage-1 columns.
+      select: LEGACY_FEE_PAYMENT_SELECT,
     });
 
     if (!payment) {
@@ -38,9 +42,21 @@ export async function settleCapturedFeePayment(input: {
     const [lockedInvoice, lockedPayment] = await Promise.all([
       tx.feeInvoice.findFirst({
         where: { id: payment.invoiceId, institutionId: payment.institutionId },
+        select: {
+          id: true,
+          institutionId: true,
+          studentId: true,
+          invoiceNumber: true,
+          title: true,
+          totalAmount: true,
+          paidAmount: true,
+          outstandingAmount: true,
+          status: true,
+        },
       }),
       tx.feePayment.findFirst({
         where: { id: payment.id, institutionId: payment.institutionId },
+        select: LEGACY_FEE_PAYMENT_SELECT,
       }),
     ]);
     if (!lockedInvoice) {
@@ -92,7 +108,11 @@ export async function settleCapturedFeePayment(input: {
         status: "SUCCESS",
         backendVerified: true,
         verifiedAt: new Date(),
+        ...(caps.feePaymentExtended
+          ? { paymentDate: new Date(), paymentSource: "ONLINE" }
+          : {}),
       },
+      select: LEGACY_FEE_PAYMENT_SELECT,
     });
 
     await tx.feeInvoice.update({
@@ -102,24 +122,17 @@ export async function settleCapturedFeePayment(input: {
         outstandingAmount,
         status: outstandingAmount <= 0 ? "PAID" : "PARTIAL",
       },
+      select: { id: true },
     });
 
-    let receipt = await tx.feeReceipt.findUnique({
-      where: { feePaymentId: payment.id },
+    const receipt = await issueReceiptForPayment(tx, {
+      institutionId: payment.institutionId,
+      feePaymentId: updatedPayment.id,
+      amountPaid: amount,
+      paymentMode: updatedPayment.paymentMethod,
+      issuedAt: new Date(),
+      generatedByName: "Online Payment",
     });
-    if (!receipt) {
-      const receiptNumber = `REC-${new Date().getFullYear()}-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
-      receipt = await tx.feeReceipt.create({
-        data: {
-          institutionId: payment.institutionId,
-          feePaymentId: updatedPayment.id,
-          receiptNumber,
-          amountPaid: amount,
-          paymentMode: updatedPayment.paymentMethod,
-          pdfUrl: `/receipts/${receiptNumber}.pdf`,
-        },
-      });
-    }
 
     return {
       alreadyProcessed: false,
@@ -133,6 +146,7 @@ export async function settleCapturedFeePayment(input: {
 export async function markFeePaymentFailed(orderId: string) {
   const payment = await db.feePayment.findFirst({
     where: { gatewayOrderId: orderId },
+    select: { id: true, status: true },
   });
   if (!payment) return { alreadyProcessed: true };
   if (payment.status === "SUCCESS") return { alreadyProcessed: true };
@@ -142,6 +156,7 @@ export async function markFeePaymentFailed(orderId: string) {
       status: "FAILED",
       backendVerified: false,
     },
+    select: { id: true },
   });
   return { alreadyProcessed: false };
 }

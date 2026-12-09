@@ -146,6 +146,7 @@ const keys = deriveImportKeys(row.data, institutionId);
             outstandingAmount: newOutstanding,
             status: newOutstanding <= 0 ? "PAID" : newPaid > 0 ? "PARTIAL" : "UNPAID",
           },
+          select: { id: true },
         });
 
         result.created++;

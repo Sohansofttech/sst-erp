@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -113,6 +113,15 @@ export function OfflineFeeCounter({
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string>("");
   const [paymentMode, setPaymentMode] = useState<"CASH" | "CARD" | "UPI">("CASH");
   const [amountToCollect, setAmountToCollect] = useState<string>("");
+  // Stable per-attempt idempotency key: reused across retries of the same
+  // collection attempt, cleared after success or when the invoice changes.
+  const submissionKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    // Reusing the key keeps retries idempotent; a new student/invoice starts a
+    // fresh attempt.
+    submissionKeyRef.current = null;
+  }, [selectedStudentId, selectedInvoiceId]);
 
   // Cash state
   const [cashRemarks, setCashRemarks] = useState("");
@@ -323,8 +332,7 @@ export function OfflineFeeCounter({
     }
 
     let apiMethod = "CASH";
-    let txRef = "";
-    let confirmed = false;
+    const methodDetails: Record<string, string> = {};
 
     if (paymentMode === "CASH") {
       if (!cashConfirmed) {
@@ -332,7 +340,7 @@ export function OfflineFeeCounter({
         return;
       }
       apiMethod = "CASH";
-      confirmed = true;
+      if (cashRemarks.trim()) methodDetails.counterReference = cashRemarks.trim();
     } else if (paymentMode === "CARD") {
       if (!posConfirmed) {
         setErrorMsg("Please confirm that the physical POS terminal approved the transaction.");
@@ -342,9 +350,11 @@ export function OfflineFeeCounter({
         setErrorMsg("Please enter the POS transaction reference.");
         return;
       }
-      apiMethod = "CREDIT_CARD";
-      txRef = posRef.trim();
-      confirmed = true;
+      apiMethod = "CARD_POS";
+      methodDetails.reference = posRef.trim();
+      if (posTerminalId.trim()) methodDetails.terminalId = posTerminalId.trim();
+      if (cardNetwork.trim()) methodDetails.cardNetwork = cardNetwork.trim();
+      if (posAuthCode.trim()) methodDetails.authCode = posAuthCode.trim();
     } else if (paymentMode === "UPI") {
       if (!upiVerified) {
         setErrorMsg("Please verify the UPI transaction in the bank/merchant app before confirming.");
@@ -355,28 +365,27 @@ export function OfflineFeeCounter({
         return;
       }
       apiMethod = "UPI";
-      txRef = upiUtr.trim();
-      confirmed = true;
+      methodDetails.reference = upiUtr.trim();
     }
 
     setSubmitting(true);
     try {
-      const idempotencyKey = `COUNTER-${activeInvoice.id}-${paymentMode}-${Date.now()}`;
-      const res = await fetch("/api/admin/fees", {
+      // Stable across retries: never use Date.now() here, otherwise a retried
+      // submission would bypass duplicate protection.
+      if (!submissionKeyRef.current) {
+        submissionKeyRef.current = globalThis.crypto.randomUUID();
+      }
+      const idempotencyKey = submissionKeyRef.current;
+      const res = await fetch("/api/admin/fees/collection", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          type: "PAYMENT",
           invoiceId: activeInvoice.id,
           studentId: activeStudent.studentId,
           amount: amt,
           paymentMethod: apiMethod,
-          transactionRef: txRef || undefined,
-          confirmed,
+          methodDetails,
           remarks: paymentMode === "CASH" ? cashRemarks.trim() || undefined : undefined,
-          terminalId: paymentMode === "CARD" ? posTerminalId.trim() || undefined : undefined,
-          cardNetwork: paymentMode === "CARD" ? cardNetwork : undefined,
-          authCode: paymentMode === "CARD" ? posAuthCode.trim() || undefined : undefined,
           idempotencyKey,
         }),
       });
@@ -387,9 +396,19 @@ export function OfflineFeeCounter({
       }
 
       const data = json.data;
-      setSuccessMsg(
-        `Payment confirmed! Receipt ${data.receipt?.receiptNumber || ""} generated.`
-      );
+      const isPending = data.status === "PENDING";
+      if (isPending) {
+        setSuccessMsg(
+          "Payment recorded as PENDING verification. It will be counted only after an authorised cashier verifies the reference."
+        );
+      } else {
+        setSuccessMsg(
+          `Payment confirmed! Receipt ${data.receipt?.receiptNumber || ""} generated.`
+        );
+      }
+      // Clear the attempt key only after a confirmed response so a failed
+      // network retry reuses the same idempotency key.
+      submissionKeyRef.current = null;
       setCashRemarks("");
       setCashConfirmed(false);
       setPosRef("");
@@ -401,7 +420,7 @@ export function OfflineFeeCounter({
 
       await onRefreshData(reportDate);
 
-      if (data.receipt) {
+      if (!isPending && data.receipt) {
         onReceiptReady({
           receiptNumber: data.receipt.receiptNumber,
           studentName: activeStudent.fullName,
@@ -414,8 +433,8 @@ export function OfflineFeeCounter({
           previousPaid: data.previousPaid ?? activeInvoice.paidAmount,
           remainingBalance:
             data.remainingBalance ?? Math.max(0, activeInvoice.outstandingAmount - amt),
-          transactionRef: data.payment?.transactionRef || txRef || "CASH",
-          cashierName: data.cashierUserId || "Fee Counter Staff",
+          transactionRef: data.payment?.transactionRef || methodDetails.reference || "CASH",
+          cashierName: data.collectorName || "Fee Counter Staff",
         });
       }
     } catch {
@@ -811,14 +830,14 @@ export function OfflineFeeCounter({
                   </div>
 
                   {/* Method Switcher */}
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <button
                       type="button"
                       onClick={() => {
                         setPaymentMode("CASH");
                         setErrorMsg(null);
                       }}
-                      className={`p-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 cursor-pointer ${
+                      className={`p-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap ${
                         paymentMode === "CASH"
                           ? "border-[#123B5A] bg-[#123B5A] text-white"
                           : "border-[#E2E8F0] bg-white text-[#1E293B]"
@@ -832,7 +851,7 @@ export function OfflineFeeCounter({
                         setPaymentMode("CARD");
                         setErrorMsg(null);
                       }}
-                      className={`p-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 cursor-pointer ${
+                      className={`p-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap ${
                         paymentMode === "CARD"
                           ? "border-[#123B5A] bg-[#123B5A] text-white"
                           : "border-[#E2E8F0] bg-white text-[#1E293B]"
@@ -846,7 +865,7 @@ export function OfflineFeeCounter({
                         setPaymentMode("UPI");
                         setErrorMsg(null);
                       }}
-                      className={`p-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 cursor-pointer ${
+                      className={`p-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap ${
                         paymentMode === "UPI"
                           ? "border-[#123B5A] bg-[#123B5A] text-white"
                           : "border-[#E2E8F0] bg-white text-[#1E293B]"

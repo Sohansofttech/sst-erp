@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, Suspense } from "react";
+import React, { useState, useEffect, useCallback, useRef, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -76,6 +76,7 @@ export default function FeesFinancePage() {
     collectionRate: 0,
   });
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [activeTab, setActiveTab] = useState<
@@ -111,6 +112,12 @@ export default function FeesFinancePage() {
   // Payment Form
   const [paymentAmount, setPaymentAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("UPI");
+  const [paymentReference, setPaymentReference] = useState("");
+  const [paymentBankName, setPaymentBankName] = useState("");
+  const [paymentInstrumentDate, setPaymentInstrumentDate] = useState(
+    () => new Date().toISOString().slice(0, 10),
+  );
+  const paymentIdempotencyKeyRef = useRef<string | null>(null);
   const [dailyCollection, setDailyCollection] = useState<DailyCollectionSummary | null>(null);
   const [upiConfig, setUpiConfig] = useState<UpiConfigState>({
     upiId: null,
@@ -131,6 +138,15 @@ export default function FeesFinancePage() {
       const query = searchParams.toString() ? `?${searchParams.toString()}` : "";
       const res = await fetch(`/api/admin/fees${query}`);
       const json = await res.json();
+      if (!res.ok || !json.success) {
+        // Surface the backend failure instead of showing a silent zeroed dashboard.
+        setLoadError(
+          json?.error ||
+            `Failed to load fee data (HTTP ${res.status}). Please refresh.`,
+        );
+        return;
+      }
+      setLoadError(null);
       if (json.success && json.data) {
         setInvoices(json.data.invoices || []);
         setStructures(json.data.structures || []);
@@ -147,6 +163,9 @@ export default function FeesFinancePage() {
       }
     } catch (err) {
       console.warn("Failed to load fee invoices from backend:", err);
+      setLoadError(
+        "Could not reach the fee service. Check your connection and refresh.",
+      );
     } finally {
       setLoading(false);
     }
@@ -253,22 +272,72 @@ export default function FeesFinancePage() {
     e.preventDefault();
     if (!selectedInvoice || !paymentAmount) return;
 
+    const canonicalMethod =
+      paymentMethod === "NET_BANKING"
+        ? "BANK_TRANSFER"
+        : paymentMethod === "CREDIT_CARD" || paymentMethod === "DEBIT_CARD"
+          ? "CARD_POS"
+          : paymentMethod;
+
+    const reference = paymentReference.trim();
+    const bankName = paymentBankName.trim();
+    const instrumentDate = paymentInstrumentDate;
+
+    const methodDetails: Record<string, string> = {};
+    if (canonicalMethod === "CASH") {
+      if (reference) methodDetails.counterReference = reference;
+    } else if (canonicalMethod === "CHEQUE") {
+      if (!reference || !bankName) {
+        alert("Cheque / DD number and bank name are required.");
+        return;
+      }
+      methodDetails.chequeNumber = reference;
+      methodDetails.bankName = bankName;
+      methodDetails.chequeDate = instrumentDate;
+    } else if (canonicalMethod === "BANK_TRANSFER") {
+      if (!reference) {
+        alert("Bank transfer reference (UTR) is required.");
+        return;
+      }
+      methodDetails.reference = reference;
+      methodDetails.bankName = bankName;
+      methodDetails.transferDate = instrumentDate;
+    } else {
+      if (!reference) {
+        alert("A transaction reference (UTR / POS reference) is required.");
+        return;
+      }
+      methodDetails.reference = reference;
+    }
+
     try {
-      const res = await fetch("/api/admin/fees", {
+      if (!paymentIdempotencyKeyRef.current) {
+        paymentIdempotencyKeyRef.current = globalThis.crypto.randomUUID();
+      }
+      const res = await fetch("/api/admin/fees/collection", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          type: "PAYMENT",
-          invoiceId: selectedInvoice.id,
           studentId: selectedInvoice.studentId,
+          invoiceId: selectedInvoice.id,
           amount: paymentAmount,
-          paymentMethod,
+          paymentMethod: canonicalMethod,
+          methodDetails,
+          idempotencyKey: paymentIdempotencyKeyRef.current,
         }),
       });
       const data = await res.json();
       if (data.success) {
+        paymentIdempotencyKeyRef.current = null;
         setIsPaymentModalOpen(false);
         setSelectedInvoice(null);
+        setPaymentReference("");
+        setPaymentBankName("");
+        if (data.data?.status === "PENDING") {
+          alert(
+            "Payment recorded as PENDING verification. No receipt has been issued yet.",
+          );
+        }
         fetchFeeData();
       } else {
         alert(data.error || "Payment recording failed.");
@@ -311,6 +380,20 @@ export default function FeesFinancePage() {
           </Button>
         </div>
       </div>
+
+      {loadError && (
+        <div className="flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-sm text-[#B91C1C]">
+          <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+          <span className="flex-1">{loadError}</span>
+          <button
+            type="button"
+            className="text-xs font-semibold underline underline-offset-2"
+            onClick={() => fetchFeeData()}
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Financial Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -383,7 +466,7 @@ export default function FeesFinancePage() {
       <Suspense fallback={null}>
         <FeeViewParamSyncInner onTabReset={handleResetToDashboard} onViewChange={setCollectionView} />
       </Suspense>
-      <div className="inline-flex flex-wrap items-center gap-1.5 rounded-xl bg-[#F1F5F9] p-1.5 border border-[#E2E8F0]">
+      <div className="flex w-full max-w-full flex-wrap items-center gap-1.5 rounded-xl bg-[#F1F5F9] p-1.5 border border-[#E2E8F0]">
         {[
           { id: "overview", label: "Overview", icon: TrendingUp },
           { id: "invoices", label: `Invoices (${invoices.length})`, icon: CreditCard },
@@ -400,7 +483,7 @@ export default function FeesFinancePage() {
               type="button"
               key={tab.id}
               onClick={() => handleSelectTab(tab.id as typeof FEES_TABS[number])}
-              className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-all cursor-pointer ${
                 activeTab === tab.id
                   ? "bg-[#123B5A] text-white shadow-xs"
                   : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
@@ -468,11 +551,12 @@ export default function FeesFinancePage() {
       {activeTab === "collection" && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-white p-2">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">
               <Button
                 type="button"
                 size="sm"
                 variant={collectionView === "workspace" ? "primary" : "outline"}
+                className="whitespace-nowrap"
                 onClick={() => handleSelectCollectionView("workspace")}
               >
                 Accountant Collection Workspace
@@ -481,6 +565,7 @@ export default function FeesFinancePage() {
                 type="button"
                 size="sm"
                 variant={collectionView === "counter" ? "primary" : "outline"}
+                className="whitespace-nowrap"
                 onClick={() => handleSelectCollectionView("counter")}
               >
                 Offline Counter (Cash / POS / UPI QR)
@@ -833,6 +918,10 @@ export default function FeesFinancePage() {
                                 onClick={() => {
                                   setSelectedInvoice(inv);
                                   setPaymentAmount(String(inv.outstandingAmount));
+                                  setPaymentReference("");
+                                  setPaymentBankName("");
+                                  setPaymentInstrumentDate(new Date().toISOString().slice(0, 10));
+                                  paymentIdempotencyKeyRef.current = null;
                                   setIsPaymentModalOpen(true);
                                 }}
                               >
@@ -1164,55 +1253,55 @@ export default function FeesFinancePage() {
         {selectedReceipt && (
           <div className="space-y-4 text-xs">
             <div className="p-4 bg-white border border-[#CBD5E1] rounded-lg space-y-3 font-sans">
-              <div className="flex items-center justify-between border-b pb-3 border-[#E2E8F0]">
-                <div>
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b pb-3 border-[#E2E8F0]">
+                <div className="min-w-0">
                   <h4 className="text-sm font-extrabold text-[#123B5A]">SST ERP INSTITUTIONAL CASHIER</h4>
                   <p className="text-[10px] text-[#64748B]">Official Electronic Fee Payment Acknowledgement</p>
                 </div>
                 <Badge variant="success">PAYMENT SUCCESS</Badge>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                <div className="min-w-0">
                   <p className="text-[#64748B]">Receipt Number:</p>
-                  <p className="font-mono font-bold text-[#1E293B]">{selectedReceipt.receiptNumber}</p>
+                  <p className="font-mono font-bold text-[#1E293B] break-all">{selectedReceipt.receiptNumber}</p>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <p className="text-[#64748B]">Invoice Reference:</p>
-                  <p className="font-mono font-bold text-[#1E293B]">{selectedReceipt.invoiceNumber}</p>
+                  <p className="font-mono font-bold text-[#1E293B] break-all">{selectedReceipt.invoiceNumber}</p>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <p className="text-[#64748B]">Student Name:</p>
-                  <p className="font-semibold text-[#1E293B]">{selectedReceipt.studentName}</p>
+                  <p className="font-semibold text-[#1E293B] break-words">{selectedReceipt.studentName}</p>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <p className="text-[#64748B]">USN / Roll Number:</p>
-                  <p className="font-mono font-semibold text-[#1E293B]">{selectedReceipt.studentRoll}</p>
+                  <p className="font-mono font-semibold text-[#1E293B] break-all">{selectedReceipt.studentRoll}</p>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <p className="text-[#64748B]">Payment Mode:</p>
                   <p className="font-semibold text-[#1E293B]">{selectedReceipt.paymentMethod}</p>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <p className="text-[#64748B]">Transaction Reference:</p>
-                  <p className="font-mono text-[11px] text-[#1E293B]">{selectedReceipt.transactionRef}</p>
+                  <p className="font-mono text-[11px] text-[#1E293B] break-all">{selectedReceipt.transactionRef}</p>
                 </div>
                 {selectedReceipt.classSection && (
-                  <div>
+                  <div className="min-w-0">
                     <p className="text-[#64748B]">Class &amp; Section:</p>
                     <p className="font-semibold text-[#1E293B]">{selectedReceipt.classSection}</p>
                   </div>
                 )}
                 {selectedReceipt.cashierName && (
-                  <div>
+                  <div className="min-w-0">
                     <p className="text-[#64748B]">Collected By:</p>
-                    <p className="font-semibold text-[#1E293B]">{selectedReceipt.cashierName}</p>
+                    <p className="font-semibold text-[#1E293B] break-words">{selectedReceipt.cashierName}</p>
                   </div>
                 )}
               </div>
 
               {(selectedReceipt.previousPaid !== undefined || selectedReceipt.remainingBalance !== undefined) && (
-                <div className="grid grid-cols-2 gap-2 p-2.5 bg-slate-50 rounded border border-[#E2E8F0] text-[11px]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 bg-slate-50 rounded border border-[#E2E8F0] text-[11px]">
                   <div>
                     <span className="text-[#64748B]">Previously Paid: </span>
                     <span className="font-semibold text-[#1E293B]">
@@ -1240,11 +1329,16 @@ export default function FeesFinancePage() {
               </p>
             </div>
 
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setIsReceiptModalOpen(false)}>
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
+              <Button variant="outline" className="w-full sm:w-auto" onClick={() => setIsReceiptModalOpen(false)}>
                 Close
               </Button>
-              <Button variant="primary" leftIcon={<Printer className="w-4 h-4" />} onClick={() => window.print()}>
+              <Button
+                variant="primary"
+                className="w-full sm:w-auto"
+                leftIcon={<Printer className="w-4 h-4" />}
+                onClick={() => window.print()}
+              >
                 Print Receipt Slip
               </Button>
             </div>
@@ -1290,7 +1384,7 @@ export default function FeesFinancePage() {
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="text-xs font-semibold text-[#1E293B] block mb-1">
                 Total Amount (₹) *
@@ -1369,19 +1463,72 @@ export default function FeesFinancePage() {
             >
               <option value="UPI">UPI / QR Code</option>
               <option value="NET_BANKING">Net Banking (NEFT/RTGS)</option>
-              <option value="CREDIT_CARD">Credit Card</option>
-              <option value="DEBIT_CARD">Debit Card</option>
+              <option value="CREDIT_CARD">Card / POS</option>
               <option value="CASH">Cash Counter</option>
               <option value="CHEQUE">Demand Draft / Cheque</option>
             </select>
+            {paymentMethod !== "CASH" && (
+              <p className="mt-1 text-[11px] text-[#64748B]">
+                Non-cash payments are recorded as pending until an authorised
+                verification is completed.
+              </p>
+            )}
           </div>
+
+          {paymentMethod !== "CASH" && (
+            <div className="space-y-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+              <div>
+                <label className="text-xs font-semibold text-[#1E293B] block mb-1">
+                  {paymentMethod === "CHEQUE"
+                    ? "Cheque / DD Number *"
+                    : paymentMethod === "NET_BANKING"
+                      ? "Bank Transfer Reference (UTR) *"
+                      : paymentMethod === "UPI"
+                        ? "UPI UTR / Transaction Reference *"
+                        : "POS Transaction Reference *"}
+                </label>
+                <Input
+                  value={paymentReference}
+                  onChange={(e) => setPaymentReference(e.target.value)}
+                  placeholder="Enter verified reference"
+                  required
+                />
+              </div>
+              {(paymentMethod === "CHEQUE" || paymentMethod === "NET_BANKING") && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-semibold text-[#1E293B] block mb-1">
+                      Bank Name *
+                    </label>
+                    <Input
+                      value={paymentBankName}
+                      onChange={(e) => setPaymentBankName(e.target.value)}
+                      placeholder="Bank name"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-[#1E293B] block mb-1">
+                      {paymentMethod === "CHEQUE" ? "Cheque Date *" : "Transfer Date *"}
+                    </label>
+                    <Input
+                      type="date"
+                      value={paymentInstrumentDate}
+                      onChange={(e) => setPaymentInstrumentDate(e.target.value)}
+                      required
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-3">
             <Button variant="outline" type="button" onClick={() => setIsPaymentModalOpen(false)}>
               Cancel
             </Button>
             <Button variant="primary" type="submit">
-              Confirm & Generate Receipt
+              Confirm Payment
             </Button>
           </div>
         </form>

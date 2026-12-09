@@ -257,7 +257,7 @@ test("recordFeePayment handles Cash, Card POS, UPI, partial payments, duplicate 
       authCode: "AUTH01",
       confirmed: true,
     });
-    assert.equal(cardRes.payment.paymentMethod, "CREDIT_CARD");
+    assert.equal(cardRes.payment.paymentMethod, "CARD_POS");
     assert.equal(cardRes.remainingBalance, 3000);
 
     // 3. Duplicate POS ref rejected
@@ -337,6 +337,10 @@ test("POST /api/admin/fees GENERATE_UPI_QR does not mark invoice paid and enforc
       resolveAuthorizedDivisionFilter: async () => ({ context: { institutionId: "inst-1" }, divisionId: undefined }),
     },
     "@/lib/security/support-access": { requireReadReq: async () => {}, requireWriteReq: async () => {} },
+    "@/lib/auth/session": {
+      ForbiddenError: class ForbiddenError extends Error {},
+      UnauthorizedError: class UnauthorizedError extends Error {},
+    },
     "@/lib/db": {
       __esModule: true,
       default: {

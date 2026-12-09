@@ -25,7 +25,26 @@ export async function POST(req: NextRequest) {
     // 1. Fetch invoice and verify tenant
     const invoice = await db.feeInvoice.findUnique({
       where: { id: invoiceId },
-      include: { student: { include: { user: true } } },
+      // Explicit legacy-safe select (include would request Stage-1 columns).
+      select: {
+        id: true,
+        institutionId: true,
+        studentId: true,
+        invoiceNumber: true,
+        title: true,
+        totalAmount: true,
+        paidAmount: true,
+        outstandingAmount: true,
+        status: true,
+        student: {
+          select: {
+            fullName: true,
+            institutionalEmail: true,
+            email: true,
+            user: { select: { name: true, email: true } },
+          },
+        },
+      },
     });
 
     if (!invoice) {
@@ -63,6 +82,7 @@ export async function POST(req: NextRequest) {
         gatewayOrderId: { not: null },
       },
       orderBy: { createdAt: "desc" },
+      select: { id: true, amount: true, gatewayOrderId: true },
     });
 
     if (
@@ -110,6 +130,7 @@ export async function POST(req: NextRequest) {
         status: "PENDING",
         backendVerified: false,
       },
+      select: { id: true },
     });
 
     return NextResponse.json({

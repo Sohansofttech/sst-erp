@@ -1,4 +1,9 @@
-export type OfflinePaymentChannel = "CASH" | "CARD" | "UPI";
+export type OfflinePaymentChannel =
+  | "CASH"
+  | "CARD"
+  | "UPI"
+  | "CHEQUE"
+  | "BANK_TRANSFER";
 
 export interface UpiPaymentUriInput {
   upiId: string;
@@ -66,8 +71,27 @@ export function resolveOfflineChannel(paymentMethod: string): OfflinePaymentChan
   const norm = (paymentMethod || "").trim().toUpperCase();
   if (norm === "CASH") return "CASH";
   if (norm === "UPI") return "UPI";
-  if (norm === "CARD" || norm === "CREDIT_CARD" || norm === "DEBIT_CARD" || norm === "POS") {
+  if (
+    norm === "CARD" ||
+    norm === "CARD_POS" ||
+    norm === "CREDIT_CARD" ||
+    norm === "DEBIT_CARD" ||
+    norm === "POS"
+  ) {
     return "CARD";
+  }
+  if (norm === "CHEQUE" || norm === "DD" || norm === "DEMAND_DRAFT") {
+    return "CHEQUE";
+  }
+  if (
+    norm === "BANK_TRANSFER" ||
+    norm === "NET_BANKING" ||
+    norm === "NETBANKING" ||
+    norm === "NEFT" ||
+    norm === "RTGS" ||
+    norm === "IMPS"
+  ) {
+    return "BANK_TRANSFER";
   }
   return null;
 }
@@ -130,7 +154,7 @@ export function validateOfflinePaymentInput(input: OfflinePaymentValidationInput
     }
     return {
       channel,
-      normalizedMethod: normalizedMethod === "CARD" || normalizedMethod === "POS" ? "CREDIT_CARD" : normalizedMethod,
+      normalizedMethod: "CARD_POS",
       transactionRef: rawRef,
     };
   }
@@ -145,6 +169,28 @@ export function validateOfflinePaymentInput(input: OfflinePaymentValidationInput
     return {
       channel,
       normalizedMethod: "UPI",
+      transactionRef: rawRef,
+    };
+  }
+
+  if (channel === "CHEQUE") {
+    if (!rawRef || rawRef.startsWith("OFFLINE-PAY-")) {
+      throw new Error("A cheque / demand draft number is required.");
+    }
+    return {
+      channel,
+      normalizedMethod: "CHEQUE",
+      transactionRef: rawRef,
+    };
+  }
+
+  if (channel === "BANK_TRANSFER") {
+    if (!rawRef || rawRef.startsWith("OFFLINE-PAY-")) {
+      throw new Error("A bank transfer reference is required.");
+    }
+    return {
+      channel,
+      normalizedMethod: "BANK_TRANSFER",
       transactionRef: rawRef,
     };
   }
