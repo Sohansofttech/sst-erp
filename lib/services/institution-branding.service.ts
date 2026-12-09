@@ -40,10 +40,27 @@ export const BRANDING_STORAGE_BUCKET =
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PUBLIC_INSTITUTION_CACHE_TTL_MS = 30_000;
+const RESOLVED_BRANDING_CACHE_TTL_MS = 60_000;
 const publicInstitutionCache = new Map<
   string,
   { payload: Record<string, unknown>; institutionId?: string | null; timestamp: number }
 >();
+
+interface CachedBrandingEntry {
+  institutionId: string;
+  brandingDisplayName: string | null;
+  instName: string | null;
+  code: string | null;
+  slug: string | null;
+  logoUrl: string | null;
+  primaryColor: string;
+  secondaryColor: string;
+  themeConfig: InstitutionThemeConfig;
+  timestamp: number;
+}
+
+const resolvedBrandingCache = new Map<string, CachedBrandingEntry>();
+const inFlightBranding = new Map<string, Promise<CachedBrandingEntry>>();
 
 export function getCachedPublicInstitution(
   cacheKey: string
@@ -74,8 +91,10 @@ export function setCachedPublicInstitution(
 export function invalidatePublicInstitutionCache(institutionId?: string): void {
   if (!institutionId) {
     publicInstitutionCache.clear();
+    resolvedBrandingCache.clear();
     return;
   }
+  resolvedBrandingCache.delete(institutionId);
   for (const [key, entry] of publicInstitutionCache.entries()) {
     if (key === "default" || entry.institutionId === institutionId) {
       publicInstitutionCache.delete(key);
@@ -147,11 +166,10 @@ export interface PreloadedBrandingRecords {
   } | null;
 }
 
-export async function resolveInstitutionBranding(
+async function resolveBrandingUncached(
   institutionId: string,
-  fallbackName?: string | null,
   preloaded?: PreloadedBrandingRecords
-): Promise<ResolvedInstitutionBranding> {
+): Promise<CachedBrandingEntry> {
   const isUuid = UUID_REGEX.test(institutionId);
   const settingKey = `theme:${institutionId}`;
 
@@ -189,7 +207,7 @@ export async function resolveInstitutionBranding(
   let instSlug: string | null = nonEmpty(inst?.slug);
   const instLogoUrl: string | null = nonEmpty(inst?.logoUrl);
 
-  if (!instName || !instCode || !instSlug) {
+  if (isUuid && (!instName || !instCode || !instSlug)) {
     try {
       const platInst = await db.platformInstitution.findUnique({
         where: { id: institutionId },
@@ -239,12 +257,6 @@ export async function resolveInstitutionBranding(
     themeConfig = mergeValidatedTheme(themeConfig, themeRows[0].value);
   }
 
-  const displayName =
-    brandingDisplayName ||
-    instName ||
-    nonEmpty(fallbackName) ||
-    "Campus Portal";
-
   const logoUrl = brandingLogoUrl || instLogoUrl || null;
   const primaryColor =
     themeConfig.sidebarBackground ||
@@ -257,13 +269,71 @@ export async function resolveInstitutionBranding(
 
   return {
     institutionId,
-    displayName,
+    brandingDisplayName,
+    instName,
     code: instCode,
     slug: instSlug,
     logoUrl,
     primaryColor,
     secondaryColor,
     themeConfig,
+    timestamp: Date.now(),
+  };
+}
+
+export async function resolveInstitutionBranding(
+  institutionId: string,
+  fallbackName?: string | null,
+  preloaded?: PreloadedBrandingRecords
+): Promise<ResolvedInstitutionBranding> {
+  let entry: CachedBrandingEntry;
+
+  if (preloaded) {
+    entry = await resolveBrandingUncached(institutionId, preloaded);
+  } else {
+    const cached = resolvedBrandingCache.get(institutionId);
+    if (cached && Date.now() - cached.timestamp < RESOLVED_BRANDING_CACHE_TTL_MS) {
+      entry = cached;
+    } else {
+      const existingPromise = inFlightBranding.get(institutionId);
+      if (existingPromise) {
+        entry = await existingPromise;
+      } else {
+        const promise = resolveBrandingUncached(institutionId)
+          .then((resolved) => {
+            setBoundedMap(
+              resolvedBrandingCache,
+              institutionId,
+              resolved,
+              500,
+              (v, now) => now - v.timestamp >= RESOLVED_BRANDING_CACHE_TTL_MS
+            );
+            return resolved;
+          })
+          .finally(() => {
+            inFlightBranding.delete(institutionId);
+          });
+        inFlightBranding.set(institutionId, promise);
+        entry = await promise;
+      }
+    }
+  }
+
+  const displayName =
+    entry.brandingDisplayName ||
+    entry.instName ||
+    nonEmpty(fallbackName) ||
+    "Campus Portal";
+
+  return {
+    institutionId: entry.institutionId,
+    displayName,
+    code: entry.code,
+    slug: entry.slug,
+    logoUrl: entry.logoUrl,
+    primaryColor: entry.primaryColor,
+    secondaryColor: entry.secondaryColor,
+    themeConfig: entry.themeConfig,
   };
 }
 

@@ -61,7 +61,9 @@ export function TeacherRoleProvider({
 }) {
   const router = useRouter()
   const [role, setRoleState] = React.useState<TeacherRole>(initialRole)
-  const [isSwitching, setIsSwitching] = React.useState(false)
+  const [isSwitchingReq, setIsSwitchingReq] = React.useState(false)
+  const [isPendingTransition, startTransition] = React.useTransition()
+  const isSwitching = isSwitchingReq || isPendingTransition
   const [academicYear, setAcademicYear] = React.useState(
     initialAcademicYear || academicYears[0] || "2026-27"
   )
@@ -80,7 +82,7 @@ export function TeacherRoleProvider({
         return
       }
 
-      setIsSwitching(true)
+      setIsSwitchingReq(true)
       const targetMeta = TEACHER_ROLE_CONFIGS[targetRole]
 
       try {
@@ -102,15 +104,17 @@ export function TeacherRoleProvider({
         })
 
         const redirectUrl = data.data?.redirectUrl || targetMeta.landingPath(slug)
-        router.push(redirectUrl)
-        router.refresh()
+        startTransition(() => {
+          router.push(redirectUrl)
+          router.refresh()
+        })
       } catch (err: any) {
         toast.error("Role switch failed", { description: err.message })
       } finally {
-        setIsSwitching(false)
+        setIsSwitchingReq(false)
       }
     },
-    [role, isSwitching, availableRoles, slug, router]
+    [role, isSwitching, availableRoles, slug, router, startTransition]
   )
 
   const signOut = React.useCallback(async () => {

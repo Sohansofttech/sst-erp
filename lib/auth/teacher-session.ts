@@ -309,6 +309,8 @@ const institutionCache = new Map<string, { inst: institutions; timestamp: number
 const inFlightInstitutions = new Map<string, Promise<institutions | null>>()
 const academicYearsCache = new Map<string, { years: any[]; timestamp: number }>()
 const teacherSessionCache = new Map<string, { session: TeacherSession; timestamp: number }>()
+const inFlightTeacherSessions = new Map<string, Promise<TeacherSession | null>>()
+const TEACHER_SESSION_CACHE_TTL_MS = 30_000
 
 export function invalidateTeacherSessionCache(institutionId?: string): void {
   if (!institutionId) {
@@ -453,45 +455,31 @@ export interface TeacherSessionOptions {
   req?: NextRequest
 }
 
-/**
- * Resolves tenant and authenticated teacher session.
- * 1. Resolves institution by slug
- * 2. Reads & verifies `sst_teacher_session` cookie against JWT & DB session table
- * 3. Checks tenant alignment
- * 4. Loads DB user & teacher records
- * 5. Dynamically re-loads user's roles from DB on every request
- * NO silent login or allowDemoFallback permitted in any environment.
- */
-async function resolveTeacherSessionInternal(
-  slug: string,
-  options: TeacherSessionOptions = {}
-): Promise<TeacherSession | null> {
-  const institution = await resolveInstitution(slug)
-  if (!institution) {
-    return null
-  }
-
-  if (!(await isInstitutionOperational(institution.id))) {
-    return null
-  }
-
-  const cachedAY = academicYearsCache.get(institution.id)
-  let dbYears: any[] = []
+async function getCachedAcademicYears(institutionId: string): Promise<any[]> {
+  const cachedAY = academicYearsCache.get(institutionId)
   if (cachedAY && Date.now() - cachedAY.timestamp < 300_000) {
-    dbYears = cachedAY.years
-  } else {
-    try {
-      dbYears = await prisma.academic_years.findMany({
-        where: { institutionId: institution.id },
-        orderBy: { startDate: "desc" },
-      })
-      setBoundedMap(academicYearsCache, institution.id, { years: dbYears, timestamp: Date.now() }, 500, (v, now) => now - v.timestamp >= 300_000)
-    } catch (err) {
-      console.warn("[getTeacherSession] AY query error:", err)
-      dbYears = cachedAY?.years ?? []
-    }
+    return cachedAY.years
   }
+  try {
+    const dbYears = await prisma.academic_years.findMany({
+      where: { institutionId },
+      orderBy: { startDate: "desc" },
+    })
+    setBoundedMap(
+      academicYearsCache,
+      institutionId,
+      { years: dbYears, timestamp: Date.now() },
+      500,
+      (v, now) => now - v.timestamp >= 300_000
+    )
+    return dbYears
+  } catch (err) {
+    console.warn("[getTeacherSession] AY query error:", err)
+    return cachedAY?.years ?? []
+  }
+}
 
+function buildTenantContextFromYears(institution: institutions, dbYears: any[]) {
   const currentAcademicYear = dbYears.find((y: any) => y.isCurrent) ?? dbYears[0] ?? null
   const academicYearsCommon = dbYears.map(mapDbAcademicYearToCommon)
   const currentAcademicYearCommon = currentAcademicYear
@@ -509,167 +497,271 @@ async function resolveTeacherSessionInternal(
     currentAcademicYear: currentAcademicYearCommon,
   }
 
+  return { currentAcademicYear, tenantContext }
+}
+
+/**
+ * Resolves tenant and authenticated teacher session.
+ * 1. Resolves institution by slug
+ * 2. Checks short-TTL session cache (after verifying cached operational status)
+ * 3. Reads & verifies `sst_teacher_session` cookie against JWT & DB session table
+ * 4. Checks tenant alignment
+ * 5. Loads DB user & teacher records + assignments
+ * NO silent login or allowDemoFallback permitted in any environment.
+ */
+async function resolveTeacherSessionInternal(
+  slug: string,
+  options: TeacherSessionOptions = {}
+): Promise<TeacherSession | null> {
+  const institution = await resolveInstitution(slug)
+  if (!institution) {
+    return null
+  }
+
   // 1. Check primary teacher session cookie (sst_teacher_session)
   const teacherToken = await getTeacherSessionToken(options.req)
   if (teacherToken) {
     const sessionCacheKey = `${institution.id}:${teacherToken}`
     const cachedSession = teacherSessionCache.get(sessionCacheKey)
-    if (cachedSession && Date.now() - cachedSession.timestamp < 15_000) {
+    if (cachedSession && Date.now() - cachedSession.timestamp < TEACHER_SESSION_CACHE_TTL_MS) {
+      if (!(await isInstitutionOperational(institution.id))) {
+        teacherSessionCache.delete(sessionCacheKey)
+        return null
+      }
       return cachedSession.session
     }
 
-    const payload = await verifyTeacherSession(teacherToken, { skipOperationalCheck: true })
-    if (payload) {
-      // Validate that session institution strictly matches the requested campus institution
-      if (payload.institutionId && payload.institutionId !== institution.id) {
-        return null
-      }
+    const existingInFlight = inFlightTeacherSessions.get(sessionCacheKey)
+    if (existingInFlight) {
+      return existingInFlight
+    }
 
-      // Validate session in PostgreSQL teacher_portal_sessions table
-      const tokenHash = hashSessionToken(teacherToken)
-      let dbSessionRecord: any = null
+    const resolveTokenSession = (async (): Promise<TeacherSession | null> => {
       try {
-        const sessionRecord = await (db as any).teacherPortalSession.findFirst({
-          where: {
-            tokenHash,
-            revokedAt: null,
-            expiresAt: { gt: new Date() },
-          },
-        })
-        if (sessionRecord) {
-          dbSessionRecord = {
-            id: sessionRecord.id,
-            user_id: sessionRecord.userId,
-            institution_id: sessionRecord.institutionId,
-            active_role: sessionRecord.activeRole,
-            expires_at: sessionRecord.expiresAt,
-            revoked_at: sessionRecord.revokedAt,
-          }
+        const payload = await verifyTeacherSession(teacherToken, { skipOperationalCheck: true })
+        if (!payload) return null
+
+        // Validate that session institution strictly matches the requested campus institution
+        if (payload.institutionId && payload.institutionId !== institution.id) {
+          return null
         }
-      } catch (err) {
-        // Fallback to raw query if needed
-        try {
-          const sessions: any[] = await db.$queryRaw`
-            SELECT id, user_id, institution_id, active_role, expires_at, revoked_at
-            FROM teacher_portal_sessions
-            WHERE token_hash = ${tokenHash}
-              AND institution_id = ${institution.id}
-              AND revoked_at IS NULL
-              AND expires_at > NOW()
-            LIMIT 1
-          `
-          dbSessionRecord = sessions[0] || null
-        } catch (rawErr) {
-          console.warn("[getTeacherSession] DB session lookup error:", rawErr)
-        }
-      }
 
-      // If token is revoked or not found in teacher_portal_sessions, reject immediately
-      if (!dbSessionRecord) {
-        return null
-      }
-
-      if (dbSessionRecord.institution_id && dbSessionRecord.institution_id !== institution.id) {
-        return null
-      }
-
-      // Re-load user & teacher record from DB on every request
-      let user: any = null
-      try {
-        user = await prisma.users.findFirst({
-          where: {
-            id: dbSessionRecord.user_id,
-            isActive: true,
-          },
-          include: {
-            teacherProfile: true,
-          },
-        })
-      } catch (err) {
-        console.warn("[getTeacherSession] User DB lookup error:", err)
-      }
-
-      if (!user || !user.isActive || (user.institutionId && user.institutionId !== institution.id)) {
-        return null
-      }
-
-      // TSEC-19: Gate deterministic test accounts to non-production environments only
-      const isDevOrTest = process.env.NODE_ENV !== "production"
-      const testAccount = isDevOrTest
-        ? findDeterministicAccount(user.email) || findDeterministicAccount(user.id)
-        : null
-      let teacherObj = (user as any)?.teacherProfile || (user as any)?.teachers
-      if (!teacherObj && testAccount) {
-        teacherObj = {
-          id: payload.teacherId || `teacher_${user.id}`,
-          institutionId: institution.id,
-          userId: user.id,
-          employeeId: testAccount.employeeId,
-          department: testAccount.department,
-          designation: testAccount.designation,
-          createdAt: new Date(),
-        }
-      }
-
-      if (!teacherObj && (user.role === "TEACHER" || user.role === "HOD")) {
-        try {
-          teacherObj = await prisma.teachers.findFirst({
-            where: { userId: user.id },
-          })
-          // TSEC-18: Do not mutate DB by manufacturing staff records during read session resolution.
-          if (!teacherObj) {
-            teacherObj = {
-              id: payload.teacherId || `teacher_${user.id}`,
-              userId: user.id,
-              institutionId: user.institutionId || institution.id,
-              employeeId: user.id.slice(0, 10).toUpperCase(),
-              department: "General",
-              designation: user.role === "HOD" ? "Head of Department" : "Faculty Member",
-              createdAt: new Date(),
+        const tokenHash = hashSessionToken(teacherToken)
+        const [operational, dbYears, dbSessionRecord, preloadedUser, preloadedAssignments] = await Promise.all([
+          isInstitutionOperational(institution.id),
+          getCachedAcademicYears(institution.id),
+          (async (): Promise<any> => {
+            try {
+              const sessionRecord = await (db as any).teacherPortalSession.findFirst({
+                where: {
+                  tokenHash,
+                  revokedAt: null,
+                  expiresAt: { gt: new Date() },
+                },
+                select: {
+                  id: true,
+                  userId: true,
+                  institutionId: true,
+                  activeRole: true,
+                  expiresAt: true,
+                  revokedAt: true,
+                },
+              })
+              if (sessionRecord) {
+                return {
+                  id: sessionRecord.id,
+                  user_id: sessionRecord.userId,
+                  institution_id: sessionRecord.institutionId,
+                  active_role: sessionRecord.activeRole,
+                  expires_at: sessionRecord.expiresAt,
+                  revoked_at: sessionRecord.revokedAt,
+                }
+              }
+              return null
+            } catch {
+              try {
+                const sessions: any[] = await db.$queryRaw`
+                  SELECT id, user_id, institution_id, active_role, expires_at, revoked_at
+                  FROM teacher_portal_sessions
+                  WHERE token_hash = ${tokenHash}
+                    AND institution_id = ${institution.id}
+                    AND revoked_at IS NULL
+                    AND expires_at > NOW()
+                  LIMIT 1
+                `
+                return sessions[0] || null
+              } catch (rawErr) {
+                console.warn("[getTeacherSession] DB session lookup error:", rawErr)
+                return null
+              }
             }
+          })(),
+          payload.userId
+            ? prisma.users
+                .findFirst({
+                  where: {
+                    id: payload.userId,
+                    isActive: true,
+                  },
+                  include: {
+                    teacherProfile: true,
+                  },
+                })
+                .catch((err: unknown) => {
+                  console.warn("[getTeacherSession] User DB lookup error:", err)
+                  return null
+                })
+            : Promise.resolve(null),
+          payload.userId
+            ? resolveTeacherAssignmentsFromDb(
+                payload.teacherId || payload.userId,
+                payload.userId,
+                institution.id,
+                payload.department,
+                payload.designation
+              ).catch(() => null)
+            : Promise.resolve(null),
+        ])
+
+        if (!operational) {
+          return null
+        }
+
+        // If token is revoked or not found in teacher_portal_sessions, reject immediately
+        if (!dbSessionRecord) {
+          return null
+        }
+
+        if (dbSessionRecord.institution_id && dbSessionRecord.institution_id !== institution.id) {
+          return null
+        }
+
+        // Load user & teacher record from DB (reuses concurrent query when userId matches)
+        let user: any =
+          preloadedUser && dbSessionRecord.user_id === payload.userId
+            ? preloadedUser
+            : null
+        if (!user && dbSessionRecord.user_id) {
+          try {
+            user = await prisma.users.findFirst({
+              where: {
+                id: dbSessionRecord.user_id,
+                isActive: true,
+              },
+              include: {
+                teacherProfile: true,
+              },
+            })
+          } catch (err) {
+            console.warn("[getTeacherSession] User DB lookup error:", err)
           }
-        } catch (err) {
-          console.warn("[getTeacherSession] Dynamic teacher profile resolution:", err)
         }
-      }
 
-      const dbAssignments = await resolveTeacherAssignmentsFromDb(
-        teacherObj?.id || user.id,
-        user.id,
-        institution.id,
-        teacherObj?.department,
-        teacherObj?.designation
-      )
-      const availableRoles: TeacherRole[] = testAccount?.roles || dbAssignments.roles
-      const homeroomClass = testAccount?.homeroomClass || dbAssignments.homeroomClass
-      let activeRole = (dbSessionRecord.active_role as TeacherRole) || payload.activeRole || "teacher"
-      if (!availableRoles.includes(activeRole)) {
-        activeRole = "teacher"
-      }
-
-      if (teacherObj) {
-        const profile = mapDbTeacherToProfile(teacherObj, user, {
-          isClassTeacher: availableRoles.includes("class_teacher"),
-          classTeacherOf: homeroomClass,
-        })
-
-        const resolvedSession: TeacherSession = {
-          institution,
-          user,
-          teacher: teacherObj,
-          academicYears: dbYears,
-          currentAcademicYear,
-          profile,
-          tenantContext,
-          supabaseUser: null,
-          isDemoFallback: false,
-          activeRole,
-          availableRoles,
-          sessionPayload: payload,
+        if (!user || !user.isActive || (user.institutionId && user.institutionId !== institution.id)) {
+          return null
         }
-        setBoundedMap(teacherSessionCache, sessionCacheKey, { session: resolvedSession, timestamp: Date.now() }, 2000, (v, now) => now - v.timestamp >= 15_000)
-        return resolvedSession
+
+        // TSEC-19: Gate deterministic test accounts to non-production environments only
+        const isDevOrTest = process.env.NODE_ENV !== "production"
+        const testAccount = isDevOrTest
+          ? findDeterministicAccount(user.email) || findDeterministicAccount(user.id)
+          : null
+        let teacherObj = (user as any)?.teacherProfile || (user as any)?.teachers
+        if (!teacherObj && testAccount) {
+          teacherObj = {
+            id: payload.teacherId || `teacher_${user.id}`,
+            institutionId: institution.id,
+            userId: user.id,
+            employeeId: testAccount.employeeId,
+            department: testAccount.department,
+            designation: testAccount.designation,
+            createdAt: new Date(),
+          }
+        }
+
+        if (!teacherObj && (user.role === "TEACHER" || user.role === "HOD")) {
+          try {
+            teacherObj = await prisma.teachers.findFirst({
+              where: { userId: user.id },
+            })
+            // TSEC-18: Do not mutate DB by manufacturing staff records during read session resolution.
+            if (!teacherObj) {
+              teacherObj = {
+                id: payload.teacherId || `teacher_${user.id}`,
+                userId: user.id,
+                institutionId: user.institutionId || institution.id,
+                employeeId: user.id.slice(0, 10).toUpperCase(),
+                department: "General",
+                designation: user.role === "HOD" ? "Head of Department" : "Faculty Member",
+                createdAt: new Date(),
+              }
+            }
+          } catch (err) {
+            console.warn("[getTeacherSession] Dynamic teacher profile resolution:", err)
+          }
+        }
+
+        const resolvedTeacherId = teacherObj?.id || user.id
+        const dbAssignments =
+          preloadedAssignments &&
+          dbSessionRecord.user_id === payload.userId &&
+          resolvedTeacherId === (payload.teacherId || payload.userId)
+            ? preloadedAssignments
+            : await resolveTeacherAssignmentsFromDb(
+                resolvedTeacherId,
+                user.id,
+                institution.id,
+                teacherObj?.department,
+                teacherObj?.designation
+              )
+        const availableRoles: TeacherRole[] = testAccount?.roles || dbAssignments.roles
+        const homeroomClass = testAccount?.homeroomClass || dbAssignments.homeroomClass
+        let activeRole = (dbSessionRecord.active_role as TeacherRole) || payload.activeRole || "teacher"
+        if (!availableRoles.includes(activeRole)) {
+          activeRole = "teacher"
+        }
+
+        if (teacherObj) {
+          const { currentAcademicYear, tenantContext } = buildTenantContextFromYears(institution, dbYears)
+          const profile = mapDbTeacherToProfile(teacherObj, user, {
+            isClassTeacher: availableRoles.includes("class_teacher"),
+            classTeacherOf: homeroomClass,
+          })
+
+          const resolvedSession: TeacherSession = {
+            institution,
+            user,
+            teacher: teacherObj,
+            academicYears: dbYears,
+            currentAcademicYear,
+            profile,
+            tenantContext,
+            supabaseUser: null,
+            isDemoFallback: false,
+            activeRole,
+            availableRoles,
+            sessionPayload: payload,
+          }
+          setBoundedMap(
+            teacherSessionCache,
+            sessionCacheKey,
+            { session: resolvedSession, timestamp: Date.now() },
+            2000,
+            (v, now) => now - v.timestamp >= TEACHER_SESSION_CACHE_TTL_MS
+          )
+          return resolvedSession
+        }
+
+        return null
+      } finally {
+        inFlightTeacherSessions.delete(sessionCacheKey)
       }
+    })()
+
+    inFlightTeacherSessions.set(sessionCacheKey, resolveTokenSession)
+    const tokenResult = await resolveTokenSession
+    if (tokenResult) {
+      return tokenResult
     }
   }
 
@@ -679,72 +771,114 @@ async function resolveTeacherSessionInternal(
     if (erpSession.role !== "SUPER_ADMIN" && erpSession.institutionId && erpSession.institutionId !== institution.id) {
       return null
     }
-    const user = await prisma.users.findFirst({
-      where: {
-        id: erpSession.userId,
-        isActive: true,
-      },
-      include: {
-        teacherProfile: true,
-      },
-    })
 
-    if (user && user.isActive) {
-      let teacherObj = (user as any)?.teacherProfile || (user as any)?.teachers
-      if (!teacherObj && (user.role === "TEACHER" || user.role === "HOD" || erpSession.role === "TEACHER")) {
-        try {
-          teacherObj = await prisma.teachers.findFirst({
-            where: { userId: user.id },
-          })
-          // TSEC-18: Never mutate DB during read session resolution
-          if (!teacherObj) {
-            teacherObj = {
-              id: `teacher_${user.id}`,
-              userId: user.id,
-              institutionId: user.institutionId || institution.id,
-              employeeId: user.id.slice(0, 10).toUpperCase(),
-              department: "General",
-              designation: user.role === "HOD" ? "Head of Department" : "Faculty Member",
-              createdAt: new Date(),
-            }
-          }
-        } catch (err) {
-          console.warn("[getTeacherSession] Dynamic teacher profile resolution:", err)
-        }
+    const erpCacheKey = `${institution.id}:erp:${erpSession.userId}:${erpSession.role}:${erpSession.passwordSig ?? ""}`
+    const cachedErp = teacherSessionCache.get(erpCacheKey)
+    if (cachedErp && Date.now() - cachedErp.timestamp < TEACHER_SESSION_CACHE_TTL_MS) {
+      if (!(await isInstitutionOperational(institution.id))) {
+        teacherSessionCache.delete(erpCacheKey)
+        return null
       }
-
-      if (teacherObj) {
-        const dbAssignments = await resolveTeacherAssignmentsFromDb(
-          teacherObj.id || user.id,
-          user.id,
-          institution.id,
-          teacherObj.department,
-          teacherObj.designation
-        )
-        const isHod = user.role === "HOD" || dbAssignments.isHod
-        const availableRoles: TeacherRole[] = dbAssignments.roles
-        if (isHod && !availableRoles.includes("hod")) {
-          availableRoles.push("hod")
-        }
-        const profile = mapDbTeacherToProfile(teacherObj, user, {
-          isClassTeacher: availableRoles.includes("class_teacher"),
-          classTeacherOf: dbAssignments.homeroomClass,
-        })
-        return {
-          institution,
-          user,
-          teacher: teacherObj,
-          academicYears: dbYears,
-          currentAcademicYear,
-          profile,
-          tenantContext,
-          supabaseUser: null,
-          isDemoFallback: false,
-          activeRole: isHod ? "hod" : "teacher",
-          availableRoles,
-        }
-      }
+      return cachedErp.session
     }
+
+    const existingErpFlight = inFlightTeacherSessions.get(erpCacheKey)
+    if (existingErpFlight) {
+      return existingErpFlight
+    }
+
+    const resolveErpSession = (async (): Promise<TeacherSession | null> => {
+      try {
+        const [operational, dbYears, user] = await Promise.all([
+          isInstitutionOperational(institution.id),
+          getCachedAcademicYears(institution.id),
+          prisma.users.findFirst({
+            where: {
+              id: erpSession.userId,
+              isActive: true,
+            },
+            include: {
+              teacherProfile: true,
+            },
+          }),
+        ])
+
+        if (!operational || !user || !user.isActive) {
+          return null
+        }
+
+        let teacherObj = (user as any)?.teacherProfile || (user as any)?.teachers
+        if (!teacherObj && (user.role === "TEACHER" || user.role === "HOD" || erpSession.role === "TEACHER")) {
+          try {
+            teacherObj = await prisma.teachers.findFirst({
+              where: { userId: user.id },
+            })
+            // TSEC-18: Never mutate DB during read session resolution
+            if (!teacherObj) {
+              teacherObj = {
+                id: `teacher_${user.id}`,
+                userId: user.id,
+                institutionId: user.institutionId || institution.id,
+                employeeId: user.id.slice(0, 10).toUpperCase(),
+                department: "General",
+                designation: user.role === "HOD" ? "Head of Department" : "Faculty Member",
+                createdAt: new Date(),
+              }
+            }
+          } catch (err) {
+            console.warn("[getTeacherSession] Dynamic teacher profile resolution:", err)
+          }
+        }
+
+        if (teacherObj) {
+          const dbAssignments = await resolveTeacherAssignmentsFromDb(
+            teacherObj.id || user.id,
+            user.id,
+            institution.id,
+            teacherObj.department,
+            teacherObj.designation
+          )
+          const isHod = user.role === "HOD" || dbAssignments.isHod
+          const availableRoles: TeacherRole[] = dbAssignments.roles
+          if (isHod && !availableRoles.includes("hod")) {
+            availableRoles.push("hod")
+          }
+          const { currentAcademicYear, tenantContext } = buildTenantContextFromYears(institution, dbYears)
+          const profile = mapDbTeacherToProfile(teacherObj, user, {
+            isClassTeacher: availableRoles.includes("class_teacher"),
+            classTeacherOf: dbAssignments.homeroomClass,
+          })
+          const resolvedSession: TeacherSession = {
+            institution,
+            user,
+            teacher: teacherObj,
+            academicYears: dbYears,
+            currentAcademicYear,
+            profile,
+            tenantContext,
+            supabaseUser: null,
+            isDemoFallback: false,
+            activeRole: isHod ? "hod" : "teacher",
+            availableRoles,
+          }
+          setBoundedMap(
+            teacherSessionCache,
+            erpCacheKey,
+            { session: resolvedSession, timestamp: Date.now() },
+            2000,
+            (v, now) => now - v.timestamp >= TEACHER_SESSION_CACHE_TTL_MS
+          )
+          return resolvedSession
+        }
+
+        return null
+      } finally {
+        inFlightTeacherSessions.delete(erpCacheKey)
+      }
+    })()
+
+    inFlightTeacherSessions.set(erpCacheKey, resolveErpSession)
+    return resolveErpSession
   }
 
   // No demo fallback. Unauthenticated requests return null.

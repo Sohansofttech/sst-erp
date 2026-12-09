@@ -1,6 +1,6 @@
 import { LoadingState } from "@/components/shared/StateViews"
 
-export default function TeacherLoading() {
+export default function TeacherSectionLoading() {
   return (
     <LoadingState
       title="Loading Workspace"

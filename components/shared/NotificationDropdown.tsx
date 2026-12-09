@@ -5,7 +5,7 @@ import { Bell, Check, CheckCheck } from "lucide-react";
 import { Badge } from "./Badge";
 import Link from "next/link";
 
-interface NotificationItem {
+export interface NotificationDropdownItem {
   id: string;
   title: string;
   message: string;
@@ -19,14 +19,22 @@ interface NotificationItem {
 interface NotificationDropdownProps {
   className?: string;
   buttonClassName?: string;
+  initialNotifications?: NotificationDropdownItem[];
+  initialUnreadCount?: number;
 }
 
 export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
   className = "",
   buttonClassName = "",
+  initialNotifications,
+  initialUnreadCount,
 }) => {
+  const hasInitialData = initialNotifications !== undefined;
   const [isOpen, setIsOpen] = useState(false);
-  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [notifications, setNotifications] = useState<NotificationDropdownItem[]>(
+    initialNotifications ?? []
+  );
+  const [unreadOverride, setUnreadOverride] = useState<number | undefined>(initialUnreadCount);
   const [loading, setLoading] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
@@ -37,6 +45,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
       const json = await res.json();
       if (json.success && json.data) {
         setNotifications(json.data);
+        setUnreadOverride(undefined);
       }
     } catch (err) {
       console.error(err);
@@ -46,7 +55,9 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
   };
 
   useEffect(() => {
-    fetchNotifications();
+    if (!hasInitialData) {
+      fetchNotifications();
+    }
 
     const handleClickOutside = (e: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
@@ -64,7 +75,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
       window.removeEventListener("notificationsUpdated", handleRefresh);
       window.removeEventListener("activeChildChanged", handleRefresh);
     };
-  }, []);
+  }, [hasInitialData]);
 
   const handleToggle = () => {
     const nextState = !isOpen;
@@ -84,6 +95,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
       setNotifications((prev) =>
         prev.map((n) => (n.id === id ? { ...n, isRead: true } : n))
       );
+      setUnreadOverride((prev) => (prev !== undefined ? Math.max(0, prev - 1) : undefined));
     } catch (err) {
       console.error(err);
     }
@@ -97,12 +109,13 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
         body: JSON.stringify({ markAll: true }),
       });
       setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+      setUnreadOverride(0);
     } catch (err) {
       console.error(err);
     }
   };
 
-  const unreadCount = notifications.filter((n) => !n.isRead).length;
+  const unreadCount = unreadOverride ?? notifications.filter((n) => !n.isRead).length;
 
   const getCategoryBadge = (category: string) => {
     const cat = (category || "").toUpperCase();

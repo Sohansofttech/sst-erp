@@ -1,4 +1,5 @@
 import { Suspense } from "react"
+import { cookies } from "next/headers"
 import { redirect } from "next/navigation"
 import { connection } from "next/server"
 import { ForbiddenError, getSession } from "@/lib/auth/session"
@@ -6,8 +7,7 @@ import { getTeacherSession } from "@/lib/auth/teacher-session"
 import { LoadingState } from "@/components/shared/StateViews"
 import { TeacherPortalShell } from "./teacher-portal-shell"
 import type { TeacherRole } from "@/lib/auth/roles"
-import { resolveInstitutionBranding } from "@/lib/services/institution-branding.service"
-import { prisma } from "@/lib/prisma"
+import { getLayoutData } from "@/lib/cache/layout-cache"
 
 function formatInstitutionName(slug: string): string {
   if (slug === "demo-school") return "Vidya Niketan Public School"
@@ -53,6 +53,7 @@ async function TeacherLayoutResolver({
     }
     throw error
   }
+  
   if (erpSession && erpSession.role === "STUDENT") {
     redirect("/dashboard")
   }
@@ -61,37 +62,22 @@ async function TeacherLayoutResolver({
     redirect(`/login?from=${encodeURIComponent(`/campus/${slug}/teacher`)}&error=unauthorized`)
   }
 
-  const [resolvedBranding, unreadNotificationsCount, pendingApprovalsCount] = await Promise.all([
-    resolveInstitutionBranding(
-      teacherSession.institution.id,
-      teacherSession.institution.name || formatInstitutionName(slug)
-    ),
-    prisma.notificationRecipient
-      .count({
-        where: {
-          userId: teacherSession.user.id,
-          isRead: false,
-          notification: { institutionId: teacherSession.institution.id },
-        },
-      })
-      .catch(() => 0),
-    prisma.approval_requests
-      .count({
-        where: {
-          institutionId: teacherSession.institution.id,
-          requestType: "STUDENT_LEAVE",
-          status: "PENDING",
-        },
-      })
-      .catch(() => 0),
-  ])
-  const institutionName = resolvedBranding.displayName
+  const cookieStore = await cookies()
+  const activeCookieDivisionId = cookieStore.get("sst_active_division")?.value ?? null
+
+  const layoutData = await getLayoutData(slug, activeCookieDivisionId, teacherSession)
+
+  const mustChangePassword = Boolean(
+    erpSession?.mustChangePassword || (teacherSession.user as any)?.mustChangePassword
+  )
+
+  const institutionName = layoutData.branding.displayName
   const activeRole: TeacherRole = teacherSession.activeRole || "teacher"
   const availableRoles: TeacherRole[] = teacherSession.availableRoles || ["teacher"]
 
   const userContext = {
     name: teacherSession.profile.fullName,
-    email: teacherSession.profile.email,
+    email: teacherSession.user.email,
     role: teacherSession.profile.designation,
     initials: getInitials(teacherSession.profile.fullName),
     employeeId: teacherSession.profile.employeeCode,
@@ -114,8 +100,12 @@ async function TeacherLayoutResolver({
       academicYears={academicYearsList}
       initialAcademicYear={initialAcademicYear}
       user={userContext}
-      branding={resolvedBranding}
-      initialKpis={{ unreadNotificationsCount, pendingApprovalsCount }}
+      branding={layoutData.branding}
+      initialKpis={{ unreadNotificationsCount: layoutData.unreadNotificationsCount, pendingApprovalsCount: layoutData.pendingApprovalsCount }}
+      initialDivisions={layoutData.divisions.divisions}
+      initialActiveDivisionId={layoutData.divisions.activeDivisionId}
+      initialNotifications={layoutData.recentNotifications}
+      initialMustChangePassword={mustChangePassword}
     >
       {children}
     </TeacherPortalShell>

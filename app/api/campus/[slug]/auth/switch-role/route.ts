@@ -9,7 +9,10 @@ import {
   invalidateTeacherSessionCache,
   TEACHER_AUTH_COOKIE,
 } from "@/lib/auth/teacher-session"
-import { resolveTeacherAssignmentsFromDb } from "@/lib/security/tenant-context"
+import {
+  resolveTeacherAssignmentsFromDb,
+  invalidateTeacherAssignmentsCache,
+} from "@/lib/security/tenant-context"
 import { invalidateTeacherDashboardCache } from "@/lib/services/teacher.service"
 import {
   type TeacherRole,
@@ -133,6 +136,7 @@ export async function POST(
     }
 
     invalidateTeacherSessionCache(payload.institutionId)
+    invalidateTeacherAssignmentsCache(payload.institutionId, payload.userId)
     await invalidateTeacherDashboardCache()
 
     const response = NextResponse.json({
