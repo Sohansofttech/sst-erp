@@ -107,7 +107,7 @@ export function SuperAdminShell({ children, userEmail, developmentMode = false }
             <div className="sa-profile" aria-label="Signed-in Super Admin profile">
               <div className="sa-avatar">SA</div>
               <div className="sa-profile-copy"><div className="sa-profile-name">Super Admin</div><div className="sa-profile-role">{userEmail}</div></div>
-              <button type="button" className="sa-profile-toggle" aria-expanded={profileOpen} aria-label="Open profile menu" onClick={() => setProfileOpen((open) => !open)}><ChevronDown size={15} className="sa-profile-copy" color="#64748b" /></button>
+              <button data-icon-only="true" type="button" className="sa-profile-toggle" aria-expanded={profileOpen} aria-label="Open profile menu" onClick={() => setProfileOpen((open) => !open)}><ChevronDown size={15} className="sa-profile-copy" color="#64748b" /></button>
               {profileOpen && <div className="sa-profile-menu"><strong>Signed in as</strong><span>{userEmail}</span><Link href="/super-admin/settings" onClick={() => setProfileOpen(false)}>Account settings</Link>{!developmentMode && <LogoutButton className="sa-logout-button" />}</div>}
             </div>
           </div>

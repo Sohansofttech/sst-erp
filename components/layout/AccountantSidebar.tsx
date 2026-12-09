@@ -330,7 +330,7 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
             </div>
           </Link>
 
-          <button
+          <button data-icon-only="true"
             type="button"
             onClick={onClose}
             aria-label="Close navigation menu"

@@ -362,11 +362,11 @@ export default function InstitutionSettingsPage() {
       </div>
 
       {/* Tabs Navigation */}
-      <div className="flex items-center gap-2 border-b border-[#E2E8F0] pb-px">
+      <div className="flex items-center gap-2 overflow-x-auto border-b border-[#E2E8F0] pb-px">
         <button
           type="button"
           onClick={() => setActiveTab("appearance")}
-          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-t-lg transition-colors border-b-2 cursor-pointer ${
+          className={`flex shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2.5 text-xs font-semibold rounded-t-lg transition-colors border-b-2 cursor-pointer ${
             activeTab === "appearance"
               ? "border-[#F5A000] text-[#F5A000] bg-white"
               : "border-transparent text-[#64748B] hover:text-[#1E293B] hover:bg-slate-50"
@@ -379,7 +379,7 @@ export default function InstitutionSettingsPage() {
         <button
           type="button"
           onClick={() => setActiveTab("profile")}
-          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-t-lg transition-colors border-b-2 cursor-pointer ${
+          className={`flex shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2.5 text-xs font-semibold rounded-t-lg transition-colors border-b-2 cursor-pointer ${
             activeTab === "profile"
               ? "border-[#F5A000] text-[#F5A000] bg-white"
               : "border-transparent text-[#64748B] hover:text-[#1E293B] hover:bg-slate-50"
@@ -392,7 +392,7 @@ export default function InstitutionSettingsPage() {
         <button
           type="button"
           onClick={() => setActiveTab("address")}
-          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-t-lg transition-colors border-b-2 cursor-pointer ${
+          className={`flex shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2.5 text-xs font-semibold rounded-t-lg transition-colors border-b-2 cursor-pointer ${
             activeTab === "address"
               ? "border-[#F5A000] text-[#F5A000] bg-white"
               : "border-transparent text-[#64748B] hover:text-[#1E293B] hover:bg-slate-50"
@@ -405,7 +405,7 @@ export default function InstitutionSettingsPage() {
         <button
           type="button"
           onClick={() => setActiveTab("gateways")}
-          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-t-lg transition-colors border-b-2 cursor-pointer ${
+          className={`flex shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2.5 text-xs font-semibold rounded-t-lg transition-colors border-b-2 cursor-pointer ${
             activeTab === "gateways"
               ? "border-[#F5A000] text-[#F5A000] bg-white"
               : "border-transparent text-[#64748B] hover:text-[#1E293B] hover:bg-slate-50"
@@ -418,7 +418,7 @@ export default function InstitutionSettingsPage() {
         <button
           type="button"
           onClick={() => setActiveTab("email")}
-          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-t-lg transition-colors border-b-2 cursor-pointer ${
+          className={`flex shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2.5 text-xs font-semibold rounded-t-lg transition-colors border-b-2 cursor-pointer ${
             activeTab === "email"
               ? "border-[#F5A000] text-[#F5A000] bg-white"
               : "border-transparent text-[#64748B] hover:text-[#1E293B] hover:bg-slate-50"
@@ -431,7 +431,7 @@ export default function InstitutionSettingsPage() {
         <button
           type="button"
           onClick={() => setActiveTab("receipt")}
-          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-t-lg transition-colors border-b-2 cursor-pointer ${
+          className={`flex shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2.5 text-xs font-semibold rounded-t-lg transition-colors border-b-2 cursor-pointer ${
             activeTab === "receipt"
               ? "border-[#F5A000] text-[#F5A000] bg-white"
               : "border-transparent text-[#64748B] hover:text-[#1E293B] hover:bg-slate-50"

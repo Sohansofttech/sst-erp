@@ -1346,7 +1346,7 @@ export default function StaffPage() {
             </div>
 
             {/* Quick Status Bar */}
-            <div className="flex items-center justify-between p-3 bg-slate-50/80 rounded-lg border border-slate-200 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-slate-50/80 rounded-lg border border-slate-200 text-xs">
               <span className="text-slate-600 font-medium">Quick Status Adjustment:</span>
               <div className="flex items-center gap-1.5">
                 <button

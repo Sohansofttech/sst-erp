@@ -341,10 +341,10 @@ export default function ClassesSectionsPage() {
       </div>
 
       {/* Tab Switcher */}
-      <div className="flex border-b border-[#E2E8F0]">
+      <div className="flex overflow-x-auto border-b border-[#E2E8F0]">
         <button
           onClick={() => setActiveTab("classes")}
-          className={`px-5 py-2.5 text-sm font-bold border-b-2 transition-colors cursor-pointer ${
+          className={`shrink-0 whitespace-nowrap px-5 py-2.5 text-sm font-bold border-b-2 transition-colors cursor-pointer ${
             activeTab === "classes"
               ? "border-[#F5A000] text-[#F5A000]"
               : "border-transparent text-[#64748B] hover:text-[#1E293B]"
@@ -354,7 +354,7 @@ export default function ClassesSectionsPage() {
         </button>
         <button
           onClick={() => setActiveTab("sections")}
-          className={`px-5 py-2.5 text-sm font-bold border-b-2 transition-colors cursor-pointer ${
+          className={`shrink-0 whitespace-nowrap px-5 py-2.5 text-sm font-bold border-b-2 transition-colors cursor-pointer ${
             activeTab === "sections"
               ? "border-[#F5A000] text-[#F5A000]"
               : "border-transparent text-[#64748B] hover:text-[#1E293B]"

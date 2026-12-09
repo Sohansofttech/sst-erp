@@ -1398,7 +1398,7 @@ function CertificatesContent() {
 
                           {cert.status === "Active" && (
                             <>
-                              <button
+                              <button data-icon-only="true"
                                 type="button"
                                 onClick={() => {
                                   setSelectedCertForReissue(cert);
@@ -1412,7 +1412,7 @@ function CertificatesContent() {
                                 <RotateCcw className="w-3.5 h-3.5" />
                               </button>
 
-                              <button
+                              <button data-icon-only="true"
                                 type="button"
                                 onClick={() => setSelectedCertForRevoke(cert)}
                                 title="Revoke / Cancel"

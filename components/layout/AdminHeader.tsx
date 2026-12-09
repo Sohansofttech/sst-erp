@@ -155,7 +155,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
     <header className="sticky top-0 z-30 flex items-center justify-between h-16 px-4 md:px-6 bg-white border-b border-[#E2E8F0] shadow-xs">
       {/* Left: Mobile Toggle & Institution Name */}
       <div className="flex items-center gap-3">
-        <button
+        <button data-icon-only="true"
           type="button"
           onClick={onToggleSidebar}
           className="lg:hidden p-2 rounded-lg text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9] transition-colors cursor-pointer"

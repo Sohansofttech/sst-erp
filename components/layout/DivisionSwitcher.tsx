@@ -172,7 +172,7 @@ export function DivisionSwitcher() {
             <span className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider">
               Educational Division
             </span>
-            <button
+            <button data-icon-only="true"
               onClick={() => { refreshDivisions(); }}
               title="Refresh divisions"
               className="p-1 rounded hover:bg-[#F1F5F9] transition-colors cursor-pointer"

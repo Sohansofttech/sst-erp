@@ -490,12 +490,12 @@ export default function DashboardPage() {
               </CardTitle>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {/* Chart Filter Tabs */}
-              <div className="flex items-center bg-[#F1F5F9] p-1 rounded-lg border border-[#E2E8F0]">
+              <div className="flex flex-wrap items-center bg-[#F1F5F9] p-1 rounded-lg border border-[#E2E8F0]">
                 <button
                   onClick={() => setActiveChartTab("enrollment")}
-                  className={`px-3 py-1 text-xs font-bold rounded-md transition-colors cursor-pointer ${
+                  className={`shrink-0 whitespace-nowrap px-3 py-1 text-xs font-bold rounded-md transition-colors cursor-pointer ${
                     activeChartTab === "enrollment"
                       ? "bg-white text-[#F5A000] shadow-xs"
                       : "text-[#64748B] hover:text-[#1E293B]"
@@ -505,7 +505,7 @@ export default function DashboardPage() {
                 </button>
                 <button
                   onClick={() => setActiveChartTab("finance")}
-                  className={`px-3 py-1 text-xs font-bold rounded-md transition-colors cursor-pointer ${
+                  className={`shrink-0 whitespace-nowrap px-3 py-1 text-xs font-bold rounded-md transition-colors cursor-pointer ${
                     activeChartTab === "finance"
                       ? "bg-white text-[#F5A000] shadow-xs"
                       : "text-[#64748B] hover:text-[#1E293B]"
@@ -515,7 +515,7 @@ export default function DashboardPage() {
                 </button>
                 <button
                   onClick={() => setActiveChartTab("attendance")}
-                  className={`px-3 py-1 text-xs font-bold rounded-md transition-colors cursor-pointer ${
+                  className={`shrink-0 whitespace-nowrap px-3 py-1 text-xs font-bold rounded-md transition-colors cursor-pointer ${
                     activeChartTab === "attendance"
                       ? "bg-white text-[#F5A000] shadow-xs"
                       : "text-[#64748B] hover:text-[#1E293B]"

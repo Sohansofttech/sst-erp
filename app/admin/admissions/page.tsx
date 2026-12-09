@@ -1391,7 +1391,7 @@ export default function AdmissionsPage() {
                       {/* Actions */}
                       <TableCell className="text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1 whitespace-nowrap">
-                          <button
+                          <button data-icon-only="true"
                             onClick={() => handleOpenDetails(app)}
                             className="p-1.5 rounded text-[#64748B] hover:text-[#F5A000] hover:bg-[#EFF6FF] transition-colors cursor-pointer"
                             title="View Full Application"
@@ -1399,7 +1399,7 @@ export default function AdmissionsPage() {
                             <Eye className="w-4 h-4" />
                           </button>
 
-                          <button
+                          <button data-icon-only="true"
                             onClick={() => handleOpenStatusModal(app)}
                             className="p-1.5 rounded text-[#64748B] hover:text-[#D97706] hover:bg-[#FEF3C7] transition-colors cursor-pointer"
                             title="Update Status / Add Review Remarks"
@@ -1407,7 +1407,7 @@ export default function AdmissionsPage() {
                             <CheckCircle2 className="w-4 h-4" />
                           </button>
 
-                          <button
+                          <button data-icon-only="true"
                             onClick={() => handleOpenEditModal(app)}
                             className="p-1.5 rounded text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9] transition-colors cursor-pointer"
                             title="Edit Application"
@@ -1415,7 +1415,7 @@ export default function AdmissionsPage() {
                             <Edit2 className="w-4 h-4" />
                           </button>
 
-                          <button
+                          <button data-icon-only="true"
                             onClick={() => {
                               if (confirm(`Delete application ${app.applicationNumber} for ${app.applicantFullName}?`)) {
                                 handleDeleteAdmission(app.id);
