@@ -35,6 +35,11 @@ export async function GET(req: NextRequest) {
             },
           },
           user: { select: { email: true, phone: true, avatarUrl: true, fullName: true } },
+          currentAcademicYear: { select: { id: true, name: true } },
+          currentCourse: { select: { id: true, name: true, code: true } },
+          currentClass: { select: { id: true, name: true } },
+          currentSectionRel: { select: { id: true, name: true } },
+          currentDepartment: { select: { id: true, name: true } },
           documents: true,
           guardianLinks: {
             include: {

@@ -22,6 +22,7 @@ export interface PortalGuardUserRecord {
   isActive: boolean;
   status: string;
   passwordHash: string | null;
+  avatarUrl?: string | null;
 }
 
 export interface PortalGuardSession {
@@ -49,6 +50,7 @@ export interface PortalPageGuardDeps {
     role: string;
     institutionId?: string | null;
     fallbackName?: string | null;
+    avatarUrl?: string | null;
     jti?: string;
     iat?: number;
     exp?: number;
@@ -164,6 +166,7 @@ export async function verifyPortalPageAccessWithDeps(
         role: liveRole,
         institutionId: dbUser.institutionId,
         fallbackName: session.institutionName,
+        avatarUrl: dbUser.avatarUrl ?? null,
         jti: session.jti,
         iat: session.iat,
         exp: session.exp,

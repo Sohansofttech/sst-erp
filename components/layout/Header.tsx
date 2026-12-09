@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Menu, School, LogOut, Calendar, ChevronDown, KeyRound } from "lucide-react";
 import { NotificationDropdown } from "../shared/NotificationDropdown";
 import { Badge } from "../shared/Badge";
@@ -15,6 +15,7 @@ interface HeaderProps {
   userFullName?: string;
   userRole?: string;
   userEmail?: string;
+  userAvatarUrl?: string | null;
   institutionName?: string;
   institutionCode?: string | null;
   institutionLogo?: string | null;
@@ -29,6 +30,7 @@ export const Header: React.FC<HeaderProps> = ({
   userFullName = "User",
   userRole = "STUDENT",
   userEmail,
+  userAvatarUrl,
   institutionName = "Campus Portal",
   institutionCode,
   institutionLogo,
@@ -38,6 +40,21 @@ export const Header: React.FC<HeaderProps> = ({
   onMenuToggle,
 }) => {
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
+  const [avatarOverride, setAvatarOverride] = useState<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    const handleAvatarUpdated = (event: Event) => {
+      const customEvent = event as CustomEvent<{ avatarUrl?: string | null }>;
+      setAvatarOverride(customEvent.detail?.avatarUrl ?? null);
+    };
+    window.addEventListener("studentAvatarUpdated", handleAvatarUpdated);
+    return () => {
+      window.removeEventListener("studentAvatarUpdated", handleAvatarUpdated);
+    };
+  }, []);
+
+  const effectiveAvatarUrl =
+    avatarOverride !== undefined ? avatarOverride : userAvatarUrl;
 
   const handleLogout = async () => {
     try {
@@ -131,13 +148,21 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="h-6 w-px bg-[#E2E8F0] hidden sm:block" />
 
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-full bg-[var(--portal-sidebar-bg,#123B5A)] text-[var(--portal-sidebar-text,#FFFFFF)] flex items-center justify-center font-bold text-xs shadow-xs">
-            {userFullName
-              .split(" ")
-              .map((n) => n[0])
-              .join("")
-              .substring(0, 2)
-              .toUpperCase()}
+          <div className="w-8 h-8 rounded-full overflow-hidden bg-[var(--portal-sidebar-bg,#123B5A)] text-[var(--portal-sidebar-text,#FFFFFF)] flex items-center justify-center font-bold text-xs shadow-xs">
+            {effectiveAvatarUrl ? (
+              <img
+                src={effectiveAvatarUrl}
+                alt={userFullName}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              userFullName
+                .split(" ")
+                .map((n) => n[0])
+                .join("")
+                .substring(0, 2)
+                .toUpperCase()
+            )}
           </div>
           <div className="hidden md:block text-left">
             <p className="text-xs font-semibold text-[var(--portal-primary-text,#1E293B)] leading-tight">

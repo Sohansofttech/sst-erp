@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
@@ -39,6 +39,7 @@ interface SidebarProps {
   userEmail?: string;
   institutionName?: string;
   institutionLogo?: string | null;
+  userAvatarUrl?: string | null;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -49,6 +50,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   userEmail,
   institutionName: propInstitutionName,
   institutionLogo,
+  userAvatarUrl,
 }) => {
   const pathname = usePathname();
   const router = useRouter();
@@ -58,6 +60,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
     fullName: userFullName || "User",
     email: userEmail || "user@campus.portal",
   };
+  const [avatarOverride, setAvatarOverride] = useState<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    const handleAvatarUpdated = (event: Event) => {
+      const customEvent = event as CustomEvent<{ avatarUrl?: string | null }>;
+      setAvatarOverride(customEvent.detail?.avatarUrl ?? null);
+    };
+    window.addEventListener("studentAvatarUpdated", handleAvatarUpdated);
+    return () => {
+      window.removeEventListener("studentAvatarUpdated", handleAvatarUpdated);
+    };
+  }, []);
+
+  const effectiveAvatarUrl =
+    avatarOverride !== undefined ? avatarOverride : userAvatarUrl;
 
   const isParent = userRole === "PARENT";
   const isInstitutionAdmin = userRole === "INSTITUTION_ADMIN";
@@ -206,7 +223,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* User Profile Card */}
         <div className="p-2.5 mx-3 my-2.5 rounded-lg bg-white/[0.08] border border-white/15 flex items-center gap-2.5 shrink-0">
           <div className="relative w-8 h-8 rounded-full bg-white/10 border border-white/20 flex items-center justify-center text-[var(--portal-accent,#F5A000)] font-bold text-xs shrink-0 shadow-xs">
-            {userInfo.fullName
+            {effectiveAvatarUrl ? (
+              <img
+                src={effectiveAvatarUrl}
+                alt={userInfo.fullName}
+                className="w-full h-full object-cover rounded-full"
+              />
+            ) : userInfo.fullName
               ? userInfo.fullName
                   .split(" ")
                   .map((n) => n[0])
