@@ -1,13 +1,23 @@
+import { connection } from "next/server"
 import { getTeacherDashboardOverview } from "@/lib/services/teacher.service"
-import { TeacherDashboardClient } from "./teacher-dashboard-client"
+import { TeacherDashboardClientWrapper } from "./teacher-dashboard-client-wrapper"
 
-export default async function TeacherDashboardPage({
+async function TeacherDashboardPageContent({
   params,
 }: {
   params: Promise<{ slug: string }>
 }) {
+  await connection()
   const { slug } = await params
   const initialOverview = await getTeacherDashboardOverview(slug).catch(() => null)
 
-  return <TeacherDashboardClient initialOverview={initialOverview} />
+  return <TeacherDashboardClientWrapper initialOverview={initialOverview} />
+}
+
+export default function TeacherDashboardPage({
+  params,
+}: {
+  params: Promise<{ slug: string }>
+}) {
+  return <TeacherDashboardPageContent params={params} />
 }

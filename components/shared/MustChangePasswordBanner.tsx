@@ -5,11 +5,20 @@ import { ShieldAlert, ArrowRight } from "lucide-react";
 import { ChangePasswordModal } from "./ChangePasswordModal";
 import { fetchClientSession } from "@/lib/auth/client-session";
 
-export function MustChangePasswordBanner() {
-  const [mustChange, setMustChange] = useState(false);
-  const [modalOpen, setModalOpen] = useState(false);
+export function MustChangePasswordBanner({
+  initialMustChangePassword,
+}: {
+  initialMustChangePassword?: boolean;
+} = {}) {
+  const [mustChange, setMustChange] = useState(Boolean(initialMustChangePassword));
+  const [modalOpen, setModalOpen] = useState(Boolean(initialMustChangePassword));
 
   useEffect(() => {
+    if (initialMustChangePassword !== undefined) {
+      setMustChange(initialMustChangePassword);
+      setModalOpen(initialMustChangePassword);
+      return;
+    }
     fetchClientSession()
       .then((data) => {
         if (data?.success && data.data?.session?.mustChangePassword) {
@@ -18,7 +27,7 @@ export function MustChangePasswordBanner() {
         }
       })
       .catch(() => {});
-  }, []);
+  }, [initialMustChangePassword]);
 
   if (!mustChange) {
     return null;

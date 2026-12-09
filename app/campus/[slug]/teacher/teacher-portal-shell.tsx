@@ -62,7 +62,7 @@ import {
   type PortalNavGroup,
   type PortalNavItem,
 } from "@/components/shared"
-import { NotificationDropdown } from "@/components/shared/NotificationDropdown"
+import { NotificationDropdown, type NotificationDropdownItem } from "@/components/shared/NotificationDropdown"
 import { MustChangePasswordBanner } from "@/components/shared/MustChangePasswordBanner"
 import {
   TeacherRoleProvider,
@@ -72,7 +72,7 @@ import {
 } from "./teacher-role-context"
 import { TEACHER_ROLE_CONFIGS } from "@/lib/auth/roles"
 import { getTeacherPortalKpis } from "@/lib/services/teacher.service"
-import { TeacherDivisionSwitcher } from "@/components/teacher/TeacherDivisionSwitcher"
+import { TeacherDivisionSwitcher, type AssignedDivision } from "@/components/teacher/TeacherDivisionSwitcher"
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo"
 import {
   getContrastingTextColor,
@@ -243,6 +243,8 @@ function SidebarContent({
   onSignOut,
   sidebarFooter,
   onNavigate,
+  pendingHref,
+  onLinkClick,
   academicYear,
   academicYears,
   onAcademicYearChange,
@@ -257,6 +259,8 @@ function SidebarContent({
   onSignOut?: () => void
   sidebarFooter?: React.ReactNode
   onNavigate?: () => void
+  pendingHref?: string | null
+  onLinkClick?: (href: string) => void
   academicYear: string
   academicYears: string[]
   onAcademicYearChange: (year: string) => void
@@ -397,17 +401,25 @@ function SidebarContent({
               {isOpen && (
                 <div id={`nav-group-${group.id}`} className="space-y-1">
                   {group.items.map((item) => {
-                    const isActive = item.exact
+                    const isCurrentRoute = item.exact
                       ? pathname === item.href
                       : pathname === item.href ||
                         pathname.startsWith(`${item.href}/`)
+                    const isPending = pendingHref === item.href && !isCurrentRoute
+                    const isActive = pendingHref ? isPending : isCurrentRoute
 
                     return (
                       <Link
                         key={item.href}
                         href={item.href}
-                        onClick={onNavigate}
-                        aria-current={isActive ? "page" : undefined}
+                        prefetch={false}
+                        onClick={() => {
+                          if (!isCurrentRoute) {
+                            onLinkClick?.(item.href)
+                          }
+                          onNavigate?.()
+                        }}
+                        aria-current={isCurrentRoute ? "page" : undefined}
                         className={cn(
                           "group relative flex min-h-[40px] items-center gap-3 rounded-lg px-3 py-2 text-xs transition-all",
                           isActive
@@ -424,7 +436,11 @@ function SidebarContent({
                                 : "text-white/75 group-hover:text-white"
                             )}
                           >
-                            {item.icon}
+                            {isPending ? (
+                              <Loader2 className="size-4 animate-spin" />
+                            ) : (
+                              item.icon
+                            )}
                           </span>
                         )}
                         <span className="flex-1 truncate">{item.label}</span>
@@ -474,10 +490,18 @@ function TeacherPortalShellInner({
   children,
   branding,
   initialKpis,
+  initialDivisions,
+  initialActiveDivisionId,
+  initialNotifications,
+  initialMustChangePassword,
 }: {
   children: React.ReactNode
   branding: { logoUrl: string | null; themeConfig: InstitutionThemeConfig }
   initialKpis?: { unreadNotificationsCount: number; pendingApprovalsCount: number }
+  initialDivisions?: AssignedDivision[]
+  initialActiveDivisionId?: string | null
+  initialNotifications?: NotificationDropdownItem[]
+  initialMustChangePassword?: boolean
 }) {
   const pathname = usePathname()
   const {
@@ -506,6 +530,17 @@ function TeacherPortalShellInner({
   } as React.CSSProperties;
 
   const [mobileOpen, setMobileOpen] = React.useState(false)
+  const [pendingHref, setPendingHref] = React.useState<string | null>(null)
+
+  React.useEffect(() => {
+    setPendingHref(null)
+  }, [pathname])
+
+  React.useEffect(() => {
+    if (!pendingHref) return
+    const timer = setTimeout(() => setPendingHref(null), 12000)
+    return () => clearTimeout(timer)
+  }, [pendingHref])
   const [unreadCount, setUnreadCount] = React.useState(initialKpis?.unreadNotificationsCount ?? 0)
   const [pendingApprovals, setPendingApprovals] = React.useState(initialKpis?.pendingApprovalsCount ?? 0)
 
@@ -976,6 +1011,8 @@ function TeacherPortalShellInner({
           user={user}
           onSignOut={signOut}
           sidebarFooter={sidebarFooter}
+          pendingHref={pendingHref}
+          onLinkClick={setPendingHref}
           academicYear={academicYear}
           academicYears={displayYears}
           onAcademicYearChange={handleYearChange}
@@ -1011,6 +1048,8 @@ function TeacherPortalShellInner({
               onSignOut={signOut}
               sidebarFooter={sidebarFooter}
               onNavigate={handleCloseDrawer}
+              pendingHref={pendingHref}
+              onLinkClick={setPendingHref}
               academicYear={academicYear}
               academicYears={displayYears}
               onAcademicYearChange={handleYearChange}
@@ -1061,7 +1100,10 @@ function TeacherPortalShellInner({
           {/* Right section: Role Switcher + AY Selector + Notifications + Profile */}
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2 lg:gap-3">
             {/* Teacher Educational Division Switcher */}
-            <TeacherDivisionSwitcher />
+            <TeacherDivisionSwitcher
+              initialDivisions={initialDivisions}
+              initialActiveDivisionId={initialActiveDivisionId}
+            />
 
             {/* Role Switcher: visible on md+ (>=768px). On phones it is comfortably inside the mobile drawer */}
             <div className="hidden md:block">
@@ -1097,6 +1139,8 @@ function TeacherPortalShellInner({
             {/* Notification Dropdown */}
             <NotificationDropdown
               buttonClassName="size-9 shrink-0 rounded-xl border border-[#E5E9EF] bg-white text-[#788391] hover:text-[#202936] hover:bg-[#EEF1F5] flex items-center justify-center p-0"
+              initialNotifications={initialNotifications}
+              initialUnreadCount={unreadCount}
             />
 
             {/* User Profile Dropdown */}
@@ -1166,7 +1210,7 @@ function TeacherPortalShellInner({
                 <DropdownMenuSeparator className="bg-[#E5E9EF] sm:hidden" />
 
                 <DropdownMenuItem asChild className="rounded-xl text-[13px] font-medium text-[#202936] focus:bg-[#EEF1F5]">
-                  <Link href={`${base}/profile`} className="flex items-center gap-2">
+                  <Link href={`${base}/profile`} prefetch={false} className="flex items-center gap-2">
                     <User className="size-4 text-[#788391]" />
                     <span>My Faculty Profile</span>
                   </Link>
@@ -1187,8 +1231,16 @@ function TeacherPortalShellInner({
         </header>
 
         {/* Main Page Area */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8">
-          <MustChangePasswordBanner />
+        <main className="relative flex-1 p-4 sm:p-6 lg:p-8">
+          {pendingHref && (
+            <div
+              aria-hidden="true"
+              className="fixed top-0 left-0 right-0 z-50 h-0.5 overflow-hidden bg-amber-100 lg:left-64"
+            >
+              <div className="h-full w-1/2 animate-pulse bg-[var(--portal-accent,#F5A000)]" />
+            </div>
+          )}
+          <MustChangePasswordBanner initialMustChangePassword={initialMustChangePassword} />
           {children}
         </main>
       </div>
@@ -1206,6 +1258,10 @@ export function TeacherPortalShell({
   initialAcademicYear,
   user,
   initialKpis,
+  initialDivisions,
+  initialActiveDivisionId,
+  initialNotifications,
+  initialMustChangePassword,
   children,
 }: {
   slug: string
@@ -1217,6 +1273,10 @@ export function TeacherPortalShell({
   initialAcademicYear?: string
   user?: TeacherRoleContextUser
   initialKpis?: { unreadNotificationsCount: number; pendingApprovalsCount: number }
+  initialDivisions?: AssignedDivision[]
+  initialActiveDivisionId?: string | null
+  initialNotifications?: NotificationDropdownItem[]
+  initialMustChangePassword?: boolean
   children: React.ReactNode
 }) {
   return (
@@ -1229,7 +1289,16 @@ export function TeacherPortalShell({
       initialAcademicYear={initialAcademicYear}
       user={user}
     >
-      <TeacherPortalShellInner branding={branding} initialKpis={initialKpis}>{children}</TeacherPortalShellInner>
+      <TeacherPortalShellInner
+        branding={branding}
+        initialKpis={initialKpis}
+        initialDivisions={initialDivisions}
+        initialActiveDivisionId={initialActiveDivisionId}
+        initialNotifications={initialNotifications}
+        initialMustChangePassword={initialMustChangePassword}
+      >
+        {children}
+      </TeacherPortalShellInner>
     </TeacherRoleProvider>
   )
 }

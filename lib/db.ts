@@ -26,9 +26,13 @@ function createRootDb(): PrismaClient & BiometricPrismaModels {
   }
 
   const isLocalhost = connectionString.includes("localhost") || connectionString.includes("127.0.0.1");
+  const isTransactionPooler =
+    connectionString.includes(":6543") || connectionString.includes("pgbouncer=true");
+  const defaultPoolMax = isLocalhost || isTransactionPooler ? 10 : 5;
 
-  // Safe connection pool configuration for Supabase session mode (pool_size: 15):
-  // - max: 2 by default in both dev and prod so multiple Next.js workers/processes stay well under 15 total
+  // Safe connection pool configuration:
+  // - Honors DB_POOL_MAX when explicitly configured
+  // - Uses 10 for localhost / Supabase transaction pooler (:6543), 5 for session mode
   // - connectionTimeoutMillis: 20000ms (queues concurrent requests cleanly instead of failing)
   // - idleTimeoutMillis: 15000ms (reclaims idle connections quickly to prevent EMAXCONNSESSION)
   // - allowExitOnIdle: true (allows clean process exit on idle)
@@ -37,7 +41,7 @@ function createRootDb(): PrismaClient & BiometricPrismaModels {
     new Pool({
       connectionString,
       ssl: isLocalhost ? false : { rejectUnauthorized: false },
-      max: process.env.DB_POOL_MAX ? parseInt(process.env.DB_POOL_MAX, 10) : 2,
+      max: process.env.DB_POOL_MAX ? parseInt(process.env.DB_POOL_MAX, 10) : defaultPoolMax,
       connectionTimeoutMillis: 20000,
       query_timeout: 25000,
       idleTimeoutMillis: 15000,

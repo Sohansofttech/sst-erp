@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 
-interface AssignedDivision {
+export interface AssignedDivision {
   id: string;
   name: string;
   code: string;
@@ -21,10 +21,19 @@ interface AssignedDivision {
   designation?: string;
 }
 
-export function TeacherDivisionSwitcher() {
-  const [divisions, setDivisions] = useState<AssignedDivision[]>([]);
-  const [activeDivisionId, setActiveDivisionId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+export function TeacherDivisionSwitcher({
+  initialDivisions,
+  initialActiveDivisionId,
+}: {
+  initialDivisions?: AssignedDivision[];
+  initialActiveDivisionId?: string | null;
+} = {}) {
+  const hasInitialData = initialDivisions !== undefined;
+  const [divisions, setDivisions] = useState<AssignedDivision[]>(initialDivisions ?? []);
+  const [activeDivisionId, setActiveDivisionId] = useState<string | null>(
+    initialActiveDivisionId ?? null
+  );
+  const [loading, setLoading] = useState(!hasInitialData);
   const [switching, setSwitching] = useState(false);
 
   const fetchDivisions = async () => {
@@ -43,8 +52,10 @@ export function TeacherDivisionSwitcher() {
   };
 
   useEffect(() => {
-    fetchDivisions();
-  }, []);
+    if (!hasInitialData) {
+      fetchDivisions();
+    }
+  }, [hasInitialData]);
 
   const handleSelectDivision = async (divisionId: string) => {
     if (divisionId === activeDivisionId || switching) return;

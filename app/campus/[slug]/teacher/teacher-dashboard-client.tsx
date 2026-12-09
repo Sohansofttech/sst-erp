@@ -11,6 +11,7 @@ import {
   ClipboardCheck,
   Clock,
   FileCheck2,
+  Loader2,
   MapPin,
   Megaphone,
   Phone,
@@ -355,7 +356,7 @@ export function TeacherDashboardClient({
               asChild
               className="w-full sm:w-auto rounded-xl border-white/20 bg-white/10 text-white hover:bg-white/20 hover:text-white"
             >
-              <Link href={`${base}/timetable`}>
+              <Link href={`${base}/timetable`} prefetch={false}>
                 <Clock className="size-4" />
                 View Timetable
               </Link>
@@ -364,7 +365,7 @@ export function TeacherDashboardClient({
               asChild
               className="w-full sm:w-auto rounded-xl bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200] shadow-sm"
             >
-              <Link href={`${base}/attendance`}>
+              <Link href={`${base}/attendance`} prefetch={false}>
                 <ClipboardCheck className="size-4" />
                 Take Today&apos;s Attendance
               </Link>
@@ -470,7 +471,7 @@ export function TeacherDashboardClient({
               asChild
               className="text-[#F5A000] hover:text-[#E09200] hover:bg-amber-50"
             >
-              <Link href={`${base}/timetable`} className="gap-1 font-bold">
+              <Link href={`${base}/timetable`} prefetch={false} className="gap-1 font-bold">
                 Full Timetable
                 <ArrowRight className="size-3.5" />
               </Link>
@@ -636,7 +637,14 @@ export function TeacherDashboardClient({
                             void handleLeaveDecision(leave.id, "approved")
                           }
                         >
-                          Approve
+                          {processingLeaveId === leave.id ? (
+                            <>
+                              <Loader2 className="size-3 animate-spin" />
+                              Saving...
+                            </>
+                          ) : (
+                            "Approve"
+                          )}
                         </Button>
                         <Button
                           type="button"
@@ -847,7 +855,7 @@ export function TeacherDashboardClient({
               asChild
               className="text-[#F5A000] hover:text-[#E09200] hover:bg-amber-50"
             >
-              <Link href={`${base}/classes`} className="gap-1 font-bold">
+              <Link href={`${base}/classes`} prefetch={false} className="gap-1 font-bold">
                 Rosters
                 <ArrowRight className="size-3.5" />
               </Link>
@@ -1050,7 +1058,14 @@ export function TeacherDashboardClient({
               }
               onClick={() => void handleSaveSlotAttendance()}
             >
-              {submittingAttendance ? "Submitting..." : "Submit Attendance"}
+              {submittingAttendance ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" />
+                  Submitting...
+                </>
+              ) : (
+                "Submit Attendance"
+              )}
             </Button>
           </DialogFooter>
         </DialogContent>

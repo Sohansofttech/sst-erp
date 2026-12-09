@@ -530,6 +530,7 @@ model Department {
   @@unique([id, institutionId])
   @@index([institutionId, status])
   @@index([institutionId, divisionId])
+  @@index([institutionId, hodStaffId])
 }
 
 model Course {
@@ -670,6 +671,7 @@ model Section {
   @@unique([id, institutionId])
   @@index([institutionId, status])
   @@index([classId, institutionId])
+  @@index([institutionId, classTeacherStaffId])
 }
 
 model Subject {
@@ -1194,6 +1196,7 @@ model TimetableSlot {
   @@index([academicYearId, roomNumber, dayOfWeek, periodConfigId])
   @@index([institutionId, courseId, semester, section])
   @@index([institutionId, teacherId])
+  @@index([institutionId, teacherId, dayOfWeek, startTime])
   @@map("timetable_slots")
 }
 
@@ -2420,6 +2423,7 @@ model Teacher {
   hostedEvents     Event[]           @relation("hostTeacher")
 
   @@unique([institutionId, employeeId])
+  @@index([institutionId, department])
   @@map("teachers")
 }
 
@@ -2485,6 +2489,8 @@ model AttendanceRecord {
   @@index([institutionId, studentId, date])
   @@index([studentId, subjectId])
   @@index([institutionId, date, subjectId])
+  @@index([institutionId, subjectId, date])
+  @@index([institutionId, date(sort: Desc)])
   @@map("attendance_records")
 }
 
@@ -2564,6 +2570,7 @@ model AssessmentRecord {
 
   @@index([institutionId, studentId, subjectId])
   @@index([institutionId, subjectId])
+  @@index([institutionId, conductedDate(sort: Desc)])
   @@map("assessment_records")
 }
 
@@ -2651,6 +2658,7 @@ model ExamResult {
   subject         Subject      @relation(fields: [subjectId], references: [id], onDelete: Cascade)
 
   @@index([institutionId, studentId])
+  @@index([institutionId, examScheduleId, subjectId])
   @@map("exam_results")
 }
 
@@ -3004,6 +3012,7 @@ model Assignment {
   submissions   AssignmentSubmission[]
 
   @@index([institutionId, subjectId])
+  @@index([institutionId, createdAt(sort: Desc)])
   @@map("assignments")
 }
 
@@ -3025,6 +3034,7 @@ model AssignmentSubmission {
 
   @@unique([assignmentId, studentId])
   @@index([institutionId, studentId])
+  @@index([institutionId, assignmentId])
   @@map("assignment_submissions")
 }
 
@@ -3043,6 +3053,7 @@ model Quiz {
   attempts        QuizAttempt[]
 
   @@index([institutionId, subjectId])
+  @@index([institutionId, createdAt(sort: Desc)])
   @@map("quizzes")
 }
 
@@ -3077,6 +3088,7 @@ model QuizAttempt {
   student       Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
 
   @@index([institutionId, studentId])
+  @@index([institutionId, quizId])
   @@map("quiz_attempts")
 }
 
@@ -3225,6 +3237,7 @@ model MentoringRecord {
   mentorTeacher      Teacher     @relation(fields: [mentorTeacherId], references: [id], onDelete: Cascade)
 
   @@index([institutionId, studentId])
+  @@index([institutionId, mentorTeacherId, sessionDate(sort: Desc)])
   @@map("mentoring_records")
 }
 
@@ -3301,6 +3314,7 @@ model NotificationRecipient {
 
   @@unique([notificationId, userId])
   @@index([userId, isRead])
+  @@index([userId, id(sort: Desc)])
   @@map("notification_recipients")
 }
 
@@ -3326,6 +3340,8 @@ model ApprovalRequest {
   reviewedByUser   User?         @relation("AdminReviewedRequests", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
 
   @@index([institutionId, requestType, status])
+  @@index([institutionId, requestType, createdAt(sort: Desc)])
+  @@index([institutionId, userId, requestType, createdAt(sort: Desc)])
   @@index([userId])
   @@map("approval_requests")
 }
@@ -4240,6 +4256,7 @@ model TeacherPortalSession {
   updatedAt     DateTime? @default(now()) @updatedAt @map("updated_at")
 
   @@index([userId, institutionId])
+  @@index([institutionId, userId])
   @@index([expiresAt])
   @@map("teacher_portal_sessions")
 }
