@@ -8,7 +8,9 @@ export type UserRole =
   | "TRANSPORT_OFFICER"
   | "TEACHER"
   | "STUDENT"
-  | "PARENT";
+  | "PARENT"
+  | "SECURITY_GUARD"
+  | "SECURITY_SUPERVISOR";
 
 export interface InstitutionDetails {
   id: string;

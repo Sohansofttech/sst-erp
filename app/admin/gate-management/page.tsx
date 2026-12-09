@@ -22,14 +22,36 @@ import {
   LogOut,
   QrCode,
   Users,
+  Shield,
+  UserPlus,
+  UserCog,
+  UserMinus,
+  Eye,
+  RotateCcw,
+  Loader2,
 } from "lucide-react";
 import { useInstitution } from "@/lib/store";
 
+type SecurityRole = "SECURITY_SUPERVISOR" | "SECURITY_GUARD";
+type ActiveTab = "visitors" | "student_logs" | "security_staff";
+
+interface SecurityStaffMember {
+  id: string;
+  email: string;
+  fullName: string | null;
+  role: SecurityRole;
+  isActive: boolean;
+  status: string;
+  lastLoginAt: string | null;
+  createdAt: string;
+}
+
 export default function GateManagementPage() {
   const { students } = useInstitution();
-  const [activeTab, setActiveTab] = useState<"visitors" | "student_logs">("visitors");
+  const [activeTab, setActiveTab] = useState<ActiveTab>("visitors");
   const [visitors, setVisitors] = useState<any[]>([]);
   const [studentLogs, setStudentLogs] = useState<any[]>([]);
+  const [securityStaff, setSecurityStaff] = useState<SecurityStaffMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
@@ -55,6 +77,16 @@ export default function GateManagementPage() {
   const [selectedStudentId, setSelectedStudentId] = useState("");
   const [logType, setLogType] = useState<"ENTRY" | "EXIT">("ENTRY");
   const [studentGateName, setStudentGateName] = useState("Main Gate");
+
+  // Security Staff Modals
+  const [isSecurityStaffModalOpen, setIsSecurityStaffModalOpen] = useState(false);
+  const [securityStaffForm, setSecurityStaffForm] = useState({
+    fullName: "",
+    email: "",
+    role: "SECURITY_SUPERVISOR" as SecurityRole,
+    phone: "",
+  });
+  const [editingStaffId, setEditingStaffId] = useState<string | null>(null);
 
   const fetchVisitors = async () => {
     try {
@@ -86,11 +118,28 @@ export default function GateManagementPage() {
     }
   };
 
+  const fetchSecurityStaff = async () => {
+    try {
+      setLoading(true);
+      const res = await fetch("/api/admin/gate-management?tab=security_staff");
+      const json = await res.json();
+      if (json.success && json.data) {
+        setSecurityStaff(json.data);
+      }
+    } catch (err) {
+      console.warn("Failed to load security staff:", err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (activeTab === "visitors") {
       fetchVisitors();
-    } else {
+    } else if (activeTab === "student_logs") {
       fetchStudentLogs();
+    } else {
+      fetchSecurityStaff();
     }
   }, [activeTab]);
 
@@ -178,6 +227,73 @@ export default function GateManagementPage() {
     }
   };
 
+  // Security Staff Handlers
+  const handleCreateSecurityStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!securityStaffForm.fullName || !securityStaffForm.email || !securityStaffForm.role) return;
+
+    try {
+      const res = await fetch("/api/admin/gate-management", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "SECURITY_STAFF_CREATE",
+          ...securityStaffForm,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setIsSecurityStaffModalOpen(false);
+        setSecurityStaffForm({ fullName: "", email: "", role: "SECURITY_SUPERVISOR", phone: "" });
+        fetchSecurityStaff();
+      } else {
+        alert(data.error || "Failed to create security staff.");
+      }
+    } catch (err: any) {
+      alert(err.message || "Network error.");
+    }
+  };
+
+  const handleRevokeSecurityStaff = async (userId: string) => {
+    if (!confirm("Are you sure you want to revoke this security staff assignment? The user's account will be deactivated and they will lose Security Portal access.")) {
+      return;
+    }
+    try {
+      const res = await fetch("/api/admin/gate-management", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "SECURITY_STAFF_REVOKE",
+          userId,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        fetchSecurityStaff();
+      } else {
+        alert(data.error || "Failed to revoke security staff assignment.");
+      }
+    } catch (err: any) {
+      alert(err.message);
+    }
+  };
+
+  const openSecurityStaffModal = (staff?: SecurityStaffMember) => {
+    if (staff) {
+      setEditingStaffId(staff.id);
+      setSecurityStaffForm({
+        fullName: staff.fullName || "",
+        email: staff.email,
+        role: staff.role,
+        phone: "",
+      });
+    } else {
+      setEditingStaffId(null);
+      setSecurityStaffForm({ fullName: "", email: "", role: "SECURITY_SUPERVISOR", phone: "" });
+    }
+    setIsSecurityStaffModalOpen(true);
+  };
+
   // Metrics
   const activeVisitorsCount = visitors.filter((v) => v.status === "CHECKED_IN").length;
   const totalToday = visitors.length;
@@ -193,6 +309,10 @@ export default function GateManagementPage() {
     return matchSearch && matchStatus;
   });
 
+  const supervisorCount = securityStaff.filter((s) => s.role === "SECURITY_SUPERVISOR").length;
+  const guardCount = securityStaff.filter((s) => s.role === "SECURITY_GUARD").length;
+  const activeSecurityCount = securityStaff.filter((s) => s.isActive && s.status === "ACTIVE").length;
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -200,7 +320,7 @@ export default function GateManagementPage() {
         <div>
           <h1 className="text-2xl font-bold text-[#1E293B]">Gate Management</h1>
           <p className="text-xs text-[#64748B] mt-0.5">
-            Real-time campus perimeter monitoring, visitor badge pass generation, and entry/exit logs.
+            Real-time campus perimeter monitoring, visitor badge pass generation, entry/exit logs, and security staff management.
           </p>
         </div>
         <div className="flex items-center gap-2.5">
@@ -219,11 +339,18 @@ export default function GateManagementPage() {
             <Plus className="w-4 h-4" />
             <span>Register Visitor</span>
           </Button>
+          <Button
+            onClick={() => setIsSecurityStaffModalOpen(true)}
+            className="flex items-center gap-2 bg-[#123B5A] hover:bg-[#0F2E4A] text-white text-xs h-9 shadow-xs"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>Add Security Staff</span>
+          </Button>
         </div>
       </div>
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <Card className="border-l-4 border-l-[#F5A000] shadow-xs">
           <CardContent className="p-4 flex items-center justify-between">
             <div>
@@ -275,6 +402,21 @@ export default function GateManagementPage() {
             </div>
           </CardContent>
         </Card>
+
+        <Card className="border-l-4 border-l-[#7C3AED] shadow-xs">
+          <CardContent className="p-4 flex items-center justify-between">
+            <div>
+              <p className="text-[11px] font-bold text-[#64748B] uppercase tracking-wider">Security Personnel</p>
+              <h3 className="text-2xl font-black text-[#1E293B] mt-1">{securityStaff.length}</h3>
+              <p className="text-[11px] text-[#7C3AED] font-medium mt-0.5">
+                {supervisorCount} Supervisors · {guardCount} Guards
+              </p>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-[#F3E8FF] text-[#7C3AED] flex items-center justify-center">
+              <Shield className="w-5 h-5" />
+            </div>
+          </CardContent>
+        </Card>
       </div>
 
       {/* Tabs */}
@@ -306,6 +448,21 @@ export default function GateManagementPage() {
           <span>Student In / Out Transit Logs</span>
           <span className="bg-[#F1F5F9] text-[#64748B] text-[10px] px-1.5 py-0.2 rounded-full font-bold">
             {studentLogs.length}
+          </span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab("security_staff")}
+          className={`pb-2.5 text-xs font-bold transition-colors cursor-pointer border-b-2 flex items-center gap-2 ${
+            activeTab === "security_staff"
+              ? "border-[#7C3AED] text-[#7C3AED]"
+              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
+          }`}
+        >
+          <Shield className="w-4 h-4" />
+          <span>Security Staff</span>
+          <span className="bg-[#F3E8FF] text-[#7C3AED] text-[10px] px-1.5 py-0.2 rounded-full font-bold">
+            {securityStaff.length}
           </span>
         </button>
       </div>
@@ -501,6 +658,106 @@ export default function GateManagementPage() {
                       </TableCell>
                       <TableCell className="text-xs text-[#1E293B]">{log.gateName}</TableCell>
                       <TableCell className="text-xs text-[#64748B]">{log.verifiedBy || "RFID Scanner"}</TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Tab 3: Security Staff */}
+      {activeTab === "security_staff" && (
+        <Card className="shadow-xs">
+          <CardHeader className="p-4 pb-3 border-b border-[#E2E8F0]">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <CardTitle className="text-sm font-bold text-[#1E293B] flex items-center gap-2">
+                <Shield className="w-4 h-4 text-[#7C3AED]" />
+                <span>Security Staff Ledger</span>
+              </CardTitle>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-[#64748B]">
+                  {activeSecurityCount} Active · {supervisorCount} Supervisors · {guardCount} Guards
+                </span>
+              </div>
+            </div>
+          </CardHeader>
+
+          <CardContent className="p-0">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="text-xs font-bold text-[#475569]">Name</TableHead>
+                  <TableHead className="text-xs font-bold text-[#475569]">Email</TableHead>
+                  <TableHead className="text-xs font-bold text-[#475569]">Role</TableHead>
+                  <TableHead className="text-xs font-bold text-[#475569]">Account Status</TableHead>
+                  <TableHead className="text-xs font-bold text-[#475569]">Last Login</TableHead>
+                  <TableHead className="text-xs font-bold text-[#475569]">Created</TableHead>
+                  <TableHead className="text-xs font-bold text-[#475569] text-right">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {loading ? (
+                  <TableRow>
+                    <TableCell colSpan={7} className="text-center py-8 text-xs text-[#64748B]">
+                      <Loader2 className="w-4 h-4 animate-spin mx-auto text-[#7C3AED]" />
+                      Loading security staff...
+                    </TableCell>
+                  </TableRow>
+                ) : securityStaff.length === 0 ? (
+                  <TableEmpty colSpan={7} message="No security personnel assigned. Use 'Add Security Staff' to provision new accounts." />
+                ) : (
+                  securityStaff.map((s) => (
+                    <TableRow key={s.id} className="hover:bg-[#F8FAFC] transition-colors">
+                      <TableCell className="font-semibold text-xs text-[#1E293B]">{s.fullName || "—"}</TableCell>
+                      <TableCell className="text-xs font-mono text-[#64748B]">{s.email}</TableCell>
+                      <TableCell>
+                        <Badge
+                          variant={s.role === "SECURITY_SUPERVISOR" ? "brand" : "secondary"}
+                          className="text-[10px]"
+                        >
+                          {s.role === "SECURITY_SUPERVISOR" ? "Supervisor" : "Guard"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell>
+                        <Badge
+                          variant={s.isActive && s.status === "ACTIVE" ? "success" : "neutral"}
+                          className="text-[10px]"
+                        >
+                          {s.isActive && s.status === "ACTIVE" ? "Active" : "Inactive"}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-[10px] text-[#64748B]">
+                        {s.lastLoginAt ? new Date(s.lastLoginAt).toLocaleDateString() : "Never"}
+                      </TableCell>
+                      <TableCell className="text-[10px] text-[#64748B]">
+                        {new Date(s.createdAt).toLocaleDateString()}
+                      </TableCell>
+                      <TableCell className="text-right whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => openSecurityStaffModal(s)}
+                            className="h-7 px-2 text-[11px] border-[#CBD5E1]"
+                            title="Edit Role"
+                          >
+                            <UserCog className="w-3 h-3 mr-1 text-[#7C3AED]" />
+                            Role
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleRevokeSecurityStaff(s.id)}
+                            className="h-7 px-2 text-[11px] border-[#EF4444] text-[#EF4444] hover:bg-[#FEF2F2]"
+                            title="Revoke Security Assignment"
+                          >
+                            <UserMinus className="w-3 h-3 mr-1" />
+                            Revoke
+                          </Button>
+                        </div>
+                      </TableCell>
                     </TableRow>
                   ))
                 )}
@@ -793,6 +1050,130 @@ export default function GateManagementPage() {
             </Button>
             <Button type="submit" className="bg-[#F5A000] hover:bg-[#D98E00] text-white text-xs h-9">
               Record Movement
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Security Staff Modal */}
+      <Modal
+        isOpen={isSecurityStaffModalOpen}
+        onClose={() => {
+          setIsSecurityStaffModalOpen(false);
+          setEditingStaffId(null);
+          setSecurityStaffForm({ fullName: "", email: "", role: "SECURITY_SUPERVISOR", phone: "" });
+        }}
+        title={editingStaffId ? "Change Security Role" : "Add Security Staff"}
+      >
+        <form onSubmit={handleCreateSecurityStaff} className="space-y-4 pt-2">
+          {!editingStaffId && (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-[#1E293B] block mb-1">
+                    Full Name *
+                  </label>
+                  <Input
+                    required
+                    value={securityStaffForm.fullName}
+                    onChange={(e) => setSecurityStaffForm({ ...securityStaffForm, fullName: e.target.value })}
+                    placeholder="e.g. Rajesh Kumar"
+                    className="text-xs h-9"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-[#1E293B] block mb-1">
+                    Email *
+                  </label>
+                  <Input
+                    required
+                    type="email"
+                    value={securityStaffForm.email}
+                    onChange={(e) => setSecurityStaffForm({ ...securityStaffForm, email: e.target.value })}
+                    placeholder="security@institution.edu"
+                    className="text-xs h-9"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-[#1E293B] block mb-1">
+                    Role *
+                  </label>
+                  <select
+                    value={securityStaffForm.role}
+                    onChange={(e) => setSecurityStaffForm({ ...securityStaffForm, role: e.target.value as SecurityRole })}
+                    className="w-full text-xs h-9 px-2.5 rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B]"
+                  >
+                    <option value="SECURITY_SUPERVISOR">Security Supervisor</option>
+                    <option value="SECURITY_GUARD">Security Guard</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-[#1E293B] block mb-1">
+                    Phone
+                  </label>
+                  <Input
+                    value={securityStaffForm.phone}
+                    onChange={(e) => setSecurityStaffForm({ ...securityStaffForm, phone: e.target.value })}
+                    placeholder="+91 98765 43210 (optional)"
+                    className="text-xs h-9"
+                  />
+                </div>
+              </div>
+            </>
+          )}
+
+          {editingStaffId && (
+            <div className="space-y-3">
+              <div className="p-3 bg-[#F8FAFC] rounded-lg border border-[#E2E8F0]">
+                <p className="text-xs font-semibold text-[#1E293B]">Changing role for:</p>
+                <p className="text-xs text-[#64748B] font-mono mt-1">
+                  {securityStaffForm.fullName} &lt;{securityStaffForm.email}&gt;
+                </p>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-[#1E293B] block mb-1">
+                  New Role *
+                </label>
+                <select
+                  value={securityStaffForm.role}
+                  onChange={(e) => setSecurityStaffForm({ ...securityStaffForm, role: e.target.value as SecurityRole })}
+                  className="w-full text-xs h-9 px-2.5 rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B]"
+                >
+                  <option value="SECURITY_SUPERVISOR">Security Supervisor</option>
+                  <option value="SECURITY_GUARD">Security Guard</option>
+                </select>
+                <p className="text-[10px] text-[#64748B] mt-1">
+                  {securityStaffForm.role === "SECURITY_SUPERVISOR"
+                    ? "Supervisors can create/manage visitor passes and view campus movement reports."
+                    : "Guards can view visitor passes and campus movement (read-only)."}
+                </p>
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E2E8F0]">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setIsSecurityStaffModalOpen(false);
+                setEditingStaffId(null);
+                setSecurityStaffForm({ fullName: "", email: "", role: "SECURITY_SUPERVISOR", phone: "" });
+              }}
+              className="text-xs h-9"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              className={editingStaffId
+                ? "bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs h-9"
+                : "bg-[#123B5A] hover:bg-[#0F2E4A] text-white text-xs h-9"}
+            >
+              {editingStaffId ? "Update Role" : "Provision Security Account"}
             </Button>
           </div>
         </form>

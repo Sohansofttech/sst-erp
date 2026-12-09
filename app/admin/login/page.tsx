@@ -180,6 +180,8 @@ function LoginContent() {
         "ACCOUNTANT",
         "HOSTEL_WARDEN",
         "TRANSPORT_OFFICER",
+        "SECURITY_GUARD",
+        "SECURITY_SUPERVISOR",
       ];
       if (!allowedAdminRoles.includes(userRole)) {
         setIsLoading(false);

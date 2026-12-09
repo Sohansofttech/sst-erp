@@ -8,6 +8,8 @@ const PORTAL_ROLE_ACCESS: Record<string, readonly string[]> = {
     "ACCOUNTANT",
     "HOSTEL_WARDEN",
     "TRANSPORT_OFFICER",
+    "SECURITY_GUARD",
+    "SECURITY_SUPERVISOR",
   ],
   INSTITUTION_ADMIN: [
     "ADMIN",
@@ -18,6 +20,7 @@ const PORTAL_ROLE_ACCESS: Record<string, readonly string[]> = {
     "TRANSPORT_OFFICER",
   ],
   SUPER_ADMIN: ["SUPER_ADMIN"],
+  SECURITY: ["SECURITY_GUARD", "SECURITY_SUPERVISOR"],
 };
 
 export function isKnownPortalRole(value: unknown): value is string {

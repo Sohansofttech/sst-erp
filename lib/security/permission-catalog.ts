@@ -36,6 +36,11 @@ export const PERMISSION_CATEGORY_META: PermissionCategoryMeta[] = [
     description: "Residential hostel room allocation and campus transport route management",
   },
   {
+    id: "cat-security",
+    name: "Security Operations",
+    description: "Campus gate access, visitor pass management, and campus movement monitoring",
+  },
+  {
     id: "cat-other",
     name: "Additional Institutional Permissions",
     description: "Custom or legacy database-registered permissions for institutional roles",
@@ -126,6 +131,36 @@ export const ASSIGNABLE_PERMISSION_DEFINITIONS: AssignablePermissionDefinition[]
     name: "Manage Transport Fleet",
     description: "Configure routes, vehicles, drivers, and transport allocations",
     categoryId: "cat-operations",
+  },
+  {
+    code: PERMISSIONS.SECURITY_GATE_READ,
+    name: "View Campus Gate Access",
+    description: "Inspect campus gate entry and exit logs for students, staff, and visitors",
+    categoryId: "cat-security",
+  },
+  {
+    code: PERMISSIONS.SECURITY_GATE_WRITE,
+    name: "Manage Campus Gate Access",
+    description: "Record and update campus gate entry and exit movements",
+    categoryId: "cat-security",
+  },
+  {
+    code: PERMISSIONS.SECURITY_VISITOR_READ,
+    name: "View Visitor Passes",
+    description: "Inspect visitor pass requests, approvals, and active visitor records",
+    categoryId: "cat-security",
+  },
+  {
+    code: PERMISSIONS.SECURITY_VISITOR_WRITE,
+    name: "Manage Visitor Passes",
+    description: "Issue, approve, and revoke visitor passes for campus entry",
+    categoryId: "cat-security",
+  },
+  {
+    code: PERMISSIONS.SECURITY_CAMPUS_READ,
+    name: "View Campus Movement Reports",
+    description: "Access campus movement and security patrol reports",
+    categoryId: "cat-security",
   },
 ];
 
