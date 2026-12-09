@@ -10,6 +10,11 @@ import { Modal } from "@/components/shared/Modal";
 import { FormInput } from "@/components/shared/FormInput";
 import { clearClientSessionCache } from "@/lib/auth/client-session";
 import {
+  ALLOWED_BLOOD_GROUPS,
+  buildStudentCurrentValues,
+  type ProfileCorrectionFieldKey,
+} from "@/lib/student/profile-correction";
+import {
   User,
   GraduationCap,
   Mail,
@@ -55,9 +60,17 @@ export default function StudentProfilePage() {
   const photoInputRef = useRef<HTMLInputElement>(null);
 
   // Correction form state
-  const [proposedPhone, setProposedPhone] = useState("");
-  const [proposedAddress, setProposedAddress] = useState("");
+  const [correctionForm, setCorrectionForm] = useState<
+    Partial<Record<ProfileCorrectionFieldKey, string>>
+  >({});
   const [reason, setReason] = useState("");
+  const [supportingFile, setSupportingFile] = useState<File | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const updateCorrectionField = (key: ProfileCorrectionFieldKey, value: string) => {
+    setCorrectionForm((prev) => ({ ...prev, [key]: value }));
+    if (formError) setFormError(null);
+  };
 
   const fetchData = async () => {
     try {
@@ -128,36 +141,76 @@ export default function StudentProfilePage() {
 
   const handleSubmitCorrection = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setFormError(null);
+
+    const trimmedDetails: Record<string, string> = {};
+    for (const [k, v] of Object.entries(correctionForm)) {
+      if (typeof v === "string" && v.trim()) {
+        trimmedDetails[k] = v.trim();
+      }
+    }
+
+    if (Object.keys(trimmedDetails).length === 0) {
+      setFormError("Please fill at least one field you want to correct.");
+      return;
+    }
+
+    const trimmedReason = reason.trim();
+    if (trimmedReason.length < 3) {
+      setFormError("Please enter a reason for correction (at least 3 characters).");
+      return;
+    }
+
     setSubmitting(true);
     setMessage(null);
 
     try {
-      const res = await fetch("/api/student/profile/requests", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: "Contact & Address Information Correction",
-          details: {
-            proposedEmergencyContact: proposedPhone,
-            proposedAddressLine: proposedAddress,
-            reason,
-          },
-        }),
-      });
+      const detailsPayload = {
+        ...trimmedDetails,
+        reason: trimmedReason,
+      };
+
+      let res: Response;
+      if (supportingFile) {
+        const formData = new FormData();
+        formData.append("title", "Student Profile Correction Request");
+        formData.append("details", JSON.stringify(detailsPayload));
+        formData.append("file", supportingFile);
+        res = await fetch("/api/student/profile/requests", {
+          method: "POST",
+          credentials: "include",
+          body: formData,
+        });
+      } else {
+        res = await fetch("/api/student/profile/requests", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: "Student Profile Correction Request",
+            details: detailsPayload,
+          }),
+        });
+      }
 
       const json = await res.json();
-      if (json.success) {
+      if (res.ok && json.success) {
         toast.success("Correction request submitted for administrative approval.");
         setMessage("Correction request submitted for administrative approval.");
         setIsModalOpen(false);
-        setProposedPhone("");
-        setProposedAddress("");
+        setCorrectionForm({});
         setReason("");
+        setSupportingFile(null);
+        setFormError(null);
         fetchData();
       } else {
-        toast.error(json.error || "Failed to submit correction request.");
+        const errMsg = json.error || "Failed to submit correction request.";
+        setFormError(errMsg);
+        toast.error(errMsg);
       }
     } catch {
+      setFormError("Failed to submit request.");
       toast.error("Failed to submit request.");
     } finally {
       setSubmitting(false);
@@ -471,43 +524,87 @@ export default function StudentProfilePage() {
                           No profile correction requests submitted.
                         </p>
                       ) : (
-                        <div className="space-y-2.5">
-                          {requests.map((req: any) => (
-                            <div
-                              key={req.id}
-                              className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 flex items-center justify-between gap-3 text-xs"
-                            >
-                              <div className="flex items-center gap-2.5 min-w-0">
-                                {req.status === "APPROVED" ? (
-                                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                                ) : req.status === "REJECTED" ? (
-                                  <ShieldAlert className="w-4 h-4 text-red-600 shrink-0" />
-                                ) : (
-                                  <Clock className="w-4 h-4 text-amber-500 shrink-0" />
-                                )}
-                                <div className="min-w-0">
-                                  <p className="font-semibold text-[#1E293B] truncate">
-                                    {req.title}
-                                  </p>
-                                  <p className="text-[11px] text-[#64748B]">
-                                    Submitted {new Date(req.createdAt).toLocaleDateString("en-IN")}
-                                  </p>
-                                </div>
-                              </div>
-                              <Badge
-                                variant={
-                                  req.status === "APPROVED"
-                                    ? "success"
-                                    : req.status === "REJECTED"
-                                    ? "error"
-                                    : "warning"
-                                }
-                                size="sm"
+                        <div className="space-y-3">
+                          {requests.map((req: any) => {
+                            const changes = Array.isArray(req.summary?.changes)
+                              ? req.summary.changes
+                              : [];
+                            return (
+                              <div
+                                key={req.id}
+                                className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 space-y-2 text-xs"
                               >
-                                {req.status}
-                              </Badge>
-                            </div>
-                          ))}
+                                <div className="flex items-start justify-between gap-3">
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    {req.status === "APPROVED" ? (
+                                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                                    ) : req.status === "REJECTED" ? (
+                                      <ShieldAlert className="w-4 h-4 text-red-600 shrink-0" />
+                                    ) : (
+                                      <Clock className="w-4 h-4 text-amber-500 shrink-0" />
+                                    )}
+                                    <div className="min-w-0">
+                                      <p className="font-semibold text-[#1E293B] truncate">
+                                        {req.title}
+                                      </p>
+                                      <p className="text-[11px] text-[#64748B]">
+                                        Submitted{" "}
+                                        {new Date(req.createdAt).toLocaleDateString("en-IN")}
+                                        {req.reviewedAt
+                                          ? ` • Reviewed ${new Date(req.reviewedAt).toLocaleDateString("en-IN")}`
+                                          : ""}
+                                      </p>
+                                    </div>
+                                  </div>
+                                  <Badge
+                                    variant={
+                                      req.status === "APPROVED"
+                                        ? "success"
+                                        : req.status === "REJECTED"
+                                          ? "error"
+                                          : "warning"
+                                    }
+                                    size="sm"
+                                  >
+                                    {req.status}
+                                  </Badge>
+                                </div>
+
+                                {changes.length > 0 && (
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1 border-t border-slate-200/70">
+                                    {changes.map((c: any) => (
+                                      <div
+                                        key={c.key}
+                                        className="text-[11px] text-[#334155] bg-white rounded-lg px-2.5 py-1.5 border border-slate-100"
+                                      >
+                                        <span className="font-semibold text-[#123B5A]">
+                                          {c.label}:
+                                        </span>{" "}
+                                        <span className="text-[#64748B]">{c.currentValue}</span> →{" "}
+                                        <span className="font-semibold text-[#0284C7]">
+                                          {c.requestedValue}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {req.summary?.reason && (
+                                  <p className="text-[11px] text-[#475569]">
+                                    <span className="font-semibold">Reason:</span>{" "}
+                                    {req.summary.reason}
+                                  </p>
+                                )}
+
+                                {req.adminRemarks && (
+                                  <p className="text-[11px] text-[#123B5A] bg-blue-50/70 border border-blue-100 rounded-lg px-2.5 py-1.5">
+                                    <span className="font-semibold">Admin Remarks:</span>{" "}
+                                    {req.adminRemarks}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
@@ -859,53 +956,318 @@ export default function StudentProfilePage() {
         onClose={() => setIsModalOpen(false)}
         title="Request Profile Correction"
       >
-        <form onSubmit={handleSubmitCorrection} className="space-y-4">
-          <p className="text-xs text-[#64748B]">
-            Official changes to contact, address, or identity fields require institutional approval.
-          </p>
-          <FormInput
-            label="Updated Emergency Phone"
-            type="tel"
-            placeholder="+91 9988776655"
-            value={proposedPhone}
-            onChange={(e) => setProposedPhone(e.target.value)}
-            required
-          />
-          <FormInput
-            label="Updated Residential Address"
-            type="text"
-            placeholder="Street, Area, City, PIN"
-            value={proposedAddress}
-            onChange={(e) => setProposedAddress(e.target.value)}
-            required
-          />
-          <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-[#1E293B]">
-              Reason for Correction *
-            </label>
-            <textarea
-              required
-              rows={3}
-              className="w-full p-2.5 text-xs border border-[#CBD5E1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#123B5A] bg-white"
-              placeholder="Explain why these fields need updating..."
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-            />
-          </div>
+        {(() => {
+          const current = buildStudentCurrentValues(student);
+          return (
+            <form onSubmit={handleSubmitCorrection} className="space-y-5 max-h-[75vh] overflow-y-auto pr-1">
+              <p className="text-xs text-[#64748B]">
+                Fill only the fields you want to update. All changes require Institution Admin approval before official records are updated.
+              </p>
 
-          <div className="flex justify-end gap-2 pt-3 border-t border-[#F1F5F9]">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setIsModalOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" isLoading={submitting}>
-              Submit for Approval
-            </Button>
-          </div>
-        </form>
+              {formError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                  {formError}
+                </div>
+              )}
+
+              {/* A. Personal Information */}
+              <div className="space-y-3 rounded-xl border border-slate-200 p-3.5 bg-slate-50/40">
+                <h4 className="text-xs font-bold uppercase tracking-wide text-[#123B5A]">
+                  A. Personal Information
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-semibold text-[#1E293B]">Blood Group</label>
+                      <span className="text-[10px] text-[#64748B]">
+                        Current: {current.proposedBloodGroup || "—"}
+                      </span>
+                    </div>
+                    <select
+                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      value={correctionForm.proposedBloodGroup || ""}
+                      onChange={(e) => updateCorrectionField("proposedBloodGroup", e.target.value)}
+                    >
+                      <option value="">No change</option>
+                      {ALLOWED_BLOOD_GROUPS.map((bg) => (
+                        <option key={bg} value={bg}>
+                          {bg}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-semibold text-[#1E293B]">Email Address</label>
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[140px]" title={current.proposedEmail || "—"}>
+                        Current: {current.proposedEmail || "—"}
+                      </span>
+                    </div>
+                    <input
+                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      type="email"
+                      placeholder="student@example.com"
+                      value={correctionForm.proposedEmail || ""}
+                      onChange={(e) => updateCorrectionField("proposedEmail", e.target.value)}
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-semibold text-[#1E293B]">Emergency Phone</label>
+                      <span className="text-[10px] text-[#64748B]">
+                        Current: {current.proposedEmergencyPhone || "—"}
+                      </span>
+                    </div>
+                    <input
+                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      type="tel"
+                      placeholder="+91 9988776655"
+                      value={correctionForm.proposedEmergencyPhone || ""}
+                      onChange={(e) => updateCorrectionField("proposedEmergencyPhone", e.target.value)}
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-semibold text-[#1E293B]">Residential Address</label>
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[140px]" title={current.proposedAddressLine || "—"}>
+                        Current: {current.proposedAddressLine || "—"}
+                      </span>
+                    </div>
+                    <input
+                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      type="text"
+                      placeholder="Street, Area, City, PIN"
+                      value={correctionForm.proposedAddressLine || ""}
+                      onChange={(e) => updateCorrectionField("proposedAddressLine", e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* B. Parent Information */}
+              <div className="space-y-3 rounded-xl border border-slate-200 p-3.5 bg-slate-50/40">
+                <h4 className="text-xs font-bold uppercase tracking-wide text-[#123B5A]">
+                  B. Parent Information
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="text-xs font-semibold text-[#1E293B]">Father&apos;s Name</label>
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[90px]" title={current.proposedFatherName || "—"}>
+                        {current.proposedFatherName || "—"}
+                      </span>
+                    </div>
+                    <input
+                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      type="text"
+                      placeholder="Father's full name"
+                      value={correctionForm.proposedFatherName || ""}
+                      onChange={(e) => updateCorrectionField("proposedFatherName", e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="text-xs font-semibold text-[#1E293B]">Father&apos;s Phone</label>
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[90px]">
+                        {current.proposedFatherPhone || "—"}
+                      </span>
+                    </div>
+                    <input
+                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      type="tel"
+                      placeholder="+91 9876543210"
+                      value={correctionForm.proposedFatherPhone || ""}
+                      onChange={(e) => updateCorrectionField("proposedFatherPhone", e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="text-xs font-semibold text-[#1E293B]">Father&apos;s Email</label>
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[90px]" title={current.proposedFatherEmail || "—"}>
+                        {current.proposedFatherEmail || "—"}
+                      </span>
+                    </div>
+                    <input
+                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      type="email"
+                      placeholder="father@example.com"
+                      value={correctionForm.proposedFatherEmail || ""}
+                      onChange={(e) => updateCorrectionField("proposedFatherEmail", e.target.value)}
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="text-xs font-semibold text-[#1E293B]">Mother&apos;s Name</label>
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[90px]" title={current.proposedMotherName || "—"}>
+                        {current.proposedMotherName || "—"}
+                      </span>
+                    </div>
+                    <input
+                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      type="text"
+                      placeholder="Mother's full name"
+                      value={correctionForm.proposedMotherName || ""}
+                      onChange={(e) => updateCorrectionField("proposedMotherName", e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="text-xs font-semibold text-[#1E293B]">Mother&apos;s Phone</label>
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[90px]">
+                        {current.proposedMotherPhone || "—"}
+                      </span>
+                    </div>
+                    <input
+                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      type="tel"
+                      placeholder="+91 9876543210"
+                      value={correctionForm.proposedMotherPhone || ""}
+                      onChange={(e) => updateCorrectionField("proposedMotherPhone", e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="text-xs font-semibold text-[#1E293B]">Mother&apos;s Email</label>
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[90px]" title={current.proposedMotherEmail || "—"}>
+                        {current.proposedMotherEmail || "—"}
+                      </span>
+                    </div>
+                    <input
+                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      type="email"
+                      placeholder="mother@example.com"
+                      value={correctionForm.proposedMotherEmail || ""}
+                      onChange={(e) => updateCorrectionField("proposedMotherEmail", e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* C. Guardian Information */}
+              <div className="space-y-3 rounded-xl border border-slate-200 p-3.5 bg-slate-50/40">
+                <h4 className="text-xs font-bold uppercase tracking-wide text-[#123B5A]">
+                  C. Guardian Information
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="text-xs font-semibold text-[#1E293B]">Guardian Name</label>
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[120px]">
+                        Current: {current.proposedGuardianName || "—"}
+                      </span>
+                    </div>
+                    <input
+                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      type="text"
+                      placeholder="Guardian full name"
+                      value={correctionForm.proposedGuardianName || ""}
+                      onChange={(e) => updateCorrectionField("proposedGuardianName", e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="text-xs font-semibold text-[#1E293B]">Relationship</label>
+                      <span className="text-[10px] text-[#64748B]">
+                        Current: {current.proposedGuardianRelationship || "—"}
+                      </span>
+                    </div>
+                    <input
+                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      type="text"
+                      placeholder="e.g. Uncle, Aunt, Local Guardian"
+                      value={correctionForm.proposedGuardianRelationship || ""}
+                      onChange={(e) =>
+                        updateCorrectionField("proposedGuardianRelationship", e.target.value)
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="text-xs font-semibold text-[#1E293B]">Guardian Phone</label>
+                      <span className="text-[10px] text-[#64748B]">
+                        Current: {current.proposedGuardianPhone || "—"}
+                      </span>
+                    </div>
+                    <input
+                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      type="tel"
+                      placeholder="+91 9876543210"
+                      value={correctionForm.proposedGuardianPhone || ""}
+                      onChange={(e) => updateCorrectionField("proposedGuardianPhone", e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="text-xs font-semibold text-[#1E293B]">Guardian Email</label>
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[120px]">
+                        Current: {current.proposedGuardianEmail || "—"}
+                      </span>
+                    </div>
+                    <input
+                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      type="email"
+                      placeholder="guardian@example.com"
+                      value={correctionForm.proposedGuardianEmail || ""}
+                      onChange={(e) => updateCorrectionField("proposedGuardianEmail", e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* D. Request Details */}
+              <div className="space-y-3 rounded-xl border border-slate-200 p-3.5 bg-white">
+                <h4 className="text-xs font-bold uppercase tracking-wide text-[#123B5A]">
+                  D. Request Details
+                </h4>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-[#1E293B]">
+                    Reason for Correction *
+                  </label>
+                  <textarea
+                    required
+                    rows={3}
+                    className="w-full p-2.5 text-xs border border-[#CBD5E1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#123B5A] bg-white"
+                    placeholder="Explain why these fields need updating..."
+                    value={reason}
+                    onChange={(e) => {
+                      setReason(e.target.value);
+                      if (formError) setFormError(null);
+                    }}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-[#1E293B]">
+                    Supporting Document (Optional — PDF, PNG, JPG, WebP, max 2 MB)
+                  </label>
+                  <input
+                    type="file"
+                    accept="application/pdf,image/png,image/jpeg,image/webp"
+                    onChange={(e) => setSupportingFile(e.target.files?.[0] || null)}
+                    className="block w-full text-xs text-[#475569] file:mr-3 file:rounded-full file:border file:border-slate-200 file:bg-slate-50 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#123B5A] hover:file:bg-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-[#F1F5F9]">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={submitting}
+                  onClick={() => setIsModalOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button type="submit" variant="primary" isLoading={submitting} disabled={submitting}>
+                  Submit for Approval
+                </Button>
+              </div>
+            </form>
+          );
+        })()}
       </Modal>
     </PortalLayout>
   );
