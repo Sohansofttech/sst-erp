@@ -843,7 +843,7 @@ export function OfflineFeeCounter({
                           : "border-[#E2E8F0] bg-white text-[#1E293B]"
                       }`}
                     >
-                      <Banknote className="w-4 h-4" /> Cash
+                      <Banknote className="w-4 h-4 shrink-0" /> <span>Cash</span>
                     </button>
                     <button
                       type="button"
@@ -857,7 +857,7 @@ export function OfflineFeeCounter({
                           : "border-[#E2E8F0] bg-white text-[#1E293B]"
                       }`}
                     >
-                      <CreditCard className="w-4 h-4" /> Card POS
+                      <CreditCard className="w-4 h-4 shrink-0" /> <span>Card POS</span>
                     </button>
                     <button
                       type="button"
@@ -871,7 +871,7 @@ export function OfflineFeeCounter({
                           : "border-[#E2E8F0] bg-white text-[#1E293B]"
                       }`}
                     >
-                      <QrCode className="w-4 h-4" /> Dynamic UPI QR
+                      <QrCode className="w-4 h-4 shrink-0" /> <span>Dynamic UPI QR</span>
                     </button>
                   </div>
 
