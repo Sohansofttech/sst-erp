@@ -1,0 +1,612 @@
+import type { Prisma } from "@prisma/client";
+
+export type ProfileCorrectionSection = "PERSONAL" | "FATHER" | "MOTHER" | "GUARDIAN";
+
+export interface ProfileCorrectionFieldDef {
+  key: ProfileCorrectionFieldKey;
+  label: string;
+  section: ProfileCorrectionSection;
+  kind: "text" | "email" | "phone" | "bloodGroup";
+}
+
+export type ProfileCorrectionFieldKey =
+  | "proposedBloodGroup"
+  | "proposedEmail"
+  | "proposedEmergencyPhone"
+  | "proposedAddressLine"
+  | "proposedFatherName"
+  | "proposedFatherPhone"
+  | "proposedFatherEmail"
+  | "proposedMotherName"
+  | "proposedMotherPhone"
+  | "proposedMotherEmail"
+  | "proposedGuardianName"
+  | "proposedGuardianRelationship"
+  | "proposedGuardianPhone"
+  | "proposedGuardianEmail";
+
+export const PROFILE_CORRECTION_FIELDS: readonly ProfileCorrectionFieldDef[] = [
+  { key: "proposedBloodGroup", label: "Blood Group", section: "PERSONAL", kind: "bloodGroup" },
+  { key: "proposedEmail", label: "Email Address", section: "PERSONAL", kind: "email" },
+  { key: "proposedEmergencyPhone", label: "Emergency Phone", section: "PERSONAL", kind: "phone" },
+  { key: "proposedAddressLine", label: "Residential Address", section: "PERSONAL", kind: "text" },
+  { key: "proposedFatherName", label: "Father's Name", section: "FATHER", kind: "text" },
+  { key: "proposedFatherPhone", label: "Father's Phone Number", section: "FATHER", kind: "phone" },
+  { key: "proposedFatherEmail", label: "Father's Email", section: "FATHER", kind: "email" },
+  { key: "proposedMotherName", label: "Mother's Name", section: "MOTHER", kind: "text" },
+  { key: "proposedMotherPhone", label: "Mother's Phone Number", section: "MOTHER", kind: "phone" },
+  { key: "proposedMotherEmail", label: "Mother's Email", section: "MOTHER", kind: "email" },
+  { key: "proposedGuardianName", label: "Guardian Name", section: "GUARDIAN", kind: "text" },
+  { key: "proposedGuardianRelationship", label: "Guardian Relationship", section: "GUARDIAN", kind: "text" },
+  { key: "proposedGuardianPhone", label: "Guardian Phone Number", section: "GUARDIAN", kind: "phone" },
+  { key: "proposedGuardianEmail", label: "Guardian Email", section: "GUARDIAN", kind: "email" },
+] as const;
+
+export const ALLOWED_BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"] as const;
+
+const FIELD_MAP = new Map<string, ProfileCorrectionFieldDef>(
+  PROFILE_CORRECTION_FIELDS.map((f) => [f.key, f]),
+);
+
+// Legacy alias support for backward compatibility
+const LEGACY_KEY_ALIASES: Record<string, ProfileCorrectionFieldKey> = {
+  proposedEmergencyContact: "proposedEmergencyPhone",
+};
+
+const ALLOWED_META_KEYS = new Set([
+  "reason",
+  "supportingDocument",
+  "currentValues",
+  ...LEGACY_KEY_ALIASES ? Object.keys(LEGACY_KEY_ALIASES) : [],
+]);
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function isValidEmail(value: string): boolean {
+  return value.length <= 254 && EMAIL_REGEX.test(value);
+}
+
+export function isValidPhone(value: string): boolean {
+  if (value.length > 25) return false;
+  if (!/^[+\d\s()-]+$/.test(value)) return false;
+  const digits = value.replace(/\D/g, "");
+  return digits.length >= 7 && digits.length <= 15;
+}
+
+export function normalizeBloodGroup(value: string): string | null {
+  const normalized = value.trim().toUpperCase().replace(/\s+/g, "");
+  return (ALLOWED_BLOOD_GROUPS as readonly string[]).includes(normalized) ? normalized : null;
+}
+
+export interface SupportingDocumentMeta {
+  fileName: string;
+  fileUrl: string;
+  contentType: string;
+  fileSize: number;
+}
+
+export type ProfileCorrectionProposedValues = Partial<Record<ProfileCorrectionFieldKey, string>>;
+
+export interface ValidatedProfileCorrectionPayload {
+  proposedValues: ProfileCorrectionProposedValues;
+  reason: string;
+  supportingDocument?: SupportingDocumentMeta;
+}
+
+export function validateAndNormalizeProfileCorrection(
+  rawInput: Record<string, unknown>,
+): { ok: true; data: ValidatedProfileCorrectionPayload } | { ok: false; error: string } {
+  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) {
+    return { ok: false, error: "Invalid request payload." };
+  }
+
+  for (const key of Object.keys(rawInput)) {
+    if (!FIELD_MAP.has(key) && !ALLOWED_META_KEYS.has(key)) {
+      return { ok: false, error: `Unsupported field in correction request: ${key}` };
+    }
+  }
+
+  const rawReason = typeof rawInput.reason === "string" ? rawInput.reason.trim() : "";
+  if (rawReason.length < 3 || rawReason.length > 1000) {
+    return {
+      ok: false,
+      error: "Reason for correction is required (between 3 and 1000 characters).",
+    };
+  }
+
+  const proposedValues: ProfileCorrectionProposedValues = {};
+
+  const normalizedInput: Record<string, unknown> = { ...rawInput };
+  for (const [legacyKey, canonicalKey] of Object.entries(LEGACY_KEY_ALIASES)) {
+    if (
+      normalizedInput[legacyKey] !== undefined &&
+      normalizedInput[canonicalKey] === undefined
+    ) {
+      normalizedInput[canonicalKey] = normalizedInput[legacyKey];
+    }
+  }
+
+  for (const field of PROFILE_CORRECTION_FIELDS) {
+    const rawVal = normalizedInput[field.key];
+    if (rawVal === undefined || rawVal === null) continue;
+    if (typeof rawVal !== "string") {
+      return { ok: false, error: `${field.label} must be a text value.` };
+    }
+    const trimmed = rawVal.trim();
+    if (!trimmed) continue;
+
+    if (field.kind === "email") {
+      if (!isValidEmail(trimmed)) {
+        return { ok: false, error: `Invalid email address for ${field.label}.` };
+      }
+      proposedValues[field.key] = trimmed.toLowerCase();
+    } else if (field.kind === "phone") {
+      if (!isValidPhone(trimmed)) {
+        return {
+          ok: false,
+          error: `Invalid phone number for ${field.label}. Enter 7 to 15 digits.`,
+        };
+      }
+      proposedValues[field.key] = trimmed;
+    } else if (field.kind === "bloodGroup") {
+      const normalized = normalizeBloodGroup(trimmed);
+      if (!normalized) {
+        return {
+          ok: false,
+          error: `Invalid blood group. Allowed values: ${ALLOWED_BLOOD_GROUPS.join(", ")}.`,
+        };
+      }
+      proposedValues[field.key] = normalized;
+    } else {
+      if (trimmed.length > 300) {
+        return { ok: false, error: `${field.label} must be at most 300 characters.` };
+      }
+      proposedValues[field.key] = trimmed;
+    }
+  }
+
+  if (Object.keys(proposedValues).length === 0) {
+    return {
+      ok: false,
+      error: "Please provide at least one field to correct.",
+    };
+  }
+
+  let supportingDocument: SupportingDocumentMeta | undefined;
+  if (rawInput.supportingDocument !== undefined && rawInput.supportingDocument !== null) {
+    const doc = rawInput.supportingDocument as Record<string, unknown>;
+    if (
+      typeof doc !== "object" ||
+      typeof doc.fileName !== "string" ||
+      typeof doc.fileUrl !== "string" ||
+      typeof doc.contentType !== "string" ||
+      typeof doc.fileSize !== "number"
+    ) {
+      return { ok: false, error: "Invalid supporting document metadata." };
+    }
+    supportingDocument = {
+      fileName: doc.fileName.slice(0, 180),
+      fileUrl: doc.fileUrl,
+      contentType: doc.contentType,
+      fileSize: doc.fileSize,
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      proposedValues,
+      reason: rawReason,
+      ...(supportingDocument ? { supportingDocument } : {}),
+    },
+  };
+}
+
+export interface StudentProfileSnapshotSource {
+  bloodGroup?: string | null;
+  institutionalEmail?: string | null;
+  email?: string | null;
+  emergencyPhone?: string | null;
+  emergencyContact?: string | null;
+  addressLine?: string | null;
+  user?: { email?: string | null } | null;
+  guardianLinks?: Array<{
+    relationship?: string | null;
+    guardianAccount?: {
+      fullName?: string | null;
+      phone?: string | null;
+      relationship?: string | null;
+      user?: { email?: string | null } | null;
+    } | null;
+  }>;
+}
+
+export function buildStudentCurrentValues(
+  student: StudentProfileSnapshotSource | null | undefined,
+): ProfileCorrectionProposedValues {
+  if (!student) return {};
+  const links = Array.isArray(student.guardianLinks) ? student.guardianLinks : [];
+  const father = links.find((g) => String(g.relationship || "").toUpperCase() === "FATHER");
+  const mother = links.find((g) => String(g.relationship || "").toUpperCase() === "MOTHER");
+  const other = links.find(
+    (g) => !["FATHER", "MOTHER"].includes(String(g.relationship || "").toUpperCase()),
+  );
+
+  return {
+    proposedBloodGroup: student.bloodGroup || "",
+    proposedEmail: student.institutionalEmail || student.email || student.user?.email || "",
+    proposedEmergencyPhone: student.emergencyPhone || student.emergencyContact || "",
+    proposedAddressLine: student.addressLine || "",
+    proposedFatherName: father?.guardianAccount?.fullName || "",
+    proposedFatherPhone: father?.guardianAccount?.phone || "",
+    proposedFatherEmail: father?.guardianAccount?.user?.email || "",
+    proposedMotherName: mother?.guardianAccount?.fullName || "",
+    proposedMotherPhone: mother?.guardianAccount?.phone || "",
+    proposedMotherEmail: mother?.guardianAccount?.user?.email || "",
+    proposedGuardianName: other?.guardianAccount?.fullName || "",
+    proposedGuardianRelationship: other?.relationship || other?.guardianAccount?.relationship || "",
+    proposedGuardianPhone: other?.guardianAccount?.phone || "",
+    proposedGuardianEmail: other?.guardianAccount?.user?.email || "",
+  };
+}
+
+export interface ProfileCorrectionChangeItem {
+  key: ProfileCorrectionFieldKey;
+  label: string;
+  section: ProfileCorrectionSection;
+  currentValue: string;
+  requestedValue: string;
+}
+
+export interface ParsedProfileCorrectionSummary {
+  reason: string;
+  supportingDocument: SupportingDocumentMeta | null;
+  changes: ProfileCorrectionChangeItem[];
+}
+
+export function parseProfileCorrectionSummary(
+  requestedDataJson: string | null | undefined,
+): ParsedProfileCorrectionSummary {
+  let raw: Record<string, unknown> = {};
+  try {
+    raw = requestedDataJson ? (JSON.parse(requestedDataJson) as Record<string, unknown>) : {};
+  } catch {
+    raw = {};
+  }
+
+  const currentValues =
+    raw.currentValues && typeof raw.currentValues === "object"
+      ? (raw.currentValues as Record<string, unknown>)
+      : {};
+
+  const normalizedRaw: Record<string, unknown> = { ...raw };
+  for (const [legacyKey, canonicalKey] of Object.entries(LEGACY_KEY_ALIASES)) {
+    if (normalizedRaw[legacyKey] !== undefined && normalizedRaw[canonicalKey] === undefined) {
+      normalizedRaw[canonicalKey] = normalizedRaw[legacyKey];
+    }
+  }
+
+  const changes: ProfileCorrectionChangeItem[] = [];
+  for (const field of PROFILE_CORRECTION_FIELDS) {
+    const reqVal = normalizedRaw[field.key];
+    if (typeof reqVal === "string" && reqVal.trim()) {
+      const curVal = currentValues[field.key];
+      changes.push({
+        key: field.key,
+        label: field.label,
+        section: field.section,
+        currentValue: typeof curVal === "string" && curVal.trim() ? curVal.trim() : "—",
+        requestedValue: reqVal.trim(),
+      });
+    }
+  }
+
+  const doc =
+    raw.supportingDocument && typeof raw.supportingDocument === "object"
+      ? (raw.supportingDocument as SupportingDocumentMeta)
+      : null;
+
+  return {
+    reason: typeof raw.reason === "string" ? raw.reason : "",
+    supportingDocument: doc,
+    changes,
+  };
+}
+
+async function upsertGuardianForStudentInTx(
+  tx: Prisma.TransactionClient,
+  params: {
+    institutionId: string;
+    studentId: string;
+    targetRelationship: "FATHER" | "MOTHER" | "GUARDIAN";
+    fullName?: string;
+    phone?: string;
+    email?: string;
+    customRelationshipLabel?: string;
+  },
+) {
+  const { institutionId, studentId, targetRelationship, fullName, phone, email, customRelationshipLabel } =
+    params;
+
+  if (!fullName && !phone && !email && !customRelationshipLabel) {
+    return;
+  }
+
+  const existingLinks = await tx.guardianLink.findMany({
+    where: { studentId, institutionId },
+    include: {
+      guardianAccount: {
+        include: { user: true },
+      },
+    },
+  });
+
+  const matchingLink =
+    targetRelationship === "GUARDIAN"
+      ? existingLinks.find(
+          (l) => !["FATHER", "MOTHER"].includes(String(l.relationship || "").toUpperCase()),
+        )
+      : existingLinks.find(
+          (l) => String(l.relationship || "").toUpperCase() === targetRelationship,
+        );
+
+  const effectiveRelationLabel =
+    targetRelationship === "GUARDIAN"
+      ? (customRelationshipLabel || matchingLink?.relationship || "GUARDIAN").trim().toUpperCase()
+      : targetRelationship;
+
+  if (matchingLink && matchingLink.guardianAccount) {
+    const ga = matchingLink.guardianAccount;
+    const nextName = fullName || ga.fullName;
+    const nextPhone = phone || ga.phone;
+
+    if (email && email !== ga.user?.email) {
+      const emailOwner = await tx.user.findUnique({ where: { email } });
+      if (emailOwner && emailOwner.id !== ga.userId) {
+        const err = new Error(`Email "${email}" is already assigned to another account.`);
+        (err as { statusCode?: number }).statusCode = 409;
+        throw err;
+      }
+      await tx.user.update({
+        where: { id: ga.userId },
+        data: {
+          email,
+          fullName: nextName,
+          phone: nextPhone || null,
+        },
+      });
+    } else if (fullName || phone) {
+      await tx.user.update({
+        where: { id: ga.userId },
+        data: {
+          ...(fullName ? { fullName: nextName } : {}),
+          ...(phone ? { phone: nextPhone } : {}),
+        },
+      });
+    }
+
+    await tx.guardianAccount.update({
+      where: { id: ga.id },
+      data: {
+        fullName: nextName,
+        phone: nextPhone,
+        relationship: effectiveRelationLabel,
+      },
+    });
+
+    if (targetRelationship === "GUARDIAN" && customRelationshipLabel) {
+      await tx.guardianLink.update({
+        where: { id: matchingLink.id },
+        data: { relationship: effectiveRelationLabel },
+      });
+    }
+    return;
+  }
+
+  // No existing link for this relationship: find or create User + GuardianAccount + GuardianLink
+  let guardianUser = email
+    ? await tx.user.findUnique({
+        where: { email },
+        include: { guardianAccount: true },
+      })
+    : null;
+
+  if (guardianUser && guardianUser.institutionId && guardianUser.institutionId !== institutionId) {
+    const conflictErr = new Error(
+      `Cannot link guardian: Account with email "${email}" belongs to another institution.`,
+    );
+    (conflictErr as { statusCode?: number }).statusCode = 409;
+    throw conflictErr;
+  }
+
+  let guardianAccount = guardianUser?.guardianAccount ?? null;
+
+  if (!guardianUser && phone && fullName) {
+    const existingGa = await tx.guardianAccount.findFirst({
+      where: {
+        institutionId,
+        phone,
+        fullName: { equals: fullName, mode: "insensitive" },
+      },
+      include: { user: true },
+    });
+    if (existingGa) {
+      guardianAccount = existingGa;
+      guardianUser = existingGa.user ? { ...existingGa.user, guardianAccount: existingGa } : null;
+    }
+  }
+
+  if (!guardianUser) {
+    const safeTag = targetRelationship.toLowerCase();
+    const fallbackEmail =
+      email ||
+      `${safeTag}_${institutionId.slice(0, 8)}_${studentId.slice(0, 8)}_${Date.now().toString(36)}@guardian.internal`;
+
+    guardianUser = await tx.user.create({
+      data: {
+        institutionId,
+        email: fallbackEmail,
+        fullName: fullName || effectiveRelationLabel,
+        phone: phone || null,
+        role: "PARENT",
+        status: "INACTIVE",
+        isActive: false,
+        passwordHash: null,
+      },
+      include: { guardianAccount: true },
+    });
+  }
+
+  if (!guardianAccount) {
+    guardianAccount = await tx.guardianAccount.findFirst({
+      where: { userId: guardianUser.id, institutionId },
+    });
+  }
+
+  if (!guardianAccount) {
+    guardianAccount = await tx.guardianAccount.create({
+      data: {
+        institutionId,
+        userId: guardianUser.id,
+        fullName: fullName || guardianUser.fullName || effectiveRelationLabel,
+        phone: phone || guardianUser.phone || "",
+        relationship: effectiveRelationLabel,
+      },
+    });
+  }
+
+  await tx.guardianLink.upsert({
+    where: {
+      guardianAccountId_studentId: {
+        guardianAccountId: guardianAccount.id,
+        studentId,
+      },
+    },
+    update: {
+      relationship: effectiveRelationLabel,
+      isVerified: true,
+    },
+    create: {
+      institutionId,
+      guardianAccountId: guardianAccount.id,
+      studentId,
+      relationship: effectiveRelationLabel,
+      isVerified: true,
+      isPrimary: targetRelationship === "FATHER",
+      canAccessPortal: true,
+    },
+  });
+}
+
+export async function applyProfileCorrectionInTransaction(
+  tx: Prisma.TransactionClient,
+  params: {
+    institutionId: string;
+    requestUserId: string;
+    requestedDataJson: string;
+  },
+) {
+  const { institutionId, requestUserId, requestedDataJson } = params;
+  const raw = JSON.parse(requestedDataJson || "{}") as Record<string, unknown>;
+
+  const normalizedRaw: Record<string, unknown> = { ...raw };
+  for (const [legacyKey, canonicalKey] of Object.entries(LEGACY_KEY_ALIASES)) {
+    if (normalizedRaw[legacyKey] !== undefined && normalizedRaw[canonicalKey] === undefined) {
+      normalizedRaw[canonicalKey] = normalizedRaw[legacyKey];
+    }
+  }
+
+  const student = await tx.student.findFirst({
+    where: { userId: requestUserId, institutionId },
+  });
+
+  if (!student) {
+    throw new Error("Student record not found for profile correction.");
+  }
+
+  const studentUpdate: Prisma.StudentUpdateInput = {};
+
+  if (typeof normalizedRaw.proposedBloodGroup === "string" && normalizedRaw.proposedBloodGroup.trim()) {
+    const bg = normalizeBloodGroup(normalizedRaw.proposedBloodGroup);
+    if (bg) studentUpdate.bloodGroup = bg;
+  }
+
+  if (typeof normalizedRaw.proposedEmergencyPhone === "string" && normalizedRaw.proposedEmergencyPhone.trim()) {
+    const phone = normalizedRaw.proposedEmergencyPhone.trim();
+    studentUpdate.emergencyPhone = phone;
+    studentUpdate.emergencyContact = phone;
+  }
+
+  if (typeof normalizedRaw.proposedAddressLine === "string" && normalizedRaw.proposedAddressLine.trim()) {
+    studentUpdate.addressLine = normalizedRaw.proposedAddressLine.trim();
+  }
+
+  if (typeof normalizedRaw.proposedCity === "string" && normalizedRaw.proposedCity.trim()) {
+    studentUpdate.city = normalizedRaw.proposedCity.trim();
+  }
+  if (typeof normalizedRaw.proposedState === "string" && normalizedRaw.proposedState.trim()) {
+    studentUpdate.state = normalizedRaw.proposedState.trim();
+  }
+  if (typeof normalizedRaw.proposedPincode === "string" && normalizedRaw.proposedPincode.trim()) {
+    studentUpdate.pincode = normalizedRaw.proposedPincode.trim();
+  }
+
+  if (typeof normalizedRaw.proposedEmail === "string" && normalizedRaw.proposedEmail.trim()) {
+    const nextEmail = normalizedRaw.proposedEmail.trim().toLowerCase();
+    if (!isValidEmail(nextEmail)) {
+      throw new Error("Invalid student email address.");
+    }
+    const existingOwner = await tx.user.findUnique({ where: { email: nextEmail } });
+    if (existingOwner && existingOwner.id !== requestUserId) {
+      const err = new Error(`Email "${nextEmail}" is already in use by another account.`);
+      (err as { statusCode?: number }).statusCode = 409;
+      throw err;
+    }
+    await tx.user.update({
+      where: { id: requestUserId },
+      data: { email: nextEmail },
+    });
+    studentUpdate.email = nextEmail;
+    studentUpdate.institutionalEmail = nextEmail;
+  }
+
+  if (Object.keys(studentUpdate).length > 0) {
+    await tx.student.update({
+      where: { id: student.id },
+      data: studentUpdate,
+    });
+  }
+
+  await upsertGuardianForStudentInTx(tx, {
+    institutionId,
+    studentId: student.id,
+    targetRelationship: "FATHER",
+    fullName: typeof normalizedRaw.proposedFatherName === "string" ? normalizedRaw.proposedFatherName.trim() : undefined,
+    phone: typeof normalizedRaw.proposedFatherPhone === "string" ? normalizedRaw.proposedFatherPhone.trim() : undefined,
+    email: typeof normalizedRaw.proposedFatherEmail === "string" ? normalizedRaw.proposedFatherEmail.trim().toLowerCase() : undefined,
+  });
+
+  await upsertGuardianForStudentInTx(tx, {
+    institutionId,
+    studentId: student.id,
+    targetRelationship: "MOTHER",
+    fullName: typeof normalizedRaw.proposedMotherName === "string" ? normalizedRaw.proposedMotherName.trim() : undefined,
+    phone: typeof normalizedRaw.proposedMotherPhone === "string" ? normalizedRaw.proposedMotherPhone.trim() : undefined,
+    email: typeof normalizedRaw.proposedMotherEmail === "string" ? normalizedRaw.proposedMotherEmail.trim().toLowerCase() : undefined,
+  });
+
+  await upsertGuardianForStudentInTx(tx, {
+    institutionId,
+    studentId: student.id,
+    targetRelationship: "GUARDIAN",
+    fullName: typeof normalizedRaw.proposedGuardianName === "string" ? normalizedRaw.proposedGuardianName.trim() : undefined,
+    phone: typeof normalizedRaw.proposedGuardianPhone === "string" ? normalizedRaw.proposedGuardianPhone.trim() : undefined,
+    email: typeof normalizedRaw.proposedGuardianEmail === "string" ? normalizedRaw.proposedGuardianEmail.trim().toLowerCase() : undefined,
+    customRelationshipLabel:
+      typeof normalizedRaw.proposedGuardianRelationship === "string"
+        ? normalizedRaw.proposedGuardianRelationship.trim()
+        : undefined,
+  });
+
+  return { studentId: student.id, updatedFields: Object.keys(studentUpdate) };
+}

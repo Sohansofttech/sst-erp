@@ -22,6 +22,10 @@ import {
 import { issueReceiptForPayment } from "./fee-receipt.service";
 import { assertUserRegistrationCapacity } from "@/lib/billing/user-capacity";
 import {
+  applyProfileCorrectionInTransaction,
+  parseProfileCorrectionSummary,
+} from "@/lib/student/profile-correction";
+import {
   loadAllPersistedFeedbacks,
   addOrUpdatePersistedFeedback,
   updatePersistedFeedbackStatus,
@@ -7927,6 +7931,49 @@ export async function getApprovalRequests(institutionId: string, status?: string
       orderBy: { createdAt: "desc" },
     });
 
+    const profileUserIds = Array.from(
+      new Set(
+        list
+          .filter((item) => item.requestType === "PROFILE_CORRECTION")
+          .map((item) => item.userId),
+      ),
+    );
+    const profileStudents = profileUserIds.length
+      ? await db.student.findMany({
+          where: { institutionId, userId: { in: profileUserIds } },
+          select: {
+            id: true,
+            userId: true,
+            fullName: true,
+            firstName: true,
+            lastName: true,
+            rollNumber: true,
+            admissionNumber: true,
+          },
+        })
+      : [];
+    const studentByUserId = new Map(
+      profileStudents.filter((s) => s.userId).map((s) => [s.userId as string, s]),
+    );
+    const enrichedList = list.map((item) => {
+      if (item.requestType !== "PROFILE_CORRECTION") return item;
+      const student = studentByUserId.get(item.userId) || null;
+      return {
+        ...item,
+        studentProfile: student
+          ? {
+              id: student.id,
+              fullName:
+                student.fullName ||
+                [student.firstName, student.lastName].filter(Boolean).join(" "),
+              rollNumber: student.rollNumber,
+              admissionNumber: student.admissionNumber,
+            }
+          : null,
+        profileCorrectionSummary: parseProfileCorrectionSummary(item.requestedDataJson),
+      };
+    });
+
     // Also query admission applications from admission_applications
     let admissionWhere: any = { institutionId };
     if (status) {
@@ -8012,7 +8059,7 @@ export async function getApprovalRequests(institutionId: string, status?: string
       };
     });
 
-    return [...admissionApprovalItems, ...(list || [])].sort(
+    return [...admissionApprovalItems, ...(enrichedList || [])].sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
   } catch (err: any) {
@@ -8559,73 +8606,77 @@ export async function processApprovalRequest(
     };
   }
 
-  // 2. Standard approval_requests table processing
-  const result = await db.approvalRequest.updateMany({
-    where: { id: requestId, institutionId, status: "PENDING" },
-    data: {
-      status,
-      adminRemarks,
-      reviewedByUserId: reviewerUserId,
-      reviewedAt: new Date(),
-    },
+  // 2. Standard approval_requests table processing (atomic transaction for PROFILE_CORRECTION)
+  const existingReq = await db.approvalRequest.findFirst({
+    where: { id: requestId, institutionId },
   });
-  if (result.count > 0) {
-    const updatedReq = await db.approvalRequest.findFirst({
+  if (!existingReq) {
+    throw new Error("Approval request not found or does not belong to this institution.");
+  }
+  if (existingReq.status !== "PENDING") {
+    throw new Error(
+      `Cannot decide request ${requestId}: status is already ${existingReq.status}. Only PENDING requests can be adjudicated.`
+    );
+  }
+
+  const updatedReq = await db.$transaction(async (tx) => {
+    const claim = await tx.approvalRequest.updateMany({
+      where: { id: requestId, institutionId, status: "PENDING" },
+      data: {
+        status,
+        adminRemarks,
+        reviewedByUserId: reviewerUserId,
+        reviewedAt: new Date(),
+      },
+    });
+    if (claim.count === 0) {
+      throw new Error(
+        `Cannot decide request ${requestId}: status is already processed.`
+      );
+    }
+
+    const reqRow = await tx.approvalRequest.findFirst({
       where: { id: requestId, institutionId },
     });
-    if (updatedReq && updatedReq.requestType === "RESOURCE_BOOKING") {
+
+    if (reqRow && reqRow.requestType === "RESOURCE_BOOKING") {
       try {
-        const payload = JSON.parse(updatedReq.requestedDataJson || "{}");
+        const payload = JSON.parse(reqRow.requestedDataJson || "{}");
         if (payload.bookingId) {
-          await db.resourceBooking.updateMany({
+          await tx.resourceBooking.updateMany({
             where: { id: payload.bookingId, institutionId },
             data: { status },
           });
         }
       } catch {}
     }
-    if (updatedReq && status === "APPROVED" && updatedReq.requestType === "PROFILE_CORRECTION") {
-      try {
-        const payload = JSON.parse(updatedReq.requestedDataJson || "{}");
-        const updateData: any = {};
-        if (payload.proposedEmergencyContact) updateData.emergencyContact = payload.proposedEmergencyContact;
-        if (payload.proposedAddressLine) updateData.addressLine = payload.proposedAddressLine;
-        if (payload.proposedCity) updateData.city = payload.proposedCity;
-        if (payload.proposedState) updateData.state = payload.proposedState;
-        if (payload.proposedPincode) updateData.pincode = payload.proposedPincode;
-        if (Object.keys(updateData).length > 0) {
-          await db.student.updateMany({
-            where: { userId: updatedReq.userId, institutionId },
-            data: updateData,
-          });
-        }
-      } catch {}
+
+    if (reqRow && status === "APPROVED" && reqRow.requestType === "PROFILE_CORRECTION") {
+      await applyProfileCorrectionInTransaction(tx, {
+        institutionId,
+        requestUserId: reqRow.userId,
+        requestedDataJson: reqRow.requestedDataJson,
+      });
     }
-    if (updatedReq?.userId) {
-      try {
-        await sendNotification({
-          institutionId,
-          title: `Request ${status}: ${updatedReq.title}`,
-          message: `Your request (${updatedReq.title}) has been ${status.toLowerCase()} by administration.${adminRemarks ? ` Remarks: ${adminRemarks}` : ""}`,
-          category: "SYSTEM",
-          audienceRole: "STUDENT",
-          recipientUserIds: [updatedReq.userId],
-        });
-      } catch (notifErr: any) {
-        console.warn("[processApprovalRequest] Decision notification warning:", notifErr?.message || notifErr);
-      }
-    }
-    return updatedReq;
-  }
-  const check = await db.approvalRequest.findFirst({
-    where: { id: requestId, institutionId },
+
+    return reqRow;
   });
-  if (check && check.status !== "PENDING") {
-    throw new Error(
-      `Cannot decide request ${requestId}: status is already ${check.status}. Only PENDING requests can be adjudicated.`
-    );
+
+  if (updatedReq?.userId) {
+    try {
+      await sendNotification({
+        institutionId,
+        title: `Request ${status}: ${updatedReq.title}`,
+        message: `Your request (${updatedReq.title}) has been ${status.toLowerCase()} by administration.${adminRemarks ? ` Remarks: ${adminRemarks}` : ""}`,
+        category: "SYSTEM",
+        audienceRole: "STUDENT",
+        recipientUserIds: [updatedReq.userId],
+      });
+    } catch (notifErr: any) {
+      console.warn("[processApprovalRequest] Decision notification warning:", notifErr?.message || notifErr);
+    }
   }
-  throw new Error("Approval request not found or does not belong to this institution.");
+  return updatedReq;
 }
 
 export async function archiveOrDeleteStudent(
