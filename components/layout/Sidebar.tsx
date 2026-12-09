@@ -83,7 +83,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Role-Aware Navigation: Separated Parent-Specific vs Student-Specific routes
   const studentNavItems = [
     { label: "Dashboard", href: "/student/dashboard", icon: LayoutDashboard },
-    { label: "Student Profile", href: "/student/profile", icon: User },
     { label: "Academic History", href: "/student/academic-history", icon: GraduationCap },
     { label: "Timetable", href: "/student/timetable", icon: Calendar },
     { label: "Attendance & In/Out", href: "/student/attendance", icon: CheckCircle2 },
