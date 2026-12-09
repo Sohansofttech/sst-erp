@@ -180,6 +180,13 @@ export default function InternalAssessmentsPage() {
                 header: "Evaluator Remarks",
                 accessorKey: "remarks",
               },
+              {
+                header: "Date of Submission",
+                cell: (item: any) =>
+                  item.createdAt
+                    ? new Date(item.createdAt).toLocaleDateString()
+                    : "—",
+              },
             ]}
             data={assessments || []}
           />
