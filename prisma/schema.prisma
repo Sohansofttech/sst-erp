@@ -194,6 +194,14 @@ model Institution {
   expenseCategories     ExpenseCategory[]
   expenseVendors        ExpenseVendor[]
 
+  // Hostel relations
+  hostelBlocks          HostelBlock[]
+  hostelRooms           HostelRoom[]
+  hostelBeds            HostelBed[]
+  hostelLeaveRequests   HostelLeaveRequest[]
+  hostelMaintenanceTickets HostelMaintenanceTicket[]
+  hostelAttendance      HostelAttendance[]
+
   @@index([status])
   @@index([type])
   @@map("institutions")
@@ -351,6 +359,12 @@ model User {
   submittedCashierSettlements    CashierDailySettlement[]   @relation("CashierSettlementSubmittedByUser")
   recordedSettlementAdjustments  CashierSettlementAdjustment[] @relation("CashierAdjustmentRecordedByUser")
   triggeredNotificationLogs      NotificationDeliveryLog[]  @relation("NotificationLogTriggeredByUser")
+
+  // Hostel relations
+  wardenedBlocks            HostelBlock[]              @relation("HostelBlockWarden")
+  reportedMaintenanceTickets HostelMaintenanceTicket[]  @relation("MaintenanceReportedBy")
+  assignedMaintenanceTickets HostelMaintenanceTicket[]  @relation("MaintenanceAssignedTo")
+  markedHostelAttendance    HostelAttendance[]         @relation("HostelAttendanceMarkedBy")
 
   @@unique([id, institutionId])
   @@index([status])
@@ -947,6 +961,8 @@ model Student {
   logBookEntries        LogBookEntry[]
   feedbacks             Feedback[]
   notificationDeliveryLogs NotificationDeliveryLog[]
+  hostelLeaveRequests   HostelLeaveRequest[]
+  hostelAttendance      HostelAttendance[]
 
   @@unique([institutionId, studentUniqueId])
   @@unique([institutionId, rollNumber])
@@ -3139,6 +3155,7 @@ model HostelBlock {
   institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   warden        User?       @relation("HostelBlockWarden", fields: [wardenUserId], references: [id], onDelete: SetNull)
   rooms         HostelRoom[]
+  maintenanceTickets HostelMaintenanceTicket[]
 
   @@unique([institutionId, name])
   @@index([institutionId])
@@ -3161,6 +3178,7 @@ model HostelRoom {
   block         HostelBlock    @relation(fields: [blockId], references: [id], onDelete: Cascade)
   beds          HostelBed[]
   allocations   HostelAllocation[]
+  maintenanceTickets HostelMaintenanceTicket[]
 
   @@unique([blockId, roomNumber])
   @@index([institutionId])
@@ -3181,6 +3199,7 @@ model HostelBed {
   institution   Institution        @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   room          HostelRoom         @relation(fields: [roomId], references: [id], onDelete: Cascade)
   allocation    HostelAllocation?  // Reverse relation
+  maintenanceTickets HostelMaintenanceTicket[]
 
   @@unique([roomId, bedNumber])
   @@index([institutionId])
@@ -3194,6 +3213,7 @@ model HostelAllocation {
   institutionId String
   studentId     String   @unique
   bedId         String   @unique // FK to HostelBed
+  roomId        String     // FK to HostelRoom (via bed)
   allocatedDate DateTime @default(now())
   vacatedDate   DateTime?
   status        String   @default("ACTIVE") // ACTIVE, VACATED, TRANSFERRED
@@ -3201,6 +3221,7 @@ model HostelAllocation {
   institution   Institution  @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   student       Student      @relation(fields: [studentId], references: [id], onDelete: Cascade)
   bed           HostelBed    @relation(fields: [bedId], references: [id], onDelete: Cascade)
+  room          HostelRoom   @relation(fields: [roomId], references: [id], onDelete: Cascade)
 
   @@index([institutionId])
   @@index([institutionId, status])
@@ -3476,6 +3497,7 @@ model ApprovalRequest {
   institution      Institution   @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   user             User          @relation("UserSubmittedRequests", fields: [userId], references: [id], onDelete: Cascade)
   reviewedByUser   User?         @relation("AdminReviewedRequests", fields: [reviewedByUserId], references: [id], onDelete: SetNull)
+  hostelLeaveRequest HostelLeaveRequest?
 
   @@index([institutionId, requestType, status])
   @@index([userId])

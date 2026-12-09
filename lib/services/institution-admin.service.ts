@@ -34,6 +34,108 @@ import {
 } from "./student-profile-update";
 
 // ============================================================================
+// HOSTEL SCHEMA CAPABILITIES
+// Detects whether the hostel migration (bedId, roomId, status, vacatedDate, hostel_blocks, hostel_rooms, hostel_beds, hostel_leave_requests, hostel_maintenance_tickets, hostel_attendance) is applied.
+// ============================================================================
+export interface HostelSchemaCapabilities {
+  /** New HostelAllocation columns: bedId, roomId, status, vacatedDate */
+  hostelAllocationExtended: boolean;
+  /** New tables: hostel_blocks, hostel_rooms, hostel_beds */
+  hostelInfrastructureTables: boolean;
+  /** New tables: hostel_leave_requests */
+  hostelLeaveTables: boolean;
+  /** New tables: hostel_maintenance_tickets */
+  hostelMaintenanceTables: boolean;
+  /** New tables: hostel_attendance */
+  hostelAttendanceTables: boolean;
+}
+
+const ALL_HOSTEL_SUPPORTED: HostelSchemaCapabilities = {
+  hostelAllocationExtended: true,
+  hostelInfrastructureTables: true,
+  hostelLeaveTables: true,
+  hostelMaintenanceTables: true,
+  hostelAttendanceTables: true,
+};
+
+let hostelCached: HostelSchemaCapabilities | null = null;
+
+/**
+ * Probe the database for hostel schema capabilities.
+ * Runs at most once per process. Unit-test mocks without $queryRaw are treated as fully migrated.
+ */
+export async function detectHostelSchemaCapabilities(
+  client: any = db
+): Promise<HostelSchemaCapabilities> {
+  if (hostelCached) return hostelCached;
+
+  if (typeof client?.$queryRaw !== "function") {
+    hostelCached = { ...ALL_HOSTEL_SUPPORTED };
+    return hostelCached;
+  }
+
+  try {
+    // Check for new columns in hostel_allocations
+    const columnRows = (await client.$queryRaw`
+      SELECT column_name
+      FROM information_schema.columns
+      WHERE table_schema = current_schema()
+        AND table_name = 'hostel_allocations'
+        AND column_name IN ('bed_id', 'room_id', 'status', 'vacated_date')
+    `) as Array<{ column_name: string }>;
+
+    const columns = new Set(
+      (Array.isArray(columnRows) ? columnRows : []).map((row) => row.column_name)
+    );
+
+    // Check for new tables
+    const tableRows = (await client.$queryRaw`
+      SELECT table_name
+      FROM information_schema.tables
+      WHERE table_schema = current_schema()
+        AND table_name IN (
+          'hostel_blocks', 'hostel_rooms', 'hostel_beds',
+          'hostel_leave_requests', 'hostel_maintenance_tickets', 'hostel_attendance'
+        )
+    `) as Array<{ table_name: string }>;
+
+    const tables = new Set(
+      (Array.isArray(tableRows) ? tableRows : []).map((row) => row.table_name)
+    );
+
+    hostelCached = {
+      hostelAllocationExtended:
+        columns.has("bed_id") &&
+        columns.has("room_id") &&
+        columns.has("status") &&
+        columns.has("vacated_date"),
+      hostelInfrastructureTables:
+        tables.has("hostel_blocks") &&
+        tables.has("hostel_rooms") &&
+        tables.has("hostel_beds"),
+      hostelLeaveTables: tables.has("hostel_leave_requests"),
+      hostelMaintenanceTables: tables.has("hostel_maintenance_tickets"),
+      hostelAttendanceTables: tables.has("hostel_attendance"),
+    };
+    return hostelCached;
+  } catch {
+    hostelCached = {
+      hostelAllocationExtended: false,
+      hostelInfrastructureTables: false,
+      hostelLeaveTables: false,
+      hostelMaintenanceTables: false,
+      hostelAttendanceTables: false,
+    };
+    return hostelCached;
+  }
+}
+
+/** Reset the cached probe. Only intended for tests. */
+export function resetHostelSchemaCapabilitiesForTests(): void {
+  hostelCached = null;
+}
+
+// ============================================================================
 // SST-ERP INSTITUTION ADMIN BACKEND SERVICE
 // Provides tenant-isolated, transaction-safe operations across all 24 areas.
 // ============================================================================
@@ -6661,15 +6763,76 @@ const ALLOCATION_STUDENT_SELECT = {
 
 export async function getHostelAllocations(institutionId: string, divisionId?: string) {
   try {
-    const list = await db.hostelAllocation.findMany({
-      where: {
-        institutionId,
-        ...(divisionId ? { student: { currentDivisionId: divisionId } } : {}),
-      },
-      include: { student: { select: ALLOCATION_STUDENT_SELECT } },
-      orderBy: { allocatedDate: "desc" },
-    });
-    return list || [];
+    const caps = await detectHostelSchemaCapabilities();
+    
+    if (caps.hostelAllocationExtended) {
+      // New schema: bedId, roomId, status, vacatedDate exist
+      const list = await db.hostelAllocation.findMany({
+        where: {
+          institutionId,
+          ...(divisionId ? { student: { currentDivisionId: divisionId } } : {}),
+        },
+        include: { student: { select: ALLOCATION_STUDENT_SELECT } },
+        orderBy: { allocatedDate: "desc" },
+      });
+      return list || [];
+    } else {
+      // Legacy schema: hostelName, roomNumber, bedNumber, wardenName, wardenContact
+      // Use raw SQL to select only legacy columns that exist
+      const divisionFilter = divisionId
+        ? `AND s."currentDivisionId" = ${divisionId}`
+        : "";
+      
+      const rows = await db.$queryRawUnsafe<any[]>(`
+        SELECT
+          ha.id,
+          ha."institutionId",
+          ha."studentId",
+          ha."hostelName",
+          ha."roomNumber",
+          ha."bedNumber",
+          ha."wardenName",
+          ha."wardenContact",
+          ha."allocatedDate",
+          s.id as "student.id",
+          s."fullName" as "student.fullName",
+          s."rollNumber" as "student.rollNumber",
+          s."admissionNumber" as "student.admissionNumber",
+          s."currentSemester" as "student.currentSemester",
+          s."currentSection" as "student.currentSection"
+        FROM "hostel_allocations" ha
+        JOIN "students" s ON s.id = ha."studentId"
+        WHERE ha."institutionId" = ${institutionId}
+        ${divisionFilter}
+        ORDER BY ha."allocatedDate" DESC
+      `);
+      
+      // Transform to match expected structure
+      return rows.map(row => ({
+        id: row.id,
+        institutionId: row.institutionId,
+        studentId: row.studentId,
+        hostelName: row.hostelName,
+        roomNumber: row.roomNumber,
+        bedNumber: row.bedNumber,
+        wardenName: row.wardenName,
+        wardenContact: row.wardenContact,
+        allocatedDate: row.allocatedDate,
+        // New schema fields (not available in legacy)
+        bedId: null,
+        roomId: null,
+        status: "ACTIVE",
+        vacatedDate: null,
+        student: {
+          id: row["student.id"],
+          fullName: row["student.fullName"],
+          rollNumber: row["student.rollNumber"],
+          admissionNumber: row["student.admissionNumber"],
+          currentSemester: row["student.currentSemester"],
+          currentSection: row["student.currentSection"],
+        },
+      }));
+    }
   } catch (err: any) {
     console.error("Hostel allocations database query error:", err.message);
     throw new Error(`Failed to load hostel allocations from database: ${err.message}`);
@@ -6700,6 +6863,17 @@ export async function createHostelAllocation(
     wardenContact: string;
   }
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  
+  if (caps.hostelAllocationExtended) {
+    // New schema: requires bedId, not hostelName/roomNumber/bedNumber
+    throw new Error(
+      "Hostel allocation requires the new schema (bedId). " +
+      "Please use createHostelAllocationV2 with a bedId, or apply the hostel migration."
+    );
+  }
+  
+  // Legacy schema: hostelName, roomNumber, bedNumber, wardenName, wardenContact
   if (!data.studentId || !data.hostelName || !data.roomNumber || !data.bedNumber) {
     throw new Error("Student ID, hostel name, room number, and bed number are required.");
   }
@@ -6714,17 +6888,23 @@ export async function createHostelAllocation(
       async (tx) => {
         await acquireAllocationLock(tx, "hostel_alloc", institutionId, data.hostelName, data.roomNumber);
 
-        const existingStudent = await tx.hostelAllocation.findFirst({
-          where: { institutionId, studentId: data.studentId },
-        });
-        if (existingStudent) {
+        const existingStudent = await tx.$queryRawUnsafe<any[]>(`
+          SELECT id FROM "hostel_allocations"
+          WHERE "institutionId" = ${institutionId} AND "studentId" = ${data.studentId}
+          LIMIT 1
+        `);
+        if (existingStudent && existingStudent.length > 0) {
           throw new Error("Student already has an active hostel allocation. Transfer or vacate first.");
         }
 
         if (configuredRoom && configuredRoom.capacity > 0) {
-          const roomCount = await tx.hostelAllocation.count({
-            where: { institutionId, hostelName: data.hostelName, roomNumber: data.roomNumber },
-          });
+          const roomCountResult = await tx.$queryRawUnsafe<any[]>(`
+            SELECT COUNT(*) as count FROM "hostel_allocations"
+            WHERE "institutionId" = ${institutionId}
+              AND "hostelName" = ${data.hostelName}
+              AND "roomNumber" = ${data.roomNumber}
+          `);
+          const roomCount = Number(roomCountResult[0]?.count || 0);
           if (roomCount >= configuredRoom.capacity) {
             throw new Error(
               `Room ${data.roomNumber} in ${data.hostelName} is at full capacity (${configuredRoom.capacity} beds).`
@@ -6732,32 +6912,57 @@ export async function createHostelAllocation(
           }
         }
 
-        const existing = await tx.hostelAllocation.findFirst({
-          where: {
-            institutionId,
-            hostelName: data.hostelName,
-            roomNumber: data.roomNumber,
-            bedNumber: data.bedNumber,
-          },
-        });
-        if (existing) {
+        const existing = await tx.$queryRawUnsafe<any[]>(`
+          SELECT id FROM "hostel_allocations"
+          WHERE "institutionId" = ${institutionId}
+            AND "hostelName" = ${data.hostelName}
+            AND "roomNumber" = ${data.roomNumber}
+            AND "bedNumber" = ${data.bedNumber}
+          LIMIT 1
+        `);
+        if (existing && existing.length > 0) {
           throw new Error(
             `Bed ${data.bedNumber} in ${data.hostelName} Room ${data.roomNumber} is already occupied.`
           );
         }
 
-        return await tx.hostelAllocation.create({
-          data: {
-            institutionId,
-            studentId: data.studentId,
-            hostelName: data.hostelName,
-            roomNumber: data.roomNumber,
-            bedNumber: data.bedNumber,
-            wardenName: data.wardenName,
-            wardenContact: data.wardenContact,
-          },
-          include: { student: { select: ALLOCATION_STUDENT_SELECT } },
-        });
+        // Create the allocation
+        await tx.$executeRawUnsafe(`
+          INSERT INTO "hostel_allocations" ("id", "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate")
+          VALUES (${crypto.randomUUID()}, ${institutionId}, ${data.studentId}, ${data.hostelName}, ${data.roomNumber}, ${data.bedNumber}, ${data.wardenName}, ${data.wardenContact}, NOW())
+        `);
+        
+        // Fetch the created allocation
+        const created = await tx.$queryRawUnsafe<any[]>(`
+          SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
+          FROM "hostel_allocations"
+          WHERE "institutionId" = ${institutionId} AND "studentId" = ${data.studentId}
+          ORDER BY "allocatedDate" DESC
+          LIMIT 1
+        `);
+        
+        const alloc = created[0];
+        
+        // Get student info
+        const studentResult = await tx.$queryRawUnsafe<any[]>(`
+          SELECT id, "fullName", "rollNumber", "admissionNumber", "currentSemester", "currentSection"
+          FROM "students"
+          WHERE id = ${data.studentId}
+          LIMIT 1
+        `);
+        const student = studentResult[0];
+        
+        return {
+          ...alloc,
+          student: student ? {
+            id: student.id,
+            fullName: student.fullName,
+            rollNumber: student.rollNumber,
+            admissionNumber: student.admissionNumber,
+            currentSemester: student.currentSemester,
+            currentSection: student.currentSection,
+          } : undefined,
+        };
       },
       { maxWait: 10000, timeout: 15000 }
     );
@@ -6785,25 +6990,57 @@ export async function createHostelAllocation(
 }
 
 export async function deleteHostelAllocation(institutionId: string, id: string) {
-  const target = await db.hostelAllocation.findFirst({
-    where: { id, institutionId },
-    select: { id: true, studentId: true, hostelName: true, roomNumber: true, bedNumber: true },
-  });
-  if (!target) {
+  const caps = await detectHostelSchemaCapabilities();
+  
+  if (caps.hostelAllocationExtended) {
+    // New schema: use the Prisma model
+    const target = await db.hostelAllocation.findFirst({
+      where: { id, institutionId },
+      select: { id: true, studentId: true, bedId: true, roomId: true, status: true },
+    });
+    if (!target) {
+      throw new Error("Hostel allocation not found or access denied.");
+    }
+    const result = await db.hostelAllocation.deleteMany({
+      where: { id, institutionId },
+    });
+    if (result.count === 0) {
+      throw new Error("Hostel allocation not found or access denied.");
+    }
+    try {
+      await notifyStudentAndParents({
+        institutionId,
+        studentIds: [target.studentId],
+        title: "Hostel Allocation Removed",
+        message: `Your hostel allocation has been removed (Bed: ${target.bedId}).`,
+        category: "GENERAL",
+      });
+    } catch {}
+    return { success: true };
+  }
+  
+  // Legacy schema
+  const target = await db.$queryRawUnsafe<any[]>(`
+    SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
+    FROM "hostel_allocations"
+    WHERE id = ${id} AND "institutionId" = ${institutionId}
+    LIMIT 1
+  `);
+  if (!target || target.length === 0) {
     throw new Error("Hostel allocation not found or access denied.");
   }
-  const result = await db.hostelAllocation.deleteMany({
-    where: { id, institutionId },
-  });
-  if (result.count === 0) {
+  const allocation = target[0];
+  
+  const result = await db.$executeRawUnsafe(`DELETE FROM "hostel_allocations" WHERE id = ${id} AND "institutionId" = ${institutionId}`);
+  if (result === 0) {
     throw new Error("Hostel allocation not found or access denied.");
   }
   try {
     await notifyStudentAndParents({
       institutionId,
-      studentIds: [target.studentId],
+      studentIds: [allocation.studentId],
       title: "Hostel Allocation Removed",
-      message: `Your hostel allocation has been removed: ${target.hostelName}, Room ${target.roomNumber}, Bed ${target.bedNumber}.`,
+      message: `Your hostel allocation has been removed: ${allocation.hostelName}, Room ${allocation.roomNumber}, Bed ${allocation.bedNumber}.`,
       category: "GENERAL",
     });
   } catch {}
@@ -6811,13 +7048,30 @@ export async function deleteHostelAllocation(institutionId: string, id: string) 
 }
 
 export async function vacateHostelBed(institutionId: string, id: string, adminUserId?: string) {
-  const target = await db.hostelAllocation.findFirst({
-    where: { id, institutionId },
-  });
-  if (!target) {
+  const caps = await detectHostelSchemaCapabilities();
+  
+  if (caps.hostelAllocationExtended) {
+    // New schema: use vacateHostelBedV2
+    return vacateHostelBedV2(institutionId, id, adminUserId);
+  }
+  
+  // Legacy schema: hostelName, roomNumber, bedNumber, wardenName, wardenContact
+  const target = await db.$queryRawUnsafe<any[]>(`
+    SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
+    FROM "hostel_allocations"
+    WHERE id = ${id} AND "institutionId" = ${institutionId}
+    LIMIT 1
+  `);
+  
+  if (!target || target.length === 0) {
     throw new Error("Hostel allocation not found or access denied.");
   }
-  await db.hostelAllocation.delete({ where: { id } });
+  
+  const allocation = target[0];
+  
+  // Delete the allocation
+  await db.$executeRawUnsafe(`DELETE FROM "hostel_allocations" WHERE id = ${id} AND "institutionId" = ${institutionId}`);
+  
   try {
     await db.$executeRaw`
       INSERT INTO audit_logs ("id", "institutionId", "actorUserId", "action", "entityType", "entityId", "newValuesJson", "createdAt")
@@ -6828,7 +7082,7 @@ export async function vacateHostelBed(institutionId: string, id: string, adminUs
         'HOSTEL_BED_VACATED',
         'HOSTEL',
         ${id},
-        ${JSON.stringify({ hostelName: target.hostelName, roomNumber: target.roomNumber, bedNumber: target.bedNumber })},
+        ${JSON.stringify({ hostelName: allocation.hostelName, roomNumber: allocation.roomNumber, bedNumber: allocation.bedNumber })},
         NOW()
       )
     `;
@@ -6836,13 +7090,13 @@ export async function vacateHostelBed(institutionId: string, id: string, adminUs
   try {
     await notifyStudentAndParents({
       institutionId,
-      studentIds: [target.studentId],
+      studentIds: [allocation.studentId],
       title: "Hostel Bed Vacated",
-      message: `Your hostel bed has been vacated: ${target.hostelName}, Room ${target.roomNumber}, Bed ${target.bedNumber}.`,
+      message: `Your hostel bed has been vacated: ${allocation.hostelName}, Room ${allocation.roomNumber}, Bed ${allocation.bedNumber}.`,
       category: "GENERAL",
     });
   } catch {}
-  return { success: true, message: `Bed ${target.bedNumber} in ${target.hostelName} Room ${target.roomNumber} vacated.` };
+  return { success: true, message: `Bed ${allocation.bedNumber} in ${allocation.hostelName} Room ${allocation.roomNumber} vacated.` };
 }
 
 // ----------------------------------------------------------------------------
@@ -7234,6 +7488,19 @@ export async function transferHostelAllocation(
     actorUserId?: string;
   }
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  
+  if (caps.hostelAllocationExtended) {
+    // New schema: use transferHostelAllocationV2
+    // Need to convert hostelName/roomNumber/bedNumber to bedId
+    // For now, throw an error since the new schema requires bedId
+    throw new Error(
+      "Hostel bed transfer requires the new schema (bedId). " +
+      "Please use the new bed-based allocation system or apply the hostel migration."
+    );
+  }
+  
+  // Legacy schema: hostelName, roomNumber, bedNumber, wardenName, wardenContact
   if (!data.hostelName || !data.roomNumber || !data.bedNumber) {
     throw new Error("Target hostel, room, and bed number are required for transfer.");
   }
@@ -7247,21 +7514,25 @@ export async function transferHostelAllocation(
     try {
       const updated = await db.$transaction(
         async (tx) => {
-          const initial = await tx.hostelAllocation.findFirst({
-            where: { id: allocationId, institutionId },
-          });
-          if (!initial) {
+          const initial = await tx.$queryRawUnsafe<any[]>(`
+            SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
+            FROM "hostel_allocations"
+            WHERE id = ${allocationId} AND "institutionId" = ${institutionId}
+            LIMIT 1
+          `);
+          if (!initial || initial.length === 0) {
             throw new Error("Hostel allocation not found or access denied.");
           }
+          const initialAlloc = initial[0];
 
-          const expectedSourceKey = normalizeRoomLockKey(initial.hostelName, initial.roomNumber);
+          const expectedSourceKey = normalizeRoomLockKey(initialAlloc.hostelName, initialAlloc.roomNumber);
 
           // Acquire source and destination room locks in deterministic sorted order to prevent deadlocks
           const roomEntries = [
             {
               lockKey: expectedSourceKey,
-              hostelName: initial.hostelName,
-              roomNumber: initial.roomNumber,
+              hostelName: initialAlloc.hostelName,
+              roomNumber: initialAlloc.roomNumber,
             },
             {
               lockKey: normalizeRoomLockKey(data.hostelName, data.roomNumber),
@@ -7279,27 +7550,31 @@ export async function transferHostelAllocation(
 
           // Re-fetch allocation after acquiring locks; if its source room changed concurrently,
           // abort this transaction cleanly so locks are released and retry with the new source room.
-          const current = await tx.hostelAllocation.findFirst({
-            where: { id: allocationId, institutionId },
-          });
-          if (!current) {
+          const current = await tx.$queryRawUnsafe<any[]>(`
+            SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
+            FROM "hostel_allocations"
+            WHERE id = ${allocationId} AND "institutionId" = ${institutionId}
+            LIMIT 1
+          `);
+          if (!current || current.length === 0) {
             throw new Error("Hostel allocation not found or access denied.");
           }
+          const currentAlloc = current[0];
 
-          const actualSourceKey = normalizeRoomLockKey(current.hostelName, current.roomNumber);
+          const actualSourceKey = normalizeRoomLockKey(currentAlloc.hostelName, currentAlloc.roomNumber);
           if (actualSourceKey !== expectedSourceKey) {
             throw new SourceRoomChangedError();
           }
 
           if (configuredRoom && configuredRoom.capacity > 0) {
-            const destCount = await tx.hostelAllocation.count({
-              where: {
-                institutionId,
-                hostelName: data.hostelName,
-                roomNumber: data.roomNumber,
-                id: { not: allocationId },
-              },
-            });
+            const destCountResult = await tx.$queryRawUnsafe<any[]>(`
+              SELECT COUNT(*) as count FROM "hostel_allocations"
+              WHERE "institutionId" = ${institutionId}
+                AND "hostelName" = ${data.hostelName}
+                AND "roomNumber" = ${data.roomNumber}
+                AND id != ${allocationId}
+            `);
+            const destCount = Number(destCountResult[0]?.count || 0);
             if (destCount >= configuredRoom.capacity) {
               throw new Error(
                 `Room ${data.roomNumber} in ${data.hostelName} is at full capacity (${configuredRoom.capacity} beds).`
@@ -7307,30 +7582,48 @@ export async function transferHostelAllocation(
             }
           }
 
-          const occupied = await tx.hostelAllocation.findFirst({
-            where: {
-              institutionId,
-              hostelName: data.hostelName,
-              roomNumber: data.roomNumber,
-              bedNumber: data.bedNumber,
-              id: { not: allocationId },
-            },
-          });
-          if (occupied) {
+          const occupied = await tx.$queryRawUnsafe<any[]>(`
+            SELECT id FROM "hostel_allocations"
+            WHERE "institutionId" = ${institutionId}
+              AND "hostelName" = ${data.hostelName}
+              AND "roomNumber" = ${data.roomNumber}
+              AND "bedNumber" = ${data.bedNumber}
+              AND id != ${allocationId}
+            LIMIT 1
+          `);
+          if (occupied && occupied.length > 0) {
             throw new Error(`Bed ${data.bedNumber} in ${data.hostelName} Room ${data.roomNumber} is already occupied.`);
           }
 
-          const updated = await tx.hostelAllocation.update({
-            where: { id: allocationId },
-            data: {
-              hostelName: data.hostelName,
-              roomNumber: data.roomNumber,
-              bedNumber: data.bedNumber,
-              ...(data.wardenName ? { wardenName: data.wardenName } : {}),
-              ...(data.wardenContact ? { wardenContact: data.wardenContact } : {}),
-            },
-            include: { student: { select: ALLOCATION_STUDENT_SELECT } },
-          });
+          // Update the allocation
+          await tx.$executeRawUnsafe(`
+            UPDATE "hostel_allocations"
+            SET "hostelName" = ${data.hostelName},
+                "roomNumber" = ${data.roomNumber},
+                "bedNumber" = ${data.bedNumber},
+                "wardenName" = ${data.wardenName || null},
+                "wardenContact" = ${data.wardenContact || null}
+            WHERE id = ${allocationId} AND "institutionId" = ${institutionId}
+          `);
+          
+          // Fetch updated allocation
+          const updatedResult = await tx.$queryRawUnsafe<any[]>(`
+            SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
+            FROM "hostel_allocations"
+            WHERE id = ${allocationId} AND "institutionId" = ${institutionId}
+            LIMIT 1
+          `);
+          const updatedAlloc = updatedResult[0];
+          
+          // Get student info
+          const studentResult = await tx.$queryRawUnsafe<any[]>(`
+            SELECT id, "fullName", "rollNumber", "admissionNumber", "currentSemester", "currentSection"
+            FROM "students"
+            WHERE id = ${updatedAlloc.studentId}
+            LIMIT 1
+          `);
+          const student = studentResult[0];
+          
           await recordAuditLog(tx, {
             institutionId,
             userId: data.actorUserId || "admin",
@@ -7338,9 +7631,9 @@ export async function transferHostelAllocation(
             entityType: "HOSTEL",
             entityId: allocationId,
             oldValuesJson: JSON.stringify({
-              hostelName: current.hostelName,
-              roomNumber: current.roomNumber,
-              bedNumber: current.bedNumber,
+              hostelName: currentAlloc.hostelName,
+              roomNumber: currentAlloc.roomNumber,
+              bedNumber: currentAlloc.bedNumber,
             }),
             newValuesJson: JSON.stringify({
               hostelName: data.hostelName,
@@ -7348,7 +7641,18 @@ export async function transferHostelAllocation(
               bedNumber: data.bedNumber,
             }),
           });
-          return updated;
+          
+          // Add student info to updated allocation
+          updatedAlloc.student = student ? {
+            id: student.id,
+            fullName: student.fullName,
+            rollNumber: student.rollNumber,
+            admissionNumber: student.admissionNumber,
+            currentSemester: student.currentSemester,
+            currentSection: student.currentSection,
+          } : undefined;
+          
+          return updatedAlloc;
         },
         { maxWait: 10000, timeout: 15000 }
       );
@@ -7387,6 +7691,13 @@ export async function transferHostelAllocation(
 
 export async function getHostelBlocks(institutionId: string) {
   try {
+    const caps = await detectHostelSchemaCapabilities();
+    
+    if (!caps.hostelInfrastructureTables) {
+      console.warn("Hostel infrastructure tables not found in database. Migration required. Returning empty result.");
+      return [];
+    }
+    
     const blocks = await db.hostelBlock.findMany({
       where: { institutionId },
       include: {
@@ -7434,6 +7745,14 @@ export async function createHostelBlock(
     actorUserId?: string;
   }
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelInfrastructureTables) {
+    throw new Error(
+      "Hostel infrastructure tables not found. The hostel migration (bedId, hostel_blocks, hostel_rooms, hostel_beds) has not been applied to this database. " +
+      "Please apply the migration before using this feature."
+    );
+  }
+  
   if (!data.name?.trim() || !data.type) {
     throw new Error("Block name and type are required.");
   }
@@ -7470,6 +7789,13 @@ export async function updateHostelBlock(
     actorUserId?: string;
   }
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelInfrastructureTables) {
+    throw new Error(
+      "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
+    );
+  }
+  
   const block = await db.hostelBlock.update({
     where: { id: blockId, institutionId },
     data: {
@@ -7492,6 +7818,13 @@ export async function updateHostelBlock(
 }
 
 export async function deleteHostelBlock(institutionId: string, blockId: string, actorUserId?: string) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelInfrastructureTables) {
+    throw new Error(
+      "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
+    );
+  }
+  
   const block = await db.hostelBlock.findFirst({ where: { id: blockId, institutionId } });
   if (!block) {
     throw new Error("Hostel block not found or access denied.");
@@ -7529,6 +7862,13 @@ export async function createHostelRoom(
     actorUserId?: string;
   }
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelInfrastructureTables) {
+    throw new Error(
+      "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
+    );
+  }
+  
   if (!data.blockId || !data.roomNumber?.trim() || !data.capacity || data.capacity <= 0) {
     throw new Error("Block ID, room number, and positive capacity are required.");
   }
@@ -7587,6 +7927,13 @@ export async function updateHostelRoom(
     actorUserId?: string;
   }
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelInfrastructureTables) {
+    throw new Error(
+      "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
+    );
+  }
+  
   const room = await db.hostelRoom.findFirst({ where: { id: roomId, institutionId } });
   if (!room) {
     throw new Error("Hostel room not found or access denied.");
@@ -7650,6 +7997,13 @@ export async function updateHostelRoom(
 }
 
 export async function deleteHostelRoom(institutionId: string, roomId: string, actorUserId?: string) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelInfrastructureTables) {
+    throw new Error(
+      "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
+    );
+  }
+  
   const room = await db.hostelRoom.findFirst({ where: { id: roomId, institutionId } });
   if (!room) {
     throw new Error("Hostel room not found or access denied.");
@@ -7673,6 +8027,12 @@ export async function deleteHostelRoom(institutionId: string, roomId: string, ac
 }
 
 export async function getHostelBeds(institutionId: string, blockId?: string, roomId?: string) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelInfrastructureTables) {
+    console.warn("Hostel infrastructure tables not found. Migration required. Returning empty result.");
+    return [];
+  }
+  
   const where: any = { institutionId };
   if (roomId) where.roomId = roomId;
   else if (blockId) where.room = { blockId };
@@ -7693,6 +8053,13 @@ export async function updateBedStatus(
   status: "VACANT" | "OCCUPIED" | "MAINTENANCE" | "RESERVED",
   actorUserId?: string
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelInfrastructureTables) {
+    throw new Error(
+      "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
+    );
+  }
+  
   const bed = await db.hostelBed.update({
     where: { id: bedId, institutionId },
     data: { status },
@@ -7720,6 +8087,14 @@ export async function createHostelAllocationV2(
     actorUserId?: string;
   }
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelAllocationExtended || !caps.hostelInfrastructureTables) {
+    throw new Error(
+      "Hostel bed allocation requires the new schema (bedId, hostel_blocks, hostel_rooms, hostel_beds). " +
+      "The hostel migration has not been applied to this database."
+    );
+  }
+  
   if (!data.studentId || !data.bedId) {
     throw new Error("Student ID and bed ID are required.");
   }
@@ -7754,10 +8129,11 @@ export async function createHostelAllocationV2(
         institutionId,
         studentId: data.studentId,
         bedId: data.bedId,
+        roomId: bed.roomId,
         status: "ACTIVE",
       },
       include: { student: { select: ALLOCATION_STUDENT_SELECT }, bed: { include: { room: { include: { block: true } } } } },
-    });
+    }) as any;
     // Update bed status
     await tx.hostelBed.update({
       where: { id: data.bedId },
@@ -7785,6 +8161,14 @@ export async function vacateHostelBedV2(
   allocationId: string,
   adminUserId?: string
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelAllocationExtended || !caps.hostelInfrastructureTables) {
+    throw new Error(
+      "Hostel bed allocation requires the new schema (bedId, hostel_blocks, hostel_rooms, hostel_beds). " +
+      "The hostel migration has not been applied to this database."
+    );
+  }
+  
   const allocation = await db.hostelAllocation.findFirst({
     where: { id: allocationId, institutionId },
     include: { bed: { include: { room: { include: { block: true } } } }, student: { select: ALLOCATION_STUDENT_SELECT } },
@@ -7840,6 +8224,14 @@ export async function transferHostelAllocationV2(
     actorUserId?: string;
   }
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelAllocationExtended || !caps.hostelInfrastructureTables) {
+    throw new Error(
+      "Hostel bed allocation requires the new schema (bedId, hostel_blocks, hostel_rooms, hostel_beds). " +
+      "The hostel migration has not been applied to this database."
+    );
+  }
+  
   if (!data.newBedId) {
     throw new Error("Target bed ID is required for transfer.");
   }
@@ -8042,6 +8434,12 @@ export async function getHostelAttendanceLogs(
     skip?: number;
   }
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelAttendanceTables) {
+    console.warn("Hostel attendance table not found. Migration required. Returning empty result.");
+    return { logs: [], total: 0 };
+  }
+  
   const where: any = { institutionId };
   if (filters?.studentId) where.studentId = filters.studentId;
   if (filters?.status) where.status = filters.status;
@@ -8079,6 +8477,14 @@ export async function submitHostelLeaveRequest(
     emergencyContact?: string;
   }
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelLeaveTables) {
+    throw new Error(
+      "Hostel leave requests require the hostel_leave_requests table. " +
+      "The hostel migration has not been applied to this database."
+    );
+  }
+  
   if (!data.studentId || !data.leaveType || !data.departureDate || !data.returnDate || !data.purpose) {
     throw new Error("Student ID, leave type, departure date, return date, and purpose are required.");
   }
@@ -8158,6 +8564,14 @@ export async function reviewHostelLeaveRequest(
     adminUserId: string;
   }
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelLeaveTables) {
+    throw new Error(
+      "Hostel leave requests require the hostel_leave_requests table. " +
+      "The hostel migration has not been applied to this database."
+    );
+  }
+  
   const leaveRequest = await db.hostelLeaveRequest.findFirst({
     where: { id: leaveRequestId, institutionId },
     include: { approvalRequest: true },
@@ -8216,6 +8630,12 @@ export async function getHostelLeaveRequests(
     skip?: number;
   }
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelLeaveTables) {
+    console.warn("Hostel leave requests table not found. Migration required. Returning empty result.");
+    return { requests: [], total: 0 };
+  }
+  
   const where: any = { institutionId };
   if (filters?.studentId) where.studentId = filters.studentId;
   if (filters?.status) where.status = filters.status;
@@ -8259,6 +8679,14 @@ export async function createMaintenanceTicket(
     priority?: "LOW" | "MEDIUM" | "HIGH" | "URGENT";
   }
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelMaintenanceTables) {
+    throw new Error(
+      "Hostel maintenance tickets require the hostel_maintenance_tickets table. " +
+      "The hostel migration has not been applied to this database."
+    );
+  }
+  
   if (!data.reportedById || !data.title?.trim() || !data.description?.trim() || !data.category) {
     throw new Error("Reported by, title, description, and category are required.");
   }
@@ -8318,6 +8746,14 @@ export async function updateMaintenanceTicket(
     actorUserId?: string;
   }
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelMaintenanceTables) {
+    throw new Error(
+      "Hostel maintenance tickets require the hostel_maintenance_tickets table. " +
+      "The hostel migration has not been applied to this database."
+    );
+  }
+  
   const ticket = await db.hostelMaintenanceTicket.findFirst({
     where: { id: ticketId, institutionId },
   });
@@ -8369,6 +8805,12 @@ export async function getMaintenanceTickets(
     skip?: number;
   }
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelMaintenanceTables) {
+    console.warn("Hostel maintenance tickets table not found. Migration required. Returning empty result.");
+    return { tickets: [], total: 0 };
+  }
+  
   const where: any = { institutionId };
   if (filters?.blockId) where.blockId = filters.blockId;
   if (filters?.roomId) where.roomId = filters.roomId;
@@ -8401,6 +8843,33 @@ export async function getMaintenanceTickets(
 // ============================================================================
 
 export async function getHostelDashboardStats(institutionId: string) {
+  const caps = await detectHostelSchemaCapabilities();
+  
+  // Legacy schema fallback values
+  const legacyStats = {
+    totalResidents: 0,
+    totalBlocks: 0,
+    totalRooms: 0,
+    totalBeds: 0,
+    occupiedBeds: 0,
+    vacantBeds: 0,
+    occupancyRate: 0,
+    pendingMaintenance: 0,
+    todayAttendance: { present: 0, absent: 0, onLeave: 0, outPass: 0 },
+  };
+  
+  if (!caps.hostelAllocationExtended && !caps.hostelInfrastructureTables) {
+    // Use legacy hostel_allocations table
+    try {
+      const legacyAllocations = await db.$queryRawUnsafe<any[]>(`
+        SELECT COUNT(*) as count FROM "hostel_allocations" WHERE "institutionId" = ${institutionId}
+      `);
+      legacyStats.totalResidents = Number(legacyAllocations[0]?.count || 0);
+    } catch {}
+    console.warn("Hostel migration not applied. Dashboard stats limited to legacy data.");
+    return legacyStats;
+  }
+  
   const [
     totalAllocations,
     totalBlocks,
@@ -8411,64 +8880,51 @@ export async function getHostelDashboardStats(institutionId: string) {
     maintenanceTickets,
     todayAttendance,
   ] = await Promise.all([
-    db.hostelAllocation.count({ where: { institutionId, status: "ACTIVE" } }),
-    db.hostelBlock.count({ where: { institutionId } }),
-    db.hostelRoom.count({ where: { institutionId } }),
-    db.hostelBed.count({ where: { institutionId } }),
-    db.hostelBed.count({ where: { institutionId, status: "OCCUPIED" } }),
-    db.hostelBed.count({ where: { institutionId, status: "VACANT" } }),
-    db.hostelMaintenanceTicket.count({ where: { institutionId, status: { in: ["OPEN", "ASSIGNED", "IN_PROGRESS"] } } }),
-    db.hostelAttendance.count({
-      where: {
-        institutionId,
-        date: {
-          gte: new Date(new Date().setHours(0, 0, 0, 0)),
-          lt: new Date(new Date().setHours(23, 59, 59, 999)),
-        },
-      },
-    }),
+    caps.hostelAllocationExtended ? db.hostelAllocation.count({ where: { institutionId, status: "ACTIVE" } }) : Promise.resolve(legacyStats.totalResidents),
+    caps.hostelInfrastructureTables ? db.hostelBlock.count({ where: { institutionId } }) : Promise.resolve(0),
+    caps.hostelInfrastructureTables ? db.hostelRoom.count({ where: { institutionId } }) : Promise.resolve(0),
+    caps.hostelInfrastructureTables ? db.hostelBed.count({ where: { institutionId } }) : Promise.resolve(0),
+    caps.hostelInfrastructureTables ? db.hostelBed.count({ where: { institutionId, status: "OCCUPIED" } }) : Promise.resolve(0),
+    caps.hostelInfrastructureTables ? db.hostelBed.count({ where: { institutionId, status: "VACANT" } }) : Promise.resolve(0),
+    caps.hostelMaintenanceTables ? db.hostelMaintenanceTicket.count({ where: { institutionId, status: { in: ["OPEN", "ASSIGNED", "IN_PROGRESS"] } } }) : Promise.resolve(0),
+    caps.hostelAttendanceTables ? (async () => {
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const tomorrow = new Date(today);
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      const [present, absent, onLeave, outPass] = await Promise.all([
+        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "PRESENT" } }),
+        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "ABSENT" } }),
+        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "ON_LEAVE" } }),
+        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "OUT_PASS" } }),
+      ]);
+      return { present, absent, onLeave, outPass };
+    })() : Promise.resolve(legacyStats.todayAttendance),
   ]);
-  const occupancyRate = totalBeds > 0 ? Math.round((occupiedBeds / totalBeds) * 100) : 0;
-  const todayPresent = await db.hostelAttendance.count({
-    where: {
-      institutionId,
-      date: { gte: new Date(new Date().setHours(0, 0, 0, 0)), lt: new Date(new Date().setHours(23, 59, 59, 999)) },
-      status: "PRESENT",
-    },
-  });
-  const todayAbsent = await db.hostelAttendance.count({
-    where: {
-      institutionId,
-      date: { gte: new Date(new Date().setHours(0, 0, 0, 0)), lt: new Date(new Date().setHours(23, 59, 59, 999)) },
-      status: "ABSENT",
-    },
-  });
-  const todayOnLeave = await db.hostelAttendance.count({
-    where: {
-      institutionId,
-      date: { gte: new Date(new Date().setHours(0, 0, 0, 0)), lt: new Date(new Date().setHours(23, 59, 59, 999)) },
-      status: { in: ["ON_LEAVE", "OUT_PASS"] },
-    },
-  });
+  
+  const totalBedsFinal = totalBeds > 0 ? totalBeds : occupiedBeds + vacantBeds;
+  const occupancyRate = totalBedsFinal > 0 ? Math.round((occupiedBeds / totalBedsFinal) * 100) : 0;
+  
   return {
     totalResidents: totalAllocations,
     totalBlocks,
     totalRooms,
-    totalBeds,
+    totalBeds: totalBedsFinal,
     occupiedBeds,
-    vacantBeds,
+    vacantBeds: totalBedsFinal - occupiedBeds,
     occupancyRate,
     pendingMaintenance: maintenanceTickets,
-    todayAttendance: {
-      present: todayPresent,
-      absent: todayAbsent,
-      onLeave: todayOnLeave,
-      total: todayAttendance,
-    },
+    todayAttendance,
   };
 }
 
 export async function getHostelBlockOccupancy(institutionId: string) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelInfrastructureTables) {
+    console.warn("Hostel infrastructure tables not found. Migration required. Returning empty result.");
+    return [];
+  }
+  
   const blocks = await db.hostelBlock.findMany({
     where: { institutionId },
     include: {
@@ -8501,33 +8957,37 @@ export async function getHostelBlockOccupancy(institutionId: string) {
 }
 
 export async function getRecentHostelActivity(institutionId: string, limit = 10) {
-  // This would ideally query an audit log or activity table
-  // For now, return recent allocations, leave requests, and maintenance tickets
-  const [recentAllocations, recentLeaveRequests, recentMaintenance] = await Promise.all([
-    db.hostelAllocation.findMany({
+  const caps = await detectHostelSchemaCapabilities();
+  
+  const [
+    recentAllocations,
+    recentLeaveRequests,
+    recentMaintenance,
+  ] = await Promise.all([
+    caps.hostelAllocationExtended && caps.hostelInfrastructureTables ? db.hostelAllocation.findMany({
       where: { institutionId },
       include: { student: { select: ALLOCATION_STUDENT_SELECT }, bed: { include: { room: { include: { block: true } } } } },
       orderBy: { allocatedDate: "desc" },
       take: 5,
-    }),
-    db.hostelLeaveRequest.findMany({
+    }) : Promise.resolve([]),
+    caps.hostelLeaveTables ? db.hostelLeaveRequest.findMany({
       where: { institutionId },
       include: { student: { select: ALLOCATION_STUDENT_SELECT } },
       orderBy: { createdAt: "desc" },
       take: 5,
-    }),
-    db.hostelMaintenanceTicket.findMany({
+    }) : Promise.resolve([]),
+    caps.hostelMaintenanceTables ? db.hostelMaintenanceTicket.findMany({
       where: { institutionId },
       include: { block: { select: { name: true } }, room: { select: { roomNumber: true } } },
       orderBy: { createdAt: "desc" },
       take: 5,
-    }),
+    }) : Promise.resolve([]),
   ]);
   const activities = [
     ...recentAllocations.map((a) => ({
       type: "ALLOCATION",
       id: a.id,
-      title: `Student allocated to ${a.bed.room.block.name} Room ${a.bed.room.roomNumber} ${a.bed.bedNumber}`,
+      title: `Student allocated to ${a.bed?.room?.block?.name} Room ${a.bed?.room?.roomNumber} ${a.bed?.bedNumber}`,
       studentName: a.student?.fullName,
       timestamp: a.allocatedDate,
     })),
@@ -8548,58 +9008,6 @@ export async function getRecentHostelActivity(institutionId: string, limit = 10)
     })),
   ];
   return activities.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()).slice(0, limit);
-}
-
-// Deprecated: Keep old functions for backward compatibility during transition
-export async function getHostelCatalog(institutionId: string) {
-  // Migrate from platformSetting to new models
-  const blocks = await getHostelBlocks(institutionId);
-  return blocks.flatMap((block) =>
-    block.rooms.map((room) => ({
-      id: room.id,
-      hostelName: block.name,
-      roomNumber: room.roomNumber,
-      capacity: room.totalBeds,
-      wardenName: block.warden?.fullName || "Hostel Warden",
-      wardenContact: block.warden?.phone || "",
-    }))
-  );
-}
-
-export async function saveHostelCatalogRoom(
-  institutionId: string,
-  data: {
-    id?: string;
-    hostelName: string;
-    roomNumber: string;
-    capacity: number;
-    wardenName?: string;
-    wardenContact?: string;
-    actorUserId?: string;
-  }
-) {
-  // Find or create block
-  let block = await db.hostelBlock.findFirst({ where: { institutionId, name: data.hostelName } });
-  if (!block) {
-    block = await createHostelBlock(institutionId, {
-      name: data.hostelName,
-      type: "COED",
-      actorUserId: data.actorUserId,
-    });
-  }
-  if (data.id) {
-    return updateHostelRoom(institutionId, data.id, {
-      roomNumber: data.roomNumber,
-      capacity: data.capacity,
-      actorUserId: data.actorUserId,
-    });
-  }
-  return createHostelRoom(institutionId, {
-    blockId: block.id,
-    roomNumber: data.roomNumber,
-    capacity: data.capacity,
-    actorUserId: data.actorUserId,
-  });
 }
 
 export async function getHostelOperations(institutionId: string) {

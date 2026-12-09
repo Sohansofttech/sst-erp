@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import Link from "next/link";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -142,7 +143,7 @@ export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutC
   };
 
   // Get unique gates from logs
-  const gates = Array.from(new Map(logs.map(l => [l.gateId, l.gate])).values());
+  const gates = Array.from(new Map(logs.map(l => [l.gateId, { id: l.gateId, name: l.gate.name, location: l.gate.location }])).values());
 
   const filteredLogs = logs.filter(log => {
     const matchesSearch = log.student.fullName.toLowerCase().includes(debouncedSearch.toLowerCase()) ||
@@ -171,6 +172,79 @@ export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutC
   const formatTime = (date: Date | string) => {
     return format(new Date(date), "HH:mm:ss");
   };
+
+  const advancedFilters = showFilters ? (
+    <Card className="border-[#E2E8F0] mb-4 bg-[#F8FAFC]">
+      <CardContent className="p-4">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div>
+            <Label className="text-xs font-medium text-[#64748B]">Quick Date Presets</Label>
+            <div className="flex flex-wrap gap-2 mt-2">
+              <Button variant="outline" size="sm" onClick={() => setDateRange({ from: startOfDay(new Date()), to: endOfDay(new Date()) })}>
+                Today
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => setDateRange({ from: startOfDay(subDays(new Date(), 1)), to: endOfDay(subDays(new Date(), 1)) })}>
+                Yesterday
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => setDateRange({ from: startOfDay(subDays(new Date(), 7)), to: endOfDay(new Date()) })}>
+                Last 7 Days
+              </Button>
+              <Button variant="outline" size="sm" onClick={() => setDateRange({ from: startOfDay(subDays(new Date(), 30)), to: endOfDay(new Date()) })}>
+                Last 30 Days
+              </Button>
+            </div>
+          </div>
+          <div>
+            <Label className="text-xs font-medium text-[#64748B]">Current Filters</Label>
+            <div className="flex flex-wrap gap-2 mt-2">
+              {selectedBlockId !== "all" && (
+                <Badge variant="secondary" className="gap-1">
+                  Block: {blocks.find(b => b.id === selectedBlockId)?.name}
+                  <Button variant="ghost" size="icon" className="h-5 w-5 p-0" onClick={() => setSelectedBlockId("all")}>
+                    <XCircle className="w-3 h-3" />
+                  </Button>
+                </Badge>
+              )}
+              {selectedGateId !== "all" && (
+                <Badge variant="secondary" className="gap-1">
+                  Gate: {gates.find(g => g.id === selectedGateId)?.name}
+                  <Button variant="ghost" size="icon" className="h-5 w-5 p-0" onClick={() => setSelectedGateId("all")}>
+                    <XCircle className="w-3 h-3" />
+                  </Button>
+                </Badge>
+              )}
+              {typeFilter !== "all" && (
+                <Badge variant="secondary" className={typeFilter === "ENTRY" ? "bg-green-100 text-green-800" : "bg-blue-100 text-blue-800"} gap-1>
+                  {typeFilter}
+                  <Button variant="ghost" size="icon" className="h-5 w-5 p-0" onClick={() => setTypeFilter("all")}>
+                    <XCircle className="w-3 h-3" />
+                  </Button>
+                </Badge>
+              )}
+              {statusFilter !== "all" && (
+                <Badge variant="secondary" className={getStatusColor(statusFilter)} gap-1>
+                  {statusFilter}
+                  <Button variant="ghost" size="icon" className="h-5 w-5 p-0" onClick={() => setStatusFilter("all")}>
+                    <XCircle className="w-3 h-3" />
+                  </Button>
+                </Badge>
+              )}
+            </div>
+          </div>
+          <div className="flex items-end">
+            <Button variant="outline" size="sm" onClick={() => {
+              setSelectedBlockId("all");
+              setSelectedGateId("all");
+              setTypeFilter("all");
+              setStatusFilter("all");
+            }}>
+              Clear All Filters
+            </Button>
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  ) : null;
 
   return (
     <div className="min-h-screen bg-[#EEF1F5] text-[#202936] font-sans p-4 md:p-6 lg:p-8">
@@ -356,78 +430,7 @@ export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutC
       </Card>
 
       {/* Advanced Filters (Collapsible) */}
-      {showFilters && (
-        <Card className="border-[#E2E8F0] mb-4 bg-[#F8FAFC]">
-          <CardContent className="p-4">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div>
-                <Label className="text-xs font-medium text-[#64748B]">Quick Date Presets</Label>
-                <div className="flex flex-wrap gap-2 mt-2">
-                  <Button variant="outline" size="sm" onClick={() => setDateRange({ from: startOfDay(new Date()), to: endOfDay(new Date()) })}>
-                    Today
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => setDateRange({ from: startOfDay(subDays(new Date(), 1)), to: endOfDay(subDays(new Date(), 1)) })}>
-                    Yesterday
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => setDateRange({ from: startOfDay(subDays(new Date(), 7)), to: endOfDay(new Date()) })}>
-                    Last 7 Days
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => setDateRange({ from: startOfDay(subDays(new Date(), 30)), to: endOfDay(new Date()) })}>
-                    Last 30 Days
-                  </Button>
-                </div>
-              </div>
-              <div>
-                <Label className="text-xs font-medium text-[#64748B]">Current Filters</Label>
-                <div className="flex flex-wrap gap-2 mt-2">
-                  {selectedBlockId !== "all" && (
-                    <Badge variant="secondary" className="gap-1">
-                      Block: {blocks.find(b => b.id === selectedBlockId)?.name}
-                      <Button variant="ghost" size="icon" className="h-5 w-5 p-0" onClick={() => setSelectedBlockId("all")}>
-                        <XCircle className="w-3 h-3" />
-                      </Button>
-                    </Badge>
-                  )}
-                  {selectedGateId !== "all" && (
-                    <Badge variant="secondary" className="gap-1">
-                      Gate: {gates.find(g => g.id === selectedGateId)?.name}
-                      <Button variant="ghost" size="icon" className="h-5 w-5 p-0" onClick={() => setSelectedGateId("all")}>
-                        <XCircle className="w-3 h-3" />
-                      </Button>
-                    </Badge>
-                  )}
-                  {typeFilter !== "all" && (
-                    <Badge variant="secondary" className={typeFilter === "ENTRY" ? "bg-green-100 text-green-800" : "bg-blue-100 text-blue-800"} gap-1>
-                      {typeFilter}
-                      <Button variant="ghost" size="icon" className="h-5 w-5 p-0" onClick={() => setTypeFilter("all")}>
-                        <XCircle className="w-3 h-3" />
-                      </Button>
-                    </Badge>
-                  )}
-                  {statusFilter !== "all" && (
-                    <Badge variant="secondary" className={getStatusColor(statusFilter)} gap-1>
-                      {statusFilter}
-                      <Button variant="ghost" size="icon" className="h-5 w-5 p-0" onClick={() => setStatusFilter("all")}>
-                        <XCircle className="w-3 h-3" />
-                      </Button>
-                    </Badge>
-                  )}
-                </div>
-              </div>
-              <div className="flex items-end">
-                <Button variant="outline" size="sm" onClick={() => {
-                  setSelectedBlockId("all");
-                  setSelectedGateId("all");
-                  setTypeFilter("all");
-                  setStatusFilter("all");
-                }}>
-                  Clear All Filters
-                </Button>
-              </div>
-            </div>
-          </div>
-        </CardContent>
-      )}
+      {advancedFilters}
 
       {/* Logs Table */}
       <Card className="border-[#E2E8F0]">
@@ -515,7 +518,8 @@ export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutC
                       </TableCell>
                     </TableRow>
                   ))}
-                </TableBody              </Table>
+                </TableBody>
+              </Table>
             </div>
           )}
         </CardContent>
@@ -534,6 +538,3 @@ export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutC
     </div>
   );
 }
-
-// Need to import Link
-import Link from "next/link";
