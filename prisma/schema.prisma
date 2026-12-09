@@ -3123,22 +3123,174 @@ model ElectiveSelection {
 // -------------------------------------------------------------
 // HOSTEL & TRANSPORT
 // -------------------------------------------------------------
+
+// NEW: Hostel building/block
+model HostelBlock {
+  id            String   @id @default(uuid()) @db.Uuid
+  institutionId String
+  name          String   // e.g. "Kaveri Hostel Block A"
+  type          String   // BOYS, GIRLS, COED
+  wardenUserId  String?  // Link to User with HOSTEL_WARDEN role
+  address       String?
+  phone         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  warden        User?       @relation("HostelBlockWarden", fields: [wardenUserId], references: [id], onDelete: SetNull)
+  rooms         HostelRoom[]
+
+  @@unique([institutionId, name])
+  @@index([institutionId])
+  @@map("hostel_blocks")
+}
+
+// NEW: Room within a block
+model HostelRoom {
+  id            String   @id @default(uuid()) @db.Uuid
+  institutionId String
+  blockId       String
+  roomNumber    String   // e.g. "A-101"
+  capacity      Int      // Number of beds
+  floor         Int?
+  notes         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  institution   Institution    @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  block         HostelBlock    @relation(fields: [blockId], references: [id], onDelete: Cascade)
+  beds          HostelBed[]
+  allocations   HostelAllocation[]
+
+  @@unique([blockId, roomNumber])
+  @@index([institutionId])
+  @@index([blockId])
+  @@map("hostel_rooms")
+}
+
+// NEW: Individual bed (for bed-level assignment)
+model HostelBed {
+  id            String   @id @default(uuid()) @db.Uuid
+  institutionId String
+  roomId        String
+  bedNumber     String   // e.g. "Bed 1", "Bed 2"
+  status        String   @default("VACANT") // VACANT, OCCUPIED, MAINTENANCE, RESERVED
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  institution   Institution        @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  room          HostelRoom         @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  allocation    HostelAllocation?  // Reverse relation
+
+  @@unique([roomId, bedNumber])
+  @@index([institutionId])
+  @@index([roomId])
+  @@map("hostel_beds")
+}
+
+// UPDATED: HostelAllocation — link to bed instead of strings
 model HostelAllocation {
   id            String   @id @default(uuid()) @db.Uuid
   institutionId String
   studentId     String   @unique
-  hostelName    String   // e.g. "Kaveri Hostel Block B"
-  roomNumber    String   // e.g. "B-304"
-  bedNumber     String   // e.g. "Bed 1"
-  wardenName    String
-  wardenContact String
+  bedId         String   @unique // FK to HostelBed
   allocatedDate DateTime @default(now())
+  vacatedDate   DateTime?
+  status        String   @default("ACTIVE") // ACTIVE, VACATED, TRANSFERRED
+
+  institution   Institution  @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  student       Student      @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  bed           HostelBed    @relation(fields: [bedId], references: [id], onDelete: Cascade)
+
+  @@index([institutionId])
+  @@index([institutionId, status])
+  @@map("hostel_allocations")
+}
+
+// NEW: Hostel leave/out-pass requests (uses existing ApprovalRequest engine)
+model HostelLeaveRequest {
+  id               String   @id @default(uuid()) @db.Uuid
+  institutionId    String
+  studentId        String
+  approvalRequestId String @unique // Links to ApprovalRequest
+  leaveType        String   // OUT_PASS, NIGHT_STAY, VACATION, MEDICAL
+  departureDate    DateTime
+  returnDate       DateTime
+  destination      String?
+  purpose          String
+  emergencyContact String?
+  status           String   @default("PENDING") // PENDING, APPROVED, REJECTED, CANCELLED, EXPIRED
+  approvedById     String?
+  approvedAt       DateTime?
+  actualDeparture  DateTime?
+  actualReturn     DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  institution      Institution        @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  student          Student            @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  approvalRequest  ApprovalRequest    @relation(fields: [approvalRequestId], references: [id], onDelete: Cascade)
+
+  @@index([institutionId, studentId, status])
+  @@index([institutionId, departureDate])
+  @@index([approvalRequestId])
+  @@map("hostel_leave_requests")
+}
+
+// NEW: Hostel maintenance tickets (replaces platformSetting ops)
+model HostelMaintenanceTicket {
+  id            String   @id @default(uuid()) @db.Uuid
+  institutionId String
+  blockId       String?
+  roomId        String?
+  bedId         String?
+  reportedById  String   // User who reported (student/warden)
+  title         String
+  description   String
+  category      String   // PLUMBING, ELECTRICAL, CARPENTRY, CLEANING, HVAC, OTHER
+  priority      String   @default("MEDIUM") // LOW, MEDIUM, HIGH, URGENT
+  status        String   @default("OPEN") // OPEN, ASSIGNED, IN_PROGRESS, RESOLVED, CLOSED
+  assignedToId  String?  // Maintenance staff userId
+  estimatedCost Float?
+  actualCost    Float?
+  resolvedAt    DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  block         HostelBlock? @relation(fields: [blockId], references: [id], onDelete: SetNull)
+  room          HostelRoom?  @relation(fields: [roomId], references: [id], onDelete: SetNull)
+  bed           HostelBed?   @relation(fields: [bedId], references: [id], onDelete: SetNull)
+  reportedBy    User         @relation("MaintenanceReportedBy", fields: [reportedById], references: [id], onDelete: Cascade)
+  assignedTo    User?        @relation("MaintenanceAssignedTo", fields: [assignedToId], references: [id], onDelete: SetNull)
+
+  @@index([institutionId, status])
+  @@index([institutionId, blockId])
+  @@index([reportedById])
+  @@index([assignedToId])
+  @@map("hostel_maintenance_tickets")
+}
+
+// NEW: Hostel Attendance Records
+model HostelAttendance {
+  id            String   @id @default(uuid()) @db.Uuid
+  institutionId String
+  studentId     String
+  date          DateTime @db.Date
+  status        String   // PRESENT, ABSENT, ON_LEAVE, OUT_PASS
+  markedById    String
+  notes         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   student       Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  markedBy      User        @relation("HostelAttendanceMarkedBy", fields: [markedById], references: [id], onDelete: Cascade)
 
-  @@index([institutionId])
-  @@map("hostel_allocations")
+  @@unique([institutionId, studentId, date])
+  @@index([institutionId, date])
+  @@index([institutionId, studentId])
+  @@map("hostel_attendance")
 }
 
 model TransportAllocation {
