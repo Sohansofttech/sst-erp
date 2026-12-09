@@ -59,7 +59,7 @@ export async function GET(req: NextRequest) {
         session.userId
           ? db.user.findUnique({
               where: { id: session.userId },
-              select: { id: true, isActive: true, status: true, role: true, institutionId: true },
+              select: { id: true, isActive: true, status: true, role: true, institutionId: true, avatarUrl: true },
             })
           : Promise.resolve(null),
         session.userId ? isTemporaryPasswordActive(session.userId) : Promise.resolve(false),
@@ -283,6 +283,7 @@ export async function GET(req: NextRequest) {
       ...session,
       name: session.fullName,
       fullName: session.fullName,
+      avatarUrl: (userRecord as { avatarUrl?: string | null } | null)?.avatarUrl || null,
       institution: institutionDetails,
       institutionName: institutionDetails?.name || session.institutionName,
       institutionCode: institutionDetails?.code || session.institutionCode || null,

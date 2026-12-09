@@ -8,6 +8,7 @@ export interface PortalBrandingSnapshot {
   institutionName: string;
   institutionCode: string | null;
   institutionLogo: string | null;
+  avatarUrl?: string | null;
   themeConfig: InstitutionThemeConfig;
   sessionIdentity: string | null;
 }
@@ -24,6 +25,7 @@ export function getPortalBrandingProviderKey(
     branding?.institutionName ?? null,
     branding?.institutionCode ?? null,
     branding?.institutionLogo ?? null,
+    branding?.avatarUrl ?? null,
     branding?.themeConfig ?? null,
   ]);
 }

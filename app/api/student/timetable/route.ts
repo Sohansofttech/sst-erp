@@ -72,12 +72,16 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const days = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"];
+    const days = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
     const weeklySchedule: Record<string, any[]> = {};
+    const seenSlots = new Set<string>();
     days.forEach((d) => (weeklySchedule[d] = []));
 
     slots.forEach((slot) => {
       if (weeklySchedule[slot.dayOfWeek]) {
+        const dedupeKey = `${slot.dayOfWeek}|${slot.startTime}|${slot.endTime}|${slot.subject.code}|${slot.roomNumber || ""}`;
+        if (seenSlots.has(dedupeKey)) return;
+        seenSlots.add(dedupeKey);
         const subInfo = slot.teacherId ? substituteByAbsentTeacher.get(slot.teacherId) : undefined;
         const originalTeacherName = slot.teacher?.user.fullName || "Faculty";
         weeklySchedule[slot.dayOfWeek].push({
@@ -98,7 +102,7 @@ export async function GET(req: NextRequest) {
     });
 
     const todayDayName = ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"][new Date().getDay()];
-    const dailySchedule = weeklySchedule[todayDayName === "SUNDAY" ? "MONDAY" : todayDayName] || [];
+    const dailySchedule = weeklySchedule[todayDayName] || [];
 
     return NextResponse.json({
       success: true,

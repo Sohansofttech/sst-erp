@@ -38,6 +38,7 @@ export interface ClientSessionUser
   studentId?: string;
   activeChildId?: string;
   mustChangePassword?: boolean;
+  avatarUrl?: string | null;
 }
 
 export interface ClientInstitutionSnapshot {
