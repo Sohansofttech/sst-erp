@@ -25,9 +25,11 @@ import {
   RefreshCw,
   Eye,
   CreditCard,
+  FileText,
 } from "lucide-react";
 import { PaymentGatewaysSettings } from "@/components/admin/PaymentGatewaysSettings";
 import { InstitutionEmailSettings } from "@/components/admin/InstitutionEmailSettings";
+import { ReceiptTemplateSettings } from "@/components/admin/ReceiptTemplateSettings";
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
 import {
   InstitutionThemeConfig,
@@ -54,7 +56,7 @@ export default function InstitutionSettingsPage() {
   } = useInstitution();
 
   // Active settings tab: "profile" | "address" | "appearance" | "gateways" | "email"
-  const [activeTab, setActiveTab] = useState<"profile" | "address" | "appearance" | "gateways" | "email">("appearance");
+  const [activeTab, setActiveTab] = useState<"profile" | "address" | "appearance" | "gateways" | "email" | "receipt">("appearance");
 
   // Authoritative state derived from InstitutionProvider
   const isLoadingSettings = isProfileLoading;
@@ -424,6 +426,19 @@ export default function InstitutionSettingsPage() {
         >
           <Mail className="w-4 h-4" />
           <span>Email Infrastructure</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("receipt")}
+          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold rounded-t-lg transition-colors border-b-2 cursor-pointer ${
+            activeTab === "receipt"
+              ? "border-[#F5A000] text-[#F5A000] bg-white"
+              : "border-transparent text-[#64748B] hover:text-[#1E293B] hover:bg-slate-50"
+          }`}
+        >
+          <FileText className="w-4 h-4" />
+          <span>Fee Receipt Template</span>
         </button>
       </div>
 
@@ -1364,6 +1379,8 @@ export default function InstitutionSettingsPage() {
       {activeTab === "email" && (
         <InstitutionEmailSettings />
       )}
+
+      {activeTab === "receipt" && <ReceiptTemplateSettings />}
     </div>
   );
 }

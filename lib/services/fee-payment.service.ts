@@ -1,7 +1,7 @@
-import crypto from "node:crypto";
 import db from "@/lib/db";
 import { BillingIntegrationError } from "@/lib/billing/razorpay";
 import { lockFeeInvoiceForUpdate } from "@/lib/db/concurrency";
+import { issueReceiptForPayment } from "./fee-receipt.service";
 
 function paymentMethodLabel(method: unknown) {
   if (typeof method !== "string") return "RAZORPAY";
@@ -92,6 +92,8 @@ export async function settleCapturedFeePayment(input: {
         status: "SUCCESS",
         backendVerified: true,
         verifiedAt: new Date(),
+        paymentDate: new Date(),
+        paymentSource: "ONLINE",
       },
     });
 
@@ -104,22 +106,14 @@ export async function settleCapturedFeePayment(input: {
       },
     });
 
-    let receipt = await tx.feeReceipt.findUnique({
-      where: { feePaymentId: payment.id },
+    const receipt = await issueReceiptForPayment(tx, {
+      institutionId: payment.institutionId,
+      feePaymentId: updatedPayment.id,
+      amountPaid: amount,
+      paymentMode: updatedPayment.paymentMethod,
+      issuedAt: updatedPayment.paymentDate || new Date(),
+      generatedByName: "Online Payment",
     });
-    if (!receipt) {
-      const receiptNumber = `REC-${new Date().getFullYear()}-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
-      receipt = await tx.feeReceipt.create({
-        data: {
-          institutionId: payment.institutionId,
-          feePaymentId: updatedPayment.id,
-          receiptNumber,
-          amountPaid: amount,
-          paymentMode: updatedPayment.paymentMethod,
-          pdfUrl: `/receipts/${receiptNumber}.pdf`,
-        },
-      });
-    }
 
     return {
       alreadyProcessed: false,

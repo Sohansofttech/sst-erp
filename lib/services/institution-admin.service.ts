@@ -13,6 +13,7 @@ import {
   lockFeeInvoiceForUpdate,
 } from "@/lib/db/concurrency";
 import { validateOfflinePaymentInput, resolveOfflineChannel } from "@/lib/fees/offline-collection";
+import { issueReceiptForPayment } from "./fee-receipt.service";
 import { assertUserRegistrationCapacity } from "@/lib/billing/user-capacity";
 import {
   loadAllPersistedFeedbacks,
@@ -5387,6 +5388,10 @@ export async function recordFeePayment(
     idempotencyKey?: string;
     pendingVerification?: boolean;
     methodDetails?: Record<string, string>;
+    paymentDate?: string | Date;
+    referenceDate?: string | Date;
+    referenceBank?: string;
+    paymentSource?: string;
   }
 ) {
   if (!data.invoiceId) {
@@ -5468,6 +5473,9 @@ export async function recordFeePayment(
       const isPendingVerification =
         Boolean(data.pendingVerification) && validated.normalizedMethod !== "CASH";
 
+      const paymentDate = data.paymentDate ? new Date(data.paymentDate) : new Date();
+      const referenceDate = data.referenceDate ? new Date(data.referenceDate) : null;
+
       const payment = await tx.feePayment.create({
         data: {
           institutionId,
@@ -5480,6 +5488,17 @@ export async function recordFeePayment(
           status: isPendingVerification ? "PENDING" : "SUCCESS",
           backendVerified: !isPendingVerification,
           verifiedAt: isPendingVerification ? null : new Date(),
+          paymentDate,
+          referenceDate,
+          referenceBank: data.referenceBank || data.methodDetails?.bankName || null,
+          paymentSource: data.paymentSource || "FEE_ENTRY",
+          collectedByUserId: data.actorUserId || null,
+          collectedByName: collectorName,
+          remarks: data.remarks || null,
+          particularsJson:
+            data.methodDetails && Object.keys(data.methodDetails).length > 0
+              ? (data.methodDetails as any)
+              : undefined,
         },
       });
 
@@ -5519,16 +5538,13 @@ export async function recordFeePayment(
         };
       }
 
-      const receiptNumber = `REC-${new Date().getFullYear()}-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
-
-      const receipt = await tx.feeReceipt.create({
-        data: {
-          institutionId,
-          feePaymentId: payment.id,
-          receiptNumber,
-          amountPaid: data.amount,
-          paymentMode: validated.normalizedMethod,
-        },
+      const receipt = await issueReceiptForPayment(tx, {
+        institutionId,
+        feePaymentId: payment.id,
+        amountPaid: data.amount,
+        paymentMode: validated.normalizedMethod,
+        issuedAt: paymentDate,
+        generatedByName: collectorName,
       });
 
       const previousPaid = invoice.paidAmount;
@@ -5556,7 +5572,7 @@ export async function recordFeePayment(
             invoiceId: data.invoiceId,
             invoiceNumber: invoice.invoiceNumber,
             studentId: invoice.studentId,
-            receiptNumber,
+            receiptNumber: receipt.receiptNumber,
             amount: data.amount,
             previousPaid,
             remainingBalance: newOutstanding,

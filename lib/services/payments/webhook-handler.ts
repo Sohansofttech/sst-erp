@@ -4,7 +4,8 @@ import { RazorpayAdapter } from "@/lib/services/payments/razorpay.adapter";
 import { CashfreeAdapter } from "@/lib/services/payments/cashfree.adapter";
 import db from "@/lib/db";
 import { recordAudit } from "@/lib/services/audit.service";
-import { generateSecureHexCode, lockFeeInvoiceForUpdate } from "@/lib/db/concurrency";
+import { lockFeeInvoiceForUpdate } from "@/lib/db/concurrency";
+import { issueReceiptForPayment } from "@/lib/services/fee-receipt.service";
 
 export async function handlePaymentWebhook(req: NextRequest, token: string) {
   try {
@@ -121,7 +122,6 @@ export async function handlePaymentWebhook(req: NextRequest, token: string) {
           }
 
           const paymentAmount = Math.min(amount || invoice.outstandingAmount, invoice.outstandingAmount);
-          const receiptNumber = `REC-${new Date().getFullYear()}-${generateSecureHexCode(6)}`;
 
           let paymentRecord = existingPayment;
           if (!paymentRecord) {
@@ -138,6 +138,8 @@ export async function handlePaymentWebhook(req: NextRequest, token: string) {
                 status: "SUCCESS",
                 backendVerified: true,
                 verifiedAt: new Date(),
+                paymentDate: new Date(),
+                paymentSource: "ONLINE",
               },
             });
           } else {
@@ -147,6 +149,8 @@ export async function handlePaymentWebhook(req: NextRequest, token: string) {
                 status: "SUCCESS",
                 backendVerified: true,
                 verifiedAt: new Date(),
+                paymentDate: existingPayment!.paymentDate || new Date(),
+                paymentSource: existingPayment!.paymentSource || "ONLINE",
               },
             });
           }
@@ -162,22 +166,14 @@ export async function handlePaymentWebhook(req: NextRequest, token: string) {
             },
           });
 
-          const existingReceipt = await tx.feeReceipt.findUnique({
-            where: { feePaymentId: paymentRecord.id },
-            select: { id: true },
+          await issueReceiptForPayment(tx, {
+            institutionId,
+            feePaymentId: paymentRecord.id,
+            amountPaid: paymentAmount,
+            paymentMode: provider,
+            issuedAt: paymentRecord.paymentDate || new Date(),
+            generatedByName: "Payment Gateway Webhook",
           });
-          if (!existingReceipt) {
-            await tx.feeReceipt.create({
-              data: {
-                institutionId,
-                feePaymentId: paymentRecord.id,
-                receiptNumber,
-                amountPaid: paymentAmount,
-                paymentMode: provider,
-                pdfUrl: `/receipts/${receiptNumber}.pdf`,
-              },
-            });
-          }
 
           return { settled: true, paymentAmount };
         });
