@@ -569,7 +569,7 @@ export default function GuardiansPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <Link href="/admin/students">
             <Button variant="outline" size="sm" className="gap-2">
               <GraduationCap className="h-4 w-4 text-slate-600" />

@@ -185,7 +185,7 @@ function Modal({
             <h3>{title}</h3>
             {subtitle && <p>{subtitle}</p>}
           </div>
-          <button aria-label="Close dialog" className="sc-modal-close" onClick={onClose} type="button">
+          <button data-icon-only="true" aria-label="Close dialog" className="sc-modal-close" onClick={onClose} type="button">
             <X size={17} />
           </button>
         </header>
@@ -1290,7 +1290,7 @@ function TransactionTable({
               <td key="status"><StatusBadge status={row.status} /></td>,
             ];
             if (!compact) cells.push(<td key="date">{dateLabel(row.date)}</td>, <td key="method">{row.method}</td>);
-            cells.push(<td key="details"><button aria-label={`View ${row.id} sample transaction`} className="sc-button sc-button-quiet" onClick={() => onSelect(row)} type="button"><Eye size={14} /></button></td>);
+            cells.push(<td key="details"><button data-icon-only="true" aria-label={`View ${row.id} sample transaction`} className="sc-button sc-button-quiet" onClick={() => onSelect(row)} type="button"><Eye size={14} /></button></td>);
             return <tr key={row.id}>{cells}</tr>;
           })}
         </tbody>

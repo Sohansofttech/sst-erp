@@ -682,7 +682,7 @@ export default function AcademicYearsPage() {
                       />
                       <span>Current</span>
                     </label>
-                    <button
+                    <button data-icon-only="true"
                       type="button"
                       onClick={() => handleRemoveTerm(idx)}
                       className="text-[#DC2626] hover:text-[#991B1B] p-1 text-xs cursor-pointer"

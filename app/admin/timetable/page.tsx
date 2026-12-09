@@ -673,10 +673,10 @@ export default function TimetablePage() {
           </div>
 
           {/* View Mode Tabs */}
-          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl self-start lg:self-center">
+          <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl self-start lg:self-center">
             <button
               onClick={() => setViewMode("class")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
+              className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
                 viewMode === "class"
                   ? "bg-white text-[#123B5A] shadow-xs"
                   : "text-slate-600 hover:text-slate-900"
@@ -687,7 +687,7 @@ export default function TimetablePage() {
             </button>
             <button
               onClick={() => setViewMode("teacher")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
+              className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
                 viewMode === "teacher"
                   ? "bg-white text-[#123B5A] shadow-xs"
                   : "text-slate-600 hover:text-slate-900"
@@ -698,7 +698,7 @@ export default function TimetablePage() {
             </button>
             <button
               onClick={() => setViewMode("day")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
+              className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
                 viewMode === "day"
                   ? "bg-white text-[#123B5A] shadow-xs"
                   : "text-slate-600 hover:text-slate-900"
@@ -1034,7 +1034,7 @@ export default function TimetablePage() {
 
                                   {/* Hover Actions */}
                                   <div className="mt-1.5 flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                                    <button
+                                    <button data-icon-only="true"
                                       type="button"
                                       onClick={() => handleOpenEditSlot(slot)}
                                       className="p-1 text-slate-500 hover:text-blue-600 rounded hover:bg-slate-100"
@@ -1042,7 +1042,7 @@ export default function TimetablePage() {
                                     >
                                       <Edit2 className="h-3 w-3" />
                                     </button>
-                                    <button
+                                    <button data-icon-only="true"
                                       type="button"
                                       onClick={() => handleDeleteSlot(slot.id, slot.subjectCode, day)}
                                       className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50"
@@ -1069,7 +1069,7 @@ export default function TimetablePage() {
 
                         {/* Day Action */}
                         <td className="p-2 text-center align-middle">
-                          <button
+                          <button data-icon-only="true"
                             type="button"
                             onClick={() => handleClearDay(day)}
                             disabled={daySlots.length === 0}

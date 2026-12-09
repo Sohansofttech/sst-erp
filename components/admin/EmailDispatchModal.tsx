@@ -477,7 +477,7 @@ export const EmailDispatchModal: React.FC<EmailDispatchModalProps> = ({
               </p>
             </div>
           </div>
-          <button
+          <button data-icon-only="true"
             onClick={onClose}
             className="p-1.5 rounded-lg text-white/70 hover:text-white hover:bg-white/10 transition cursor-pointer"
           >

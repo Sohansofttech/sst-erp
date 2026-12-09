@@ -193,7 +193,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="text-[10px] font-semibold bg-white/15 text-inherit border border-white/20 px-1.5 py-0.5 rounded">
               {isInstitutionAdmin ? "Institution Admin" : isSecurity ? "Security" : isParent ? "Parent" : "Student"}
             </span>
-            <button
+            <button data-icon-only="true"
               onClick={onClose}
               className="p-1 text-white/70 hover:text-white lg:hidden rounded-lg shrink-0 ml-1"
               aria-label="Close sidebar"

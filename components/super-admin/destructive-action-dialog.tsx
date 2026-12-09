@@ -148,7 +148,7 @@ export function DestructiveActionDialog({
                   {dialogTitle}
                 </h3>
               </div>
-              <button
+              <button data-icon-only="true"
                 type="button"
                 onClick={handleClose}
                 disabled={isPending}

@@ -73,7 +73,7 @@ export const Modal: React.FC<ModalProps> = ({
             <h3 className="text-lg font-semibold text-[#1E293B]">{title}</h3>
             {description && <p className="text-xs text-[#64748B] mt-0.5">{description}</p>}
           </div>
-          <button
+          <button data-icon-only="true"
             onClick={onClose}
             className="p-1.5 rounded-lg text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9] transition-colors cursor-pointer"
             aria-label="Close"

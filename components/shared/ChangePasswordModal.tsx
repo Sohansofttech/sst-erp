@@ -124,7 +124,7 @@ export function ChangePasswordModal({
             </div>
           </div>
           {!isMandatory && (
-            <button
+            <button data-icon-only="true"
               onClick={onClose}
               className="p-1 text-[#788391] hover:text-[#202936] rounded-lg transition-colors cursor-pointer"
             >
