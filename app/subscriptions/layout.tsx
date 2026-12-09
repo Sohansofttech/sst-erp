@@ -57,7 +57,7 @@ export default async function SubscriptionsLayout({
       throw error;
     }
 
-    return <SubscriptionPortalShell role="INSTITUTION_ADMIN">{children}</SubscriptionPortalShell>;
+    return <SubscriptionPortalShell role="INSTITUTION_ADMIN" institutionName={session.institutionName}>{children}</SubscriptionPortalShell>;
   }
 
   // Supabase fallback or another authenticated identity is handled by the

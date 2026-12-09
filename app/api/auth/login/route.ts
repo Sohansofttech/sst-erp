@@ -578,6 +578,8 @@ export async function POST(req: NextRequest) {
       }
     } else if (isAdminPortalRole(userRole)) {
       redirectUrl = getRoleLandingRoute(userRole);
+    } else if (userRole === "SECURITY_GUARD" || userRole === "SECURITY_SUPERVISOR") {
+      redirectUrl = "/security/dashboard";
     } else {
       return NextResponse.json(
         { success: false, error: "Access denied: Account role is unrecognized or unsupported." },
@@ -671,7 +673,7 @@ export async function POST(req: NextRequest) {
     }
     const passwordSig = computePasswordSignature(user.passwordHash || "");
 
-    const { assignedRoles, permissions } = isAdminPortalRole(userRole)
+    const { assignedRoles, permissions } = (isAdminPortalRole(userRole) || userRole === "SECURITY_GUARD" || userRole === "SECURITY_SUPERVISOR")
       ? await resolveUserPermissionsFromDb(user.id, user.institutionId, userRole)
       : { assignedRoles: [userRole], permissions: [] };
 

@@ -19,13 +19,15 @@ type RazorpayCredentials = {
   keySecret: string;
 };
 
+export type SubscriptionRazorpayProvider = "RAZORPAY_TEST" | "RAZORPAY_LIVE";
+
 function getCredentials(): RazorpayCredentials {
   const keyId = process.env.RAZORPAY_KEY_ID?.trim();
   const keySecret = process.env.RAZORPAY_KEY_SECRET?.trim();
 
   if (!keyId || !keySecret) {
     throw new BillingIntegrationError(
-      "Razorpay test-mode credentials are not configured.",
+      "Razorpay credentials are not configured.",
       503,
       "RAZORPAY_NOT_CONFIGURED",
     );
@@ -52,6 +54,44 @@ export function getRazorpayPublicKeyId() {
   return getCredentials().keyId;
 }
 
+export function getRazorpayProvider(): SubscriptionRazorpayProvider {
+  const { keyId } = getCredentials();
+  if (keyId.startsWith("rzp_test_")) return "RAZORPAY_TEST";
+  if (keyId.startsWith("rzp_live_")) return "RAZORPAY_LIVE";
+  throw new BillingIntegrationError("Razorpay key ID format is invalid.", 503, "RAZORPAY_KEY_FORMAT_INVALID");
+}
+
+export function getSubscriptionRazorpayConfiguration(): {
+  mode: "test" | "live";
+  provider: SubscriptionRazorpayProvider;
+  keyId: string;
+} {
+  const configuredMode = process.env.RAZORPAY_SUBSCRIPTION_MODE?.trim().toLowerCase() || "test";
+  if (configuredMode !== "test" && configuredMode !== "live") {
+    throw new BillingIntegrationError("Subscription payment mode must be test or live.", 503, "RAZORPAY_MODE_INVALID");
+  }
+  const appEnvironment = process.env.APP_ENV?.trim().toLowerCase();
+  const vercelEnvironment = process.env.VERCEL_ENV?.trim().toLowerCase();
+  if (configuredMode === "live" && (
+    process.env.NODE_ENV !== "production" ||
+    (appEnvironment && appEnvironment !== "production") ||
+    (vercelEnvironment && vercelEnvironment !== "production") ||
+    process.env.RAZORPAY_SUBSCRIPTION_LIVE_ENABLED !== "true"
+  )) {
+    throw new BillingIntegrationError("Live subscription payments require explicit production activation.", 503, "RAZORPAY_LIVE_NOT_ENABLED");
+  }
+  const keyId = getRazorpayPublicKeyId();
+  const provider = getRazorpayProvider();
+  if ((configuredMode === "test" && provider !== "RAZORPAY_TEST") ||
+      (configuredMode === "live" && provider !== "RAZORPAY_LIVE")) {
+    throw new BillingIntegrationError("Razorpay credentials do not match the configured subscription payment mode.", 503, "RAZORPAY_MODE_MISMATCH");
+  }
+  if (!process.env.RAZORPAY_WEBHOOK_SECRET?.trim()) {
+    throw new BillingIntegrationError("Razorpay webhook verification is not configured.", 503, "RAZORPAY_WEBHOOK_NOT_CONFIGURED");
+  }
+  return { mode: configuredMode, provider, keyId };
+}
+
 function authorizationHeader(credentials: RazorpayCredentials) {
   return `Basic ${Buffer.from(`${credentials.keyId}:${credentials.keySecret}`).toString("base64")}`;
 }
@@ -63,7 +103,7 @@ function safeEqualHex(expected: string, provided: string) {
   return expectedBytes.length === providedBytes.length && timingSafeEqual(expectedBytes, providedBytes);
 }
 
-async function providerJson<T>(response: Response): Promise<T> {
+async function providerJson<T>(response: Response, credentials: RazorpayCredentials): Promise<T> {
   const raw = await response.text();
   let payload: Record<string, unknown> = {};
   try {
@@ -81,7 +121,7 @@ async function providerJson<T>(response: Response): Promise<T> {
     const providerCode = typeof error.code === "string" ? error.code : "UNKNOWN";
     console.error("[Razorpay] Provider request rejected", { status: response.status, providerCode });
     const message = response.status === 401 || response.status === 403
-      ? "Razorpay rejected the test credentials. Confirm the test-mode key pair."
+      ? `Razorpay rejected the ${credentials.keyId.startsWith("rzp_live_") ? "live" : "test"} credentials. Confirm the configured key pair.`
       : response.status >= 500
         ? "Razorpay is temporarily unavailable. Try again shortly."
         : "Razorpay could not process this subscription payment.";
@@ -117,7 +157,7 @@ export async function createRazorpayOrder(input: {
     throw new BillingIntegrationError("Razorpay could not be reached. Try again shortly.", 503, "RAZORPAY_UNAVAILABLE");
   }
 
-  const order = await providerJson<{ id?: unknown; amount?: unknown; currency?: unknown }>(response);
+  const order = await providerJson<{ id?: unknown; amount?: unknown; currency?: unknown }>(response, credentials);
   if (
     typeof order.id !== "string" ||
     !/^order_[A-Za-z0-9]+$/.test(order.id) ||
@@ -149,7 +189,7 @@ export async function fetchRazorpayOrdersByReceipt(receipt: string) {
     throw new BillingIntegrationError("Razorpay could not be reached to reconcile this order.", 503, "RAZORPAY_UNAVAILABLE");
   }
 
-  const result = await providerJson<{ items?: unknown }>(response);
+  const result = await providerJson<{ items?: unknown }>(response, credentials);
   if (!Array.isArray(result.items)) {
     throw new BillingIntegrationError("Razorpay returned an invalid order lookup response.", 502, "RAZORPAY_BAD_RESPONSE");
   }
@@ -189,7 +229,7 @@ export async function fetchRazorpayPayment(paymentId: string) {
     method?: unknown;
     error_description?: unknown;
     notes?: unknown;
-  }>(response);
+  }>(response, credentials);
 }
 
 export function verifyCheckoutSignature(orderId: string, paymentId: string, signature: string) {

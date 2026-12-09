@@ -8,16 +8,42 @@ portal's plans page and use the existing server-side checkout and verification
 routes. The legacy `/subscription` and `/admin/subscriptions` pages use a
 short-lived, single-use billing handoff to reach the canonical `/subscriptions`
 URL without forwarding an institution ID or the source session cookie. The
-central page requires an explicit confirmation, then revalidates the live user,
+handoff landing page is `/billing-handoff`, outside the protected subscription
+layout. It requires an explicit confirmation, then revalidates the live user,
 password signature, institution state, and administrator membership before
 setting a host-only central-domain session cookie. Handoff and checkout
 idempotency require the additive migration below; the migration has not been
 applied.
-The register also lists ERP-only institutions that have no matching platform
-institution ID. They are marked **Not linked** and cannot receive a
-subscription until the records are reconciled; subscription foreign keys refer
-to the platform institution table, and some ERP IDs are not UUIDs. Do not
-automatically create or match these records without reviewing their identities.
+The handoff token is carried in the URL fragment and removed before validation.
+If it expires or has already been used, return to the institution portal to
+request a new handoff; the link on the error page does not reuse the token.
+Institution totals count platform institutions that are not archived, including
+pending and suspended institutions. The register offers separate views for
+archived platform institutions and ERP-only institutions with no matching
+platform institution ID; neither is included in the total. ERP-only institutions
+are marked **Not linked** and cannot receive a subscription until reconciled;
+subscription foreign keys refer to the platform institution table, and some ERP
+IDs are not UUIDs. Do not automatically create or match these records without
+reviewing their identities.
+
+Set `SUBSCRIPTION_PORTAL_URL` to the central origin when it differs from the ERP
+origin (for example `http://localhost:3000` when the ERP runs on port 3001).
+In production it must use HTTPS on the canonical host. Both applications must
+share the billing database and compatible session-signing configuration.
+
+## Razorpay configuration
+
+The existing server-only `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and
+`RAZORPAY_WEBHOOK_SECRET` configure the shared merchant and webhook. Subscription
+checkout defaults to test mode; `RAZORPAY_SUBSCRIPTION_MODE` must be `test` or
+`live`. Live checkout additionally requires production `NODE_ENV` and
+`RAZORPAY_SUBSCRIPTION_LIVE_ENABLED=true`. The key ID must match the selected
+mode and a webhook secret must be present. If `APP_ENV` or `VERCEL_ENV` is set,
+it must also be `production` for live checkout. Razorpay itself authenticates the
+opaque key pair, and a valid signed event verifies the webhook secret; neither
+can be proven from configuration alone. Never switch modes while pending
+orders require reconciliation: checkout records are tagged with their provider
+mode and cannot be reused or settled using another mode's credentials.
 
 Plans use the existing platform feature catalogue and subscription tables.
 Student capacity is controlled by the plan's student limit. The old user-limit

@@ -128,6 +128,7 @@ export function InstitutionSubscriptions({
   usage,
   transactions,
   transactionPagination,
+  paymentConfiguration,
 }: {
   plans: Plan[];
   subscriptions: Subscription[];
@@ -146,6 +147,7 @@ export function InstitutionSubscriptions({
   };
   transactions?: PaymentTransaction[];
   transactionPagination?: TransactionPagination;
+  paymentConfiguration: { mode: "test" | "live" | null; error: string | null };
 }) {
   const router = useRouter();
   const submitLockRef = useRef(false);
@@ -317,6 +319,11 @@ export function InstitutionSubscriptions({
         </Link>
       </header>
 
+      <p className="sc-data-notice" role={paymentConfiguration.error ? "alert" : "status"}>
+        {paymentConfiguration.error
+          ? `Paid checkout unavailable: ${paymentConfiguration.error}`
+          : `${paymentConfiguration.mode === "live" ? "Live" : "Test"} payment mode configured. Credentials are checked by Razorpay during checkout.`}
+      </p>
       {errorMessage && <p className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800" role="alert">{errorMessage}</p>}
       {successMessage && <p className="rounded-md border border-green-200 bg-green-50 p-3 text-sm text-green-800" role="status">{successMessage}</p>}
       {checkoutLoadFailed && (
@@ -399,7 +406,7 @@ export function InstitutionSubscriptions({
                   <button
                     className="mt-5 rounded-md bg-[#123B5A] px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
                     type="button"
-                    disabled={!canStartCheckout}
+                    disabled={!canStartCheckout || (plan.price > 0 && !paymentConfiguration.mode)}
                     onClick={() => startCheckout(plan, active?.id)}
                   >
                     {pendingPlanId === plan.id

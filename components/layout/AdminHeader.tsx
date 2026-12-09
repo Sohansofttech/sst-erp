@@ -112,6 +112,8 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
         : institutionKind === "COLLEGE"
           ? "College ERP"
           : "School ERP";
+  const hideAdminProfileOptions =
+    resolvedRole === "ACCOUNTANT" || resolvedRole === "TRANSPORT_OFFICER";
 
   const displayedName = isInstitutionAdminRole
     ? "Darshan"
@@ -317,7 +319,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                 </div>
               </div>
               <div className="py-1">
-                {isFullAdminRole(resolvedRole) && (
+                {isFullAdminRole(resolvedRole) && !hideAdminProfileOptions && (
                   <>
                     <Link
                       role="menuitem"

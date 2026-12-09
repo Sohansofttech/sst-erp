@@ -363,6 +363,8 @@ export function renderRoleCredentialInvitationEmail(options: RoleCredentialInvit
     INSTITUTION_ADMIN: "Institution Administrator Access",
     STAFF: "Administrative Staff Access",
     SUPER_ADMIN: "Platform Super Administrator Access",
+    SECURITY_SUPERVISOR: "Security Supervisor Portal Access",
+    SECURITY_GUARD: "Security Guard Portal Access",
   };
   const roleLabel = roleLabels[roleUpper] || `${options.role} Portal Access`;
 
@@ -377,6 +379,8 @@ export function renderRoleCredentialInvitationEmail(options: RoleCredentialInvit
     INSTITUTION_ADMIN: "Your Institutional Administration Portal grants you comprehensive access to student admissions, academic structure, timetable matrices, faculty appointments, fee management, statutory reports, and institutional governance.",
     STAFF: "Your Administrative Staff Portal allows you to manage campus records, student inquiries, logistical operations, and administrative workflows.",
     SUPER_ADMIN: "Your Platform Administration Console provides global multi-tenant governance, institution provisioning, tenant security oversight, and comprehensive platform audit logs.",
+    SECURITY_SUPERVISOR: "Your Security Supervisor Portal enables you to manage campus gate access, visitor passes, campus movement monitoring, and security staff coordination.",
+    SECURITY_GUARD: "Your Security Guard Portal enables you to monitor campus gate access, manage visitor passes, and track campus movement in real-time.",
   };
   const roleDescription = roleDescriptions[roleUpper] || "Your portal grants you authenticated access to institutional campus workflows, records, and services.";
 

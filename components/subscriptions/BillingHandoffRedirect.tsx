@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { withHandoffReturnOrigin } from "@/lib/subscriptions/handoff-navigation";
 
 export function BillingHandoffRedirect() {
   const started = useRef(false);
@@ -20,12 +21,17 @@ export function BillingHandoffRedirect() {
         const result = await response.json() as {
           success: boolean;
           error?: string;
+          code?: string;
+          correlationId?: string;
           data?: { redirectUrl: string };
         };
         if (!response.ok || !result.success || !result.data?.redirectUrl) {
-          throw new Error(result.error || "Could not securely open the Subscription Center.");
+          const reference = [result.code, result.correlationId].filter(Boolean).join(" · ");
+          throw new Error(
+            `${result.error || "Could not securely open the Subscription Center."}${reference ? ` (${reference})` : ""}`,
+          );
         }
-        window.location.replace(result.data.redirectUrl);
+        window.location.replace(withHandoffReturnOrigin(result.data.redirectUrl, window.location.origin));
       })
       .catch((cause: unknown) => {
         setError(cause instanceof Error ? cause.message : "Could not securely open the Subscription Center.");

@@ -1,7 +1,7 @@
 import "server-only";
 import { z } from "zod";
 import db from "@/lib/db";
-import { fetchRazorpayOrdersByReceipt } from "@/lib/billing/razorpay";
+import { fetchRazorpayOrdersByReceipt, getRazorpayProvider } from "@/lib/billing/razorpay";
 
 const notesSchema = z.object({
   invoice_id: z.string().uuid(),
@@ -17,6 +17,7 @@ export async function attachKnownSubscriptionOrder(input: {
   notes: unknown;
   receipt?: string;
 }) {
+  const provider = getRazorpayProvider();
   const parsedNotes = notesSchema.safeParse(input.notes);
   if (
     !/^order_[A-Za-z0-9]+$/.test(input.orderId) ||
@@ -38,7 +39,7 @@ export async function attachKnownSubscriptionOrder(input: {
         invoice: {
           include: {
             payments: {
-              where: { provider: "RAZORPAY_TEST" },
+              where: { provider },
               take: 2,
             },
           },
@@ -70,7 +71,7 @@ export async function attachKnownSubscriptionOrder(input: {
       const updated = await tx.payment.updateMany({
         where: {
           id: payment.id,
-          provider: "RAZORPAY_TEST",
+          provider,
           status: { in: ["PENDING", "FAILED"] },
           providerOrderId: null,
           providerReference: null,

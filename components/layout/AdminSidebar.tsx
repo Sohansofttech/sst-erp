@@ -48,6 +48,7 @@ import {
   ChevronDown,
   Sparkles,
   HelpCircle,
+  ReceiptText,
 } from "lucide-react";
 
 export interface AcademicNavItem {
@@ -141,7 +142,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
 
   const campusServiceLinks = [
     { href: "/admin/roles-permissions", label: "Roles & Permissions", icon: ShieldAlert },
-    { href: "/subscriptions", label: "Subscription Center", icon: CreditCard },
+    { href: "/admin/subscriptions", label: "Subscription Center", icon: CreditCard },
     ...(showHostel ? [{ href: "/admin/hostel", label: "Hostel", icon: Home }] : []),
     { href: "/admin/transport", label: "Transport", icon: Bus },
     { href: "/admin/events", label: "Events & Resources", icon: CalendarDays },
@@ -340,13 +341,13 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                         : "text-white hover:bg-white/10 hover:text-white"
                     )}
                   >
-                    <FileText className="w-4 h-4 shrink-0 text-white" />
+                    <ReceiptText className="w-4 h-4 shrink-0 text-white" />
                     <span>Expenses</span>
                   </Link>
                   {hasPermission(userPermissions, PERMISSIONS.EXPENSE_REPORT, userRole) && (
                     <div className="ml-4 pl-3 border-l border-white/10 space-y-0.5 py-0.5">
                       <Link
-                        href="/admin/reports?type=expenses"
+                        href="/admin/expenses?view=reports"
                         onClick={onClose}
                         className="block px-2.5 py-1 rounded-md text-[11px] text-[#E2E8F0] hover:bg-white/10 hover:text-white transition-colors"
                       >
@@ -658,6 +659,23 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
             >
               <CreditCard className="w-4 h-4 shrink-0 text-white" />
               <span>Accountant</span>
+            </Link>
+          )}
+
+          {/* 5A. Expenses */}
+          {hasPermission(userPermissions, PERMISSIONS.EXPENSE_READ, userRole) && (
+            <Link
+              href="/admin/expenses"
+              onClick={onClose}
+              className={cn(
+                "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
+                pathname.startsWith("/admin/expenses")
+                  ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
+                  : "text-white hover:bg-white/10 hover:text-white"
+              )}
+            >
+              <ReceiptText className="w-4 h-4 shrink-0 text-white" />
+              <span>Expenses</span>
             </Link>
           )}
 

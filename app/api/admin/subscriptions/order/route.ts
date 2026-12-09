@@ -8,7 +8,7 @@ import { requireInstitutionAdminSession } from "@/lib/security/admin-auth";
 import {
   BillingIntegrationError,
   createRazorpayOrder,
-  getRazorpayPublicKeyId,
+  getSubscriptionRazorpayConfiguration,
 } from "@/lib/billing/razorpay";
 import { createAndPersistOrder } from "@/lib/billing/order-persistence";
 import { FREE_TRIAL_PLAN_CODE } from "@/lib/billing/subscription-period";
@@ -108,7 +108,8 @@ export async function POST(req: NextRequest) {
     const now = new Date();
     const invoiceNumber = `SST-${now.toISOString().slice(0, 10).replace(/-/g, "")}-${randomUUID().slice(0, 8).toUpperCase()}`;
     const description = `${plan.name} subscription (${plan.billingCycle.toLowerCase()})`;
-    const publicKeyId = price > 0 ? getRazorpayPublicKeyId() : null;
+    const paymentConfiguration = price > 0 ? getSubscriptionRazorpayConfiguration() : null;
+    const publicKeyId = paymentConfiguration?.keyId ?? null;
 
     const lockInstitutionForCheckout = async (tx: Prisma.TransactionClient) => {
       const rawTx = tx as unknown as {
@@ -218,6 +219,10 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    if (!paymentConfiguration) {
+      throw new BillingIntegrationError("Subscription payment configuration is unavailable.", 503, "RAZORPAY_NOT_CONFIGURED");
+    }
+    const provider = paymentConfiguration.provider;
     const amount = Math.round(price * 100);
     if (!Number.isSafeInteger(amount) || amount < 100) {
       return NextResponse.json({ success: false, error: "Razorpay requires a minimum subscription payment of INR 1.00." }, { status: 400 });
@@ -241,7 +246,7 @@ export async function POST(req: NextRequest) {
         invoice: {
           include: {
             payments: {
-              where: { provider: "RAZORPAY_TEST" },
+              where: { provider: { in: ["RAZORPAY_TEST", "RAZORPAY_LIVE"] } },
               take: 2,
             },
           },
@@ -283,7 +288,7 @@ export async function POST(req: NextRequest) {
 
       const recentPending = await tx.payment.findMany({
         where: {
-          provider: "RAZORPAY_TEST",
+          provider,
           status: "PENDING",
           providerOrderId: { not: null },
           providerReference: null,
@@ -373,7 +378,7 @@ export async function POST(req: NextRequest) {
           invoiceId: invoice.id,
           amount: price,
           currency,
-          provider: "RAZORPAY_TEST",
+          provider,
           status: "PENDING",
           metadata: {
             planId: plan.id,
@@ -443,6 +448,13 @@ export async function POST(req: NextRequest) {
       if (!payment) {
         throw new BillingIntegrationError("The checkout payment record is unavailable.", 409, "CHECKOUT_PAYMENT_MISSING");
       }
+      if (payment.provider !== provider) {
+        throw new BillingIntegrationError(
+          "An existing checkout belongs to another Razorpay mode. Contact support before changing payment modes.",
+          409,
+          "CHECKOUT_MODE_MISMATCH",
+        );
+      }
       if (request.status === "READY") {
         const claimed = await db.subscriptionCheckoutRequest.updateMany({
           where: { id: request.id, status: "READY" },
@@ -468,7 +480,7 @@ export async function POST(req: NextRequest) {
           persist: async (orderId) => (await db.payment.updateMany({
             where: {
               id: payment.id,
-              provider: "RAZORPAY_TEST",
+              provider,
               status: "PENDING",
               providerOrderId: null,
             },
@@ -588,7 +600,7 @@ export async function POST(req: NextRequest) {
       persist: async (orderId) => (await db.payment.updateMany({
         where: {
           id: preparation.paymentId,
-          provider: "RAZORPAY_TEST",
+          provider,
           status: "PENDING",
           providerOrderId: null,
         },

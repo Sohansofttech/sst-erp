@@ -13,6 +13,33 @@ import {
   fingerprintCheckoutRequest,
   hashCheckoutIdempotencyKey,
 } from "../lib/subscriptions/checkout-idempotency";
+import { getSubscriptionPortalHandoffUrl } from "../lib/subscriptions/portal-url";
+import {
+  getHandoffReturnUrl,
+  withHandoffReturnOrigin,
+} from "../lib/subscriptions/handoff-navigation";
+
+test("billing handoff targets the configured central origin outside the authenticated layout", (t) => {
+  const previous = process.env.SUBSCRIPTION_PORTAL_URL;
+  const previousNodeEnv = process.env.NODE_ENV;
+  t.after(() => {
+    if (previous === undefined) delete process.env.SUBSCRIPTION_PORTAL_URL;
+    else process.env.SUBSCRIPTION_PORTAL_URL = previous;
+    if (previousNodeEnv === undefined) Reflect.deleteProperty(process.env, "NODE_ENV");
+    else Object.assign(process.env, { NODE_ENV: previousNodeEnv });
+  });
+  process.env.SUBSCRIPTION_PORTAL_URL = "http://localhost:3000";
+  const url = new URL(getSubscriptionPortalHandoffUrl("test-token"));
+  assert.equal(url.origin, "http://localhost:3000");
+  assert.equal(url.pathname, "/billing-handoff");
+  assert.equal(url.hash, "#handoff=test-token");
+  assert.equal(url.search, "");
+  Object.assign(process.env, { NODE_ENV: "production" });
+  process.env.SUBSCRIPTION_PORTAL_URL = "https://example.invalid";
+  assert.throws(() => getSubscriptionPortalHandoffUrl("test-token"), /not an allowed/);
+  process.env.SUBSCRIPTION_PORTAL_URL = "http://ssterp.in";
+  assert.throws(() => getSubscriptionPortalHandoffUrl("test-token"), /not an allowed/);
+});
 
 test("billing handoff tokens are hashed, high entropy, expiring, and reject tampering", () => {
   const now = new Date("2026-12-07T12:00:00.000Z");
@@ -24,6 +51,25 @@ test("billing handoff tokens are hashed, high entropy, expiring, and reject tamp
   assert.equal(hashBillingHandoffToken(handoff.token), handoff.tokenHash);
   assert.notEqual(hashBillingHandoffToken(`${handoff.token.slice(0, -1)}x`), handoff.tokenHash);
   assert.equal(hashBillingHandoffToken("not-a-token"), null);
+});
+
+test("billing handoff retry returns to the originating portal without allowing external redirects", () => {
+  const handoff = withHandoffReturnOrigin(
+    "http://localhost:3000/billing-handoff#handoff=token",
+    "http://localhost:3001",
+  );
+  const fragment = new URL(handoff).hash;
+  assert.equal(new URLSearchParams(fragment.slice(1)).get("handoff"), "token");
+  assert.equal(getHandoffReturnUrl(fragment, "http://localhost:3000"), "http://localhost:3001/admin/subscriptions");
+  assert.equal(
+    getHandoffReturnUrl("#return=https%3A%2F%2Fschool.ssterp.in", "https://ssterp.in"),
+    "https://school.ssterp.in/admin/subscriptions",
+  );
+  for (const origin of ["https://ssterp.in.attacker.test", "https://attacker.test", "https://ssterp.in:8443", "http://school.ssterp.in"]) {
+    const unsafe = `#return=${encodeURIComponent(origin)}`;
+    assert.equal(getHandoffReturnUrl(unsafe, "https://ssterp.in"), "/admin/subscriptions");
+  }
+  assert.equal(getHandoffReturnUrl("#return=http%3A%2F%2Flocalhost%3A3001", "https://ssterp.in"), "/admin/subscriptions");
 });
 
 test("checkout idempotency is institution-scoped and fingerprints material request changes", () => {

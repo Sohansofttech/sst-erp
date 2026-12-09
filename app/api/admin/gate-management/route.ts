@@ -8,6 +8,10 @@ import {
   getVisitorPassesCount,
   createVisitorPass,
   checkoutVisitorPass,
+  createSecurityStaff,
+  getSecurityStaff,
+  updateSecurityStaffRole,
+  revokeSecurityStaff,
 } from "@/lib/services/institution-admin.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import {
@@ -19,7 +23,7 @@ import {
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId, userId } = await resolveAdminContext(req);
     await requireReadReq(req, institutionId);
     const tab = req.nextUrl.searchParams.get("tab") || "visitors";
     const { page, take, skip } = parsePaginationParams(req.nextUrl.searchParams, {
@@ -36,6 +40,14 @@ export async function GET(req: NextRequest) {
         success: true,
         data: logs,
         pagination: buildPaginationMeta(page, take, total),
+      });
+    }
+
+    if (tab === "security_staff") {
+      const staff = await getSecurityStaff(institutionId);
+      return NextResponse.json({
+        success: true,
+        data: staff,
       });
     }
 
@@ -58,7 +70,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId, userId } = await resolveAdminContext(req);
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
@@ -73,6 +85,38 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, data: log });
     }
 
+    if (body.type === "SECURITY_STAFF_CREATE") {
+      const { fullName, email, role, phone } = body;
+
+      if (!fullName || !email || !role) {
+        return NextResponse.json(
+          { success: false, error: "fullName, email, and role are required." },
+          { status: 400 }
+        );
+      }
+
+      if (!["SECURITY_SUPERVISOR", "SECURITY_GUARD"].includes(role)) {
+        return NextResponse.json(
+          { success: false, error: "Invalid security role. Must be SECURITY_SUPERVISOR or SECURITY_GUARD." },
+          { status: 400 }
+        );
+      }
+
+      const result = await createSecurityStaff(institutionId, {
+        fullName,
+        email,
+        role,
+        phone,
+        actorUserId: userId,
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: "Security staff account provisioned successfully.",
+        data: result,
+      });
+    }
+
     // Default: Visitor Pass Creation
     if (!body.visitorName || !body.phoneNumber || !body.purpose || !body.hostName) {
       return NextResponse.json(
@@ -84,18 +128,78 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const pass = await createVisitorPass(institutionId, body);
+    const pass = await createVisitorPass(institutionId, { ...body, issuedByUserId: userId });
     return NextResponse.json({ success: true, data: pass });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.statusCode === 409) {
+      return NextResponse.json(
+        { success: false, error: error.message },
+        { status: 409 }
+      );
+    }
     return handleAdminApiError(error);
   }
 }
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId, userId } = await resolveAdminContext(req);
     await requireWriteReq(req, institutionId);
-    const { passId } = await req.json();
+    const body = await req.json();
+
+    if (body.type === "SECURITY_STAFF_UPDATE_ROLE") {
+      const { userId, role } = body;
+
+      if (!userId || !role) {
+        return NextResponse.json(
+          { success: false, error: "userId and role are required." },
+          { status: 400 }
+        );
+      }
+
+      if (!["SECURITY_SUPERVISOR", "SECURITY_GUARD"].includes(role)) {
+        return NextResponse.json(
+          { success: false, error: "Invalid security role. Must be SECURITY_SUPERVISOR or SECURITY_GUARD." },
+          { status: 400 }
+        );
+      }
+
+      const updated = await updateSecurityStaffRole(institutionId, {
+        userId,
+        newRole: role,
+        actorUserId: (req as any).user?.userId,
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: "Security staff role updated successfully.",
+        data: updated,
+      });
+    }
+
+    if (body.type === "SECURITY_STAFF_REVOKE") {
+      const { userId } = body;
+
+      if (!userId) {
+        return NextResponse.json(
+          { success: false, error: "userId is required." },
+          { status: 400 }
+        );
+      }
+
+      const result = await revokeSecurityStaff(institutionId, {
+        userId,
+        actorUserId: (req as any).user?.userId,
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: result.message,
+      });
+    }
+
+    // Default: Visitor Pass Check-out
+    const { passId } = body;
 
     if (!passId) {
       return NextResponse.json(
@@ -104,8 +208,44 @@ export async function PUT(req: NextRequest) {
       );
     }
 
-    const pass = await checkoutVisitorPass(institutionId, passId);
+    const pass = await checkoutVisitorPass(institutionId, passId, userId);
     return NextResponse.json({ success: true, data: pass, message: "Visitor checked out successfully." });
+  } catch (error) {
+    return handleAdminApiError(error);
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const { institutionId, userId } = await resolveAdminContext(req);
+    await requireWriteReq(req, institutionId);
+    const body = await req.json();
+
+    if (body.type === "SECURITY_STAFF_REVOKE") {
+      const { userId } = body;
+
+      if (!userId) {
+        return NextResponse.json(
+          { success: false, error: "userId is required." },
+          { status: 400 }
+        );
+      }
+
+      const result = await revokeSecurityStaff(institutionId, {
+        userId,
+        actorUserId: (req as any).user?.userId,
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: result.message,
+      });
+    }
+
+    return NextResponse.json(
+      { success: false, error: "Invalid operation." },
+      { status: 400 }
+    );
   } catch (error) {
     return handleAdminApiError(error);
   }

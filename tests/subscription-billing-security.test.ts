@@ -920,6 +920,11 @@ async function createPGliteHarness() {
           );
           return res.rows[0] ?? null;
         },
+        update: async (args: { where: { id: string }; data: { status: string } }) => {
+          await runner.query(`UPDATE fee_payments SET status = $1 WHERE id = $2::uuid`, [
+            args.data.status, args.where.id,
+          ]);
+        },
       },
     };
   }
@@ -1074,12 +1079,18 @@ async function seedTenantFixture(pg: PGlite) {
   };
 }
 
-function makeAuthRequest(url: string, method: "GET" | "POST", token?: string, body?: unknown) {
+function makeAuthRequest(
+  url: string,
+  method: "GET" | "POST",
+  token?: string,
+  body?: unknown,
+  cookieName = "erp_session",
+) {
   return new NextRequest(url, {
     method,
     headers: {
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-      ...(token ? { cookie: `erp_session=${token}` } : {}),
+      ...(token ? { cookie: `${cookieName}=${token}` } : {}),
     },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
@@ -1091,13 +1102,22 @@ test("billing handoff creates a host-only session, consumes once, and rejects st
   setTestRazorpayEnv();
   const fx = await seedTenantFixture(harness.pg);
 
+  const unauthenticatedIssue = await issueBillingHandoffPost(
+    makeAuthRequest("http://localhost/api/subscription/handoff", "POST", undefined, {}),
+  );
+  assert.equal(unauthenticatedIssue.status, 401);
+  const studentIssue = await issueBillingHandoffPost(
+    makeAuthRequest("http://localhost/api/subscription/handoff", "POST", fx.studentToken, {}),
+  );
+  assert.equal(studentIssue.status, 403);
+
   const issueResponse = await issueBillingHandoffPost(
     makeAuthRequest("http://localhost/api/subscription/handoff", "POST", fx.adminToken, {}),
   );
   assert.equal(issueResponse.status, 200);
   const issueResult = await issueResponse.json();
   const redirectUrl = new URL(issueResult.data.redirectUrl);
-  assert.equal(redirectUrl.pathname, "/subscriptions/handoff");
+  assert.equal(redirectUrl.pathname, "/billing-handoff");
   assert.equal(redirectUrl.searchParams.has("handoff"), false);
   const handoffToken = new URLSearchParams(redirectUrl.hash.slice(1)).get("handoff");
   assert.ok(handoffToken);
@@ -1112,11 +1132,22 @@ test("billing handoff creates a host-only session, consumes once, and rejects st
     undefined,
     { token: handoffToken },
   );
+  const otherSessionResponse = await consumeBillingHandoffPost(
+    makeAuthRequest(
+      "http://localhost/api/subscription/handoff/consume",
+      "POST",
+      fx.otherAdminToken,
+      { token: handoffToken },
+    ),
+  );
+  assert.equal(otherSessionResponse.status, 401);
   const consumeResponse = await consumeBillingHandoffPost(consumeRequest());
   const consumeResult = await consumeResponse.json();
   assert.equal(consumeResponse.status, 200, JSON.stringify(consumeResult));
-  const sessionCookie = consumeResponse.cookies.get(AUTH_COOKIE_NAME);
+  const sessionCookie = consumeResponse.cookies.get("erp_billing_session");
   assert.ok(sessionCookie?.value);
+  assert.equal(consumeResponse.cookies.get(AUTH_COOKIE_NAME), undefined);
+  assert.equal(consumeResponse.cookies.get("sst_session"), undefined);
   const session = await verifyToken(sessionCookie.value);
   assert.equal(session?.userId, fx.adminUserId);
   assert.equal(session?.institutionId, fx.institutionId);
@@ -1127,6 +1158,55 @@ test("billing handoff creates a host-only session, consumes once, and rejects st
 
   const replayResponse = await consumeBillingHandoffPost(consumeRequest());
   assert.equal(replayResponse.status, 401);
+
+  const missingResponse = await consumeBillingHandoffPost(
+    makeAuthRequest("http://localhost/api/subscription/handoff/consume", "POST", undefined, {}),
+  );
+  assert.equal(missingResponse.status, 401);
+  assert.equal((await missingResponse.json()).code, "HANDOFF_TOKEN_MALFORMED");
+
+  const expiredHandoff = createBillingHandoff(new Date(0));
+  await db.billingHandoff.create({
+    data: {
+      tokenHash: expiredHandoff.tokenHash,
+      userId: fx.adminUserId,
+      institutionId: fx.institutionId,
+      passwordSignature: computePasswordSignature("pw_hash_1"),
+      expiresAt: expiredHandoff.expiresAt,
+    },
+  });
+  const expiredResponse = await consumeBillingHandoffPost(
+    makeAuthRequest(
+      "http://localhost/api/subscription/handoff/consume",
+      "POST",
+      undefined,
+      { token: expiredHandoff.token },
+    ),
+  );
+  assert.equal(expiredResponse.status, 401);
+  assert.equal((await expiredResponse.json()).code, "HANDOFF_TOKEN_EXPIRED_OR_USED");
+
+  const concurrentHandoff = createBillingHandoff();
+  await db.billingHandoff.create({
+    data: {
+      tokenHash: concurrentHandoff.tokenHash,
+      userId: fx.adminUserId,
+      institutionId: fx.institutionId,
+      passwordSignature: computePasswordSignature("pw_hash_1"),
+      expiresAt: concurrentHandoff.expiresAt,
+    },
+  });
+  const concurrentRequest = () => makeAuthRequest(
+    "http://localhost/api/subscription/handoff/consume",
+    "POST",
+    fx.adminToken,
+    { token: concurrentHandoff.token },
+  );
+  const concurrentResponses = await Promise.all([
+    consumeBillingHandoffPost(concurrentRequest()),
+    consumeBillingHandoffPost(concurrentRequest()),
+  ]);
+  assert.deepEqual(concurrentResponses.map((response) => response.status).sort(), [200, 401]);
 
   const resetHandoff = createBillingHandoff();
   await db.billingHandoff.create({
@@ -1147,7 +1227,8 @@ test("billing handoff creates a host-only session, consumes once, and rejects st
       { token: resetHandoff.token },
     ),
   );
-  assert.equal(staleSessionResponse.status, 403);
+  assert.equal(staleSessionResponse.status, 401);
+  assert.equal((await staleSessionResponse.json()).code, "HANDOFF_SESSION_STALE");
   const staleReplay = await consumeBillingHandoffPost(
     makeAuthRequest(
       "http://localhost/api/subscription/handoff/consume",
@@ -1184,6 +1265,21 @@ test("order + verify flow settles valid payment once, reuses pending order, bloc
   patchDbWithHarness(t, harness);
   setTestRazorpayEnv();
   const fx = await seedTenantFixture(harness.pg);
+
+  const issueResponse = await issueBillingHandoffPost(
+    makeAuthRequest("http://localhost/api/subscription/handoff", "POST", fx.adminToken, {}),
+  );
+  assert.equal(issueResponse.status, 200);
+  const issueResult = await issueResponse.json();
+  const handoffUrl = new URL(issueResult.data.redirectUrl);
+  const handoffToken = new URLSearchParams(handoffUrl.hash.slice(1)).get("handoff");
+  assert.ok(handoffToken);
+  const consumeResponse = await consumeBillingHandoffPost(
+    makeAuthRequest("http://localhost/api/subscription/handoff/consume", "POST", undefined, { token: handoffToken }),
+  );
+  assert.equal(consumeResponse.status, 200);
+  const billingCookie = consumeResponse.cookies.get("erp_billing_session")?.value;
+  assert.ok(billingCookie);
 
   let orderCreateCalls = 0;
   let loseOrderResponse = true;
@@ -1263,22 +1359,22 @@ test("order + verify flow settles valid payment once, reuses pending order, bloc
   // Create order even if extra client price/amount fields are supplied (server ignores tampered price/amount)
   const idempotencyKey = randomUUID();
   const uncertainOrderRes = await orderPost(
-    makeAuthRequest("http://localhost/api/admin/subscriptions/order", "POST", fx.adminToken, {
+    makeAuthRequest("http://localhost/api/admin/subscriptions/order", "POST", billingCookie, {
       planId: fx.paidPlanId,
       idempotencyKey,
       amount: 1,
       price: 0,
       currency: "USD",
-    }),
+    }, "erp_billing_session"),
   );
   assert.equal(uncertainOrderRes.status, 503);
   assert.equal((await uncertainOrderRes.json()).code, "ORDER_OUTCOME_UNKNOWN");
 
   const orderRes1 = await orderPost(
-    makeAuthRequest("http://localhost/api/admin/subscriptions/order", "POST", fx.adminToken, {
+    makeAuthRequest("http://localhost/api/admin/subscriptions/order", "POST", billingCookie, {
       planId: fx.paidPlanId,
       idempotencyKey,
-    }),
+    }, "erp_billing_session"),
   );
   const orderJson1 = await orderRes1.json();
   assert.equal(orderRes1.status, 200, JSON.stringify(orderJson1));
@@ -1287,10 +1383,11 @@ test("order + verify flow settles valid payment once, reuses pending order, bloc
   assert.equal(orderJson1.data.amount, 299900);
   assert.equal(orderJson1.data.currency, "INR");
 
-  const invoiceRow = await harness.pg.query<{ id: string }>(
-    `SELECT "id" FROM "Invoice" WHERE "invoiceNumber" = $1`,
+  const invoiceRow = await harness.pg.query<{ id: string; institutionId: string }>(
+    `SELECT "id", "institutionId" FROM "Invoice" WHERE "invoiceNumber" = $1`,
     [orderJson1.data.invoiceNumber],
   );
+  assert.equal(invoiceRow.rows[0]?.institutionId, fx.institutionId);
   const checkoutInvoiceId = invoiceRow.rows[0]!.id;
   await harness.pg.query(
     `UPDATE "Payment" SET "providerOrderId" = NULL WHERE "providerOrderId" = $1`,
@@ -1513,6 +1610,39 @@ test("free trial plan can only be activated once and cannot be renewed", async (
     }),
   );
   assert.equal(renewTrial.status, 409);
+});
+
+test("student-fee failure webhooks remain independent of subscription mode activation", async (t) => {
+  const harness = await createPGliteHarness();
+  patchDbWithHarness(t, harness);
+  setTestRazorpayEnv();
+  const previousMode = process.env.RAZORPAY_SUBSCRIPTION_MODE;
+  t.after(() => {
+    if (previousMode === undefined) delete process.env.RAZORPAY_SUBSCRIPTION_MODE;
+    else process.env.RAZORPAY_SUBSCRIPTION_MODE = previousMode;
+  });
+  process.env.RAZORPAY_SUBSCRIPTION_MODE = "live";
+  const orderId = "order_FeeTest01";
+  await harness.pg.query(
+    `INSERT INTO fee_payments (id, "gatewayOrderId", status) VALUES ($1::uuid, $2, 'PENDING')`,
+    [randomUUID(), orderId],
+  );
+  const raw = JSON.stringify({
+    event: "payment.failed",
+    payload: { payment: { entity: {
+      id: "pay_FeeTest01", order_id: orderId, amount: 100, currency: "INR",
+    } } },
+  });
+  const response = await webhookPost(new NextRequest("http://localhost/api/webhooks/razorpay", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-razorpay-signature": signWebhook(raw) },
+    body: raw,
+  }));
+  assert.equal(response.status, 200);
+  const rows = await harness.pg.query<{ status: string }>(
+    `SELECT status FROM fee_payments WHERE "gatewayOrderId" = $1`, [orderId],
+  );
+  assert.equal(rows.rows[0]?.status, "FAILED");
 });
 
 test("webhook fencing deduplicates retries, serializes concurrent duplicates, rejects uncaptured/wrong payloads, handles retry after failed, and blocks late payment.failed", async (t) => {
@@ -1920,4 +2050,12 @@ test("portal subscription GET blocks unauthenticated/student roles, live creds r
     (err: unknown) => err instanceof BillingIntegrationError && err.code === "PAYMENT_ALREADY_REFUNDED",
   );
   void markSubscriptionPaymentFailed;
+});
+
+test("billing session cookie is isolated from ERP cookies and scoped to central portal paths", async () => {
+  const { BILLING_SESSION_COOKIE_NAME, isBillingPortalPath } = await import("../lib/auth/billing-session");
+  assert.notEqual(BILLING_SESSION_COOKIE_NAME, AUTH_COOKIE_NAME);
+  assert.notEqual(BILLING_SESSION_COOKIE_NAME, "sst_session");
+  for (const p of ["/subscriptions", "/subscriptions/plans", "/billing-handoff", "/api/admin/subscriptions/order"]) assert.equal(isBillingPortalPath(p), true, p);
+  for (const p of ["/admin/subscriptions", "/subscription", "/api/auth/me", "/api/subscription/handoff", "/subscriptionsx"]) assert.equal(isBillingPortalPath(p), false, p);
 });

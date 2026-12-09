@@ -42,6 +42,11 @@ export const PERMISSIONS = {
   TRANSPORT_WRITE: "transport:write",
   STUDENTS_READ: "students:read",
   STUDENTS_IMPORT: "students:import",
+  SECURITY_GATE_READ: "security:gate:read",
+  SECURITY_GATE_WRITE: "security:gate:write",
+  SECURITY_VISITOR_READ: "security:visitor:read",
+  SECURITY_VISITOR_WRITE: "security:visitor:write",
+  SECURITY_CAMPUS_READ: "security:campus:read",
 } as const;
 
 export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
@@ -79,6 +84,17 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
     PERMISSIONS.TRANSPORT_WRITE,
     PERMISSIONS.STUDENTS_READ,
   ],
+  SECURITY_GUARD: [
+    PERMISSIONS.SECURITY_GATE_READ,
+    PERMISSIONS.SECURITY_VISITOR_READ,
+  ],
+  SECURITY_SUPERVISOR: [
+    PERMISSIONS.SECURITY_GATE_READ,
+    PERMISSIONS.SECURITY_GATE_WRITE,
+    PERMISSIONS.SECURITY_VISITOR_READ,
+    PERMISSIONS.SECURITY_VISITOR_WRITE,
+    PERMISSIONS.SECURITY_CAMPUS_READ,
+  ],
 };
 
 export const ROLE_LABELS: Record<string, string> = {
@@ -92,6 +108,8 @@ export const ROLE_LABELS: Record<string, string> = {
   TEACHER: "Faculty / Teacher",
   STUDENT: "Student",
   PARENT: "Parent / Guardian",
+  SECURITY_GUARD: "Security Guard",
+  SECURITY_SUPERVISOR: "Security Supervisor",
 };
 
 export function isDepartmentalRole(role?: string | null): boolean {
@@ -127,6 +145,9 @@ export function getRoleLandingRoute(role?: string | null): string {
       return "/admin/hostel";
     case "TRANSPORT_OFFICER":
       return "/admin/transport";
+    case "SECURITY_GUARD":
+    case "SECURITY_SUPERVISOR":
+      return "/security/dashboard";
     case "SUPER_ADMIN":
       return "/super-admin";
     case "ADMIN":

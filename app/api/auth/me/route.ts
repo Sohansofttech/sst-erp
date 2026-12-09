@@ -141,7 +141,7 @@ export async function GET(req: NextRequest) {
       if (userRecord.role) {
         session.role = userRecord.role.toUpperCase() as any;
       }
-      if (isAdminPortalRole(session.role)) {
+      if (isAdminPortalRole(session.role) || session.role === "SECURITY_GUARD" || session.role === "SECURITY_SUPERVISOR") {
         const rbac = await resolveUserPermissionsFromDb(
           userRecord.id,
           userRecord.institutionId || session.institutionId,

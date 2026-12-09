@@ -5,7 +5,6 @@ import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Menu, X } from "lucide-react";
-import { PortalLayout } from "@/components/layout/PortalLayout";
 
 export type SubscriptionPortalRole = "SUPER_ADMIN" | "INSTITUTION_ADMIN";
 
@@ -26,13 +25,19 @@ const navigation = [
   ["Settings", "/subscriptions/settings"],
 ] as const;
 
-export function SubscriptionPortalShell({ children, role }: { children: React.ReactNode; role: SubscriptionPortalRole }) {
+export function SubscriptionPortalShell({ children, role, institutionName }: {
+  children: React.ReactNode;
+  role: SubscriptionPortalRole;
+  institutionName?: string;
+}) {
   const [open, setOpen] = useState(false);
   const pathname = usePathname();
-  if (role === "INSTITUTION_ADMIN") {
-    return <roleContext.Provider value={role}><PortalLayout portalType="INSTITUTION_ADMIN">{children}</PortalLayout></roleContext.Provider>;
-  }
-  const current = navigation.find((item) => item[1] === pathname)?.[0] ?? "Subscription Center";
+  const isInstitutionAdmin = role === "INSTITUTION_ADMIN";
+  const visibleNavigation = isInstitutionAdmin
+    ? navigation.filter(([, href]) => href !== "/subscriptions/reports" && href !== "/subscriptions/settings")
+    : navigation;
+  const roleLabel = isInstitutionAdmin ? "Institution Admin" : "Super Admin";
+  const current = visibleNavigation.find((item) => item[1] === pathname)?.[0] ?? "Subscription Center";
   return (
     <roleContext.Provider value={role}>
       <div className="sc-shell">
@@ -44,24 +49,24 @@ export function SubscriptionPortalShell({ children, role }: { children: React.Re
             </span>
             <span className="sc-brand-copy"><strong>Sohan Soft Tech</strong><small>SUBSCRIPTION CENTER</small></span>
           </Link>
-          <div className="sc-sidebar-caption">SUPER ADMIN</div>
+          <div className="sc-sidebar-caption">{roleLabel.toUpperCase()}</div>
           <nav className="sc-navigation">
-            {navigation.map(([label, href]) => (
+            {visibleNavigation.map(([label, href]) => (
               <Link key={href} href={href} aria-current={pathname === href ? "page" : undefined}
                 className={`sc-nav-item${pathname === href ? " sc-nav-item-active" : ""}`} onClick={() => setOpen(false)}>
                 <span className="sc-nav-label">{label}</span>
               </Link>
             ))}
           </nav>
-          <div className="sc-sidebar-footer"><div className="sc-workspace-user"><span className="sc-user-avatar">SA</span><span className="sc-user-copy"><strong>Super Admin</strong><small>Platform workspace</small></span></div></div>
+          <div className="sc-sidebar-footer"><div className="sc-workspace-user"><span className="sc-user-avatar">{isInstitutionAdmin ? "IA" : "SA"}</span><span className="sc-user-copy"><strong>{isInstitutionAdmin ? institutionName || "Institution" : roleLabel}</strong><small>{isInstitutionAdmin ? "Institution billing" : "Platform workspace"}</small></span></div></div>
         </aside>
         <div className="sc-main">
           <header className="sc-topbar">
             <div className="sc-topbar-heading">
               <button className="sc-mobile-menu" aria-label={open ? "Close menu" : "Open menu"} aria-expanded={open} onClick={() => setOpen(!open)} type="button">{open ? <X size={20} /> : <Menu size={20} />}</button>
-              <div><div className="sc-breadcrumb"><span>Sohan Soft Tech / Super Admin / Subscription Center</span></div><h1>{current}</h1></div>
+              <div><div className="sc-breadcrumb"><span>Sohan Soft Tech / {roleLabel} / Subscription Center</span></div><h1>{current}</h1></div>
             </div>
-            <div className="sc-topbar-actions"><span className="sc-role-badge">Super Admin</span><Link className="sc-button" href="/super-admin">Super Admin Home</Link></div>
+            <div className="sc-topbar-actions"><span className="sc-role-badge">{roleLabel}</span>{!isInstitutionAdmin && <Link className="sc-button" href="/super-admin">Super Admin Home</Link>}</div>
           </header>
           <main className="sc-content">{children}</main>
         </div>

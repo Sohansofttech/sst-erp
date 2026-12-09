@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
         institutionId,
         actorUserId,
         fileName: String(body.fileName),
-        fileType: body.fileType === "XLSX" ? "XLSX" : "CSV",
+        fileType: body.fileType === "XLSX" ? "XLSX" : body.fileType === "XLS" ? "XLS" : "CSV",
         totalRows,
       });
       return NextResponse.json({ success: true, data: job });

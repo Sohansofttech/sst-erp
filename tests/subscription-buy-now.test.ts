@@ -40,13 +40,14 @@ test("plan cards expose a Buy Now action", () => {
   assert.equal(plansComponent.includes("Purchase plan"), false, "old label removed");
 });
 
-test("dashboard subscription CTAs lead to the authoritative billing page", () => {
+test("dashboard subscription CTAs start the secure billing handoff", () => {
   assert.equal(banner.includes('href="/subscription"'), false, "legacy link removed");
-  assert.match(banner, /href="\/subscriptions"/);
+  assert.match(banner, /href="\/admin\/subscriptions"/);
+  assert.doesNotMatch(banner, /href="\/subscriptions"/);
 });
 
 test("institution sidebar shows only one subscription billing entry", () => {
-  assert.match(sidebar, /href: "\/subscriptions", label: "Subscription Center"/);
+  assert.match(sidebar, /href: "\/admin\/subscriptions", label: "Subscription Center"/);
   assert.equal(sidebar.includes('href: "/subscription"'), false, "legacy link removed");
   assert.equal(sidebar.includes("Central Subscriptions & Billing"), false, "duplicate entry removed");
 });

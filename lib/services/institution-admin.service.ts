@@ -2829,8 +2829,355 @@ export async function createStaff(
 }
 
 // ----------------------------------------------------------------------------
-// 5, 6, 7 & 8. ACADEMIC STRUCTURE
+// Security Staff Provisioning
 // ----------------------------------------------------------------------------
+
+export type SecurityRole = "SECURITY_SUPERVISOR" | "SECURITY_GUARD";
+
+export interface CreateSecurityStaffData {
+  fullName: string;
+  email: string;
+  role: SecurityRole;
+  phone?: string;
+  actorUserId?: string;
+}
+
+export interface CreateSecurityStaffResult {
+  user: {
+    id: string;
+    email: string;
+    fullName: string | null;
+    role: string;
+    institutionId: string;
+    isActive: boolean;
+    status: string;
+  };
+  invitationSent: boolean;
+  previewUrl: string | false;
+  invitationError: string | null;
+}
+
+export async function createSecurityStaff(
+  institutionId: string,
+  data: CreateSecurityStaffData
+): Promise<CreateSecurityStaffResult> {
+  const email = data.email.trim().toLowerCase();
+  const fullName = data.fullName.trim();
+  const effectiveRole = data.role.toUpperCase() as SecurityRole;
+
+  if (!["SECURITY_SUPERVISOR", "SECURITY_GUARD"].includes(effectiveRole)) {
+    throw new Error("Invalid security role. Must be SECURITY_SUPERVISOR or SECURITY_GUARD.");
+  }
+
+   // 1. Database Transaction: Atomic User Account Provisioning (no Teacher/Staff records)
+   const userRecord = await db.$transaction(async (tx) => {
+     const existing = await tx.user.findFirst({
+       where: { email },
+     });
+
+     if (existing) {
+       const err: any = new Error("Email is already registered. Use a different email address.");
+       err.statusCode = 409;
+       throw err;
+     }
+
+     await assertUserRegistrationCapacity(tx, institutionId);
+     let userRecord: any;
+     try {
+       userRecord = await tx.user.create({
+         data: {
+           institutionId,
+           email,
+           fullName,
+           role: effectiveRole,
+           phone: data.phone?.trim(),
+           isActive: false,
+           status: "INACTIVE",
+           passwordHash: null,
+         },
+       });
+     } catch (err: any) {
+       if (err?.code === "P2002") {
+         const conflict: any = new Error("Email is already registered. Use a different email address.");
+         conflict.statusCode = 409;
+         throw conflict;
+       }
+       throw err;
+     }
+
+     await recordAuditLog(tx, {
+      institutionId,
+      actorUserId: data.actorUserId || null,
+      userId: userRecord.id,
+      action: "SECURITY_STAFF_CREATED",
+      entityType: effectiveRole,
+      entityId: userRecord.id,
+      newValuesJson: JSON.stringify({
+        email,
+        role: effectiveRole,
+        fullName,
+      }),
+    });
+
+    return userRecord;
+  }, { maxWait: 15000, timeout: 30000 });
+
+  // 2. Post-Transaction Automation: Password Setup Invitation
+  let invitationSent = false;
+  let invitationPreviewUrl: string | false = false;
+  let invitationError: string | null = null;
+
+  try {
+    const roleLabels: Record<SecurityRole, string> = {
+      SECURITY_SUPERVISOR: "Security Supervisor",
+      SECURITY_GUARD: "Security Guard",
+    };
+
+    const initialMarker = `INVITED_${Date.now()}_${crypto.randomUUID()}`;
+    await db.user.update({
+      where: { id: userRecord.id },
+      data: { passwordHash: initialMarker },
+    });
+
+    const setupToken = await signPasswordSetupToken({
+      userId: userRecord.id,
+      email: userRecord.email,
+      institutionId,
+      passwordHash: initialMarker,
+    });
+
+    const appUrl = getAppBaseUrl();
+    const setupUrl = `${appUrl}/auth/setup-password?token=${encodeURIComponent(setupToken)}`;
+
+    const inst = await db.institution.findUnique({
+      where: { id: institutionId },
+      select: { name: true, slug: true },
+    });
+
+    const portalLoginUrl = getRolePortalLoginUrl(effectiveRole, inst?.slug, appUrl);
+
+    const emailRes = await sendRoleCredentialInvitation(
+      { email: userRecord.email, name: fullName },
+      {
+        setupUrl,
+        institutionName: inst?.name || "Campus Administration",
+        expiresIn: "24 hours",
+        role: effectiveRole,
+        loginUrl: portalLoginUrl,
+        username: userRecord.email,
+        institutionId,
+      }
+    );
+
+    invitationSent = emailRes.success;
+    invitationPreviewUrl = emailRes.previewUrl || false;
+    if (!emailRes.success) invitationError = emailRes.error || "Email delivery failed";
+
+    await recordAuditLog(db, {
+      institutionId,
+      userId: userRecord.id,
+      action: emailRes.success ? "INVITATION_SENT" : "INVITATION_FAILED",
+      entityType: effectiveRole,
+      entityId: userRecord.id,
+      newValuesJson: JSON.stringify({
+        recipient: userRecord.email,
+        role: effectiveRole,
+        previewUrl: invitationPreviewUrl || undefined,
+        error: invitationError || undefined,
+      }),
+    });
+
+    // In-App Notification
+    try {
+      await db.notification.create({
+        data: {
+          institutionId,
+          title: `Welcome to SST-ERP Security Portal — ${roleLabels[effectiveRole]}`,
+          message: `Welcome, ${fullName}! Your ${roleLabels[effectiveRole]} account has been provisioned. Please complete your security profile.`,
+          category: "SECURITY",
+          audienceRole: effectiveRole,
+          recipients: {
+            create: {
+              userId: userRecord.id,
+              isRead: false,
+            },
+          },
+        },
+      });
+    } catch (notifErr: any) {
+      console.warn("[createSecurityStaff] Post-creation notification error (non-blocking):", notifErr.message);
+    }
+  } catch (err: any) {
+    console.warn("[createSecurityStaff] Post-creation invitation error (non-blocking):", err.message);
+    invitationError = err.message;
+  }
+
+  return {
+    user: {
+      id: userRecord.id,
+      email: userRecord.email,
+      fullName: userRecord.fullName,
+      role: userRecord.role || effectiveRole,
+      institutionId: userRecord.institutionId || institutionId,
+      isActive: userRecord.isActive,
+      status: userRecord.status,
+    },
+    invitationSent,
+    previewUrl: invitationPreviewUrl,
+    invitationError,
+  };
+}
+
+// ----------------------------------------------------------------------------
+// Security Staff Management: List, Update Role, Revoke
+// ----------------------------------------------------------------------------
+
+export interface SecurityStaffMember {
+  id: string;
+  email: string;
+  fullName: string | null;
+  role: SecurityRole;
+  isActive: boolean;
+  status: string;
+  lastLoginAt: string | null;
+  createdAt: string;
+}
+
+export async function getSecurityStaff(institutionId: string): Promise<SecurityStaffMember[]> {
+  const users = await db.user.findMany({
+    where: {
+      institutionId,
+      role: { in: ["SECURITY_SUPERVISOR", "SECURITY_GUARD"] },
+    },
+    select: {
+      id: true,
+      email: true,
+      fullName: true,
+      role: true,
+      isActive: true,
+      status: true,
+      lastLoginAt: true,
+      createdAt: true,
+    },
+    orderBy: [{ role: "asc" }, { createdAt: "desc" }],
+  });
+
+  return users.map((u) => ({
+    id: u.id,
+    email: u.email,
+    fullName: u.fullName,
+    role: u.role as SecurityRole,
+    isActive: u.isActive,
+    status: u.status,
+    lastLoginAt: u.lastLoginAt ? u.lastLoginAt.toISOString() : null,
+    createdAt: u.createdAt.toISOString(),
+  }));
+}
+
+export interface UpdateSecurityStaffRoleData {
+  userId: string;
+  newRole: SecurityRole;
+  actorUserId?: string;
+}
+
+export async function updateSecurityStaffRole(
+  institutionId: string,
+  data: UpdateSecurityStaffRoleData
+): Promise<SecurityStaffMember> {
+  const { userId, newRole, actorUserId } = data;
+
+  if (!["SECURITY_SUPERVISOR", "SECURITY_GUARD"].includes(newRole)) {
+    throw new Error("Invalid security role. Must be SECURITY_SUPERVISOR or SECURITY_GUARD.");
+  }
+
+  const user = await db.user.findFirst({
+    where: { id: userId, institutionId },
+  });
+
+  if (!user) {
+    throw new Error("Security staff member not found.");
+  }
+
+  if (!["SECURITY_SUPERVISOR", "SECURITY_GUARD"].includes(user.role || "")) {
+    throw new Error("User is not a security staff member.");
+  }
+
+  const oldRole = user.role;
+  const updatedUser = await db.user.update({
+    where: { id: userId },
+    data: { role: newRole },
+  });
+
+  await recordAuditLog(db, {
+    institutionId,
+    actorUserId: actorUserId || null,
+    userId,
+    action: "SECURITY_STAFF_ROLE_CHANGED",
+    entityType: newRole,
+    entityId: userId,
+    oldValuesJson: JSON.stringify({ role: oldRole }),
+    newValuesJson: JSON.stringify({ role: newRole }),
+  });
+
+  return {
+    id: updatedUser.id,
+    email: updatedUser.email,
+    fullName: updatedUser.fullName,
+    role: updatedUser.role as SecurityRole,
+    isActive: updatedUser.isActive,
+    status: updatedUser.status,
+    lastLoginAt: updatedUser.lastLoginAt ? updatedUser.lastLoginAt.toISOString() : null,
+    createdAt: updatedUser.createdAt.toISOString(),
+  };
+}
+
+export interface RevokeSecurityStaffData {
+  userId: string;
+  actorUserId?: string;
+}
+
+export async function revokeSecurityStaff(
+  institutionId: string,
+  data: RevokeSecurityStaffData
+): Promise<{ success: boolean; message: string }> {
+  const { userId, actorUserId } = data;
+
+  const user = await db.user.findFirst({
+    where: { id: userId, institutionId },
+  });
+
+  if (!user) {
+    throw new Error("Security staff member not found.");
+  }
+
+  if (!["SECURITY_SUPERVISOR", "SECURITY_GUARD"].includes(user.role || "")) {
+    throw new Error("User is not a security staff member.");
+  }
+
+  const oldRole = user.role;
+  await db.user.update({
+    where: { id: userId },
+    data: {
+      role: "STAFF",
+      isActive: false,
+      status: "INACTIVE",
+    },
+  });
+
+  await recordAuditLog(db, {
+    institutionId,
+    actorUserId: actorUserId || null,
+    userId,
+    action: "SECURITY_STAFF_REVOKED",
+    entityType: oldRole,
+    entityId: userId,
+    oldValuesJson: JSON.stringify({ role: oldRole }),
+    newValuesJson: JSON.stringify({ role: "STAFF" }),
+  });
+
+  return { success: true, message: "Security staff assignment revoked. User account deactivated." };
+}
+
 export const adminAcademicYearsCache = new Map<string, { data: any[]; timestamp: number }>();
 export const adminDepartmentsCache = new Map<string, { data: any[]; timestamp: number }>();
 export const adminCoursesCache = new Map<string, { data: any[]; timestamp: number }>();
@@ -8829,79 +9176,30 @@ export async function createCampusInOutLog(
   });
 }
 
-// Safe registry for visitor passes
-const globalVisitorPassRegistry: Map<string, any[]> = new Map();
-
-function ensureVisitorPassesList(institutionId: string): any[] {
-  let list = globalVisitorPassRegistry.get(institutionId);
-  if (!list) {
-    list = [
-      {
-        id: "vis_demo_01",
-        passNumber: "VP-2026-0891",
-        visitorName: "Rajesh Kumar Sharma",
-        phoneNumber: "+91 98450 12345",
-        idProofType: "Aadhaar Card",
-        organization: "Tata Consultancy Services",
-        purpose: "Campus Placement Discussion",
-        hostName: "Dr. Anand Rao (HOD CSE)",
-        hostDepartment: "Computer Science",
-        gateName: "Main Security Gate",
-        vehicleNumber: "KA-01-MJ-4512",
-        checkInTime: new Date(Date.now() - 3600000 * 2).toISOString(),
-        checkOutTime: null,
-        status: "CHECKED_IN",
-        issuedBy: "Officer Suresh (Gate 1)",
-      },
-      {
-        id: "vis_demo_02",
-        passNumber: "VP-2026-0890",
-        visitorName: "Pooja Hegde",
-        phoneNumber: "+91 97412 88990",
-        idProofType: "Driving License",
-        organization: "Parent",
-        purpose: "Hostel Warden Interaction",
-        hostName: "Mrs. Shobha K (Warden)",
-        hostDepartment: "Ladies Hostel Block B",
-        gateName: "North Gate",
-        vehicleNumber: "KA-04-NB-1102",
-        checkInTime: new Date(Date.now() - 3600000 * 5).toISOString(),
-        checkOutTime: new Date(Date.now() - 3600000 * 3).toISOString(),
-        status: "CHECKED_OUT",
-        issuedBy: "Officer Mahendra (North Gate)",
-      },
-      {
-        id: "vis_demo_03",
-        passNumber: "VP-2026-0889",
-        visitorName: "Sunil Verma",
-        phoneNumber: "+91 94481 33221",
-        idProofType: "PAN Card",
-        organization: "Dell Logistics",
-        purpose: "Lab Equipment Delivery",
-        hostName: "Prof. N. Murthy (Lab Incharge)",
-        hostDepartment: "ECE Department",
-        gateName: "Goods Gate 3",
-        vehicleNumber: "KA-05-AA-7890",
-        checkInTime: new Date(Date.now() - 3600000 * 1).toISOString(),
-        checkOutTime: null,
-        status: "CHECKED_IN",
-        issuedBy: "Officer Ramesh (Goods Gate)",
-      },
-    ];
-    setBoundedMap(globalVisitorPassRegistry, institutionId, list, 200);
-  }
-  return list;
-}
+// (visitor registry migrated to Prisma VisitorPass)
 
 export async function getVisitorPassesCount(institutionId: string): Promise<number> {
-  return ensureVisitorPassesList(institutionId).length;
+  try {
+    return await db.visitorPass.count({ where: { institutionId } });
+  } catch {
+    return 0;
+  }
 }
 
 export async function getVisitorPasses(institutionId: string, take = 50, skip = 0) {
   const safeTake = clampLimit(take, 50, 100);
   const safeSkip = typeof skip === "number" && Number.isFinite(skip) && skip >= 0 ? Math.floor(skip) : 0;
-  const list = ensureVisitorPassesList(institutionId);
-  return list.slice(safeSkip, safeSkip + safeTake);
+  try {
+    return await db.visitorPass.findMany({
+      where: { institutionId },
+      orderBy: [{ checkInTime: "desc" }, { id: "desc" }],
+      skip: safeSkip,
+      take: safeTake,
+    });
+  } catch (err: any) {
+    console.warn("Visitor pass query fallback:", err.message);
+    return [];
+  }
 }
 
 export async function createVisitorPass(
@@ -8918,49 +9216,58 @@ export async function createVisitorPass(
     gateName?: string;
     vehicleNumber?: string;
     issuedBy?: string;
+    issuedByUserId?: string;
   }
 ) {
-  const current = await getVisitorPasses(institutionId, 100);
-  const seq = current.length + 892;
-  const newPass = {
-    id: `vis_${Date.now()}`,
-    passNumber: `VP-${new Date().getFullYear()}-${String(seq).padStart(4, "0")}`,
-    visitorName: data.visitorName,
-    phoneNumber: data.phoneNumber,
-    idProofType: data.idProofType || "Government ID",
-    idProofNumber: data.idProofNumber,
-    organization: data.organization || "Independent Visitor",
-    purpose: data.purpose,
-    hostName: data.hostName,
-    hostDepartment: data.hostDepartment || "General Administration",
-    gateName: data.gateName || "Main Gate",
-    vehicleNumber: data.vehicleNumber || "None",
-    checkInTime: new Date().toISOString(),
-    checkOutTime: null,
-    status: "CHECKED_IN",
-    issuedBy: data.issuedBy || "Security Desk",
-  };
-  setBoundedMap(globalVisitorPassRegistry, institutionId, [newPass, ...current], 200);
-  return newPass;
+  const year = new Date().getFullYear();
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const count = await db.visitorPass.count({ where: { institutionId } });
+    const seq = count + 1 + attempt;
+    const passNumber = `VP-${year}-${String(seq).padStart(4, "0")}`;
+    try {
+      return await db.visitorPass.create({
+        data: {
+          institutionId,
+          passNumber,
+          visitorName: data.visitorName,
+          phoneNumber: data.phoneNumber,
+          idProofType: data.idProofType || "Government ID",
+          idProofNumber: data.idProofNumber,
+          organization: data.organization || "Independent Visitor",
+          purpose: data.purpose,
+          hostName: data.hostName,
+          hostDepartment: data.hostDepartment || "General Administration",
+          gateName: data.gateName || "Main Gate",
+          vehicleNumber: data.vehicleNumber || "None",
+          issuedBy: data.issuedByUserId || data.issuedBy || "Security Desk",
+        },
+      });
+    } catch (err: any) {
+      if (err?.code === "P2002") continue;
+      throw err;
+    }
+  }
+  throw new Error("Failed to generate unique visitor pass number.");
 }
 
-export async function checkoutVisitorPass(institutionId: string, passId: string) {
-  const current = await getVisitorPasses(institutionId, 100);
-  const target = current.find((p) => p.id === passId || p.passNumber === passId);
+export async function checkoutVisitorPass(institutionId: string, passId: string, checkedOutByUserId?: string) {
+  const target = await db.visitorPass.findFirst({
+    where: { institutionId, OR: [{ id: passId }, { passNumber: passId }] },
+  });
   if (!target) {
     throw new Error("Visitor pass not found or access denied.");
   }
   if (target.status === "CHECKED_OUT") {
     throw new Error(`Visitor pass (${target.passNumber || passId}) is already checked out at ${target.checkOutTime}.`);
   }
-
-  const updated = current.map((p) =>
-    p.id === passId || p.passNumber === passId
-      ? { ...p, status: "CHECKED_OUT", checkOutTime: new Date().toISOString() }
-      : p
-  );
-  setBoundedMap(globalVisitorPassRegistry, institutionId, updated, 200);
-  return updated.find((p) => p.id === passId || p.passNumber === passId);
+  return await db.visitorPass.update({
+    where: { id: target.id },
+    data: {
+      status: "CHECKED_OUT",
+      checkOutTime: new Date(),
+      checkedOutBy: checkedOutByUserId || target.checkedOutBy,
+    },
+  });
 }
 
 // ----------------------------------------------------------------------------

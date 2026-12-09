@@ -9,6 +9,7 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import ExcelJS from "exceljs";
+import * as XLSX from "xlsx";
 import { NextRequest } from "next/server";
 import db from "../lib/db";
 import { signToken, computePasswordSignature, AUTH_COOKIE_NAME } from "../lib/auth/jwt";
@@ -379,6 +380,122 @@ async function main() {
       const mapped = applyColumnMapping(parsed.rows, parsed.suggestedMapping);
       const val = await validateStudentImportRows(INST_A, mapped);
       assert.strictEqual(val.summary.valid, 1);
+    });
+
+    await check("3A. XLS workbook and all 12 worksheets are parsed", async () => {
+      resetMocks();
+      const workbook = XLSX.utils.book_new();
+      for (let index = 1; index <= 12; index++) {
+        const sheet = XLSX.utils.aoa_to_sheet([
+          ["Full Name", "Roll Number", "Admission Number", "Course Code", "Date of Birth"],
+          [`Worksheet Student ${index}`, `WS-${index}`, `ADM-${index}`, "CSE", "2006-05-05"],
+        ]);
+        XLSX.utils.book_append_sheet(workbook, sheet, `Worksheet ${index}`);
+      }
+      const xlsBuffer = Buffer.from(XLSX.write(workbook, { bookType: "biff8", type: "buffer" }));
+      const parsed = await parseImportFileBuffer("12-worksheets.xls", "application/vnd.ms-excel", xlsBuffer);
+      const mapped = applyColumnMapping(parsed.rows, parsed.suggestedMapping);
+      const validation = await validateStudentImportRows(INST_A, mapped);
+
+      assert.strictEqual(parsed.fileType, "XLS");
+      assert.strictEqual(parsed.worksheetCount, 12);
+      assert.strictEqual(parsed.worksheetNames.length, 12);
+      assert.strictEqual(parsed.rows.length, 12);
+      assert.strictEqual(mapped.length, 12);
+      assert.strictEqual(validation.summary.valid, 12);
+    });
+
+    await check("3B. Actual-purpose 12-sheet workbook headers and student/receipt classification", async () => {
+      resetMocks();
+      const workbook = XLSX.utils.book_new();
+      const feeXi = XLSX.utils.aoa_to_sheet([
+        ["Shri Chaitanya Academy", "", "", ""],
+        ["Fee Details - Class XI", "", "", ""],
+        ["Student Name", "Admission No", "Roll No", "SATS No", "Mobile No", "Course", "Class"],
+        ["Actual Fee Student XI", "ADM-XI-001", "XI-001", "SATS-XI-001", "9876543210", "Science", "XI"],
+        ["Grand Total", "", "", "", "", "", ""],
+      ]);
+      XLSX.utils.book_append_sheet(workbook, feeXi, "Fee Class XI");
+
+      const feeXii = XLSX.utils.aoa_to_sheet([
+        ["Student Name", "Admission Number", "Register Number", "SATS Number", "Phone Number", "Program", "PUC"],
+        ["Actual Fee Student XII", "ADM-XII-001", "XII-001", "SATS-XII-001", "9876543211", "Commerce", "2nd PUC"],
+      ]);
+      XLSX.utils.book_append_sheet(workbook, feeXii, "Fee Class XII");
+
+      const names = [
+        "1st PUC receipts",
+        "2nd PUC receipts",
+        "Expenses",
+        "Total",
+        "SMS Log",
+        "Zoho Payments",
+        "Sheet12",
+        "System Logs",
+        "Academic Years",
+        "SMS Credits",
+      ];
+      for (const name of names) {
+        const sheet = XLSX.utils.aoa_to_sheet([
+          ["Column One", "Column Two", "Amount"],
+          ["Unrelated row", "Reference", "100"],
+        ]);
+        XLSX.utils.book_append_sheet(workbook, sheet, name);
+      }
+      const buffer = Buffer.from(XLSX.write(workbook, { bookType: "xlsx", type: "buffer" }));
+      const parsed = await parseImportFileBuffer(
+        "2026-27 Student Fee Details (1).xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        buffer
+      );
+      const mapped = applyColumnMapping(parsed.rows, parsed.suggestedMapping);
+
+      assert.strictEqual(parsed.worksheetCount, 12);
+      assert.strictEqual(parsed.rows.length, 2);
+      assert.strictEqual(mapped.length, 2);
+      assert.strictEqual(mapped[0].fullName, "Actual Fee Student XI");
+      assert.strictEqual(mapped[0].admissionNumber, "ADM-XI-001");
+      assert.strictEqual(mapped[0].rollNumber, "XI-001");
+      assert.strictEqual(mapped[0].sourceSheet, "Fee Class XI");
+      assert.strictEqual(mapped[0].sourceRow, 4);
+      assert.strictEqual(parsed.worksheetSummaries.find((item) => item.name === "Expenses")?.purpose, "EXPENSES");
+      assert.strictEqual(parsed.worksheetSummaries.find((item) => item.name === "1st PUC receipts")?.purpose, "RECEIPTS");
+      assert.strictEqual(parsed.worksheetSummaries.find((item) => item.name === "Total")?.purpose, "SUMMARY");
+    });
+
+    await check("3C. Actual 2026-27 fee workbook extracts real student names and separates all non-student sheets", async () => {
+      const workbookPath = process.env.ACTUAL_STUDENT_WORKBOOK;
+      if (!workbookPath || !fs.existsSync(workbookPath)) {
+        console.log("      SKIPPED: set ACTUAL_STUDENT_WORKBOOK to the uploaded workbook path");
+        return;
+      }
+      resetMocks();
+      const workbookBuffer = fs.readFileSync(workbookPath);
+      const parsed = await parseImportFileBuffer(
+        path.basename(workbookPath),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        workbookBuffer
+      );
+      const mapped = applyColumnMapping(parsed.rows, parsed.suggestedMapping);
+      const xi = mapped.filter((row) => row.sourceSheet === "Fee Class XI");
+      const xii = mapped.filter((row) => row.sourceSheet === "Fee Class XII");
+      const sheet12 = mapped.filter((row) => row.sourceSheet === "Sheet12");
+
+      assert.strictEqual(parsed.worksheetCount, 12);
+      assert.strictEqual(parsed.worksheetNames.length, 12);
+      assert.ok(xi.length > 50, `Expected Fee Class XI student rows, got ${xi.length}`);
+      assert.ok(xii.length > 50, `Expected Fee Class XII student rows, got ${xii.length}`);
+      assert.ok(mapped.some((row) => row.fullName === "AARUUSH M"), "AARUUSH M was not extracted");
+      assert.ok(mapped.some((row) => row.fullName === "Abhiram V"), "Abhiram V was not extracted");
+      assert.ok(xi[0].admissionNumber || xi[0].rollNumber, "Fee Class XI identifiers were not mapped");
+      assert.strictEqual(parsed.worksheetSummaries.find((item) => item.name === "1st PUC receipts")?.purpose, "RECEIPTS");
+      assert.strictEqual(parsed.worksheetSummaries.find((item) => item.name === "2nd PUC receipts")?.purpose, "RECEIPTS");
+      assert.strictEqual(parsed.worksheetSummaries.find((item) => item.name === "Expenses")?.purpose, "EXPENSES");
+      assert.strictEqual(parsed.worksheetSummaries.find((item) => item.name === "SMS Log")?.purpose, "SMS_LOG");
+      assert.strictEqual(parsed.worksheetSummaries.find((item) => item.name === "Zoho Payments")?.purpose, "PAYMENTS");
+      assert.strictEqual(parsed.worksheetSummaries.find((item) => item.name === "Sheet12")?.purpose, "STUDENT_ROSTER");
+      assert.ok(sheet12.length >= 70, `Expected Sheet12 reference names, got ${sheet12.length}`);
+      console.log(`      ACTUAL WORKBOOK: XI=${xi.length} XII=${xii.length} Sheet12=${sheet12.length} total=${mapped.length}`);
     });
 
     await check("4. 1,050-row chunked import completes cleanly across 75-row batches", async () => {

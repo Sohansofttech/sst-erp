@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 import { SessionUser } from "@/types";
 import { AUTH_COOKIE_NAME, verifyToken, computePasswordSignature } from "./jwt";
 import { UnauthorizedError, ForbiddenError } from "./errors";
+import { BILLING_SESSION_COOKIE_NAME, isBillingPortalPath } from "./billing-session";
 import db from "@/lib/db";
 import { resolveSuperAdminSupportSession } from "@/lib/auth/support-access";
 import { isInstitutionOperational } from "@/lib/services/institution-lifecycle";
@@ -22,7 +23,7 @@ const requestSessionCache = new WeakMap<
 
 // Support access only reshapes the session for institution-portal requests;
 // platform (Super Admin) routes must always see the real Super Admin identity.
-async function isPlatformRequest(req?: NextRequest): Promise<boolean> {
+async function resolvePathname(req?: NextRequest): Promise<string | undefined> {
   let pathname = req?.nextUrl?.pathname;
   if (!pathname) {
     try {
@@ -31,11 +32,16 @@ async function isPlatformRequest(req?: NextRequest): Promise<boolean> {
       // Non-request context
     }
   }
-  return !!pathname && PLATFORM_PATH_PATTERN.test(pathname);
+  return pathname;
 }
 
 async function resolveSessionUncached(req?: NextRequest): Promise<SessionUser | null> {
-  if (!(await isPlatformRequest(req))) {
+  const pathname = await resolvePathname(req);
+  const isPlatform = !!pathname && PLATFORM_PATH_PATTERN.test(pathname);
+  const isBillingPortal = isBillingPortalPath(pathname);
+
+  // Support access applies to ERP institution-portal requests only.
+  if (!isPlatform && !isBillingPortal) {
     const supportSession = await resolveSuperAdminSupportSession(req);
     if (supportSession) return supportSession;
   }
@@ -47,13 +53,17 @@ async function resolveSessionUncached(req?: NextRequest): Promise<SessionUser | 
     if (authHeader && authHeader.startsWith("Bearer ")) {
       token = authHeader.substring(7);
     } else {
-      token = req.cookies.get(AUTH_COOKIE_NAME)?.value || req.cookies.get("sst_session")?.value;
+      if (isBillingPortal) token = req.cookies.get(BILLING_SESSION_COOKIE_NAME)?.value;
+      token ||= req.cookies.get(AUTH_COOKIE_NAME)?.value || req.cookies.get("sst_session")?.value;
     }
 
     if (!token) {
       const rawCookie = req.headers.get("cookie");
       if (rawCookie) {
-        const match = rawCookie.match(new RegExp(`(?:^|; )(?:${AUTH_COOKIE_NAME}|sst_session)=([^;]*)`));
+        const names = isBillingPortal
+          ? `${BILLING_SESSION_COOKIE_NAME}|${AUTH_COOKIE_NAME}|sst_session`
+          : `${AUTH_COOKIE_NAME}|sst_session`;
+        const match = rawCookie.match(new RegExp(`(?:^|; )(?:${names})=([^;]*)`));
         if (match) token = decodeURIComponent(match[1]);
       }
     }
@@ -62,7 +72,8 @@ async function resolveSessionUncached(req?: NextRequest): Promise<SessionUser | 
   if (!token && !req) {
     try {
       const cookieStore = await cookies();
-      token = cookieStore.get(AUTH_COOKIE_NAME)?.value || cookieStore.get("sst_session")?.value;
+      if (isBillingPortal) token = cookieStore.get(BILLING_SESSION_COOKIE_NAME)?.value;
+      token ||= cookieStore.get(AUTH_COOKIE_NAME)?.value || cookieStore.get("sst_session")?.value;
     } catch {
       // In non-request contexts
     }

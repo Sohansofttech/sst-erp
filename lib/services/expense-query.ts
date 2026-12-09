@@ -1,9 +1,10 @@
 import { ExpenseStatus, ExpensePaymentStatus } from "@prisma/client";
 import type { ListExpensesOptions } from "@/lib/services/expense.service";
 
-function parseDateParam(value: string | null): Date | undefined {
+function parseDateParam(value: string | null, endOfDay = false): Date | undefined {
   if (!value) return undefined;
   const d = new Date(value);
+  if (endOfDay && !Number.isNaN(d.getTime())) d.setHours(23, 59, 59, 999);
   return Number.isNaN(d.getTime()) ? undefined : d;
 }
 
@@ -21,7 +22,7 @@ export function parseExpenseListOptions(sp: URLSearchParams): ListExpensesOption
     categoryId: sp.get("categoryId") || undefined,
     vendorId: sp.get("vendorId") || undefined,
     dateFrom: parseDateParam(sp.get("dateFrom")),
-    dateTo: parseDateParam(sp.get("dateTo")),
+    dateTo: parseDateParam(sp.get("dateTo"), true),
     includeArchived: sp.get("includeArchived") === "true",
     sortBy: sp.get("sortBy") || undefined,
     sortDir: sortDir === "asc" ? "asc" : sortDir === "desc" ? "desc" : undefined,

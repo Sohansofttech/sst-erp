@@ -26,6 +26,8 @@ export const RECOGNIZED_ONBOARDING_ROLES = [
   "TRANSPORT_OFFICER",
   "STAFF",
   "SUPER_ADMIN",
+  "SECURITY_SUPERVISOR",
+  "SECURITY_GUARD",
 ] as const;
 
 export type OnboardingRole = (typeof RECOGNIZED_ONBOARDING_ROLES)[number];
@@ -59,6 +61,9 @@ export function resolvePostSetupLoginRedirect(role: string | null | undefined): 
       return "/login?role=parent";
     case "SUPER_ADMIN":
       return "/super-admin/login";
+    case "SECURITY_SUPERVISOR":
+    case "SECURITY_GUARD":
+      return "/login";
     default:
       if (ADMIN_PORTAL_ROLES.has(norm)) {
         return "/admin/login";

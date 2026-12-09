@@ -10,8 +10,11 @@ import { Badge } from "@/components/ui/badge";
 import { Bus, Plus, Trash2, MapPin, Clock, Navigation, Radio, Route, CheckCircle2 } from "lucide-react";
 import { useInstitution } from "@/lib/store";
 import { DepartmentStaffPanel } from "@/components/admin/DepartmentStaffPanel";
+import { useRouter, useSearchParams } from "next/navigation";
 
 export default function TransportPage() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const { students } = useInstitution();
   const [directoryStudents, setDirectoryStudents] = useState<any[]>([]);
   const availableStudents = directoryStudents.length > 0 ? directoryStudents : students;
@@ -20,7 +23,16 @@ export default function TransportPage() {
   const [maintenance, setMaintenance] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState<"overview" | "allocations" | "fleet" | "routes" | "maintenance" | "team">("allocations");
+  const tabParam = searchParams.get("tab");
+  const activeTab: "overview" | "allocations" | "fleet" | "routes" | "maintenance" | "team" =
+    tabParam === "overview" ||
+    tabParam === "allocations" ||
+    tabParam === "fleet" ||
+    tabParam === "routes" ||
+    tabParam === "maintenance" ||
+    tabParam === "team"
+      ? tabParam
+      : "allocations";
   const [editingCatalogId, setEditingCatalogId] = useState<string | null>(null);
   const [catRouteNo, setCatRouteNo] = useState("");
   const [catRouteName, setCatRouteName] = useState("");
@@ -63,18 +75,6 @@ export default function TransportPage() {
   };
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      const tab = new URLSearchParams(window.location.search).get("tab");
-      if (
-        tab === "overview" ||
-        tab === "allocations" ||
-        tab === "fleet" ||
-        tab === "routes" ||
-        tab === "maintenance"
-      ) {
-        setActiveTab(tab);
-      }
-    }
     fetchAllocations();
     fetch("/api/admin/students/directory?take=200")
       .then((r) => r.json())
@@ -83,6 +83,10 @@ export default function TransportPage() {
       })
       .catch(() => {});
   }, []);
+
+  const navigateToTab = (tab: "overview" | "allocations" | "fleet" | "routes" | "maintenance" | "team") => {
+    router.push(`/admin/transport?tab=${tab}`);
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -209,7 +213,7 @@ export default function TransportPage() {
       {/* Module Navigation Tabs */}
       <div className="flex flex-wrap items-center gap-2 border-b border-[#E2E8F0]">
         <button
-          onClick={() => setActiveTab("overview")}
+          onClick={() => navigateToTab("overview")}
           className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
             activeTab === "overview"
               ? "border-[#F5A000] text-[#F5A000]"
@@ -220,7 +224,7 @@ export default function TransportPage() {
           Overview
         </button>
         <button
-          onClick={() => setActiveTab("allocations")}
+          onClick={() => navigateToTab("allocations")}
           className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
             activeTab === "allocations"
               ? "border-[#F5A000] text-[#F5A000]"
@@ -231,7 +235,7 @@ export default function TransportPage() {
           Student Route Allocations ({allocations.length})
         </button>
         <button
-          onClick={() => setActiveTab("fleet")}
+          onClick={() => navigateToTab("fleet")}
           className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
             activeTab === "fleet"
               ? "border-[#F5A000] text-[#F5A000]"
@@ -242,7 +246,7 @@ export default function TransportPage() {
           Vehicles &amp; Drivers ({catalog.length})
         </button>
         <button
-          onClick={() => setActiveTab("routes")}
+          onClick={() => navigateToTab("routes")}
           className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
             activeTab === "routes"
               ? "border-[#F5A000] text-[#F5A000]"
@@ -253,7 +257,7 @@ export default function TransportPage() {
           Route Stops &amp; Schedules
         </button>
         <button
-          onClick={() => setActiveTab("maintenance")}
+          onClick={() => navigateToTab("maintenance")}
           className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
             activeTab === "maintenance"
               ? "border-[#F5A000] text-[#F5A000]"
@@ -264,7 +268,7 @@ export default function TransportPage() {
           Maintenance &amp; Reports ({maintenance.length})
         </button>
         <button
-          onClick={() => setActiveTab("team")}
+          onClick={() => navigateToTab("team")}
           className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
             activeTab === "team"
               ? "border-[#F5A000] text-[#F5A000]"

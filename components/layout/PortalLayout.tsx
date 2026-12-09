@@ -9,7 +9,7 @@ import { DEFAULT_INSTITUTION_THEME, getContrastingTextColor } from "@/lib/theme-
 
 interface PortalLayoutProps {
   children: React.ReactNode;
-  portalType?: "STUDENT" | "PARENT" | "INSTITUTION_ADMIN" | "SUPER_ADMIN";
+  portalType?: "STUDENT" | "PARENT" | "INSTITUTION_ADMIN" | "SUPER_ADMIN" | "SECURITY";
   pageTitle?: string;
   selectedChildId?: string;
   onSelectChild?: (childId: string) => void;
@@ -111,9 +111,11 @@ const PortalLayoutFrame: React.FC<PortalLayoutProps> = ({
     ? "INSTITUTION_ADMIN"
     : portalType === "SUPER_ADMIN"
       ? "SUPER_ADMIN"
-      : user?.role === "PARENT" || (!user && portalType === "PARENT")
-        ? "PARENT"
-        : "STUDENT";
+      : portalType === "SECURITY"
+        ? "SECURITY"
+        : user?.role === "PARENT" || (!user && portalType === "PARENT")
+          ? "PARENT"
+          : "STUDENT";
   const theme = branding?.themeConfig || DEFAULT_INSTITUTION_THEME;
   const portalThemeStyle = {
     "--portal-sidebar-bg": theme.sidebarBackground,
