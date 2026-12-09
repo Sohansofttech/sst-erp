@@ -223,6 +223,7 @@ export function FeeCollectionWorkspace({
   }>>([]);
   const [paymentHistoryLoading, setPaymentHistoryLoading] = useState(false);
   const [paymentHistoryError, setPaymentHistoryError] = useState("");
+  const [verifyingPaymentId, setVerifyingPaymentId] = useState<string | null>(null);
 
   const [ledgerData, setLedgerData] = useState<{
     entries: Array<{
@@ -390,8 +391,39 @@ export function FeeCollectionWorkspace({
     }
   }
 
-  async function fetchLedger() {
-    const targetStudentId = selectedStudentId;
+  async function verifyPendingPayment(payment: { id: string; transactionRef: string; paymentMethod: string }) {
+    const reference = window.prompt(
+      "Enter the bank / UPI / POS verification reference for this payment:",
+      payment.transactionRef,
+    );
+    if (!reference || !reference.trim()) return;
+    setVerifyingPaymentId(payment.id);
+    setPaymentHistoryError("");
+    try {
+      const response = await fetch("/api/admin/fees/collection/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          paymentId: payment.id,
+          verificationReference: reference.trim(),
+        }),
+      });
+      const json = await response.json();
+      if (!response.ok || !json.success) {
+        throw new Error(json.error || "Unable to verify payment.");
+      }
+      onPaymentRecorded();
+      refreshDetails();
+    } catch (error) {
+      setPaymentHistoryError(
+        error instanceof Error ? error.message : "Unable to verify payment.",
+      );
+    } finally {
+      setVerifyingPaymentId(null);
+    }
+  }
+
+  async function fetchLedger() {    const targetStudentId = selectedStudentId;
     if (!targetStudentId) return;
     setLedgerLoading(true); setLedgerError("");
     try {
@@ -561,7 +593,29 @@ export function FeeCollectionWorkspace({
     if (paymentHistory.length === 0) return <div className="rounded-lg border border-dashed border-[#CBD5E1] px-4 py-10 text-center text-sm text-[#64748B]"><p>No payment history found for this student.</p></div>;
     return (
       <div className="overflow-x-auto rounded-lg border border-[#E2E8F0]">
-        <Table className="min-w-full"><TableHeader><TableRow><TableHead className="text-[10px]">Date</TableHead><TableHead className="text-[10px]">Invoice</TableHead><TableHead className="text-[10px]">Method</TableHead><TableHead className="text-[10px]">Reference</TableHead><TableHead className="text-[10px] text-right">Amount</TableHead><TableHead className="text-[10px]">Status</TableHead><TableHead className="text-[10px]">Receipt</TableHead></TableRow></TableHeader><TableBody>{paymentHistory.map((p) => <TableRow key={p.id} className="text-xs"><TableCell>{new Date(p.createdAt).toLocaleDateString("en-IN")}</TableCell><TableCell className="font-mono">{p.invoiceNumber}</TableCell><TableCell>{methodLabel(p.paymentMethod)}</TableCell><TableCell className="font-mono">{p.transactionRef}</TableCell><TableCell className="text-right font-semibold">{currency(p.amount)}</TableCell><TableCell><Badge variant={p.status === "SUCCESS" ? "success" : p.status === "PENDING" ? "warning" : "secondary"}>{p.status}</Badge></TableCell><TableCell>{p.receiptNumber ? <Button type="button" variant="outline" size="sm" onClick={() => p.receiptNumber && downloadReceipt(p.receiptNumber)}><Download className="h-3 w-3" /> Download</Button> : <span className="text-[10px] text-[#94A3B8]">—</span>}</TableCell></TableRow>)}</TableBody></Table></div>
+        <Table className="min-w-full"><TableHeader><TableRow><TableHead className="text-[10px]">Date</TableHead><TableHead className="text-[10px]">Invoice</TableHead><TableHead className="text-[10px]">Method</TableHead><TableHead className="text-[10px]">Reference</TableHead><TableHead className="text-[10px] text-right">Amount</TableHead><TableHead className="text-[10px]">Status</TableHead><TableHead className="text-[10px]">Receipt</TableHead><TableHead className="text-[10px] text-right">Action</TableHead></TableRow></TableHeader><TableBody>{paymentHistory.map((p) => {
+          const canVerify = p.status === "PENDING" && p.paymentMethod !== "CASH";
+          return (
+            <TableRow key={p.id} className="text-xs">
+              <TableCell>{new Date(p.createdAt).toLocaleDateString("en-IN")}</TableCell>
+              <TableCell className="font-mono">{p.invoiceNumber}</TableCell>
+              <TableCell>{methodLabel(p.paymentMethod)}</TableCell>
+              <TableCell className="font-mono break-all">{p.transactionRef}</TableCell>
+              <TableCell className="text-right font-semibold">{currency(p.amount)}</TableCell>
+              <TableCell><Badge variant={p.status === "SUCCESS" ? "success" : p.status === "PENDING" ? "warning" : "secondary"}>{p.status}</Badge></TableCell>
+              <TableCell>{p.receiptNumber ? <Button type="button" variant="outline" size="sm" onClick={() => p.receiptNumber && downloadReceipt(p.receiptNumber)}><Download className="h-3 w-3" /> Download</Button> : <span className="text-[10px] text-[#94A3B8]">—</span>}</TableCell>
+              <TableCell className="text-right">
+                {canVerify ? (
+                  <Button type="button" variant="outline" size="sm" className="whitespace-nowrap" disabled={verifyingPaymentId === p.id} onClick={() => verifyPendingPayment(p)}>
+                    {verifyingPaymentId === p.id ? <LoaderCircle className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3" />} Verify
+                  </Button>
+                ) : (
+                  <span className="text-[10px] text-[#94A3B8]">—</span>
+                )}
+              </TableCell>
+            </TableRow>
+          );
+        })}</TableBody></Table></div>
     );
   }
 
@@ -621,10 +675,10 @@ export function FeeCollectionWorkspace({
                     </Button>
                   </CardTitle>
                 </CardHeader>
-                <div className="flex gap-1 border-b border-[#E2E8F0] pb-2 px-4">
-                  <button type="button" onClick={() => setActiveTab("invoices")} className={cn("flex items-center gap-2 px-3 py-2 text-xs font-medium border-b-2 transition-colors", activeTab === "invoices" ? "border-blue-600 text-blue-600 bg-blue-50" : "text-[#64748B] hover:text-[#1E293B] hover:bg-[#F8FAFC]")}><FileText className="h-3.5 w-3.5" /> Outstanding Invoices</button>
-                  <button type="button" onClick={() => { setActiveTab("payments"); fetchPaymentHistory(); }} className={cn("flex items-center gap-2 px-3 py-2 text-xs font-medium border-b-2 transition-colors", activeTab === "payments" ? "border-blue-600 text-blue-600 bg-blue-50" : "text-[#64748B] hover:text-[#1E293B] hover:bg-[#F8FAFC]")}><CreditCard className="h-3.5 w-3.5" /> Payment History</button>
-                  <button type="button" onClick={() => { setActiveTab("ledger"); fetchLedger(); }} className={cn("flex items-center gap-2 px-3 py-2 text-xs font-medium border-b-2 transition-colors", activeTab === "ledger" ? "border-blue-600 text-blue-600 bg-blue-50" : "text-[#64748B] hover:text-[#1E293B] hover:bg-[#F8FAFC]")}><BookOpen className="h-3.5 w-3.5" /> Student Ledger</button>
+                <div className="flex flex-wrap gap-1 border-b border-[#E2E8F0] pb-2 px-4">
+                  <button type="button" onClick={() => setActiveTab("invoices")} className={cn("flex items-center gap-2 whitespace-nowrap px-3 py-2 text-xs font-medium border-b-2 transition-colors", activeTab === "invoices" ? "border-blue-600 text-blue-600 bg-blue-50" : "text-[#64748B] hover:text-[#1E293B] hover:bg-[#F8FAFC]")}><FileText className="h-3.5 w-3.5" /> Outstanding Invoices</button>
+                  <button type="button" onClick={() => { setActiveTab("payments"); fetchPaymentHistory(); }} className={cn("flex items-center gap-2 whitespace-nowrap px-3 py-2 text-xs font-medium border-b-2 transition-colors", activeTab === "payments" ? "border-blue-600 text-blue-600 bg-blue-50" : "text-[#64748B] hover:text-[#1E293B] hover:bg-[#F8FAFC]")}><CreditCard className="h-3.5 w-3.5" /> Payment History</button>
+                  <button type="button" onClick={() => { setActiveTab("ledger"); fetchLedger(); }} className={cn("flex items-center gap-2 whitespace-nowrap px-3 py-2 text-xs font-medium border-b-2 transition-colors", activeTab === "ledger" ? "border-blue-600 text-blue-600 bg-blue-50" : "text-[#64748B] hover:text-[#1E293B] hover:bg-[#F8FAFC]")}><BookOpen className="h-3.5 w-3.5" /> Student Ledger</button>
                 </div>
                 <CardContent className="space-y-4 p-4">
                   {activeTab === "invoices" ? renderInvoicesTab() : activeTab === "payments" ? renderPaymentsTab() : renderLedgerTab()}

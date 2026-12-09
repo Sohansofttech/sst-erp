@@ -34,7 +34,21 @@ export async function POST(req: NextRequest) {
     // Fetch invoice and enforce multi-tenant isolation
     const invoice = await db.feeInvoice.findUnique({
       where: { id: invoiceId },
-      include: { student: { include: { user: true } } },
+      // Explicit legacy-safe select (include would request Stage-1 columns).
+      select: {
+        id: true,
+        institutionId: true,
+        studentId: true,
+        invoiceNumber: true,
+        title: true,
+        totalAmount: true,
+        paidAmount: true,
+        outstandingAmount: true,
+        status: true,
+        student: {
+          select: { user: { select: { name: true, email: true } } },
+        },
+      },
     });
 
     if (!invoice) {

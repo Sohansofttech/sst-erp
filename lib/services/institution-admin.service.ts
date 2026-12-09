@@ -13,6 +13,12 @@ import {
   lockFeeInvoiceForUpdate,
 } from "@/lib/db/concurrency";
 import { validateOfflinePaymentInput, resolveOfflineChannel } from "@/lib/fees/offline-collection";
+import { getReportingDayRange } from "@/lib/fees/day-boundary";
+import {
+  detectFeeSchemaCapabilities,
+  LEGACY_FEE_PAYMENT_SELECT,
+  LEGACY_FEE_RECEIPT_SELECT,
+} from "@/lib/fees/schema-capabilities";
 import { issueReceiptForPayment } from "./fee-receipt.service";
 import { assertUserRegistrationCapacity } from "@/lib/billing/user-capacity";
 import {
@@ -5620,7 +5626,25 @@ export async function getFeeInvoices(institutionId: string, studentId?: string, 
             }
           : {}),
       },
-      include: {
+      // Explicit legacy-safe select. Using `include`/no-select would make Prisma
+      // request the Stage-1 columns (fee_invoices.academicYearId,
+      // fee_payments.paymentDate, fee_receipts.amountInWords, …) and fail with
+      // P2022 on databases where the additive migration has not been applied.
+      select: {
+        id: true,
+        institutionId: true,
+        divisionId: true,
+        studentId: true,
+        enrollmentId: true,
+        invoiceNumber: true,
+        title: true,
+        totalAmount: true,
+        paidAmount: true,
+        outstandingAmount: true,
+        dueDate: true,
+        status: true,
+        createdAt: true,
+        updatedAt: true,
         student: {
           select: {
             id: true,
@@ -5648,11 +5672,22 @@ export async function getFeeInvoices(institutionId: string, studentId?: string, 
             },
           },
         },
-        items: true,
-        payments: {
-          include: {
-            receipt: true,
+        items: {
+          select: {
+            id: true,
+            invoiceId: true,
+            description: true,
+            amount: true,
           },
+        },
+        payments: {
+          select: {
+            ...LEGACY_FEE_PAYMENT_SELECT,
+            receipt: {
+              select: LEGACY_FEE_RECEIPT_SELECT,
+            },
+          },
+          orderBy: { createdAt: "desc" },
         },
       },
       orderBy: { dueDate: "asc" },
@@ -5703,7 +5738,23 @@ export async function createFeeInvoice(
           })),
         },
       },
-      include: { items: true },
+      select: {
+        id: true,
+        institutionId: true,
+        divisionId: true,
+        studentId: true,
+        enrollmentId: true,
+        invoiceNumber: true,
+        title: true,
+        totalAmount: true,
+        paidAmount: true,
+        outstandingAmount: true,
+        dueDate: true,
+        status: true,
+        createdAt: true,
+        updatedAt: true,
+        items: { select: { id: true, invoiceId: true, description: true, amount: true } },
+      },
     });
   });
 
@@ -5747,9 +5798,23 @@ export async function recordFeePayment(
 
   try {
     return await db.$transaction(async (tx) => {
+      const caps = await detectFeeSchemaCapabilities(tx);
       await lockFeeInvoiceForUpdate(tx, data.invoiceId, institutionId);
       const invoice = await tx.feeInvoice.findFirst({
         where: { id: data.invoiceId, institutionId },
+        // Legacy-safe explicit select (see getFeeInvoices for rationale).
+        select: {
+          id: true,
+          institutionId: true,
+          studentId: true,
+          invoiceNumber: true,
+          title: true,
+          status: true,
+          totalAmount: true,
+          paidAmount: true,
+          outstandingAmount: true,
+          dueDate: true,
+        },
       });
 
       if (!invoice) {
@@ -5795,11 +5860,13 @@ export async function recordFeePayment(
 
       const existingTx = await tx.feePayment.findFirst({
         where: { transactionRef: finalTransactionRef, institutionId },
+        select: LEGACY_FEE_PAYMENT_SELECT,
       });
       if (existingTx) {
         if (data.idempotencyKey && existingTx.gatewayOrderId === data.idempotencyKey) {
           const existingReceipt = await tx.feeReceipt.findUnique({
             where: { feePaymentId: existingTx.id },
+            select: LEGACY_FEE_RECEIPT_SELECT,
           });
           return {
             payment: existingTx,
@@ -5823,6 +5890,25 @@ export async function recordFeePayment(
       const paymentDate = data.paymentDate ? new Date(data.paymentDate) : new Date();
       const referenceDate = data.referenceDate ? new Date(data.referenceDate) : null;
 
+      // Only write the Stage-1 columns when the additive migration is applied.
+      // On legacy databases these fields do not exist and Prisma would emit
+      // them in the INSERT, causing P2022 and losing the payment entirely.
+      const extendedPaymentFields: Record<string, unknown> = caps.feePaymentExtended
+        ? {
+            paymentDate,
+            referenceDate,
+            referenceBank: data.referenceBank || data.methodDetails?.bankName || null,
+            paymentSource: data.paymentSource || "FEE_ENTRY",
+            collectedByUserId: data.actorUserId || null,
+            collectedByName: collectorName,
+            remarks: data.remarks || null,
+            particularsJson:
+              data.methodDetails && Object.keys(data.methodDetails).length > 0
+                ? (data.methodDetails as any)
+                : undefined,
+          }
+        : {};
+
       const payment = await tx.feePayment.create({
         data: {
           institutionId,
@@ -5835,18 +5921,11 @@ export async function recordFeePayment(
           status: isPendingVerification ? "PENDING" : "SUCCESS",
           backendVerified: !isPendingVerification,
           verifiedAt: isPendingVerification ? null : new Date(),
-          paymentDate,
-          referenceDate,
-          referenceBank: data.referenceBank || data.methodDetails?.bankName || null,
-          paymentSource: data.paymentSource || "FEE_ENTRY",
-          collectedByUserId: data.actorUserId || null,
-          collectedByName: collectorName,
-          remarks: data.remarks || null,
-          particularsJson:
-            data.methodDetails && Object.keys(data.methodDetails).length > 0
-              ? (data.methodDetails as any)
-              : undefined,
+          ...extendedPaymentFields,
         },
+        // Keep the RETURNING clause legacy-safe even when the extended columns
+        // were written, so invoices/receipts still load on older databases.
+        select: LEGACY_FEE_PAYMENT_SELECT,
       });
 
       if (isPendingVerification) {
@@ -5906,6 +5985,7 @@ export async function recordFeePayment(
           outstandingAmount: newOutstanding,
           status: newStatus,
         },
+        select: { id: true },
       });
 
       if (typeof (tx as any).$executeRaw === "function") {
@@ -5979,35 +6059,265 @@ export async function recordFeePayment(
   }
 }
 
+export async function verifyOfflineFeePayment(
+  institutionId: string,
+  data: {
+    paymentId: string;
+    actorUserId?: string;
+    verificationReference: string;
+    remarks?: string;
+    verifiedAt?: string | Date;
+  }
+) {
+  if (!data.paymentId) {
+    throw new Error("Payment ID is required for verification.");
+  }
+  const verificationReference = (data.verificationReference || "").trim();
+  if (verificationReference.length < 3) {
+    throw new Error(
+      "A verification reference (bank / UPI / POS reference) is required."
+    );
+  }
+  if (verificationReference.length > 200) {
+    throw new Error("Verification reference is too long.");
+  }
+
+  const result = await db.$transaction(async (tx) => {
+    const caps = await detectFeeSchemaCapabilities(tx);
+    await acquireInstitutionAdvisoryLock(tx, institutionId, "fee_payment_verify");
+
+    // Legacy-safe explicit select (see getFeeInvoices for rationale).
+    const payment = await tx.feePayment.findFirst({
+      where: { id: data.paymentId, institutionId },
+      select: LEGACY_FEE_PAYMENT_SELECT,
+    });
+    if (!payment) {
+      throw new Error("Payment not found for this institution.");
+    }
+
+    if (payment.status === "SUCCESS" && payment.backendVerified) {
+      const existingReceipt = await tx.feeReceipt.findUnique({
+        where: { feePaymentId: payment.id },
+        select: LEGACY_FEE_RECEIPT_SELECT,
+      });
+      return {
+        payment,
+        receipt: existingReceipt,
+        status: "SUCCESS" as const,
+        alreadyProcessed: true,
+        studentId: payment.studentId,
+        invoiceNumber: null as string | null,
+        invoiceTitle: null as string | null,
+        previousPaid: null as number | null,
+        remainingBalance: null as number | null,
+      };
+    }
+
+    if (payment.status !== "PENDING") {
+      throw new Error(
+        `Only PENDING payments can be verified (current status: ${payment.status}).`
+      );
+    }
+
+    const methodChannel = resolveOfflineChannel(payment.paymentMethod);
+    if (methodChannel === "CASH") {
+      throw new Error("Cash payments settle immediately and cannot be verified.");
+    }
+    if (!methodChannel) {
+      throw new Error("This payment method cannot be verified offline.");
+    }
+
+    await lockFeeInvoiceForUpdate(tx, payment.invoiceId, institutionId);
+    const invoice = await tx.feeInvoice.findFirst({
+      where: { id: payment.invoiceId, institutionId },
+      select: {
+        id: true,
+        institutionId: true,
+        studentId: true,
+        invoiceNumber: true,
+        title: true,
+        totalAmount: true,
+        paidAmount: true,
+        outstandingAmount: true,
+        status: true,
+      },
+    });
+    if (!invoice) {
+      throw new Error("Fee invoice not found for this institution.");
+    }
+    if (invoice.status === "CANCELLED" || invoice.status === "VOID") {
+      throw new Error("Invoice is not eligible for collection.");
+    }
+    if (invoice.status === "PAID" || invoice.outstandingAmount <= 0) {
+      throw new Error("Invoice is already fully settled.");
+    }
+
+    const amount = Number(payment.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error("Payment amount is invalid.");
+    }
+    if (amount > invoice.outstandingAmount + 0.001) {
+      throw new Error("Payment amount exceeds the invoice's remaining balance.");
+    }
+
+    // Prevent two successful payments sharing a reference within the tenant.
+    const conflicting = await tx.feePayment.findFirst({
+      where: {
+        institutionId,
+        transactionRef: payment.transactionRef,
+        status: "SUCCESS",
+        NOT: { id: payment.id },
+      },
+      select: { id: true },
+    });
+    if (conflicting) {
+      throw new Error(
+        "Another successful payment already uses this transaction reference."
+      );
+    }
+
+    const verifiedAt = data.verifiedAt ? new Date(data.verifiedAt) : new Date();
+    const updatedPayment = await tx.feePayment.update({
+      where: { id: payment.id },
+      data: {
+        status: "SUCCESS",
+        backendVerified: true,
+        verifiedAt,
+        ...(caps.feePaymentExtended
+          ? {
+              paymentDate: verifiedAt,
+              paymentSource: "OFFLINE_VERIFIED",
+              remarks: data.remarks || undefined,
+            }
+          : {}),
+      },
+      select: LEGACY_FEE_PAYMENT_SELECT,
+    });
+
+    const previousPaid = invoice.paidAmount;
+    const newPaid = Math.min(invoice.totalAmount, previousPaid + amount);
+    const newOutstanding = Math.max(0, invoice.totalAmount - newPaid);
+    const newStatus = newOutstanding === 0 ? "PAID" : "PARTIAL";
+
+    await tx.feeInvoice.update({
+      where: { id: invoice.id },
+      data: {
+        paidAmount: newPaid,
+        outstandingAmount: newOutstanding,
+        status: newStatus,
+      },
+      select: { id: true },
+    });
+
+    // Exactly one receipt per payment, even on retries.
+    const receipt = await issueReceiptForPayment(tx, {
+      institutionId,
+      feePaymentId: payment.id,
+      amountPaid: amount,
+      paymentMode: updatedPayment.paymentMethod,
+      issuedAt: verifiedAt,
+      generatedByName: "Offline Verification",
+    });
+
+    if (typeof (tx as any).$executeRaw === "function") {
+      await recordAuditLog(tx, {
+        institutionId,
+        userId: data.actorUserId || "admin",
+        action: "OFFLINE_FEE_PAYMENT_CONFIRMED",
+        entityType: "FEE_PAYMENT",
+        entityId: payment.id,
+        newValuesJson: JSON.stringify({
+          invoiceId: invoice.id,
+          invoiceNumber: invoice.invoiceNumber,
+          studentId: invoice.studentId,
+          receiptNumber: receipt.receiptNumber,
+          amount,
+          previousPaid,
+          remainingBalance: newOutstanding,
+          paymentMethod: updatedPayment.paymentMethod,
+          transactionRef: payment.transactionRef,
+          verificationReference,
+          remarks: data.remarks || null,
+          verifiedByUserId: data.actorUserId || null,
+        }),
+      });
+    }
+
+    return {
+      payment: updatedPayment,
+      receipt,
+      status: "SUCCESS" as const,
+      alreadyProcessed: false,
+      studentId: invoice.studentId,
+      invoiceNumber: invoice.invoiceNumber,
+      invoiceTitle: invoice.title,
+      previousPaid,
+      remainingBalance: newOutstanding,
+    };
+  });
+
+  if (!result.alreadyProcessed && result.receipt) {
+    await notifyStudentAndParents({
+      institutionId,
+      studentIds: [result.studentId],
+      title: `Fee Payment Verified: ${result.receipt.receiptNumber}`,
+      message: `Payment of ₹${Number(result.payment.amount).toLocaleString(
+        "en-IN"
+      )} for ${result.invoiceTitle || "fee invoice"} has been verified and receipt ${
+        result.receipt.receiptNumber
+      } generated.`,
+      category: "FEE",
+    });
+  }
+
+  return result;
+}
+
 export async function getDailyFeeCollectionSummary(
   institutionId: string,
   dateStr?: string,
   divisionId?: string
 ) {
-  const targetDate = dateStr && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)
-    ? dateStr
-    : new Date().toISOString().slice(0, 10);
-  const dayStart = new Date(`${targetDate}T00:00:00.000Z`);
-  const dayEnd = new Date(`${targetDate}T23:59:59.999Z`);
+  // Report in Asia/Kolkata so a payment made at 02:00 IST counts for that
+  // local day rather than the previous UTC day.
+  const dayRange = getReportingDayRange(dateStr);
+  const targetDate = dayRange.date;
+  const dayStart = dayRange.start;
+  const dayEnd = dayRange.end;
 
-  const baseWhere: any = {
+  const divisionWhere = divisionId
+    ? {
+        invoice: {
+          OR: [
+            { divisionId },
+            { divisionId: null, student: { currentDivisionId: divisionId } },
+          ],
+        },
+      }
+    : {};
+
+  // Success is recognised on the verification timestamp (when the money was
+  // authorised), falling back to creation time for legacy rows that predate
+  // verifiedAt. Pending/failed attempts are reported on creation time.
+  const confirmedWhere: any = {
+    institutionId,
+    status: "SUCCESS",
+    ...divisionWhere,
+    OR: [
+      { verifiedAt: { gte: dayStart, lte: dayEnd } },
+      { verifiedAt: null, createdAt: { gte: dayStart, lte: dayEnd } },
+    ],
+  };
+
+  const attemptWhere: any = {
     institutionId,
     createdAt: { gte: dayStart, lte: dayEnd },
-    ...(divisionId
-      ? {
-          invoice: {
-            OR: [
-              { divisionId },
-              { divisionId: null, student: { currentDivisionId: divisionId } },
-            ],
-          },
-        }
-      : {}),
+    ...divisionWhere,
   };
 
   const [confirmedPayments, pendingOrFailedCount, auditEntries] = await Promise.all([
     db.feePayment.findMany({
-      where: { ...baseWhere, status: "SUCCESS" },
+      where: confirmedWhere,
       select: {
         id: true,
         amount: true,
@@ -6017,7 +6327,7 @@ export async function getDailyFeeCollectionSummary(
       },
     }),
     db.feePayment.count({
-      where: { ...baseWhere, status: { in: ["PENDING", "FAILED"] } },
+      where: { ...attemptWhere, status: { in: ["PENDING", "FAILED"] } },
     }),
     db.auditLog.findMany({
       where: {
@@ -6055,6 +6365,8 @@ export async function getDailyFeeCollectionSummary(
     if (channel === "CASH") totalCash += amt;
     else if (channel === "CARD") totalCard += amt;
     else if (channel === "UPI") totalUpi += amt;
+    // Cheques, demand drafts, bank transfers and any unknown methods settle
+    // into "other online" so the bucket totals always add up to the collection.
     else totalOtherOnline += amt;
 
     const cashier = cashierByPaymentId.get(p.id);
@@ -6178,7 +6490,23 @@ export async function assignFeeStructure(
             })),
           },
         },
-        include: { items: true },
+        select: {
+        id: true,
+        institutionId: true,
+        divisionId: true,
+        studentId: true,
+        enrollmentId: true,
+        invoiceNumber: true,
+        title: true,
+        totalAmount: true,
+        paidAmount: true,
+        outstandingAmount: true,
+        dueDate: true,
+        status: true,
+        createdAt: true,
+        updatedAt: true,
+        items: { select: { id: true, invoiceId: true, description: true, amount: true } },
+      },
       });
       list.push(inv);
     }
@@ -6237,6 +6565,17 @@ export async function applyFeeConcession(
     await lockFeeInvoiceForUpdate(tx, data.invoiceId, institutionId);
     const invoice = await tx.feeInvoice.findFirst({
       where: { id: data.invoiceId, institutionId },
+      select: {
+        id: true,
+        institutionId: true,
+        studentId: true,
+        invoiceNumber: true,
+        title: true,
+        totalAmount: true,
+        paidAmount: true,
+        outstandingAmount: true,
+        status: true,
+      },
     });
 
     if (!invoice) {
@@ -6262,7 +6601,21 @@ export async function applyFeeConcession(
         outstandingAmount: newOutstanding,
         status: newStatus,
       },
-      include: { items: true, payments: true },
+      select: {
+        id: true,
+        institutionId: true,
+        studentId: true,
+        invoiceNumber: true,
+        title: true,
+        totalAmount: true,
+        paidAmount: true,
+        outstandingAmount: true,
+        dueDate: true,
+        status: true,
+        createdAt: true,
+        items: { select: { id: true, invoiceId: true, description: true, amount: true } },
+        payments: { select: LEGACY_FEE_PAYMENT_SELECT },
+      },
     });
 
     await recordAuditLog(tx, {
@@ -6694,7 +7047,11 @@ export async function processFeeRefund(
     await acquireInstitutionAdvisoryLock(tx, institutionId, "fee_refund");
     const payment = await tx.feePayment.findFirst({
       where: { id: data.paymentId, institutionId },
-      include: { invoice: true, student: true },
+      // Explicit legacy-safe select (include would request Stage-1 columns).
+      select: {
+        ...LEGACY_FEE_PAYMENT_SELECT,
+        student: { select: { id: true, fullName: true } },
+      },
     });
     if (!payment) {
       throw new Error("Fee payment not found or does not belong to this institution.");
@@ -6703,12 +7060,23 @@ export async function processFeeRefund(
       throw new Error("Only successful payments can be refunded.");
     }
     if (data.amount > payment.amount) {
-      throw new Error(`Refund amount (â‚¹${data.amount}) exceeds original payment (â‚¹${payment.amount}).`);
+      throw new Error(`Refund amount (₹${data.amount}) exceeds original payment (₹${payment.amount}).`);
     }
 
     await lockFeeInvoiceForUpdate(tx, payment.invoiceId, institutionId);
     const lockedInvoice = await tx.feeInvoice.findFirst({
       where: { id: payment.invoiceId, institutionId },
+      select: {
+        id: true,
+        institutionId: true,
+        studentId: true,
+        invoiceNumber: true,
+        title: true,
+        totalAmount: true,
+        paidAmount: true,
+        outstandingAmount: true,
+        status: true,
+      },
     });
     if (!lockedInvoice) {
       throw new Error("Fee invoice not found or does not belong to this institution.");
@@ -6721,9 +7089,10 @@ export async function processFeeRefund(
       .filter((r: any) => r.paymentId === payment.id)
       .reduce((sum: number, r: any) => sum + Number(r.amount || 0), 0);
 
-    if (alreadyRefunded + data.amount > payment.amount) {
+    const totalRefundedAfter = alreadyRefunded + Number(data.amount);
+    if (totalRefundedAfter > Number(payment.amount) + 0.001) {
       throw new Error(
-        `Total refunded (â‚¹${alreadyRefunded + data.amount}) exceeds payment amount (â‚¹${payment.amount}).`
+        `Total refunded (₹${totalRefundedAfter}) exceeds payment amount (₹${payment.amount}).`
       );
     }
 
@@ -6739,8 +7108,10 @@ export async function processFeeRefund(
         outstandingAmount: newOutstanding,
         status: newStatus,
       },
+      select: { id: true },
     });
 
+    const grossPaymentAmount = Number(payment.amount);
     const refundRecord = {
       id: crypto.randomUUID(),
       paymentId: payment.id,
@@ -6753,6 +7124,12 @@ export async function processFeeRefund(
       refundMode: data.refundMode || payment.paymentMethod,
       processedBy: data.actorUserId || "ACCOUNTANT",
       createdAt: new Date().toISOString(),
+      // Reconciliation metadata: lets the ledger and dashboards reconcile
+      // partial vs full refunds without mutating the original payment row.
+      grossPaymentAmount,
+      totalRefundedAfter,
+      netPaymentAmount: Math.max(0, grossPaymentAmount - totalRefundedAfter),
+      refundStatus: totalRefundedAfter + 0.001 >= grossPaymentAmount ? "FULL" : "PARTIAL",
     };
 
     const nextRefunds = [refundRecord, ...existingRefunds];

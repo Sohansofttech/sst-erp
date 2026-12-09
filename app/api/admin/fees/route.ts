@@ -22,6 +22,7 @@ import {
   processFeeRefund,
 } from "@/lib/services/institution-admin.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
+import { parseOfflineCollectionRequest } from "@/lib/services/fee-collection.service";
 
 
 export async function GET(req: NextRequest) {
@@ -206,7 +207,19 @@ export async function POST(req: NextRequest) {
       const [invoice, upiConfig, institution] = await Promise.all([
         db.feeInvoice.findFirst({
           where: { id: body.invoiceId, institutionId },
-          include: { student: { select: { id: true, fullName: true, admissionNumber: true } } },
+          // Explicit legacy-safe select (an `include` would request Stage-1
+          // invoice columns such as academicYearId that may not exist yet).
+          select: {
+            id: true,
+            invoiceNumber: true,
+            title: true,
+            totalAmount: true,
+            paidAmount: true,
+            outstandingAmount: true,
+            status: true,
+            dueDate: true,
+            student: { select: { id: true, fullName: true, admissionNumber: true } },
+          },
         }),
         PaymentGatewayService.getInstitutionUpiConfig(institutionId),
         db.institution.findUnique({ where: { id: institutionId }, select: { name: true } }),
@@ -253,38 +266,34 @@ export async function POST(req: NextRequest) {
     }
 
     // 3. Record Offline / Authorized Payment
+    //
+    // Kept for backwards compatibility, but it now delegates to the same
+    // parser + `recordFeePayment` write path as the canonical
+    // `/api/admin/fees/collection` endpoint. This guarantees identical
+    // reference validation, pending-verification behaviour and receipts, and
+    // prevents a second, weaker payment write path from drifting.
     if (body.type === "PAYMENT") {
-      if (!body.invoiceId || !body.studentId || !body.amount || !body.paymentMethod) {
-        return NextResponse.json(
-          { success: false, error: "Invoice ID, student ID, amount, and payment method required." },
-          { status: 400 }
-        );
-      }
-
-      const methodUpper = String(body.paymentMethod).trim().toUpperCase();
-      const txRef = typeof body.transactionRef === "string" && body.transactionRef.trim()
-        ? body.transactionRef.trim()
-        : methodUpper === "CASH"
-          ? `CASH-${Date.now()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`
-          : "";
+      const request = parseOfflineCollectionRequest(body);
       const paymentResult = await recordFeePayment(institutionId, {
-        invoiceId: body.invoiceId,
-        studentId: body.studentId,
-        amount: parseFloat(body.amount),
-        paymentMethod: body.paymentMethod,
-        transactionRef: txRef,
+        invoiceId: request.invoiceId,
+        studentId: request.studentId,
+        amount: request.amount,
+        paymentMethod: request.paymentMethod,
+        transactionRef: request.transactionRef,
         actorUserId: userId,
-        remarks: typeof body.remarks === "string" ? body.remarks.trim() : undefined,
-        terminalId: typeof body.terminalId === "string" ? body.terminalId.trim() : undefined,
-        cardNetwork: typeof body.cardNetwork === "string" ? body.cardNetwork.trim() : undefined,
-        authCode: typeof body.authCode === "string" ? body.authCode.trim() : undefined,
+        remarks: request.remarks || undefined,
         confirmed: body.confirmed !== undefined ? Boolean(body.confirmed) : true,
-        idempotencyKey: typeof body.idempotencyKey === "string" ? body.idempotencyKey.trim() : undefined,
+        idempotencyKey: request.idempotencyKey,
+        pendingVerification: request.paymentMethod !== "CASH",
+        methodDetails: request.methodDetails,
       });
 
       return NextResponse.json({
         success: true,
-        message: "Payment successfully recorded and receipt generated.",
+        message:
+          paymentResult.status === "SUCCESS"
+            ? "Payment successfully recorded and receipt generated."
+            : "Payment recorded as pending verification. No receipt has been issued.",
         data: paymentResult,
       });
     }

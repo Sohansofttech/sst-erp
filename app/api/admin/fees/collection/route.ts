@@ -10,28 +10,14 @@ import { isValidUuid } from "@/lib/utils/credential-helpers";
 import {
   FeeCollectionError,
   getFeeCollectionStudentDetails,
-  parseAmountInPaise,
+  parseOfflineCollectionRequest,
   searchFeeCollectionStudents,
 } from "@/lib/services/fee-collection.service";
 import { recordFeePayment } from "@/lib/services/institution-admin.service";
 
-const paymentMethods = new Set([
-  "CASH",
-  "UPI",
-  "CARD_POS",
-  "CHEQUE",
-  "BANK_TRANSFER",
-]);
-
 function readText(value: unknown, maxLength = 160) {
   if (typeof value !== "string") return "";
   return value.trim().slice(0, maxLength);
-}
-
-function validDate(value: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const date = new Date(`${value}T00:00:00.000Z`);
-  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 export async function GET(req: NextRequest) {
@@ -99,76 +85,23 @@ export async function POST(req: NextRequest) {
     });
     await requireWriteReq(req, institutionId);
     const body = await req.json();
-    const studentId = readText(body.studentId, 64);
-    const invoiceId = readText(body.invoiceId, 64);
-    const paymentMethod = readText(body.paymentMethod, 24).toUpperCase();
-    const amountPaise = parseAmountInPaise(body.amount);
-    const idempotencyKey = readText(body.idempotencyKey, 120);
-    const remarks = readText(body.remarks, 500);
-    const details =
-      body.methodDetails && typeof body.methodDetails === "object"
-        ? body.methodDetails
-        : {};
-
-    if (!studentId || !invoiceId || !paymentMethods.has(paymentMethod)) {
-      throw new FeeCollectionError("Student, invoice, and a valid payment method are required.", 400);
-    }
-    if (!isValidUuid(studentId) || !isValidUuid(invoiceId)) {
-      throw new FeeCollectionError("Invalid student or invoice ID.", 400);
-    }
-    if (!amountPaise) {
-      throw new FeeCollectionError("Enter a valid payment amount greater than zero with up to two decimals.", 400);
-    }
-
-    const methodDetails: Record<string, string> = {};
-    let transactionRef = "";
-    if (paymentMethod === "CASH") {
-      methodDetails.counterReference = readText(details.counterReference, 120);
-      transactionRef =
-        methodDetails.counterReference ||
-        (idempotencyKey ? `CASH-${idempotencyKey}` : "");
-    } else if (paymentMethod === "UPI" || paymentMethod === "CARD_POS" || paymentMethod === "BANK_TRANSFER") {
-      methodDetails.reference = readText(details.reference, 120);
-      if (!methodDetails.reference) {
-        throw new FeeCollectionError("A transaction or bank reference is required for this payment method.", 400);
-      }
-      if (paymentMethod === "BANK_TRANSFER") {
-        methodDetails.transferDate = readText(details.transferDate, 10);
-        methodDetails.bankName = readText(details.bankName, 100);
-        if (!validDate(methodDetails.transferDate)) {
-          throw new FeeCollectionError("Enter a valid bank transfer date.", 400);
-        }
-      }
-      transactionRef = `${paymentMethod}-${methodDetails.reference}`;
-    } else {
-      methodDetails.chequeNumber = readText(details.chequeNumber, 64);
-      methodDetails.bankName = readText(details.bankName, 100);
-      methodDetails.chequeDate = readText(details.chequeDate, 10);
-      if (
-        !methodDetails.chequeNumber ||
-        !methodDetails.bankName ||
-        !validDate(methodDetails.chequeDate)
-      ) {
-        throw new FeeCollectionError("Cheque number, bank name, and a valid cheque date are required.", 400);
-      }
-      transactionRef = `CHEQUE-${methodDetails.chequeNumber}`;
-    }
-
-    if (!transactionRef || transactionRef.length > 200) {
-      throw new FeeCollectionError("A valid payment reference is required.", 400);
-    }
+    // Canonical validation shared with the legacy `/api/admin/fees` PAYMENT
+    // action. Never trust client amounts or payment status.
+    const request = parseOfflineCollectionRequest(body);
 
     const result = await recordFeePayment(institutionId, {
-      invoiceId,
-      studentId,
-      amount: amountPaise / 100,
-      paymentMethod,
-      transactionRef,
+      invoiceId: request.invoiceId,
+      studentId: request.studentId,
+      amount: request.amount,
+      paymentMethod: request.paymentMethod,
+      transactionRef: request.transactionRef,
       actorUserId: userId,
-      remarks,
-      idempotencyKey: idempotencyKey || undefined,
-      pendingVerification: paymentMethod !== "CASH",
-      methodDetails,
+      remarks: request.remarks,
+      idempotencyKey: request.idempotencyKey,
+      // UPI/card/cheque/bank transfer stay PENDING until an authorised
+      // verification step; cash settles immediately.
+      pendingVerification: request.paymentMethod !== "CASH",
+      methodDetails: request.methodDetails,
     });
 
     return NextResponse.json({

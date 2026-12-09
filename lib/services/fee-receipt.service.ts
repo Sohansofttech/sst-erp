@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import db from "@/lib/db";
 import { amountInWords } from "@/lib/fees/amount-in-words";
+import { LEGACY_FEE_RECEIPT_SELECT } from "@/lib/fees/schema-capabilities";
 
 /**
  * Centralised institution-scoped fee receipt configuration, numbering and
@@ -334,9 +335,22 @@ export async function issueReceiptForPayment(
   tx: any,
   input: IssueReceiptInput
 ): Promise<any> {
+  // Probe first so the idempotency lookup never requests Stage-1 snapshot
+  // columns on a pre-migration database (which would throw P2022).
+  const supportsSnapshot = await feeReceiptSnapshotSupported(tx);
+
   if (typeof tx?.feeReceipt?.findUnique === "function") {
     const existing = await tx.feeReceipt.findUnique({
       where: { feePaymentId: input.feePaymentId },
+      select: supportsSnapshot
+        ? {
+            ...LEGACY_FEE_RECEIPT_SELECT,
+            copyMode: true,
+            generatedByName: true,
+            amountInWords: true,
+            signatureAssetId: true,
+          }
+        : LEGACY_FEE_RECEIPT_SELECT,
     });
     if (existing) return existing;
   }
@@ -368,9 +382,10 @@ export async function issueReceiptForPayment(
       input.signatureAssetId ?? config.defaultSignatureAssetId ?? null,
   };
 
-  const supportsSnapshot = await feeReceiptSnapshotSupported(tx);
   return tx.feeReceipt.create({
     data: supportsSnapshot ? { ...baseData, ...snapshotData } : baseData,
+    // Keep the RETURNING clause legacy-safe on older databases.
+    select: LEGACY_FEE_RECEIPT_SELECT,
   });
 }
 

@@ -5,6 +5,10 @@ import crypto from "crypto";
 import { PaymentGatewayService } from "./payment-gateway.service";
 import { RazorpayAdapter } from "./payments/razorpay.adapter";
 import { lockFeeInvoiceForUpdate } from "@/lib/db/concurrency";
+import {
+  detectFeeSchemaCapabilities,
+  LEGACY_FEE_PAYMENT_SELECT,
+} from "@/lib/fees/schema-capabilities";
 import { issueReceiptForPayment } from "./fee-receipt.service";
 
 export interface VerifyPaymentInput {
@@ -54,7 +58,19 @@ export async function verifyAndProcessPayment(input: VerifyPaymentInput) {
   // 1. Fetch invoice and verify tenant & ownership
   const invoice = await db.feeInvoice.findUnique({
     where: { id: invoiceId },
-    include: { student: { include: { user: true } } },
+    // Explicit legacy-safe select (an `include` would request Stage-1 columns).
+    select: {
+      id: true,
+      institutionId: true,
+      studentId: true,
+      invoiceNumber: true,
+      title: true,
+      totalAmount: true,
+      paidAmount: true,
+      outstandingAmount: true,
+      status: true,
+      student: { select: { userId: true } },
+    },
   });
 
   if (!invoice) {
@@ -81,6 +97,7 @@ export async function verifyAndProcessPayment(input: VerifyPaymentInput) {
   // Ensure transactionRef is unique within the institution and not previously used
   const existingTxn = await db.feePayment.findFirst({
     where: { institutionId, transactionRef: gatewayTransactionId },
+    select: { id: true },
   });
 
   if (existingTxn) {
@@ -137,10 +154,22 @@ export async function verifyAndProcessPayment(input: VerifyPaymentInput) {
 
   // 3. Process payment and generate receipt inside a row-locked transaction
   const result = await db.$transaction(async (tx) => {
+    const caps = await detectFeeSchemaCapabilities(tx);
     await lockFeeInvoiceForUpdate(tx, invoiceId, institutionId);
 
     const lockedInvoice = await tx.feeInvoice.findFirst({
       where: { id: invoiceId, institutionId, studentId },
+      select: {
+        id: true,
+        institutionId: true,
+        studentId: true,
+        invoiceNumber: true,
+        title: true,
+        totalAmount: true,
+        paidAmount: true,
+        outstandingAmount: true,
+        status: true,
+      },
     });
     if (!lockedInvoice) {
       throw new Error("Fee invoice not found.");
@@ -174,9 +203,11 @@ export async function verifyAndProcessPayment(input: VerifyPaymentInput) {
         status: "SUCCESS",
         backendVerified: true,
         verifiedAt: new Date(),
-        paymentDate: new Date(),
-        paymentSource: "ONLINE",
+        ...(caps.feePaymentExtended
+          ? { paymentDate: new Date(), paymentSource: "ONLINE" }
+          : {}),
       },
+      select: LEGACY_FEE_PAYMENT_SELECT,
     });
 
     // Update invoice balance from locked row
@@ -191,6 +222,7 @@ export async function verifyAndProcessPayment(input: VerifyPaymentInput) {
         outstandingAmount: newOutstanding,
         status: newStatus,
       },
+      select: { id: true },
     });
 
     // Generate receipt through the shared institution-scoped receipt engine.
@@ -199,7 +231,7 @@ export async function verifyAndProcessPayment(input: VerifyPaymentInput) {
       feePaymentId: payment.id,
       amountPaid: amount,
       paymentMode: paymentMethod,
-      issuedAt: payment.paymentDate || new Date(),
+      issuedAt: new Date(),
       generatedByName: "Online Payment",
     });
 

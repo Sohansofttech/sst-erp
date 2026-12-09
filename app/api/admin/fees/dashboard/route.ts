@@ -6,6 +6,7 @@ import {
 } from "@/lib/security/admin-auth";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import { requireReadReq } from "@/lib/security/support-access";
+import { getReportingDayRange } from "@/lib/fees/day-boundary";
 
 export async function GET(req: NextRequest) {
   try {
@@ -14,11 +15,9 @@ export async function GET(req: NextRequest) {
     });
     await requireReadReq(req, institutionId);
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const todayStart = new Date(today);
-    const todayEnd = new Date(today);
-    todayEnd.setHours(23, 59, 59, 999);
+    const today = getReportingDayRange();
+    const todayStart = today.start;
+    const todayEnd = today.end;
 
     const [
       todayPayments,

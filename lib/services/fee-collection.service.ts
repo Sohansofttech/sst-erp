@@ -1,11 +1,162 @@
 import type { Prisma } from "@prisma/client";
 import db from "@/lib/db";
+import { isValidUuid } from "@/lib/utils/credential-helpers";
 
 export class FeeCollectionError extends Error {
   constructor(message: string, public readonly statusCode: number) {
     super(message);
     this.name = "FeeCollectionError";
   }
+}
+
+const OFFLINE_PAYMENT_METHODS = new Set([
+  "CASH",
+  "UPI",
+  "CARD_POS",
+  "CHEQUE",
+  "BANK_TRANSFER",
+]);
+
+// Accept legacy/canonical spellings from older clients but always persist the
+// canonical method understood by the single write path.
+const PAYMENT_METHOD_ALIASES: Record<string, string> = {
+  CARD: "CARD_POS",
+  CREDIT_CARD: "CARD_POS",
+  DEBIT_CARD: "CARD_POS",
+  POS: "CARD_POS",
+  NET_BANKING: "BANK_TRANSFER",
+  NETBANKING: "BANK_TRANSFER",
+  NEFT: "BANK_TRANSFER",
+  RTGS: "BANK_TRANSFER",
+  IMPS: "BANK_TRANSFER",
+  DD: "CHEQUE",
+  DEMAND_DRAFT: "CHEQUE",
+};
+
+export function normalizeOfflinePaymentMethod(value: unknown): string {
+  const raw = typeof value === "string" ? value.trim().toUpperCase() : "";
+  return PAYMENT_METHOD_ALIASES[raw] || raw;
+}
+
+function readText(value: unknown, maxLength = 160): string {
+  if (typeof value !== "string") return "";
+  return value.trim().slice(0, maxLength);
+}
+
+function isValidDateOnly(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+export interface OfflineCollectionRequest {
+  studentId: string;
+  invoiceId: string;
+  paymentMethod: string;
+  /** Amount in rupees (2-decimal precision enforced). */
+  amount: number;
+  idempotencyKey?: string;
+  remarks: string;
+  methodDetails: Record<string, string>;
+  transactionRef: string;
+}
+
+/**
+ * Single parser shared by `/api/admin/fees/collection` (canonical) and the
+ * legacy `/api/admin/fees` PAYMENT action. Keeping one parser guarantees both
+ * entry points enforce the same reference/amount rules and feed the same
+ * `recordFeePayment` write path.
+ */
+export function parseOfflineCollectionRequest(body: any): OfflineCollectionRequest {
+  const studentId = readText(body?.studentId, 64);
+  const invoiceId = readText(body?.invoiceId, 64);
+  const paymentMethod = normalizeOfflinePaymentMethod(body?.paymentMethod);
+  const amountPaise = parseAmountInPaise(body?.amount);
+  const idempotencyKey = readText(body?.idempotencyKey, 120) || undefined;
+  const remarks = readText(body?.remarks, 500);
+  const rawDetails =
+    body?.methodDetails && typeof body.methodDetails === "object"
+      ? body.methodDetails
+      : {};
+  // Backwards compatibility for older clients that sent a bare transactionRef.
+  const directRef = readText(body?.transactionRef, 200);
+
+  if (!studentId || !invoiceId || !paymentMethod) {
+    throw new FeeCollectionError(
+      "Student, invoice, and a valid payment method are required.",
+      400,
+    );
+  }
+  if (!isValidUuid(studentId) || !isValidUuid(invoiceId)) {
+    throw new FeeCollectionError("Invalid student or invoice ID.", 400);
+  }
+  if (!OFFLINE_PAYMENT_METHODS.has(paymentMethod)) {
+    throw new FeeCollectionError("Unsupported payment method.", 400);
+  }
+  if (!amountPaise) {
+    throw new FeeCollectionError(
+      "Enter a valid payment amount greater than zero with up to two decimals.",
+      400,
+    );
+  }
+
+  const methodDetails: Record<string, string> = {};
+  let transactionRef = "";
+
+  if (paymentMethod === "CASH") {
+    methodDetails.counterReference =
+      readText(rawDetails.counterReference, 120) || directRef;
+    transactionRef =
+      methodDetails.counterReference ||
+      (idempotencyKey ? `CASH-${idempotencyKey}` : "");
+  } else if (paymentMethod === "CHEQUE") {
+    methodDetails.chequeNumber =
+      readText(rawDetails.chequeNumber, 64) || directRef;
+    methodDetails.bankName = readText(rawDetails.bankName, 100);
+    methodDetails.chequeDate = readText(rawDetails.chequeDate, 10);
+    if (
+      !methodDetails.chequeNumber ||
+      !methodDetails.bankName ||
+      !isValidDateOnly(methodDetails.chequeDate)
+    ) {
+      throw new FeeCollectionError(
+        "Cheque number, bank name, and a valid cheque date are required.",
+        400,
+      );
+    }
+    transactionRef = `CHEQUE-${methodDetails.chequeNumber}`;
+  } else {
+    methodDetails.reference = readText(rawDetails.reference, 120) || directRef;
+    if (!methodDetails.reference) {
+      throw new FeeCollectionError(
+        "A transaction or bank reference is required for this payment method.",
+        400,
+      );
+    }
+    if (paymentMethod === "BANK_TRANSFER") {
+      methodDetails.transferDate = readText(rawDetails.transferDate, 10);
+      methodDetails.bankName = readText(rawDetails.bankName, 100);
+      if (!isValidDateOnly(methodDetails.transferDate)) {
+        throw new FeeCollectionError("Enter a valid bank transfer date.", 400);
+      }
+    }
+    transactionRef = `${paymentMethod}-${methodDetails.reference}`;
+  }
+
+  if (!transactionRef || transactionRef.length > 200) {
+    throw new FeeCollectionError("A valid payment reference is required.", 400);
+  }
+
+  return {
+    studentId,
+    invoiceId,
+    paymentMethod,
+    amount: amountPaise / 100,
+    idempotencyKey,
+    remarks,
+    methodDetails,
+    transactionRef,
+  };
 }
 
 export function parseAmountInPaise(value: unknown) {
@@ -298,8 +449,24 @@ export async function getFeeCollectionStudentDetails(
       },
       feeInvoices: {
         where: { institutionId },
-        include: {
-          items: true,
+        // Explicit legacy-safe select: an `include` would make Prisma request
+        // Stage-1 invoice columns (e.g. academicYearId) that do not exist until
+        // the additive fee migration is applied, failing with P2022.
+        select: {
+          id: true,
+          institutionId: true,
+          invoiceNumber: true,
+          title: true,
+          totalAmount: true,
+          paidAmount: true,
+          outstandingAmount: true,
+          dueDate: true,
+          status: true,
+          createdAt: true,
+          updatedAt: true,
+          items: {
+            select: { id: true, invoiceId: true, description: true, amount: true },
+          },
           payments: {
             where: { institutionId },
             orderBy: { createdAt: "desc" },
