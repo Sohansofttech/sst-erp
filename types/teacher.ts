@@ -616,6 +616,7 @@ export interface LogBookEntry {
   teachingMethod:
     | "Lecture"
     | "Lab Demo"
+    | "Lab Demonstration"
     | "Interactive"
     | "Activity"
     | "Assessment"

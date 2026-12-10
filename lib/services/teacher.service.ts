@@ -1356,8 +1356,26 @@ export async function getTeacherProfile(
     ? `dept-${teacher.department.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`
     : "dept-general"
 
+  let assignedSectionLabel: string | undefined
+  if (isUuid(institutionId) && isUuid(teacher.id)) {
+    try {
+      const secRows: Array<{ className: string; sectionName: string }> = await prisma.$queryRaw`
+        SELECT c.name AS "className", s.name AS "sectionName"
+        FROM "Section" s
+        JOIN "Class" c ON c.id = s."classId"
+        WHERE s."institutionId" = ${institutionId}::uuid
+          AND s."classTeacherStaffId" = ${teacher.id}::uuid
+          AND s.status = 'ACTIVE'
+        LIMIT 1
+      `
+      if (secRows?.[0]) {
+        assignedSectionLabel = `${secRows[0].className} - ${secRows[0].sectionName}`
+      }
+    } catch {}
+  }
+
   const hasClassTeacherDesignation = Boolean(
-    teacher.designation?.toLowerCase().includes("class teacher")
+    teacher.designation?.toLowerCase().includes("class teacher") || assignedSectionLabel
   )
 
   return {
@@ -1376,7 +1394,7 @@ export async function getTeacherProfile(
     experienceYears: (teacher as any).experienceYears ?? 0,
     joiningDate: teacher.createdAt ? new Date(teacher.createdAt).toISOString().split("T")[0] : "",
     isClassTeacher: hasClassTeacherDesignation,
-    classTeacherOf: (teacher as any).homeroomClass || (teacher as any).classTeacherOf || (hasClassTeacherDesignation ? "Assigned Section" : undefined),
+    classTeacherOf: assignedSectionLabel || (teacher as any).homeroomClass || (teacher as any).classTeacherOf || (hasClassTeacherDesignation ? "Assigned Section" : undefined),
     subjectsHandled,
     officeRoom: (teacher as any).officeRoom || "",
     bio: (teacher as any).bio || "",
@@ -2227,7 +2245,7 @@ export async function getAttendanceSessions(filters?: {
         ...(filterDate ? { date: filterDate } : { date: { gte: termStartDate } }),
         ...(allowedSubjectIds ? { subjectId: { in: allowedSubjectIds } } : {}),
       },
-      take: filters?.take ?? 200,
+      take: filters?.take ?? 2500,
       select: {
         id: true,
         studentId: true,
@@ -8115,7 +8133,7 @@ export async function getAttendancePageData(slug?: string) {
       getClassAllocations(),
       getSubjectAllocations(),
       getTimetable(),
-      getAttendanceSessions(),
+      getAttendanceSessions({ take: 3000 }),
     ])
     const initialSectionId = classes[0]?.sectionId || ""
     const initialRoster = initialSectionId
@@ -8128,7 +8146,7 @@ export async function getAttendancePageData(slug?: string) {
 export async function getAttendanceHistoryPageData(slug?: string) {
   return runInTeacherScope(slug, async () => {
     const [sessions, classAllocs] = await Promise.all([
-      getAttendanceSessions(),
+      getAttendanceSessions({ take: 3000 }),
       getClassAllocations(),
     ])
     return { sessions, classAllocs }
