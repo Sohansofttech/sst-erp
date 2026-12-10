@@ -44,7 +44,7 @@ const AdminLayoutInner: React.FC<{
   supportAccess?: VerifiedAdminPageAuth["supportAccess"];
   children: React.ReactNode;
 }> = ({ sidebarOpen, setSidebarOpen, userRole, userPermissions, initialUser, supportAccess, children }) => {
-  const { theme, institutionKind } = useInstitution();
+  const { theme, institutionKind, isProfileLoading } = useInstitution();
   const activeTheme = theme || DEFAULT_INSTITUTION_THEME;
   const pathname = usePathname();
   const router = useRouter();
@@ -122,17 +122,24 @@ const AdminLayoutInner: React.FC<{
           style={{ backgroundColor: activeTheme.workspaceBackground }}
         >
           <div className="max-w-7xl w-full mx-auto">
-            <Suspense fallback={<div className="p-6 text-sm text-[#64748B]">Loading...</div>}>
-              {gatedPath && !pathAllowed ? (
-                <div className="p-6 text-sm text-[#64748B]" role="status">
-                  {institutionKind === null
-                    ? "Checking which modules are available for your institution..."
-                    : "This module is not available for your institution type. Redirecting..."}
-                </div>
-              ) : (
-                children
-              )}
-            </Suspense>
+            {isProfileLoading && gatedPath ? (
+              <div className="p-6 text-sm text-[#64748B] flex items-center gap-2" role="status">
+                <div className="w-5 h-5 border-2 border-[#123B5A] border-t-transparent rounded-full animate-spin" />
+                Loading institution settings...
+              </div>
+            ) : gatedPath && institutionKind === null ? (
+              <div className="p-6 text-sm text-[#DC2626]" role="alert">
+                <p className="font-semibold mb-2">Institution type not configured</p>
+                <p>This institution does not have a type set in the database. Please contact your Super Admin to configure the institution type (College, School, or Academy) in the Super Admin dashboard.</p>
+                <p className="mt-2 text-xs text-[#64748B]">Module access cannot be determined until the institution type is set.</p>
+              </div>
+            ) : gatedPath && !pathAllowed ? (
+              <div className="p-6 text-sm text-[#64748B]" role="status">
+                This module is not available for your institution type. Redirecting...
+              </div>
+            ) : (
+              children
+            )}
           </div>
         </main>
       </div>

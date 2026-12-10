@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/session";
 import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
 import db from "@/lib/db";
+import { detectHostelSchemaCapabilities } from "@/lib/services/institution-admin.service";
 import {
   calculateAttendance,
   calculateSubjectWiseAttendance,
@@ -211,19 +212,55 @@ export async function GET(req: NextRequest) {
         orderBy: { publishedAt: "desc" },
         take: 200,
       }),
-      // 9. Active hostel allocation (if any)
-      db.hostelAllocation.findUnique({
-        where: { studentId },
-        select: {
-          id: true,
-          hostelName: true,
-          roomNumber: true,
-          bedNumber: true,
-          wardenName: true,
-          wardenContact: true,
-          allocatedDate: true,
-        },
-      }),
+      // 9. Active hostel allocation (if any) - schema-aware query
+      (async () => {
+        const caps = await detectHostelSchemaCapabilities(db);
+        if (caps.hostelAllocationExtended) {
+          // New schema: bedId, roomId, status, vacatedDate
+          return db.hostelAllocation.findUnique({
+            where: { studentId },
+            select: {
+              id: true,
+              bedId: true,
+              roomId: true,
+              status: true,
+              allocatedDate: true,
+              vacatedDate: true,
+              bed: {
+                select: {
+                  id: true,
+                  bedNumber: true,
+                  room: {
+                    select: {
+                      id: true,
+                      roomNumber: true,
+                      block: { select: { id: true, name: true } },
+                    },
+                  },
+                },
+              },
+            },
+          });
+        } else {
+          // Legacy schema: hostelName, roomNumber, bedNumber, wardenName, wardenContact
+          const rows = await db.$queryRawUnsafe<any[]>(`
+            SELECT
+              id,
+              "institutionId",
+              "studentId",
+              "hostelName",
+              "roomNumber",
+              "bedNumber",
+              "wardenName",
+              "wardenContact",
+              "allocatedDate"
+            FROM "hostel_allocations"
+            WHERE "studentId" = ${studentId}
+            LIMIT 1
+          `);
+          return rows[0] || null;
+        }
+      })(),
       // 10. Recent quizzes for student's semester
       db.quiz.findMany({
         where: {
@@ -412,15 +449,39 @@ export async function GET(req: NextRequest) {
           }
         })(),
         hostelAllocation: hostelAllocation
-          ? {
-              id: hostelAllocation.id,
-              hostelName: hostelAllocation.hostelName,
-              roomNumber: hostelAllocation.roomNumber,
-              bedNumber: hostelAllocation.bedNumber,
-              wardenName: hostelAllocation.wardenName,
-              wardenContact: hostelAllocation.wardenContact,
-              allocatedDate: hostelAllocation.allocatedDate,
-            }
+          ? (() => {
+              // Check if it's new schema (has bedId) or legacy schema (has hostelName)
+              if ("bedId" in hostelAllocation && hostelAllocation.bedId) {
+                // New schema
+                const bed = hostelAllocation.bed;
+                const room = bed?.room;
+                const block = room?.block;
+                return {
+                  id: hostelAllocation.id,
+                  hostelName: block?.name || "Hostel",
+                  roomNumber: room?.roomNumber || "N/A",
+                  bedNumber: bed?.bedNumber || "N/A",
+                  wardenName: "Warden",
+                  wardenContact: "",
+                  allocatedDate: hostelAllocation.allocatedDate,
+                  status: hostelAllocation.status,
+                  vacatedDate: hostelAllocation.vacatedDate,
+                };
+              } else {
+                // Legacy schema
+                return {
+                  id: hostelAllocation.id,
+                  hostelName: hostelAllocation.hostelName || "Hostel",
+                  roomNumber: hostelAllocation.roomNumber || "N/A",
+                  bedNumber: hostelAllocation.bedNumber || "N/A",
+                  wardenName: hostelAllocation.wardenName || "Warden",
+                  wardenContact: hostelAllocation.wardenContact || "",
+                  allocatedDate: hostelAllocation.allocatedDate,
+                  status: "ACTIVE",
+                  vacatedDate: null,
+                };
+              }
+            })()
           : null,
         quizzes: quizzes.map((q) => {
           const attempt = q.attempts?.[0];
