@@ -23,6 +23,7 @@ import {
   isDepartmentalRole,
 } from "@/lib/security/rbac";
 import { isAdminPathAllowed, isGatedAdminPath } from "@/lib/institution-type-config";
+import { resolveAdminGateViewState } from "@/lib/admin/admin-layout-state";
 
 const AdminRoleContext = React.createContext<string | undefined>(undefined);
 const AdminPermissionsContext = React.createContext<string[]>([]);
@@ -44,17 +45,32 @@ const AdminLayoutInner: React.FC<{
   supportAccess?: VerifiedAdminPageAuth["supportAccess"];
   children: React.ReactNode;
 }> = ({ sidebarOpen, setSidebarOpen, userRole, userPermissions, initialUser, supportAccess, children }) => {
-  const { theme, institutionKind, isProfileLoading } = useInstitution();
+  const {
+    theme,
+    institutionKind,
+    isProfileLoading,
+    profileStatus,
+    profileError,
+    refreshProfile,
+  } = useInstitution();
   const activeTheme = theme || DEFAULT_INSTITUTION_THEME;
   const pathname = usePathname();
   const router = useRouter();
   // Modules that do not apply to this institution type are blocked by URL as well as hidden in navigation.
   const gatedPath = isGatedAdminPath(pathname);
   const pathAllowed = isAdminPathAllowed(institutionKind, pathname);
+  const gateViewState = resolveAdminGateViewState({
+    gatedPath,
+    isProfileLoading,
+    profileStatus,
+    profileError,
+    institutionKind,
+    pathAllowed,
+  });
 
   useEffect(() => {
-    if (gatedPath && institutionKind !== null && !pathAllowed) router.replace("/admin");
-  }, [gatedPath, institutionKind, pathAllowed, router]);
+    if (gateViewState === "module_not_allowed") router.replace("/admin");
+  }, [gateViewState, router]);
 
   return (
     <div
@@ -122,18 +138,42 @@ const AdminLayoutInner: React.FC<{
           style={{ backgroundColor: activeTheme.workspaceBackground }}
         >
           <div className="max-w-7xl w-full mx-auto">
-            {isProfileLoading && gatedPath ? (
+            {gateViewState === "loading" ? (
               <div className="p-6 text-sm text-[#64748B] flex items-center gap-2" role="status">
                 <div className="w-5 h-5 border-2 border-[#123B5A] border-t-transparent rounded-full animate-spin" />
                 Loading institution settings...
               </div>
-            ) : gatedPath && institutionKind === null ? (
+            ) : gateViewState === "auth_required" ? (
+              <div className="p-6 text-sm text-[#DC2626]" role="alert">
+                <p className="font-semibold mb-2">Authentication required</p>
+                <p>{profileError || "Your session has expired. Please log in again to access this module."}</p>
+              </div>
+            ) : gateViewState === "forbidden" ? (
+              <div className="p-6 text-sm text-[#DC2626]" role="alert">
+                <p className="font-semibold mb-2">Access restricted</p>
+                <p>{profileError || "You do not have permission to access institution settings for this module."}</p>
+              </div>
+            ) : gateViewState === "api_error" ? (
+              <div className="p-6 text-sm text-[#DC2626] space-y-3" role="alert">
+                <div>
+                  <p className="font-semibold mb-1">Unable to load institution settings</p>
+                  <p>{profileError || "An unexpected error occurred while loading institution settings."}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void refreshProfile(true)}
+                  className="sst-btn-glass rounded-full border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-[#123B5A] hover:bg-slate-50 cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : gateViewState === "missing_institution_type" ? (
               <div className="p-6 text-sm text-[#DC2626]" role="alert">
                 <p className="font-semibold mb-2">Institution type not configured</p>
                 <p>This institution does not have a type set in the database. Please contact your Super Admin to configure the institution type (College, School, or Academy) in the Super Admin dashboard.</p>
                 <p className="mt-2 text-xs text-[#64748B]">Module access cannot be determined until the institution type is set.</p>
               </div>
-            ) : gatedPath && !pathAllowed ? (
+            ) : gateViewState === "module_not_allowed" ? (
               <div className="p-6 text-sm text-[#64748B]" role="status">
                 This module is not available for your institution type. Redirecting...
               </div>
