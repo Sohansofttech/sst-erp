@@ -511,13 +511,13 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
             aria-haspopup="dialog"
             aria-expanded={isSettingsOpen}
             className={cn(
-              "w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#60A5FA]",
+              "w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn,#F5A000)]",
               isSettingsOpen
-                ? "bg-[#166FE5] text-white font-semibold shadow-xs"
+                ? "bg-[var(--admin-active-nav,#F5A000)] text-[var(--admin-active-nav-text,#FFFFFF)] font-semibold shadow-xs"
                 : "text-[#E2E8F0] hover:bg-white/10 hover:text-white",
             )}
           >
-            <Settings className="w-4 h-4 shrink-0 text-white" />
+            <Settings className="w-4 h-4 shrink-0 text-current" />
             <span>Settings</span>
           </button>
         </nav>
@@ -527,11 +527,12 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
         title="Account & Security Settings"
+        institutionTheme
       >
         <div className="space-y-4 text-xs">
           <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 space-y-1.5">
-            <div className="flex items-center gap-1.5 font-bold text-[#123B5A]">
-              <ShieldCheck className="w-4 h-4 text-[#166FE5]" />
+            <div className="flex items-center gap-1.5 font-bold text-[var(--admin-text-primary,#123B5A)]">
+              <ShieldCheck className="w-4 h-4 text-[var(--admin-primary-btn,#F5A000)]" />
               <span>Accountant Portal Access</span>
             </div>
             <p className="text-[#475569]">
@@ -547,6 +548,7 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
               type="button"
               variant="outline"
               size="sm"
+              className="focus-visible:!ring-[var(--admin-primary-btn,#F5A000)] hover:!border-[var(--admin-primary-btn,#F5A000)]"
               onClick={() => {
                 setIsSettingsOpen(false);
                 setIsPasswordModalOpen(true);
@@ -572,6 +574,7 @@ export const AccountantSidebar: React.FC<AccountantSidebarProps> = ({
       <ChangePasswordModal
         isOpen={isPasswordModalOpen}
         onClose={() => setIsPasswordModalOpen(false)}
+        institutionTheme
       />
     </>
   );
