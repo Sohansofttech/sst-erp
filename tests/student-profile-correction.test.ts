@@ -296,4 +296,64 @@ test("admin approval workflow uses atomic transaction and does not mutate studen
   assert.match(serviceSrc, /db\.\$transaction\(async \(tx\)/);
   assert.match(serviceSrc, /status === "APPROVED" && reqRow\.requestType === "PROFILE_CORRECTION"/);
   assert.match(serviceSrc, /applyProfileCorrectionInTransaction\(tx,/);
+  assert.match(serviceSrc, /existingReq\.status !== "PENDING"/);
+});
+
+test("primary phone and emergency phone corrections update distinct fields without overwriting each other", async () => {
+  const makeMockTx = () => {
+    const ops: Array<{ op: string; data: any }> = [];
+    const tx: any = {
+      student: {
+        findFirst: async () => ({ id: "stu-1", institutionId: "inst-1", userId: "user-1" }),
+        update: async ({ data }: any) => {
+          ops.push({ op: "student.update", data });
+          return { id: "stu-1", ...data };
+        },
+      },
+      user: {
+        update: async ({ data }: any) => {
+          ops.push({ op: "user.update", data });
+          return { id: "user-1", ...data };
+        },
+      },
+    };
+    return { tx, ops };
+  };
+
+  // Primary phone only
+  const primary = makeMockTx();
+  await applyProfileCorrectionInTransaction(primary.tx, {
+    institutionId: "inst-1",
+    requestUserId: "user-1",
+    requestedDataJson: JSON.stringify({ proposedPhone: "+91 7842259582" }),
+  });
+  const primaryStu = primary.ops.find((o) => o.op === "student.update")?.data;
+  const primaryUsr = primary.ops.find((o) => o.op === "user.update")?.data;
+  assert.equal(primaryStu.phone, "+91 7842259582");
+  assert.equal(primaryStu.emergencyPhone, undefined);
+  assert.equal(primaryStu.emergencyContact, undefined);
+  assert.equal(primaryUsr.phone, "+91 7842259582");
+
+  // Emergency phone only
+  const emergency = makeMockTx();
+  await applyProfileCorrectionInTransaction(emergency.tx, {
+    institutionId: "inst-1",
+    requestUserId: "user-1",
+    requestedDataJson: JSON.stringify({ proposedEmergencyPhone: "+91 9000000009" }),
+  });
+  const emergStu = emergency.ops.find((o) => o.op === "student.update")?.data;
+  assert.equal(emergStu.emergencyPhone, "+91 9000000009");
+  assert.equal(emergStu.emergencyContact, "+91 9000000009");
+  assert.equal(emergStu.phone, undefined);
+  assert.equal(emergency.ops.find((o) => o.op === "user.update"), undefined);
+});
+
+test("Modal keeps cursor focus stable across parent rerenders and restores focus on close", () => {
+  const modalPath = path.join(process.cwd(), "components/shared/Modal.tsx");
+  const modalSrc = fs.readFileSync(modalPath, "utf8");
+
+  assert.match(modalSrc, /onCloseRef = useRef\(onClose\)/);
+  assert.match(modalSrc, /\}, \[isOpen\]\);/);
+  assert.match(modalSrc, /!modalRef\.current\.contains\(document\.activeElement\)/);
+  assert.match(modalSrc, /previousFocusRef\.current\.focus\(\)/);
 });
