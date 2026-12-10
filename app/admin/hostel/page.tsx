@@ -6,12 +6,17 @@ import {
   getHostelAllocations,
 } from "@/lib/services/institution-admin.service";
 import { verifyAdminPageAccess } from "@/lib/security/admin-page-guard";
-import { PERMISSIONS } from "@/lib/security/rbac";
 import HostelDashboardContent from "./HostelDashboardContent";
 
 async function getDashboardData() {
-  const auth = await verifyAdminPageAccess({ requiredPermission: PERMISSIONS.HOSTEL_READ });
-  const institutionId = auth.institutionId;
+  const auth = await verifyAdminPageAccess();
+  if (!auth) {
+    throw new Error("Authentication required");
+  }
+  const institutionId = auth.branding?.institutionId;
+  if (!institutionId) {
+    throw new Error("Institution not found");
+  }
 
   const [stats, blockOccupancy, recentActivity, allocations] = await Promise.all([
     getHostelDashboardStats(institutionId),
@@ -20,8 +25,17 @@ async function getDashboardData() {
     getHostelAllocations(institutionId),
   ]);
 
+  const contentAuth = {
+    userId: auth.userId,
+    role: auth.role,
+    institutionId,
+    fullName: auth.fullName,
+    email: auth.email,
+    institutionName: auth.institutionName || auth.branding?.displayName || "",
+  };
+
   return {
-    auth,
+    auth: contentAuth,
     stats,
     blockOccupancy,
     recentActivity,

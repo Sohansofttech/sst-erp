@@ -1,19 +1,52 @@
 import { Suspense } from "react";
 import { verifyAdminPageAccess } from "@/lib/security/admin-page-guard";
-import { PERMISSIONS } from "@/lib/security/rbac";
 import { getHostelAttendance, getHostelBlocks } from "@/lib/services/institution-admin.service";
 import AttendanceContent from "./AttendanceContent";
 
 async function getAttendanceData() {
-  const auth = await verifyAdminPageAccess({ requiredPermission: PERMISSIONS.HOSTEL_ATTENDANCE_READ });
-  const institutionId = auth.institutionId;
+  const auth = await verifyAdminPageAccess();
+  if (!auth) {
+    throw new Error("Authentication required");
+  }
+  const institutionId = auth.branding?.institutionId;
+  if (!institutionId) {
+    throw new Error("Institution not found");
+  }
 
-  const [blocks, attendance] = await Promise.all([
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const tomorrow = new Date(today);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+
+  const [blocks, attendanceResult] = await Promise.all([
     getHostelBlocks(institutionId),
-    getHostelAttendance(institutionId, new Date()),
+    getHostelAttendance(institutionId, { startDate: today, endDate: tomorrow }),
   ]);
 
-  return { auth, blocks, attendance };
+  const contentAuth = {
+    userId: auth.userId,
+    role: auth.role,
+    institutionId,
+    fullName: auth.fullName,
+    email: auth.email,
+    institutionName: auth.institutionName || auth.branding?.displayName || "",
+  };
+
+  const attendance = attendanceResult.logs.map((log: any) => ({
+    id: log.id,
+    studentId: log.studentId,
+    student: {
+      id: log.student?.id || log.studentId,
+      fullName: log.student?.fullName || "Unknown Student",
+      studentId: log.student?.rollNumber || log.student?.admissionNumber || log.studentId,
+    },
+    status: log.status,
+    markedBy: log.markedBy || null,
+    markedAt: log.updatedAt || log.createdAt || log.date,
+    notes: log.notes || null,
+  }));
+
+  return { auth: contentAuth, blocks, attendance };
 }
 
 export default async function AttendancePage() {

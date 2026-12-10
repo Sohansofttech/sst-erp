@@ -617,8 +617,10 @@ async function runTests() {
     // Verify student can view their hostel allocation
     const studentHostel = await db.hostelAllocation.findFirst({
       where: { studentId: ctx.studentAlpha.id, institutionId: ctx.instAlphaId },
+      include: { room: { select: { roomNumber: true } } },
     });
-    assert(studentHostel?.roomNumber === "302", "Student can view assigned room (302)");
+    const assignedRoomNumber = (studentHostel as any)?.roomNumber ?? studentHostel?.room?.roomNumber;
+    assert(assignedRoomNumber === "302", "Student can view assigned room (302)");
 
     // Double-booking check: Attempting to allocate same bed in same room should be blocked
     let doubleBookingBlocked = false;

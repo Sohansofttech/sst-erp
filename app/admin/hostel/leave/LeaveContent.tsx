@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import Link from "next/link";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -47,7 +48,7 @@ interface LeaveContentProps {
   blocks: Array<{
     id: string;
     name: string;
-    type: "BOYS" | "GIRLS" | "COED";
+    type: string;
   }>;
   leaveRequests: Array<{
     id: string;
@@ -58,7 +59,7 @@ interface LeaveContentProps {
       studentId: string;
       batch?: { name: string };
       program?: { name: string };
-      email: string;
+      email?: string;
       phone?: string;
       parent?: {
         fullName: string;
@@ -70,7 +71,7 @@ interface LeaveContentProps {
         bed: { bedNumber: string };
       } | null;
     };
-    leaveType: "SHORT_LEAVE" | "LONG_LEAVE" | "MEDICAL" | "EMERGENCY" | "VACATION";
+    leaveType: string;
     startDate: Date | string;
     endDate: Date | string;
     totalDays: number;
@@ -78,7 +79,7 @@ interface LeaveContentProps {
     destination?: string;
     contactAddress?: string;
     contactPhone?: string;
-    status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED";
+    status: string;
     submittedAt: Date | string;
     reviewedAt?: Date | string;
     reviewedBy?: { fullName: string };
@@ -107,11 +108,6 @@ export default function LeaveContent({ auth, blocks, leaveRequests: initialReque
 
   const debouncedSearch = useDebounce(searchQuery, 300);
 
-  // Load requests with filters
-  useEffect(() => {
-    loadRequests();
-  }, [statusFilter, typeFilter, blockFilter, dateFrom, dateTo]);
-
   const loadRequests = async () => {
     setIsLoading(true);
     try {
@@ -134,6 +130,11 @@ export default function LeaveContent({ auth, blocks, leaveRequests: initialReque
       setIsLoading(false);
     }
   };
+
+  // Load requests with filters
+  useEffect(() => {
+    loadRequests();
+  }, [statusFilter, typeFilter, blockFilter, dateFrom, dateTo, loadRequests]);
 
   const handleReview = async (requestId: string, action: "approve" | "reject", notes: string) => {
     try {
@@ -495,7 +496,7 @@ export default function LeaveContent({ auth, blocks, leaveRequests: initialReque
                     <div><span className="text-[#64748B]">Student ID:</span> <span className="font-medium ml-2">{selectedRequest.student.studentId}</span></div>
                     <div><span className="text-[#64748B]">Program:</span> <span className="font-medium ml-2">{selectedRequest.student.program?.name}</span></div>
                     <div><span className="text-[#64748B]">Batch:</span> <span className="font-medium ml-2">{selectedRequest.student.batch?.name}</span></div>
-                    <div><span className="text-[#64748B]">Email:</span> <span className="font-medium ml-2">{selectedRequest.student.email}</span></div>
+                    <div><span className="text-[#64748B]">Email:</span> <span className="font-medium ml-2">{selectedRequest.student.email || "-"}</span></div>
                     <div><span className="text-[#64748B]">Phone:</span> <span className="font-medium ml-2">{selectedRequest.student.phone || "-"}</span></div>
                   </div>
                   {selectedRequest.student.hostelAllocation && (
@@ -645,6 +646,3 @@ export default function LeaveContent({ auth, blocks, leaveRequests: initialReque
     </div>
   );
 }
-
-// Need to import Link
-import Link from "next/link";

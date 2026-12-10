@@ -75,13 +75,13 @@ export async function detectHostelSchemaCapabilities(
   }
 
   try {
-    // Check for new columns in hostel_allocations
+    // Check for new columns in hostel_allocations (supports both camelCase and snake_case SQL)
     const columnRows = (await client.$queryRaw`
       SELECT column_name
       FROM information_schema.columns
       WHERE table_schema = current_schema()
         AND table_name = 'hostel_allocations'
-        AND column_name IN ('bed_id', 'room_id', 'status', 'vacated_date')
+        AND column_name IN ('bedId', 'roomId', 'status', 'vacatedDate', 'bed_id', 'room_id', 'vacated_date')
     `) as Array<{ column_name: string }>;
 
     const columns = new Set(
@@ -105,10 +105,10 @@ export async function detectHostelSchemaCapabilities(
 
     hostelCached = {
       hostelAllocationExtended:
-        columns.has("bed_id") &&
-        columns.has("room_id") &&
+        (columns.has("bedId") || columns.has("bed_id")) &&
+        (columns.has("roomId") || columns.has("room_id")) &&
         columns.has("status") &&
-        columns.has("vacated_date"),
+        (columns.has("vacatedDate") || columns.has("vacated_date")),
       hostelInfrastructureTables:
         tables.has("hostel_blocks") &&
         tables.has("hostel_rooms") &&
@@ -6778,34 +6778,53 @@ export async function getHostelAllocations(institutionId: string, divisionId?: s
       return list || [];
     } else {
       // Legacy schema: hostelName, roomNumber, bedNumber, wardenName, wardenContact
-      // Use raw SQL to select only legacy columns that exist
-      const divisionFilter = divisionId
-        ? `AND s."currentDivisionId" = ${divisionId}`
-        : "";
-      
-      const rows = await db.$queryRawUnsafe<any[]>(`
-        SELECT
-          ha.id,
-          ha."institutionId",
-          ha."studentId",
-          ha."hostelName",
-          ha."roomNumber",
-          ha."bedNumber",
-          ha."wardenName",
-          ha."wardenContact",
-          ha."allocatedDate",
-          s.id as "student.id",
-          s."fullName" as "student.fullName",
-          s."rollNumber" as "student.rollNumber",
-          s."admissionNumber" as "student.admissionNumber",
-          s."currentSemester" as "student.currentSemester",
-          s."currentSection" as "student.currentSection"
-        FROM "hostel_allocations" ha
-        JOIN "students" s ON s.id = ha."studentId"
-        WHERE ha."institutionId" = ${institutionId}
-        ${divisionFilter}
-        ORDER BY ha."allocatedDate" DESC
-      `);
+      // Use parameterized raw SQL to select only legacy columns that exist
+      const rows = divisionId
+        ? await db.$queryRaw<any[]>`
+            SELECT
+              ha.id,
+              ha."institutionId",
+              ha."studentId",
+              ha."hostelName",
+              ha."roomNumber",
+              ha."bedNumber",
+              ha."wardenName",
+              ha."wardenContact",
+              ha."allocatedDate",
+              s.id as "student.id",
+              s."fullName" as "student.fullName",
+              s."rollNumber" as "student.rollNumber",
+              s."admissionNumber" as "student.admissionNumber",
+              s."currentSemester" as "student.currentSemester",
+              s."currentSection" as "student.currentSection"
+            FROM "hostel_allocations" ha
+            JOIN "students" s ON s.id = ha."studentId"
+            WHERE ha."institutionId" = ${institutionId}
+              AND s."currentDivisionId" = ${divisionId}
+            ORDER BY ha."allocatedDate" DESC
+          `
+        : await db.$queryRaw<any[]>`
+            SELECT
+              ha.id,
+              ha."institutionId",
+              ha."studentId",
+              ha."hostelName",
+              ha."roomNumber",
+              ha."bedNumber",
+              ha."wardenName",
+              ha."wardenContact",
+              ha."allocatedDate",
+              s.id as "student.id",
+              s."fullName" as "student.fullName",
+              s."rollNumber" as "student.rollNumber",
+              s."admissionNumber" as "student.admissionNumber",
+              s."currentSemester" as "student.currentSemester",
+              s."currentSection" as "student.currentSection"
+            FROM "hostel_allocations" ha
+            JOIN "students" s ON s.id = ha."studentId"
+            WHERE ha."institutionId" = ${institutionId}
+            ORDER BY ha."allocatedDate" DESC
+          `;
       
       // Transform to match expected structure
       return rows.map(row => ({
@@ -6888,22 +6907,22 @@ export async function createHostelAllocation(
       async (tx) => {
         await acquireAllocationLock(tx, "hostel_alloc", institutionId, data.hostelName, data.roomNumber);
 
-        const existingStudent = await tx.$queryRawUnsafe<any[]>(`
+        const existingStudent = await tx.$queryRaw<any[]>`
           SELECT id FROM "hostel_allocations"
           WHERE "institutionId" = ${institutionId} AND "studentId" = ${data.studentId}
           LIMIT 1
-        `);
+        `;
         if (existingStudent && existingStudent.length > 0) {
           throw new Error("Student already has an active hostel allocation. Transfer or vacate first.");
         }
 
         if (configuredRoom && configuredRoom.capacity > 0) {
-          const roomCountResult = await tx.$queryRawUnsafe<any[]>(`
+          const roomCountResult = await tx.$queryRaw<any[]>`
             SELECT COUNT(*) as count FROM "hostel_allocations"
             WHERE "institutionId" = ${institutionId}
               AND "hostelName" = ${data.hostelName}
               AND "roomNumber" = ${data.roomNumber}
-          `);
+          `;
           const roomCount = Number(roomCountResult[0]?.count || 0);
           if (roomCount >= configuredRoom.capacity) {
             throw new Error(
@@ -6912,14 +6931,14 @@ export async function createHostelAllocation(
           }
         }
 
-        const existing = await tx.$queryRawUnsafe<any[]>(`
+        const existing = await tx.$queryRaw<any[]>`
           SELECT id FROM "hostel_allocations"
           WHERE "institutionId" = ${institutionId}
             AND "hostelName" = ${data.hostelName}
             AND "roomNumber" = ${data.roomNumber}
             AND "bedNumber" = ${data.bedNumber}
           LIMIT 1
-        `);
+        `;
         if (existing && existing.length > 0) {
           throw new Error(
             `Bed ${data.bedNumber} in ${data.hostelName} Room ${data.roomNumber} is already occupied.`
@@ -6927,29 +6946,29 @@ export async function createHostelAllocation(
         }
 
         // Create the allocation
-        await tx.$executeRawUnsafe(`
+        await tx.$executeRaw`
           INSERT INTO "hostel_allocations" ("id", "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate")
           VALUES (${crypto.randomUUID()}, ${institutionId}, ${data.studentId}, ${data.hostelName}, ${data.roomNumber}, ${data.bedNumber}, ${data.wardenName}, ${data.wardenContact}, NOW())
-        `);
+        `;
         
         // Fetch the created allocation
-        const created = await tx.$queryRawUnsafe<any[]>(`
+        const created = await tx.$queryRaw<any[]>`
           SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
           FROM "hostel_allocations"
           WHERE "institutionId" = ${institutionId} AND "studentId" = ${data.studentId}
           ORDER BY "allocatedDate" DESC
           LIMIT 1
-        `);
+        `;
         
         const alloc = created[0];
         
         // Get student info
-        const studentResult = await tx.$queryRawUnsafe<any[]>(`
+        const studentResult = await tx.$queryRaw<any[]>`
           SELECT id, "fullName", "rollNumber", "admissionNumber", "currentSemester", "currentSection"
           FROM "students"
           WHERE id = ${data.studentId}
           LIMIT 1
-        `);
+        `;
         const student = studentResult[0];
         
         return {
@@ -7020,18 +7039,18 @@ export async function deleteHostelAllocation(institutionId: string, id: string) 
   }
   
   // Legacy schema
-  const target = await db.$queryRawUnsafe<any[]>(`
+  const target = await db.$queryRaw<any[]>`
     SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
     FROM "hostel_allocations"
     WHERE id = ${id} AND "institutionId" = ${institutionId}
     LIMIT 1
-  `);
+  `;
   if (!target || target.length === 0) {
     throw new Error("Hostel allocation not found or access denied.");
   }
   const allocation = target[0];
   
-  const result = await db.$executeRawUnsafe(`DELETE FROM "hostel_allocations" WHERE id = ${id} AND "institutionId" = ${institutionId}`);
+  const result = await db.$executeRaw`DELETE FROM "hostel_allocations" WHERE id = ${id} AND "institutionId" = ${institutionId}`;
   if (result === 0) {
     throw new Error("Hostel allocation not found or access denied.");
   }
@@ -7056,12 +7075,12 @@ export async function vacateHostelBed(institutionId: string, id: string, adminUs
   }
   
   // Legacy schema: hostelName, roomNumber, bedNumber, wardenName, wardenContact
-  const target = await db.$queryRawUnsafe<any[]>(`
+  const target = await db.$queryRaw<any[]>`
     SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
     FROM "hostel_allocations"
     WHERE id = ${id} AND "institutionId" = ${institutionId}
     LIMIT 1
-  `);
+  `;
   
   if (!target || target.length === 0) {
     throw new Error("Hostel allocation not found or access denied.");
@@ -7070,7 +7089,7 @@ export async function vacateHostelBed(institutionId: string, id: string, adminUs
   const allocation = target[0];
   
   // Delete the allocation
-  await db.$executeRawUnsafe(`DELETE FROM "hostel_allocations" WHERE id = ${id} AND "institutionId" = ${institutionId}`);
+  await db.$executeRaw`DELETE FROM "hostel_allocations" WHERE id = ${id} AND "institutionId" = ${institutionId}`;
   
   try {
     await db.$executeRaw`
@@ -7514,12 +7533,12 @@ export async function transferHostelAllocation(
     try {
       const updated = await db.$transaction(
         async (tx) => {
-          const initial = await tx.$queryRawUnsafe<any[]>(`
+          const initial = await tx.$queryRaw<any[]>`
             SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
             FROM "hostel_allocations"
             WHERE id = ${allocationId} AND "institutionId" = ${institutionId}
             LIMIT 1
-          `);
+          `;
           if (!initial || initial.length === 0) {
             throw new Error("Hostel allocation not found or access denied.");
           }
@@ -7550,12 +7569,12 @@ export async function transferHostelAllocation(
 
           // Re-fetch allocation after acquiring locks; if its source room changed concurrently,
           // abort this transaction cleanly so locks are released and retry with the new source room.
-          const current = await tx.$queryRawUnsafe<any[]>(`
+          const current = await tx.$queryRaw<any[]>`
             SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
             FROM "hostel_allocations"
             WHERE id = ${allocationId} AND "institutionId" = ${institutionId}
             LIMIT 1
-          `);
+          `;
           if (!current || current.length === 0) {
             throw new Error("Hostel allocation not found or access denied.");
           }
@@ -7567,13 +7586,13 @@ export async function transferHostelAllocation(
           }
 
           if (configuredRoom && configuredRoom.capacity > 0) {
-            const destCountResult = await tx.$queryRawUnsafe<any[]>(`
+            const destCountResult = await tx.$queryRaw<any[]>`
               SELECT COUNT(*) as count FROM "hostel_allocations"
               WHERE "institutionId" = ${institutionId}
                 AND "hostelName" = ${data.hostelName}
                 AND "roomNumber" = ${data.roomNumber}
                 AND id != ${allocationId}
-            `);
+            `;
             const destCount = Number(destCountResult[0]?.count || 0);
             if (destCount >= configuredRoom.capacity) {
               throw new Error(
@@ -7582,7 +7601,7 @@ export async function transferHostelAllocation(
             }
           }
 
-          const occupied = await tx.$queryRawUnsafe<any[]>(`
+          const occupied = await tx.$queryRaw<any[]>`
             SELECT id FROM "hostel_allocations"
             WHERE "institutionId" = ${institutionId}
               AND "hostelName" = ${data.hostelName}
@@ -7590,13 +7609,13 @@ export async function transferHostelAllocation(
               AND "bedNumber" = ${data.bedNumber}
               AND id != ${allocationId}
             LIMIT 1
-          `);
+          `;
           if (occupied && occupied.length > 0) {
             throw new Error(`Bed ${data.bedNumber} in ${data.hostelName} Room ${data.roomNumber} is already occupied.`);
           }
 
           // Update the allocation
-          await tx.$executeRawUnsafe(`
+          await tx.$executeRaw`
             UPDATE "hostel_allocations"
             SET "hostelName" = ${data.hostelName},
                 "roomNumber" = ${data.roomNumber},
@@ -7604,24 +7623,24 @@ export async function transferHostelAllocation(
                 "wardenName" = ${data.wardenName || null},
                 "wardenContact" = ${data.wardenContact || null}
             WHERE id = ${allocationId} AND "institutionId" = ${institutionId}
-          `);
+          `;
           
           // Fetch updated allocation
-          const updatedResult = await tx.$queryRawUnsafe<any[]>(`
+          const updatedResult = await tx.$queryRaw<any[]>`
             SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
             FROM "hostel_allocations"
             WHERE id = ${allocationId} AND "institutionId" = ${institutionId}
             LIMIT 1
-          `);
+          `;
           const updatedAlloc = updatedResult[0];
           
           // Get student info
-          const studentResult = await tx.$queryRawUnsafe<any[]>(`
+          const studentResult = await tx.$queryRaw<any[]>`
             SELECT id, "fullName", "rollNumber", "admissionNumber", "currentSemester", "currentSection"
             FROM "students"
             WHERE id = ${updatedAlloc.studentId}
             LIMIT 1
-          `);
+          `;
           const student = studentResult[0];
           
           await recordAuditLog(tx, {
@@ -8574,7 +8593,10 @@ export async function reviewHostelLeaveRequest(
   
   const leaveRequest = await db.hostelLeaveRequest.findFirst({
     where: { id: leaveRequestId, institutionId },
-    include: { approvalRequest: true },
+    include: {
+      approvalRequest: true,
+      student: { select: { userId: true } },
+    },
   });
   if (!leaveRequest) {
     throw new Error("Leave request not found or access denied.");
@@ -8605,16 +8627,18 @@ export async function reviewHostelLeaveRequest(
     return updatedLeave;
   });
   // Notify student
-  try {
-    await sendNotification({
-      institutionId,
-      title: `Hostel Leave Request ${data.status}`,
-      message: `Your ${leaveRequest.leaveType.toLowerCase()} request has been ${data.status.toLowerCase()}. ${data.adminRemarks ? `Remarks: ${data.adminRemarks}` : ""}`,
-      category: "SYSTEM",
-      audienceRole: "STUDENT",
-      recipientUserIds: [leaveRequest.student.userId],
-    });
-  } catch {}
+  if (leaveRequest.student?.userId) {
+    try {
+      await sendNotification({
+        institutionId,
+        title: `Hostel Leave Request ${data.status}`,
+        message: `Your ${leaveRequest.leaveType.toLowerCase()} request has been ${data.status.toLowerCase()}. ${data.adminRemarks ? `Remarks: ${data.adminRemarks}` : ""}`,
+        category: "SYSTEM",
+        audienceRole: "STUDENT",
+        recipientUserIds: [leaveRequest.student.userId],
+      });
+    } catch {}
+  }
   return updated;
 }
 
@@ -8650,7 +8674,6 @@ export async function getHostelLeaveRequests(
       where,
       include: {
         student: { select: ALLOCATION_STUDENT_SELECT },
-        approvedBy: { select: { id: true, fullName: true } },
         approvalRequest: { select: { adminRemarks: true, reviewedAt: true } },
       },
       orderBy: { createdAt: "desc" },
@@ -8855,15 +8878,15 @@ export async function getHostelDashboardStats(institutionId: string) {
     vacantBeds: 0,
     occupancyRate: 0,
     pendingMaintenance: 0,
-    todayAttendance: { present: 0, absent: 0, onLeave: 0, outPass: 0 },
+    todayAttendance: { present: 0, absent: 0, onLeave: 0, outPass: 0, total: 0 },
   };
   
   if (!caps.hostelAllocationExtended && !caps.hostelInfrastructureTables) {
     // Use legacy hostel_allocations table
     try {
-      const legacyAllocations = await db.$queryRawUnsafe<any[]>(`
+      const legacyAllocations = await db.$queryRaw<any[]>`
         SELECT COUNT(*) as count FROM "hostel_allocations" WHERE "institutionId" = ${institutionId}
-      `);
+      `;
       legacyStats.totalResidents = Number(legacyAllocations[0]?.count || 0);
     } catch {}
     console.warn("Hostel migration not applied. Dashboard stats limited to legacy data.");
@@ -8898,7 +8921,7 @@ export async function getHostelDashboardStats(institutionId: string) {
         db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "ON_LEAVE" } }),
         db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "OUT_PASS" } }),
       ]);
-      return { present, absent, onLeave, outPass };
+      return { present, absent, onLeave, outPass, total: present + absent + onLeave + outPass };
     })() : Promise.resolve(legacyStats.todayAttendance),
   ]);
   
@@ -11616,4 +11639,13 @@ export async function getAdminAssignments(institutionId: string) {
   }
 }
 
+// ============================================================================
+// BACKWARD COMPATIBILITY ALIASES
+// These aliases maintain compatibility with existing page imports
+// ============================================================================
 
+/** @deprecated Use getHostelAttendanceLogs instead */
+export const getHostelAttendance = getHostelAttendanceLogs;
+
+/** @deprecated Use getMaintenanceTickets instead */
+export const getHostelMaintenanceTickets = getMaintenanceTickets;

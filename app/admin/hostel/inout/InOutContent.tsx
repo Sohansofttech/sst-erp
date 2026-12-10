@@ -44,7 +44,7 @@ interface InOutContentProps {
   blocks: Array<{
     id: string;
     name: string;
-    type: "BOYS" | "GIRLS" | "COED";
+    type: string;
   }>;
   logs: Array<{
     id: string;
@@ -87,11 +87,6 @@ export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutC
 
   const debouncedSearch = useDebounce(searchQuery, 300);
 
-  // Load logs with filters
-  useEffect(() => {
-    loadLogs();
-  }, [dateRange, selectedBlockId, selectedGateId, typeFilter, statusFilter]);
-
   const loadLogs = async () => {
     setIsLoading(true);
     try {
@@ -115,6 +110,11 @@ export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutC
       setIsLoading(false);
     }
   };
+
+  // Load logs with filters
+  useEffect(() => {
+    loadLogs();
+  }, [dateRange, selectedBlockId, selectedGateId, typeFilter, statusFilter, loadLogs]);
 
   const getTypeColor = (type: string) => {
     return type === "ENTRY" ? "bg-green-100 text-green-800" : "bg-blue-100 text-blue-800";
@@ -143,7 +143,9 @@ export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutC
   };
 
   // Get unique gates from logs
-  const gates = Array.from(new Map(logs.map(l => [l.gateId, { id: l.gateId, name: l.gate.name, location: l.gate.location }])).values());
+  const gates: Array<{ id: string; name: string; location: string }> = Array.from(
+    new Map(logs.map(l => [l.gateId, { id: l.gateId, name: l.gate.name, location: l.gate.location }])).values()
+  );
 
   const filteredLogs = logs.filter(log => {
     const matchesSearch = log.student.fullName.toLowerCase().includes(debouncedSearch.toLowerCase()) ||

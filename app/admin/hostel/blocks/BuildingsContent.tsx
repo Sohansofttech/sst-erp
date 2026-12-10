@@ -42,9 +42,9 @@ interface BuildingsContentProps {
   blocks: Array<{
     id: string;
     name: string;
-    type: "BOYS" | "GIRLS" | "COED";
+    type: string;
     description?: string;
-    isActive: boolean;
+    isActive?: boolean;
     createdAt: Date | string;
     _count?: {
       rooms: number;
@@ -95,13 +95,6 @@ export default function BuildingsContent({ auth, blocks: initialBlocks, blockOcc
 
   const debouncedSearch = useDebounce(searchQuery, 300);
 
-  // Load rooms for selected block
-  useEffect(() => {
-    if (selectedBlockId) {
-      loadRooms(selectedBlockId);
-    }
-  }, [selectedBlockId]);
-
   const loadRooms = async (blockId: string) => {
     setIsLoading(true);
     try {
@@ -117,6 +110,13 @@ export default function BuildingsContent({ auth, blocks: initialBlocks, blockOcc
     }
   };
 
+  // Load rooms for selected block
+  useEffect(() => {
+    if (selectedBlockId) {
+      loadRooms(selectedBlockId);
+    }
+  }, [selectedBlockId, loadRooms]);
+
   const handleCreateBlock = async () => {
     setEditingBlock(null);
     setFormData({ name: "", type: "BOYS", description: "", isActive: true });
@@ -125,7 +125,7 @@ export default function BuildingsContent({ auth, blocks: initialBlocks, blockOcc
 
   const handleEditBlock = (block: typeof blocks[0]) => {
     setEditingBlock(block);
-    setFormData({ name: block.name, type: block.type, description: block.description || "", isActive: block.isActive });
+    setFormData({ name: block.name, type: block.type, description: block.description || "", isActive: block.isActive ?? true });
     setIsDialogOpen(true);
   };
 
@@ -301,8 +301,8 @@ export default function BuildingsContent({ auth, blocks: initialBlocks, blockOcc
                               {block.type}
                             </span>
                             <h4 className="font-semibold text-[#1E293B] truncate">{block.name}</h4>
-                            {block.isActive && <CheckCircle className="w-3.5 h-3.5 text-[#16A34A]" />}
-                            {!block.isActive && <XCircle className="w-3.5 h-3.5 text-[#94A3B8]" />}
+                            {block.isActive !== false && <CheckCircle className="w-3.5 h-3.5 text-[#16A34A]" />}
+                            {block.isActive === false && <XCircle className="w-3.5 h-3.5 text-[#94A3B8]" />}
                           </div>
                           {block.description && (
                             <p className="text-xs text-[#64748B] truncate">{block.description}</p>

@@ -1,19 +1,55 @@
 import { Suspense } from "react";
 import { verifyAdminPageAccess } from "@/lib/security/admin-page-guard";
-import { PERMISSIONS } from "@/lib/security/rbac";
 import { getCampusInOutLogs, getHostelBlocks } from "@/lib/services/institution-admin.service";
 import InOutContent from "./InOutContent";
 
 async function getInOutData() {
-  const auth = await verifyAdminPageAccess({ requiredPermission: PERMISSIONS.HOSTEL_INOUT_READ });
-  const institutionId = auth.institutionId;
+  const auth = await verifyAdminPageAccess();
+  if (!auth) {
+    throw new Error("Authentication required");
+  }
+  const institutionId = auth.branding?.institutionId;
+  if (!institutionId) {
+    throw new Error("Institution not found");
+  }
 
-  const [blocks, logs] = await Promise.all([
+  const [blocks, rawLogs] = await Promise.all([
     getHostelBlocks(institutionId),
-    getCampusInOutLogs(institutionId, { limit: 100 }),
+    getCampusInOutLogs(institutionId, 100, 0),
   ]);
 
-  return { auth, blocks, logs };
+  // Transform campus in/out logs to match InOutContent expected structure
+  const logs = rawLogs.map((log) => ({
+    id: log.id,
+    studentId: log.studentId,
+    student: {
+      id: log.student.id,
+      fullName: log.student.fullName || "Unknown Student",
+      studentId: log.student.rollNumber,
+      batch: undefined,
+      program: undefined,
+      hostelAllocation: null,
+    },
+    type: (log.logType === "ENTRY" ? "ENTRY" : "EXIT") as "ENTRY" | "EXIT",
+    gateId: log.id,
+    gate: { name: log.gateName || "Main Gate", location: "Campus Entrance" },
+    timestamp: log.timestamp,
+    verifiedBy: log.verifiedBy ? { fullName: log.verifiedBy } : undefined,
+    purpose: undefined,
+    status: "VERIFIED" as const,
+    notes: undefined,
+  }));
+
+  const contentAuth = {
+    userId: auth.userId,
+    role: auth.role,
+    institutionId,
+    fullName: auth.fullName,
+    email: auth.email,
+    institutionName: auth.institutionName || auth.branding?.displayName || "",
+  };
+
+  return { auth: contentAuth, blocks, logs };
 }
 
 export default async function InOutPage() {

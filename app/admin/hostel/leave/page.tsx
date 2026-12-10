@@ -1,19 +1,59 @@
 import { Suspense } from "react";
 import { verifyAdminPageAccess } from "@/lib/security/admin-page-guard";
-import { PERMISSIONS } from "@/lib/security/rbac";
 import { getHostelLeaveRequests, getHostelBlocks } from "@/lib/services/institution-admin.service";
 import LeaveContent from "./LeaveContent";
 
 async function getLeaveData() {
-  const auth = await verifyAdminPageAccess({ requiredPermission: PERMISSIONS.HOSTEL_LEAVE_READ });
-  const institutionId = auth.institutionId;
+  const auth = await verifyAdminPageAccess();
+  if (!auth) {
+    throw new Error("Authentication required");
+  }
+  const institutionId = auth.branding?.institutionId;
+  if (!institutionId) {
+    throw new Error("Institution not found");
+  }
 
-  const [blocks, leaveRequests] = await Promise.all([
+  const [blocks, leaveRequestsResult] = await Promise.all([
     getHostelBlocks(institutionId),
     getHostelLeaveRequests(institutionId, { status: "PENDING" }),
   ]);
 
-  return { auth, blocks, leaveRequests };
+  const contentAuth = {
+    userId: auth.userId,
+    role: auth.role,
+    institutionId,
+    fullName: auth.fullName,
+    email: auth.email,
+    institutionName: auth.institutionName || auth.branding?.displayName || "",
+  };
+
+  const leaveRequests = leaveRequestsResult.requests.map((r: any) => {
+    const dep = new Date(r.departureDate);
+    const ret = new Date(r.returnDate);
+    const totalDays = Math.max(1, Math.ceil((ret.getTime() - dep.getTime()) / (1000 * 60 * 60 * 24)));
+    return {
+      id: r.id,
+      studentId: r.studentId,
+      student: {
+        id: r.student?.id || r.studentId,
+        fullName: r.student?.fullName || "Unknown Student",
+        studentId: r.student?.rollNumber || r.student?.admissionNumber || r.studentId,
+      },
+      leaveType: r.leaveType,
+      startDate: r.departureDate,
+      endDate: r.returnDate,
+      totalDays,
+      reason: r.purpose,
+      destination: r.destination ?? undefined,
+      contactPhone: r.emergencyContact ?? undefined,
+      status: r.status,
+      submittedAt: r.createdAt,
+      reviewedAt: r.approvalRequest?.reviewedAt ?? undefined,
+      reviewNotes: r.approvalRequest?.adminRemarks ?? undefined,
+    };
+  });
+
+  return { auth: contentAuth, blocks, leaveRequests };
 }
 
 export default async function LeavePage() {

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import Link from "next/link";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -48,34 +49,34 @@ interface MaintenanceContentProps {
   blocks: Array<{
     id: string;
     name: string;
-    type: "BOYS" | "GIRLS" | "COED";
+    type: string;
   }>;
   tickets: Array<{
     id: string;
     ticketNumber: string;
     title: string;
     description: string;
-    category: "PLUMBING" | "ELECTRICAL" | "CARPENTRY" | "HVAC" | "CLEANING" | "SECURITY" | "OTHER";
-    priority: "LOW" | "MEDIUM" | "HIGH" | "URGENT";
-    status: "OPEN" | "ASSIGNED" | "IN_PROGRESS" | "ON_HOLD" | "RESOLVED" | "CLOSED";
-    blockId: string;
-    block: { name: string; type: string };
-    roomId?: string;
-    room?: { roomNumber: string; floor: number };
-    bedId?: string;
-    bed?: { bedNumber: string };
+    category: string;
+    priority: string;
+    status: string;
+    blockId?: string | null;
+    block?: { name: string; type?: string } | null;
+    roomId?: string | null;
+    room?: { roomNumber: string; floor?: number | null } | null;
+    bedId?: string | null;
+    bed?: { bedNumber: string } | null;
     reportedById: string;
-    reportedBy: { fullName: string; studentId: string; email: string };
-    assignedToId?: string;
-    assignedTo?: { fullName: string; email: string };
-    estimatedCost?: number;
-    actualCost?: number;
+    reportedBy: { fullName: string; studentId?: string; email?: string };
+    assignedToId?: string | null;
+    assignedTo?: { fullName: string; email?: string } | null;
+    estimatedCost?: number | null;
+    actualCost?: number | null;
     images?: Array<{ id: string; url: string; caption?: string }>;
     createdAt: Date | string;
     updatedAt: Date | string;
-    resolvedAt?: Date | string;
-    closedAt?: Date | string;
-    resolutionNotes?: string;
+    resolvedAt?: Date | string | null;
+    closedAt?: Date | string | null;
+    resolutionNotes?: string | null;
   }>;
 }
 
@@ -96,11 +97,6 @@ export default function MaintenanceContent({ auth, blocks, tickets: initialTicke
   const [actionData, setActionData] = useState({ assignedToId: "", status: "", notes: "" });
 
   const debouncedSearch = useDebounce(searchQuery, 300);
-
-  // Load tickets with filters
-  useEffect(() => {
-    loadTickets();
-  }, [statusFilter, categoryFilter, priorityFilter, blockFilter]);
 
   const loadTickets = async () => {
     setIsLoading(true);
@@ -123,6 +119,11 @@ export default function MaintenanceContent({ auth, blocks, tickets: initialTicke
       setIsLoading(false);
     }
   };
+
+  // Load tickets with filters
+  useEffect(() => {
+    loadTickets();
+  }, [statusFilter, categoryFilter, priorityFilter, blockFilter, loadTickets]);
 
   const handleAction = async (ticketId: string) => {
     try {
@@ -449,13 +450,15 @@ export default function MaintenanceContent({ auth, blocks, tickets: initialTicke
                         </Badge>
                       </TableCell>
                       <TableCell className="text-sm">
-                        <p className="font-medium text-[#1E293B]">{ticket.block.name}</p>
+                        <p className="font-medium text-[#1E293B]">{ticket.block?.name || "Unassigned"}</p>
                         {ticket.room && <p className="text-xs text-[#64748B]">Room {ticket.room.roomNumber}</p>}
                         {ticket.bed && <p className="text-xs text-[#94A3B8]">Bed {ticket.bed.bedNumber}</p>}
                       </TableCell>
                       <TableCell className="text-sm">
                         <p className="font-medium text-[#1E293B]">{ticket.reportedBy.fullName}</p>
-                        <p className="text-xs text-[#64748B]">{ticket.reportedBy.studentId}</p>
+                        {ticket.reportedBy.studentId && (
+                          <p className="text-xs text-[#64748B]">{ticket.reportedBy.studentId}</p>
+                        )}
                       </TableCell>
                       <TableCell className="text-xs text-[#64748B]">{formatDate(ticket.createdAt)}</TableCell>
                       <TableCell>
@@ -549,9 +552,9 @@ export default function MaintenanceContent({ auth, blocks, tickets: initialTicke
                       Location
                     </h4>
                     <div className="space-y-2 text-sm">
-                      <div><span className="text-[#64748B]">Block:</span> <span className="font-medium ml-2">{selectedTicket.block.name} ({selectedTicket.block.type})</span></div>
+                      <div><span className="text-[#64748B]">Block:</span> <span className="font-medium ml-2">{selectedTicket.block ? `${selectedTicket.block.name}${selectedTicket.block.type ? ` (${selectedTicket.block.type})` : ""}` : "Unassigned"}</span></div>
                       {selectedTicket.room && (
-                        <div><span className="text-[#64748B]">Room:</span> <span className="font-medium ml-2">{selectedTicket.room.roomNumber} (Floor {selectedTicket.room.floor})</span></div>
+                        <div><span className="text-[#64748B]">Room:</span> <span className="font-medium ml-2">{selectedTicket.room.roomNumber}{selectedTicket.room.floor != null ? ` (Floor ${selectedTicket.room.floor})` : ""}</span></div>
                       )}
                       {selectedTicket.bed && (
                         <div><span className="text-[#64748B]">Bed:</span> <span className="font-medium ml-2">{selectedTicket.bed.bedNumber}</span></div>
@@ -566,8 +569,10 @@ export default function MaintenanceContent({ auth, blocks, tickets: initialTicke
                     </h4>
                     <div className="space-y-2 text-sm">
                       <div><span className="text-[#64748B]">Name:</span> <span className="font-medium ml-2">{selectedTicket.reportedBy.fullName}</span></div>
-                      <div><span className="text-[#64748B]">Student ID:</span> <span className="font-medium ml-2">{selectedTicket.reportedBy.studentId}</span></div>
-                      <div><span className="text-[#64748B]">Email:</span> <span className="font-medium ml-2">{selectedTicket.reportedBy.email}</span></div>
+                      {selectedTicket.reportedBy.studentId && (
+                        <div><span className="text-[#64748B]">Student ID:</span> <span className="font-medium ml-2">{selectedTicket.reportedBy.studentId}</span></div>
+                      )}
+                      <div><span className="text-[#64748B]">Email:</span> <span className="font-medium ml-2">{selectedTicket.reportedBy.email || "-"}</span></div>
                     </div>
                   </div>
 
@@ -726,6 +731,3 @@ export default function MaintenanceContent({ auth, blocks, tickets: initialTicke
     </div>
   );
 }
-
-// Need to import Link
-import Link from "next/link";

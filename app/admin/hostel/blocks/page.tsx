@@ -1,19 +1,38 @@
 import { Suspense } from "react";
 import { verifyAdminPageAccess } from "@/lib/security/admin-page-guard";
-import { PERMISSIONS } from "@/lib/security/rbac";
 import { getHostelBlocks, getHostelBlockOccupancy } from "@/lib/services/institution-admin.service";
 import BuildingsContent from "./BuildingsContent";
 
 async function getBuildingsData() {
-  const auth = await verifyAdminPageAccess({ requiredPermission: PERMISSIONS.HOSTEL_READ });
-  const institutionId = auth.institutionId;
+  const auth = await verifyAdminPageAccess();
+  if (!auth) {
+    throw new Error("Authentication required");
+  }
+  const institutionId = auth.branding?.institutionId;
+  if (!institutionId) {
+    throw new Error("Institution not found");
+  }
 
-  const [blocks, blockOccupancy] = await Promise.all([
+  const [rawBlocks, blockOccupancy] = await Promise.all([
     getHostelBlocks(institutionId),
     getHostelBlockOccupancy(institutionId),
   ]);
 
-  return { auth, blocks, blockOccupancy };
+  const blocks = rawBlocks.map((b) => ({
+    ...b,
+    _count: { rooms: b.rooms?.length ?? 0 },
+  }));
+
+  const contentAuth = {
+    userId: auth.userId,
+    role: auth.role,
+    institutionId,
+    fullName: auth.fullName,
+    email: auth.email,
+    institutionName: auth.institutionName || auth.branding?.displayName || "",
+  };
+
+  return { auth: contentAuth, blocks, blockOccupancy };
 }
 
 export default async function BuildingsPage() {

@@ -66,12 +66,6 @@ export interface BiometricPrismaModels {
   studentBiometricCredential: any;
   biometricEventReceipt: any;
   biometricUnknownScan: any;
-  hostelBlock: any;
-  hostelRoom: any;
-  hostelBed: any;
-  hostelLeaveRequest: any;
-  hostelMaintenanceTicket: any;
-  hostelAttendance: any;
 }
 
 export function getRootPrismaClient(): PrismaClient & BiometricPrismaModels {

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import Link from "next/link";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -42,7 +43,7 @@ interface AttendanceContentProps {
   blocks: Array<{
     id: string;
     name: string;
-    type: "BOYS" | "GIRLS" | "COED";
+    type: string;
     _count?: { rooms: number };
   }>;
   attendance: Array<{
@@ -50,23 +51,23 @@ interface AttendanceContentProps {
     studentId: string;
     student: {
       id: string;
-      fullName: string;
+      fullName: string | null;
       studentId: string;
       batch?: { name: string };
       program?: { name: string };
     };
-    blockId: string;
-    block: { name: string; type: string };
-    roomId: string;
-    room: { roomNumber: string; floor: number };
-    bedId: string;
-    bed: { bedNumber: string };
-    status: "PRESENT" | "ABSENT" | "ON_LEAVE" | "LATE";
+    blockId?: string | null;
+    block?: { name: string; type?: string } | null;
+    roomId?: string | null;
+    room?: { roomNumber: string; floor?: number | null } | null;
+    bedId?: string | null;
+    bed?: { bedNumber: string } | null;
+    status: string;
     checkInTime?: Date | string;
     checkOutTime?: Date | string;
-    markedBy?: { fullName: string };
-    markedAt: Date | string;
-    notes?: string;
+    markedBy?: { fullName: string } | null;
+    markedAt?: Date | string;
+    notes?: string | null;
   }>;
 }
 
@@ -84,11 +85,6 @@ export default function AttendanceContent({ auth, blocks, attendance: initialAtt
   const [viewMode, setViewMode] = useState<"table" | "cards">("table");
 
   const debouncedSearch = useDebounce(searchQuery, 300);
-
-  // Load attendance for selected date/block
-  useEffect(() => {
-    loadAttendance();
-  }, [selectedDate, selectedBlockId]);
 
   const loadAttendance = async () => {
     setIsLoading(true);
@@ -108,6 +104,11 @@ export default function AttendanceContent({ auth, blocks, attendance: initialAtt
       setIsLoading(false);
     }
   };
+
+  // Load attendance for selected date/block
+  useEffect(() => {
+    loadAttendance();
+  }, [selectedDate, selectedBlockId, loadAttendance]);
 
   const handleMarkAttendance = async (recordId: string, status: typeof STATUS_OPTIONS[number]) => {
     try {
@@ -163,9 +164,10 @@ export default function AttendanceContent({ auth, blocks, attendance: initialAtt
   };
 
   const filteredAttendance = attendance.filter(record => {
-    const matchesSearch = record.student.fullName.toLowerCase().includes(debouncedSearch.toLowerCase()) ||
-      record.student.studentId.toLowerCase().includes(debouncedSearch.toLowerCase()) ||
-      record.room.roomNumber.toLowerCase().includes(debouncedSearch.toLowerCase());
+    const query = debouncedSearch.toLowerCase();
+    const matchesSearch = (record.student.fullName || "").toLowerCase().includes(query) ||
+      (record.student.studentId || "").toLowerCase().includes(query) ||
+      (record.room?.roomNumber || "").toLowerCase().includes(query);
     const matchesStatus = statusFilter === "all" || record.status === statusFilter;
     return matchesSearch && matchesStatus;
   });
@@ -393,9 +395,11 @@ export default function AttendanceContent({ auth, blocks, attendance: initialAtt
                       </TableCell>
                       <TableCell>
                         <div className="text-sm">
-                          <p className="font-medium text-[#1E293B]">{record.block.name}</p>
-                          <p className="text-xs text-[#64748B]">Room {record.room.roomNumber} • Floor {record.room.floor}</p>
-                          <p className="text-xs text-[#94A3B8]">Bed {record.bed.bedNumber}</p>
+                          <p className="font-medium text-[#1E293B]">{record.block?.name || "-"}</p>
+                          <p className="text-xs text-[#64748B]">
+                            {record.room ? `Room ${record.room.roomNumber}${record.room.floor != null ? ` • Floor ${record.room.floor}` : ""}` : "-"}
+                          </p>
+                          {record.bed && <p className="text-xs text-[#94A3B8]">Bed {record.bed.bedNumber}</p>}
                         </div>
                       </TableCell>
                       <TableCell className="text-sm text-[#64748B]">
@@ -445,6 +449,3 @@ export default function AttendanceContent({ auth, blocks, attendance: initialAtt
     </div>
   );
 }
-
-// Need to import Link
-import Link from "next/link";

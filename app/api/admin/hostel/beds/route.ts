@@ -24,7 +24,7 @@ export async function GET(req: NextRequest) {
     let beds = await getHostelBeds(institutionId, blockId || undefined, roomId || undefined);
 
     if (status) {
-      beds = beds.filter((b) => b.status === status);
+      beds = beds.filter((b: { status: string }) => b.status === status);
     }
 
     const total = beds.length;

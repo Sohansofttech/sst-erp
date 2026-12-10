@@ -1,19 +1,41 @@
 import { Suspense } from "react";
 import { verifyAdminPageAccess } from "@/lib/security/admin-page-guard";
-import { PERMISSIONS } from "@/lib/security/rbac";
 import { getHostelMaintenanceTickets, getHostelBlocks } from "@/lib/services/institution-admin.service";
 import MaintenanceContent from "./MaintenanceContent";
 
 async function getMaintenanceData() {
-  const auth = await verifyAdminPageAccess({ requiredPermission: PERMISSIONS.HOSTEL_MAINTENANCE_READ });
-  const institutionId = auth.institutionId;
+  const auth = await verifyAdminPageAccess();
+  if (!auth) {
+    throw new Error("Authentication required");
+  }
+  const institutionId = auth.branding?.institutionId;
+  if (!institutionId) {
+    throw new Error("Institution not found");
+  }
 
-  const [blocks, tickets] = await Promise.all([
+  const [blocks, ticketsResult] = await Promise.all([
     getHostelBlocks(institutionId),
     getHostelMaintenanceTickets(institutionId, { status: "OPEN" }),
   ]);
 
-  return { auth, blocks, tickets };
+  const contentAuth = {
+    userId: auth.userId,
+    role: auth.role,
+    institutionId,
+    fullName: auth.fullName,
+    email: auth.email,
+    institutionName: auth.institutionName || auth.branding?.displayName || "",
+  };
+
+  const tickets = ticketsResult.tickets.map((t: any) => ({
+    ...t,
+    ticketNumber: `MT-${String(t.id).slice(0, 6).toUpperCase()}`,
+    reportedBy: {
+      fullName: t.reportedBy?.fullName || "Staff",
+    },
+  }));
+
+  return { auth: contentAuth, blocks, tickets };
 }
 
 export default async function MaintenancePage() {

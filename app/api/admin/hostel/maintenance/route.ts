@@ -59,6 +59,12 @@ export async function POST(req: NextRequest) {
     const { institutionId, userId } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.HOSTEL_WRITE,
     });
+    if (!userId) {
+      return NextResponse.json(
+        { success: false, error: "Authenticated user identity is required." },
+        { status: 401 }
+      );
+    }
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
@@ -104,6 +110,12 @@ export async function PUT(req: NextRequest) {
     const { institutionId, userId } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.HOSTEL_WRITE,
     });
+    if (!userId) {
+      return NextResponse.json(
+        { success: false, error: "Authenticated user identity is required." },
+        { status: 401 }
+      );
+    }
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 

@@ -64,7 +64,7 @@ interface HostelDashboardContentProps {
     type: string;
     id: string;
     title: string;
-    studentName?: string;
+    studentName?: string | null;
     timestamp: Date | string;
     status?: string;
   }>;
