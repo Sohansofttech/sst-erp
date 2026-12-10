@@ -243,7 +243,7 @@ export async function GET(req: NextRequest) {
           });
         } else {
           // Legacy schema: hostelName, roomNumber, bedNumber, wardenName, wardenContact
-          const rows = await db.$queryRawUnsafe<any[]>(`
+          const rows = await db.$queryRaw<any[]>`
             SELECT
               id,
               "institutionId",
@@ -257,7 +257,7 @@ export async function GET(req: NextRequest) {
             FROM "hostel_allocations"
             WHERE "studentId" = ${studentId}
             LIMIT 1
-          `);
+          `;
           return rows[0] || null;
         }
       })(),
