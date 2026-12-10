@@ -246,6 +246,13 @@ export function canAccessAdminPage(
   permissions: string[] = [],
   pathname = ""
 ): boolean {
+  const roleUpper = (role || "").toUpperCase();
+  if (roleUpper === "HOSTEL_WARDEN") {
+    if (pathname === "/admin/login") return true;
+    const isHostelRoute =
+      pathname === "/admin/hostel" || pathname.startsWith("/admin/hostel/");
+    return isHostelRoute && hasPermission(permissions, PERMISSIONS.HOSTEL_READ, roleUpper);
+  }
   if (isFullAdminRole(role) || permissions.includes(PERMISSIONS.ADMIN_ALL)) {
     return true;
   }

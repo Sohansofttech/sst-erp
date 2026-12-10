@@ -17,13 +17,15 @@ let cachedConfigKey = "";
 /**
  * Lazily instantiates the Supabase storage client on first runtime use so importing
  * storage helpers during Next.js build route collection never throws when env vars
- * are intentionally absent.
+ * are intentionally absent. Prefers the server-only service-role key when present.
  */
 export function getSupabaseStorageClient(): SupabaseClient {
-  const { url, key } = getSupabaseConfig();
-  const configKey = `${url}::${key}`;
+  const { url, key: publishableKey } = getSupabaseConfig();
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || "";
+  const effectiveKey = serviceKey || publishableKey;
+  const configKey = `${url}::${effectiveKey}`;
   if (!cachedStorageClient || cachedConfigKey !== configKey) {
-    cachedStorageClient = createClient(url, key);
+    cachedStorageClient = createClient(url, effectiveKey);
     cachedConfigKey = configKey;
   }
   return cachedStorageClient;

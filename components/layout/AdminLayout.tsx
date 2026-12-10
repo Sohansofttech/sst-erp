@@ -14,6 +14,7 @@ import {
 } from "@/lib/theme-utils";
 import { AdminHeader } from "./AdminHeader";
 import { AdminSidebar } from "./AdminSidebar";
+import { WardenPortalSidebar } from "./WardenPortalSidebar";
 import { MustChangePasswordBanner } from "@/components/shared/MustChangePasswordBanner";
 import type { VerifiedAdminPageAuth } from "@/lib/security/admin-page-guard";
 import {
@@ -56,6 +57,7 @@ const AdminLayoutInner: React.FC<{
   const activeTheme = theme || DEFAULT_INSTITUTION_THEME;
   const pathname = usePathname();
   const router = useRouter();
+  const isHostelWarden = (userRole || "").trim().toUpperCase() === "HOSTEL_WARDEN";
   // Modules that do not apply to this institution type are blocked by URL as well as hidden in navigation.
   const gatedPath = isGatedAdminPath(pathname);
   const pathAllowed = isAdminPathAllowed(institutionKind, pathname);
@@ -100,12 +102,22 @@ const AdminLayoutInner: React.FC<{
     >
       {/* Responsive Fixed/Sticky Left Sidebar with Independent Scrolling */}
       <Suspense fallback={<aside className="w-64 bg-[#123B5A] shrink-0 h-screen hidden lg:block" />}>
-        <AdminSidebar
-          isOpen={sidebarOpen}
-          onClose={() => setSidebarOpen(false)}
-          userRole={userRole}
-          userPermissions={userPermissions}
-        />
+        {isHostelWarden ? (
+          <WardenPortalSidebar
+            key="HOSTEL_WARDEN"
+            isOpen={sidebarOpen}
+            onClose={() => setSidebarOpen(false)}
+            user={initialUser}
+          />
+        ) : (
+          <AdminSidebar
+            key={userRole || "institution-admin"}
+            isOpen={sidebarOpen}
+            onClose={() => setSidebarOpen(false)}
+            userRole={userRole}
+            userPermissions={userPermissions}
+          />
+        )}
       </Suspense>
 
       {/* Main Content Area with Fixed Header and Independent Main Scrolling */}
@@ -204,11 +216,16 @@ export const AdminLayout: React.FC<{
   const router = useRouter();
   const isLoginPage = pathname === "/admin/login";
   const initialSessionIdentity = initialAuth?.sessionIdentity;
+  const hasInitialAuth = Boolean(initialAuth);
+  // The server layout has already resolved the live database role and permissions.
+  // Do not let a client session refresh replace that identity in the portal frame.
+  const authenticatedRole = initialAuth?.role ?? userRole;
+  const authenticatedPermissions = initialAuth?.permissions ?? userPermissions;
   const isRouteAuthorized =
-    !userRole ||
-    (isAdminPortalRole(userRole) &&
-      (!isDepartmentalRole(userRole) ||
-        canAccessAdminPage(userRole, userPermissions, pathname)));
+    !authenticatedRole ||
+    (isAdminPortalRole(authenticatedRole) &&
+      (!isDepartmentalRole(authenticatedRole) ||
+        canAccessAdminPage(authenticatedRole, authenticatedPermissions, pathname)));
 
   useEffect(() => {
     pathnameRef.current = pathname;
@@ -242,21 +259,23 @@ export const AdminLayout: React.FC<{
         }
 
         const session = json.data.session;
-        const role = (session.role || "").toUpperCase();
-        const perms: string[] = Array.isArray(json.data.session.permissions)
+        const role = (initialAuth?.role || session.role || "").toUpperCase();
+        const perms: string[] = initialAuth?.permissions || (Array.isArray(json.data.session.permissions)
           ? json.data.session.permissions
-          : [];
+          : []);
         const nextSessionIdentity = getClientSessionIdentityFromResponse(json);
         if (!hasObservedSessionRef.current || nextSessionIdentity !== sessionIdentityRef.current) {
           sessionIdentityRef.current = nextSessionIdentity;
           hasObservedSessionRef.current = true;
         }
-        setUserRole(role);
-        setUserPermissions((previous) =>
-          previous.length === perms.length && previous.every((permission, index) => permission === perms[index])
-            ? previous
-            : perms
-        );
+        if (!hasInitialAuth) {
+          setUserRole(role);
+          setUserPermissions((previous) =>
+            previous.length === perms.length && previous.every((permission, index) => permission === perms[index])
+              ? previous
+              : perms
+          );
+        }
 
         if (role === "STUDENT" || role === "PARENT") {
           router.replace("/dashboard");
@@ -303,20 +322,20 @@ export const AdminLayout: React.FC<{
       window.removeEventListener("focus", refreshVisibleSession);
       document.removeEventListener("visibilitychange", refreshVisibleSession);
     };
-  }, [initialSessionIdentity, isLoginPage, router]);
+  }, [hasInitialAuth, initialAuth?.permissions, initialAuth?.role, initialSessionIdentity, isLoginPage, router]);
 
   useEffect(() => {
     if (
       isLoginPage ||
       !sessionVerified ||
-      !isDepartmentalRole(userRole) ||
-      canAccessAdminPage(userRole, userPermissions, pathname)
+      !isDepartmentalRole(authenticatedRole) ||
+      canAccessAdminPage(authenticatedRole, authenticatedPermissions, pathname)
     ) {
       return;
     }
 
-    router.replace(getRoleLandingRoute(userRole));
-  }, [isLoginPage, pathname, router, sessionVerified, userPermissions, userRole]);
+    router.replace(getRoleLandingRoute(authenticatedRole));
+  }, [authenticatedPermissions, authenticatedRole, isLoginPage, pathname, router, sessionVerified]);
 
   if (isLoginPage) {
     return (
@@ -339,8 +358,8 @@ export const AdminLayout: React.FC<{
   }
 
   return (
-    <AdminRoleContext.Provider value={userRole}>
-      <AdminPermissionsContext.Provider value={userPermissions}>
+    <AdminRoleContext.Provider value={authenticatedRole}>
+      <AdminPermissionsContext.Provider value={authenticatedPermissions}>
       <InstitutionProvider
         key={initialAuth?.sessionIdentity || "anonymous"}
         initialProfile={
@@ -362,8 +381,8 @@ export const AdminLayout: React.FC<{
           <AdminLayoutInner
             sidebarOpen={sidebarOpen}
             setSidebarOpen={setSidebarOpen}
-            userRole={userRole}
-            userPermissions={userPermissions}
+            userRole={authenticatedRole}
+            userPermissions={authenticatedPermissions}
             initialUser={initialAuth ? { fullName: initialAuth.fullName, email: initialAuth.email, role: initialAuth.role } : null}
             supportAccess={initialAuth?.supportAccess}
           >

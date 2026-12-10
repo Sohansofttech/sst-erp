@@ -7739,7 +7739,7 @@ export async function getHostelBlocks(institutionId: string) {
     const blocks = await db.hostelBlock.findMany({
       where: { institutionId },
       include: {
-        warden: { select: { id: true, fullName: true, email: true, phone: true } },
+        warden: { select: { id: true, institutionId: true, fullName: true, email: true, phone: true } },
         rooms: {
           include: {
             beds: {
@@ -7756,6 +7756,15 @@ export async function getHostelBlocks(institutionId: string) {
     });
     return blocks.map((block) => ({
       ...block,
+      // The legacy FK is not composite; never expose a user from another tenant if bad data exists.
+      warden: block.warden?.institutionId === institutionId
+        ? {
+            id: block.warden.id,
+            fullName: block.warden.fullName,
+            email: block.warden.email,
+            phone: block.warden.phone,
+          }
+        : null,
       rooms: block.rooms.map((room) => ({
         ...room,
         occupiedBeds: room.beds.filter((b) => b.status === "OCCUPIED").length,

@@ -1204,6 +1204,18 @@ export function InstitutionProvider({
   // Hydrate authenticated institution profile and settings from backend on mount
   useEffect(() => {
     refreshProfile();
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") {
+        void refreshProfile();
+      }
+    };
+
+    window.addEventListener("focus", refreshWhenVisible);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    return () => {
+      window.removeEventListener("focus", refreshWhenVisible);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+    };
   }, [refreshProfile]);
 
   const updateProfile = useCallback((data: Partial<InstitutionProfile>) => {
