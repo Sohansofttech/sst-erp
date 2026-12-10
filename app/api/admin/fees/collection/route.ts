@@ -97,6 +97,7 @@ export async function POST(req: NextRequest) {
       transactionRef: request.transactionRef,
       actorUserId: userId,
       remarks: request.remarks,
+      confirmed: request.confirmed,
       idempotencyKey: request.idempotencyKey,
       // UPI/card/cheque/bank transfer stay PENDING until an authorised
       // verification step; cash settles immediately.

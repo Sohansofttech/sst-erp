@@ -210,6 +210,7 @@ export function FeeCollectionWorkspace({
   const [paymentResult, setPaymentResult] = useState<PaymentResult | null>(null);
   const [receiptContext, setReceiptContext] = useState<ReceiptContext | null>(null);
   const [receiptOpen, setReceiptOpen] = useState(false);
+  const receiptPreviewRef = useRef<HTMLIFrameElement | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState("");
   const selectedInvoiceIdRef = useRef("");
   const selectedStudentIdRef = useRef("");
@@ -466,6 +467,12 @@ export function FeeCollectionWorkspace({
   }
 
   function printReceipt(receiptNumber: string) {
+    const frameWin = receiptPreviewRef.current?.contentWindow;
+    if (receiptOpen && frameWin) {
+      frameWin.focus();
+      frameWin.print();
+      return;
+    }
     const url = `/api/admin/fees/receipts?print=1&receiptNumber=${encodeURIComponent(receiptNumber)}`;
     window.open(url, "_blank", "noopener,noreferrer");
   }
@@ -688,8 +695,58 @@ export function FeeCollectionWorkspace({
           ) : null}
         </div>
       </div>
-      <Modal isOpen={receiptOpen} onClose={() => setReceiptOpen(false)} title="Official fee payment receipt">
-        {receiptContext && <div className="space-y-4 text-sm"><div className="space-y-3 rounded-lg border border-[#CBD5E1] bg-white p-4"><div className="flex items-start justify-between gap-3 border-b border-[#E2E8F0] pb-3"><div><h3 className="font-extrabold text-[#123B5A]">{profile?.name || "SST ERP"} Fee Collection</h3><p className="text-xs text-[#64748B]">Payment receipt</p></div><CheckCircle2 className="h-6 w-6 text-green-600" /></div><dl className="grid grid-cols-1 gap-x-4 gap-y-3 text-xs sm:grid-cols-2"><div><dt className="text-[#64748B]">Receipt number</dt><dd className="font-mono font-bold">{receiptContext.receiptNumber}</dd></div><div><dt className="text-[#64748B]">Invoice number</dt><dd className="font-mono font-bold">{receiptContext.invoiceNumber}</dd></div><div><dt className="text-[#64748B]">Student</dt><dd className="font-semibold">{receiptContext.studentName}</dd></div><div><dt className="text-[#64748B]">Admission number</dt><dd className="font-semibold">{displayValue(receiptContext.admissionNumber)}</dd></div><div><dt className="text-[#64748B]">Payment method</dt><dd className="font-semibold">{methodLabel(receiptContext.paymentMethod)}</dd></div><div><dt className="text-[#64748B]">Reference</dt><dd className="break-all font-mono">{receiptContext.transactionRef}</dd></div><div><dt className="text-[#64748B]">Date / time</dt><dd className="font-semibold">{new Date(receiptContext.createdAt).toLocaleString("en-IN")}</dd></div><div><dt className="text-[#64748B]">Collected by</dt><dd className="font-semibold">{displayValue(receiptContext.collectorName || "Authenticated accountant")}</dd></div></dl><div className="flex justify-between border-t border-[#E2E8F0] pt-3 text-sm"><span>Amount paid</span><strong className="text-green-700">{currency(receiptContext.amount)}</strong></div><p className="text-xs text-[#64748B]">{receiptContext.invoiceTitle}</p></div><div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="outline" onClick={() => setReceiptOpen(false)}>Close</Button><Button type="button" variant="outline" size="sm" onClick={() => receiptContext && downloadReceipt(receiptContext.receiptNumber)}><Download className="h-3.5 w-3.5" /> Download PDF</Button><Button type="button" variant="navy" onClick={() => receiptContext && printReceipt(receiptContext.receiptNumber)}><Printer className="h-4 w-4" /> Print Receipt</Button></div></div>}
+      <Modal
+        isOpen={receiptOpen}
+        onClose={() => setReceiptOpen(false)}
+        title="Official fee payment receipt"
+        description={
+          receiptContext
+            ? `Receipt ${receiptContext.receiptNumber} — A4 Landscape Print & PDF Preview`
+            : undefined
+        }
+        maxWidth="5xl"
+        fitViewport
+      >
+        {receiptContext && (
+          <div className="space-y-4 text-sm">
+            <div className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-2 sm:p-3 overflow-hidden">
+              <iframe
+                ref={receiptPreviewRef}
+                src={`/api/admin/fees/receipts?html=1&receiptNumber=${encodeURIComponent(
+                  receiptContext.receiptNumber
+                )}`}
+                title={`Official Fee Receipt ${receiptContext.receiptNumber}`}
+                className="w-full h-[540px] rounded-lg bg-white border border-[#E2E8F0]"
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 print:hidden">
+              <span className="text-xs text-[#64748B]">
+                {receiptContext.studentName} • {receiptContext.invoiceNumber} •{" "}
+                {currency(receiptContext.amount)}
+              </span>
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setReceiptOpen(false)}>
+                  Close
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => receiptContext && downloadReceipt(receiptContext.receiptNumber)}
+                >
+                  <Download className="h-3.5 w-3.5" /> Download PDF
+                </Button>
+                <Button
+                  type="button"
+                  variant="navy"
+                  onClick={() => receiptContext && printReceipt(receiptContext.receiptNumber)}
+                >
+                  <Printer className="h-4 w-4" /> Print Receipt
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

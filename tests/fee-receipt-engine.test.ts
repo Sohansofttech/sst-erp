@@ -74,6 +74,10 @@ test("receipt numbering formats institution-scoped sequence numbers and period k
 
 test("allocateReceiptNumber locks the sequence row and returns a deterministic number", async () => {
   await withModuleStubs({ "@/lib/db": {} }, async () => {
+    const { resetFeeSchemaCapabilitiesForTests } = await import(
+      "../lib/fees/schema-capabilities"
+    );
+    resetFeeSchemaCapabilitiesForTests();
     const feeReceiptService = await import("../lib/services/fee-receipt.service");
     let nextSequence = 12;
     const queries: string[] = [];
@@ -85,7 +89,16 @@ test("allocateReceiptNumber locks the sequence row and returns a deterministic n
         return 1;
       },
       $queryRaw: async (strings: TemplateStringsArray) => {
-        queries.push(strings.join("?").replace(/\s+/g, " ").trim());
+        const sql = strings.join("?").replace(/\s+/g, " ").trim();
+        queries.push(sql);
+        if (sql.includes("information_schema.columns")) return [];
+        if (sql.includes("information_schema.tables")) {
+          return [
+            { table_name: "fee_receipt_configs" },
+            { table_name: "fee_receipt_sequences" },
+            { table_name: "fee_signature_assets" },
+          ];
+        }
         return [{ nextSequence }];
       },
     };
@@ -111,6 +124,10 @@ test("allocateReceiptNumber locks the sequence row and returns a deterministic n
 
 test("issueReceiptForPayment is idempotent per payment and falls back to legacy numbering", async () => {
   await withModuleStubs({ "@/lib/db": {} }, async () => {
+    const { resetFeeSchemaCapabilitiesForTests } = await import(
+      "../lib/fees/schema-capabilities"
+    );
+    resetFeeSchemaCapabilitiesForTests();
     const { issueReceiptForPayment } = await import("../lib/services/fee-receipt.service");
 
     const existing = { id: "receipt-existing", feePaymentId: "pay-1" };

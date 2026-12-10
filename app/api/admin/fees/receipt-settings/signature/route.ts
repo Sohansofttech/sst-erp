@@ -7,6 +7,7 @@ import {
 } from "@/lib/security/admin-auth";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import { requireWriteReq } from "@/lib/security/support-access";
+import { detectFeeSchemaCapabilities } from "@/lib/fees/schema-capabilities";
 
 const MAX_SIGNATURE_BYTES = 512 * 1024;
 const allowedContentTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
@@ -17,6 +18,17 @@ export async function POST(req: NextRequest) {
       requiredPermission: PERMISSIONS.FEES_WRITE,
     });
     await requireWriteReq(req, institutionId);
+
+    const caps = await detectFeeSchemaCapabilities(db);
+    if (!caps.receiptConfigTables) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Receipt signature storage requires applying the fee receipt database migration.",
+        },
+        { status: 503 }
+      );
+    }
 
     const formData = await req.formData();
     const file = formData.get("file");
@@ -122,6 +134,17 @@ export async function DELETE(req: NextRequest) {
       requiredPermission: PERMISSIONS.FEES_WRITE,
     });
     await requireWriteReq(req, institutionId);
+
+    const caps = await detectFeeSchemaCapabilities(db);
+    if (!caps.receiptConfigTables) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Receipt signature storage requires applying the fee receipt database migration.",
+        },
+        { status: 503 }
+      );
+    }
 
     const id = req.nextUrl.searchParams.get("id")?.trim();
     if (!id) {

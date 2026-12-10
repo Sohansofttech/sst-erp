@@ -57,6 +57,7 @@ export interface OfflineCollectionRequest {
   amount: number;
   idempotencyKey?: string;
   remarks: string;
+  confirmed?: boolean;
   methodDetails: Record<string, string>;
   transactionRef: string;
 }
@@ -78,6 +79,8 @@ export function parseOfflineCollectionRequest(body: any): OfflineCollectionReque
     body?.methodDetails && typeof body.methodDetails === "object"
       ? body.methodDetails
       : {};
+  const confirmed =
+    typeof body?.confirmed === "boolean" ? body.confirmed : undefined;
   // Backwards compatibility for older clients that sent a bare transactionRef.
   const directRef = readText(body?.transactionRef, 200);
 
@@ -154,6 +157,7 @@ export function parseOfflineCollectionRequest(body: any): OfflineCollectionReque
     amount: amountPaise / 100,
     idempotencyKey,
     remarks,
+    confirmed,
     methodDetails,
     transactionRef,
   };

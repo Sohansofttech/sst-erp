@@ -6,6 +6,7 @@ import {
 } from "@/lib/security/admin-auth";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
+import { detectFeeSchemaCapabilities } from "@/lib/fees/schema-capabilities";
 import {
   formatReceiptNumber,
   loadReceiptConfig,
@@ -113,6 +114,7 @@ export async function GET(req: NextRequest) {
     });
     await requireReadReq(req, institutionId);
 
+    const caps = await detectFeeSchemaCapabilities(db);
     const config = await loadReceiptConfig(institutionId);
 
     let signatures: Array<{
@@ -122,34 +124,38 @@ export async function GET(req: NextRequest) {
       byteLength: number;
       createdAt: Date;
     }> = [];
-    try {
-      signatures = await db.feeSignatureAsset.findMany({
-        where: { institutionId, isActive: true },
-        select: {
-          id: true,
-          label: true,
-          mimeType: true,
-          byteLength: true,
-          createdAt: true,
-        },
-        orderBy: { createdAt: "desc" },
-        take: 20,
-      });
-    } catch {
-      signatures = [];
+    if (caps.receiptConfigTables) {
+      try {
+        signatures = await db.feeSignatureAsset.findMany({
+          where: { institutionId, isActive: true },
+          select: {
+            id: true,
+            label: true,
+            mimeType: true,
+            byteLength: true,
+            createdAt: true,
+          },
+          orderBy: { createdAt: "desc" },
+          take: 20,
+        });
+      } catch {
+        signatures = [];
+      }
     }
 
     const now = new Date();
     const periodKey = resolveReceiptPeriodKey(config, now);
     let nextSequence = 1;
-    try {
-      const sequence = await db.feeReceiptSequence.findUnique({
-        where: { institutionId_periodKey: { institutionId, periodKey } },
-        select: { nextSequence: true },
-      });
-      if (sequence?.nextSequence) nextSequence = sequence.nextSequence;
-    } catch {
-      nextSequence = 1;
+    if (caps.receiptConfigTables) {
+      try {
+        const sequence = await db.feeReceiptSequence.findUnique({
+          where: { institutionId_periodKey: { institutionId, periodKey } },
+          select: { nextSequence: true },
+        });
+        if (sequence?.nextSequence) nextSequence = sequence.nextSequence;
+      } catch {
+        nextSequence = 1;
+      }
     }
 
     return NextResponse.json({
@@ -173,6 +179,17 @@ export async function PATCH(req: NextRequest) {
       requiredPermission: PERMISSIONS.FEES_WRITE,
     });
     await requireWriteReq(req, institutionId);
+
+    const caps = await detectFeeSchemaCapabilities(db);
+    if (!caps.receiptConfigTables) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Receipt template customization requires applying the fee receipt database migration.",
+        },
+        { status: 503 }
+      );
+    }
 
     const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body !== "object") {
