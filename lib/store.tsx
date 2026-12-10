@@ -7,6 +7,7 @@ import {
   DEFAULT_INSTITUTION_THEME,
 } from "@/lib/theme-utils";
 import type { InstitutionTypeKey } from "@/lib/institution-type-config";
+import type { InstitutionProfileLoadStatus } from "@/lib/admin/admin-layout-state";
 import {
   InstitutionProfile,
   AcademicYear,
@@ -106,9 +107,11 @@ interface ConvertStudentResult {
 interface InstitutionContextType {
   profile: InstitutionProfile;
   updateProfile: (data: Partial<InstitutionProfile>) => void;
-  refreshProfile: () => Promise<void>;
+  refreshProfile: (force?: boolean) => Promise<void>;
   isProfileLoading: boolean;
+  profileStatus: InstitutionProfileLoadStatus;
   profileError: string | null;
+  profileErrorStatus: number | null;
   /** Template key from the database-backed profile; null while loading or if the profile could not be loaded. */
   institutionKind: InstitutionTypeKey | null;
   theme: InstitutionThemeConfig;
@@ -1056,14 +1059,18 @@ export function InstitutionProvider({
   const [certificateAudits, setCertificateAudits] = useState<CertificateAuditLog[]>([]);
 
   const [isProfileLoading, setIsProfileLoading] = useState(true);
+  const [profileStatus, setProfileStatus] = useState<InstitutionProfileLoadStatus>("loading");
   const [profileError, setProfileError] = useState<string | null>(null);
+  const [profileErrorStatus, setProfileErrorStatus] = useState<number | null>(null);
   const institutionKind: InstitutionTypeKey | null =
-    isProfileLoading || profileError ? null : profile.institutionType ?? null;
+    isProfileLoading || profileStatus !== "ready" || profileError
+      ? null
+      : profile.institutionType ?? null;
 
   const pathname = usePathname() || "";
   const hasAttemptedProfileRefresh = useRef(false);
   const shouldFetchProfile = useMemo(
-    () => pathname.startsWith("/admin/"),
+    () => pathname === "/admin" || pathname.startsWith("/admin/"),
     [pathname],
   );
 
@@ -1089,17 +1096,23 @@ export function InstitutionProvider({
     }
   }, []);
 
-  const refreshProfile = useCallback(async () => {
+  const refreshProfile = useCallback(async (force = false) => {
     // Only attempt to fetch the institution profile when:
-    // 1. The current route is an institution-admin route (/admin/...)
+    // 1. The current route is an institution-admin route (/admin or /admin/...)
     // This prevents 401 noise on public pages and student/teacher portals.
     if (!shouldFetchProfile) {
       setIsProfileLoading(false);
+      setProfileStatus("ready");
       setProfileError(null);
+      setProfileErrorStatus(null);
       return;
     }
 
-    // Prevent repeated fetch attempts after a 401 (session expired or not authenticated).
+    if (force) {
+      hasAttemptedProfileRefresh.current = false;
+    }
+
+    // Prevent repeated fetch attempts after a 401/error unless explicitly retried.
     // The component remounts (via provider key change) when a new session is established,
     // which resets this ref and allows a fresh attempt.
     if (hasAttemptedProfileRefresh.current) {
@@ -1109,22 +1122,36 @@ export function InstitutionProvider({
 
     try {
       setIsProfileLoading(true);
+      setProfileStatus("loading");
       setProfileError(null);
+      setProfileErrorStatus(null);
       const res = await fetch("/api/admin/settings", { cache: "no-store", credentials: "include" });
 
-      // 401: no authenticated institution admin session. Do not log console.warn spam,
-      // do not set profileError (genuine auth failures are surfaced by the login flow),
-      // and do not retry. Mark as attempted so we don't hammer the endpoint.
       if (res.status === 401) {
         hasAttemptedProfileRefresh.current = true;
-        setIsProfileLoading(false);
-        setProfileError(null);
+        setProfileStatus("unauthenticated");
+        setProfileErrorStatus(401);
+        setProfileError("Your session has expired or is not authenticated. Please log in again.");
         return;
       }
 
-      const json = await res.json();
-      if (!res.ok || !json.success || !json.data) {
-        throw new Error(json.error || "Failed to load institution settings from server.");
+      const json = await res.json().catch(() => null);
+      if (res.status === 403) {
+        hasAttemptedProfileRefresh.current = true;
+        setProfileStatus("forbidden");
+        setProfileErrorStatus(403);
+        setProfileError(
+          json?.error || "You do not have permission to load institution settings.",
+        );
+        return;
+      }
+
+      if (!res.ok || !json?.success || !json?.data) {
+        setProfileStatus("error");
+        setProfileErrorStatus(res.status || 500);
+        setProfileError(json?.error || "Failed to load institution settings from server.");
+        hasAttemptedProfileRefresh.current = true;
+        return;
       }
 
       const serverProfile = json.data as InstitutionProfile;
@@ -1134,7 +1161,11 @@ export function InstitutionProvider({
         serverProfile.id &&
         serverProfile.id.trim().toLowerCase() !== json.institutionId.trim().toLowerCase()
       ) {
-        throw new Error("Security mismatch: Retrieved institution profile does not match authenticated tenant.");
+        setProfileStatus("error");
+        setProfileErrorStatus(403);
+        setProfileError("Security mismatch: Retrieved institution profile does not match authenticated tenant.");
+        hasAttemptedProfileRefresh.current = true;
+        return;
       }
 
       setProfile((prev) => {
@@ -1156,9 +1187,14 @@ export function InstitutionProvider({
       if (serverProfile.themeConfig) {
         setTheme(serverProfile.themeConfig);
       }
+      setProfileStatus("ready");
+      setProfileError(null);
+      setProfileErrorStatus(null);
     } catch (err: any) {
       hasAttemptedProfileRefresh.current = true;
       console.warn("Could not refresh institution profile from /api/admin/settings:", err);
+      setProfileStatus("error");
+      setProfileErrorStatus(null);
       setProfileError(err?.message || "Failed to load institution profile from database.");
     } finally {
       setIsProfileLoading(false);
@@ -7107,7 +7143,9 @@ export function InstitutionProvider({
     updateProfile,
     refreshProfile,
     isProfileLoading,
+    profileStatus,
     profileError,
+    profileErrorStatus,
     institutionKind,
     theme,
     updateTheme,
@@ -7323,7 +7361,9 @@ export function InstitutionProvider({
   }), [
     profile,
     isProfileLoading,
+    profileStatus,
     profileError,
+    profileErrorStatus,
     institutionKind,
     theme,
     academicYears,
