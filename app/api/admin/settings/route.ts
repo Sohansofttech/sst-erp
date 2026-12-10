@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
+import { ADMIN_PORTAL_ROLES } from "@/lib/security/rbac";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { DEFAULT_INSTITUTION_THEME } from "@/lib/theme-utils";
 import { InstitutionProfile, InstitutionType } from "@/types/institution";
@@ -73,7 +74,9 @@ function createDefaultInstitutionProfile(id: string, name: string, code: string 
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId, institutionName } = await resolveAdminContext(req);
+    const { institutionId, institutionName } = await resolveAdminContext(req, {
+      allowedRoles: [...ADMIN_PORTAL_ROLES],
+    });
     await requireReadReq(req, institutionId);
     const branding = await resolveInstitutionBranding(institutionId, institutionName);
 

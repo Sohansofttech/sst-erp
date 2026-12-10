@@ -125,3 +125,16 @@ test("store.tsx fetches institution profile on both /admin and /admin/* and trac
   assert.match(storeSrc, /setProfileStatus\("error"\)/);
   assert.match(storeSrc, /setProfileStatus\("ready"\)/);
 });
+
+test("GET /api/admin/settings allows departmental roles while POST stays full-admin only", () => {
+  const settingsRoutePath = path.join(process.cwd(), "app/api/admin/settings/route.ts");
+  const settingsSrc = fs.readFileSync(settingsRoutePath, "utf8");
+  const getSection = settingsSrc.slice(
+    settingsSrc.indexOf("export async function GET"),
+    settingsSrc.indexOf("export async function POST"),
+  );
+  const postSection = settingsSrc.slice(settingsSrc.indexOf("export async function POST"));
+
+  assert.match(getSection, /allowedRoles:\s*\[\.\.\.ADMIN_PORTAL_ROLES\]/);
+  assert.doesNotMatch(postSection, /allowedRoles/);
+});
