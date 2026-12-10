@@ -20,7 +20,10 @@ function resolveNotificationAction(
       case "FEE":
         return { actionUrl: "/student/fees", actionLabel: "View Fee Account" };
       case "EXAMINATION":
-        return { actionUrl: "/student/examinations", actionLabel: "View Examinations" };
+        return {
+          actionUrl: "/student/examinations",
+          actionLabel: normTitle.includes("report card") ? "View Report Card" : "View Examinations",
+        };
       case "EVENT":
         return { actionUrl: "/student/campus-services", actionLabel: "View Campus Events" };
       case "ACADEMIC":
@@ -68,7 +71,10 @@ function resolveNotificationAction(
       case "FEE":
         return { actionUrl: "/parent/fees", actionLabel: "View Fee Invoices" };
       case "EXAMINATION":
-        return { actionUrl: "/parent/results", actionLabel: "View Results" };
+        return {
+          actionUrl: "/parent/results",
+          actionLabel: normTitle.includes("report card") ? "View Report Card" : "View Results",
+        };
       case "ACADEMIC":
         if (normTitle.includes("leave") || normTitle.includes("attendance")) {
           return { actionUrl: "/parent/attendance", actionLabel: "View Child Attendance" };
