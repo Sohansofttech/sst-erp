@@ -115,19 +115,16 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
   const hideAdminProfileOptions =
     resolvedRole === "ACCOUNTANT" || resolvedRole === "TRANSPORT_OFFICER";
 
-  const displayedName = isInstitutionAdminRole
-    ? "Darshan"
-    : isLoadingUser
-      ? "Loading..."
-      : currentUser?.fullName || "Administrator";
+  const displayedName = isLoadingUser
+    ? "Loading..."
+    : currentUser?.fullName || (isInstitutionAdminRole ? "Institution Admin" : "Administrator");
 
   const userInitials = useMemo(() => {
-    if (isInstitutionAdminRole) return "DA";
     if (!currentUser?.fullName) return "AD";
     const parts = currentUser.fullName.trim().split(/\s+/).filter(Boolean);
     if (parts.length === 1) return parts[0].substring(0, 2).toUpperCase();
     return (parts[0][0] + parts[1][0]).toUpperCase();
-  }, [currentUser, isInstitutionAdminRole]);
+  }, [currentUser]);
 
   const roleDisplay = useMemo(() => {
     if (!resolvedRole) {

@@ -1,17 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
+import { FULL_ADMIN_ROLES } from "@/lib/security/rbac";
 import { requireWriteReq } from "@/lib/security/support-access";
 import {
   deleteInstitutionLogo,
   MAX_LOGO_BYTES,
   uploadAndSaveInstitutionLogo,
+  validateBrandingLogoExtension,
 } from "@/lib/services/institution-branding.service";
 
 const allowedContentTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId } = await resolveAdminContext(req, {
+      allowedRoles: [...FULL_ADMIN_ROLES],
+    });
     await requireWriteReq(req, institutionId);
 
     const formData = await req.formData();
@@ -28,6 +32,7 @@ export async function POST(req: NextRequest) {
         { status: 415 }
       );
     }
+    validateBrandingLogoExtension(file.name);
     if (file.size === 0 || file.size > MAX_LOGO_BYTES) {
       return NextResponse.json(
         { success: false, error: "Logo file must be between 1 byte and 2 MB." },
@@ -38,11 +43,17 @@ export async function POST(req: NextRequest) {
     const branding = await uploadAndSaveInstitutionLogo({
       institutionId,
       buffer: Buffer.from(await file.arrayBuffer()),
+      filename: file.name,
+      mimeType: file.type,
     });
 
     return NextResponse.json({
       success: true,
-      data: { logoUrl: branding.logoUrl },
+      data: {
+        logoUrl: branding.logoUrl,
+        institutionId: branding.institutionId,
+        displayName: branding.displayName,
+      },
     });
   } catch (error) {
     return handleAdminApiError(error);
@@ -51,13 +62,19 @@ export async function POST(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId } = await resolveAdminContext(req, {
+      allowedRoles: [...FULL_ADMIN_ROLES],
+    });
     await requireWriteReq(req, institutionId);
     const branding = await deleteInstitutionLogo({ institutionId });
 
     return NextResponse.json({
       success: true,
-      data: { logoUrl: branding.logoUrl },
+      data: {
+        logoUrl: branding.logoUrl,
+        institutionId: branding.institutionId,
+        displayName: branding.displayName,
+      },
     });
   } catch (error) {
     return handleAdminApiError(error);

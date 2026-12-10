@@ -27,6 +27,7 @@ import crypto from "crypto";
 import type { Prisma } from "@prisma/client";
 import db from "@/lib/db";
 import { setBoundedMap } from "@/lib/cache/bounded-cache";
+import { invalidateAdminSettingsProfileCache } from "@/lib/cache/settings-cache";
 import {
   DEFAULT_INSTITUTION_THEME,
   InstitutionThemeConfig,
@@ -34,11 +35,15 @@ import {
   isValidHex,
   normalizeHex,
 } from "@/lib/theme-utils";
+import { isSafeRemoteImageUrlSyntax } from "@/lib/services/safe-remote-image";
 export const MAX_LOGO_BYTES = MAX_INSTITUTION_LOGO_BYTES;
 export const BRANDING_STORAGE_BUCKET =
   process.env.SUPABASE_BRANDING_BUCKET || "course-materials";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// These Maps are process-local: mutations invalidate the current worker and
+// other workers converge through the TTLs. The public API also permits a
+// 30-second shared-cache age and 60 seconds of stale-while-revalidate.
 const PUBLIC_INSTITUTION_CACHE_TTL_MS = 30_000;
 const RESOLVED_BRANDING_CACHE_TTL_MS = 60_000;
 const publicInstitutionCache = new Map<
@@ -88,7 +93,18 @@ export function setCachedPublicInstitution(
   );
 }
 
+export class BrandingValidationError extends Error {
+  readonly statusCode: number;
+
+  constructor(message: string, statusCode = 400) {
+    super(message);
+    this.name = "BrandingValidationError";
+    this.statusCode = statusCode;
+  }
+}
+
 export function invalidatePublicInstitutionCache(institutionId?: string): void {
+  invalidateAdminSettingsProfileCache(institutionId);
   if (!institutionId) {
     publicInstitutionCache.clear();
     resolvedBrandingCache.clear();
@@ -99,6 +115,16 @@ export function invalidatePublicInstitutionCache(institutionId?: string): void {
     if (key === "default" || entry.institutionId === institutionId) {
       publicInstitutionCache.delete(key);
     }
+  }
+}
+
+async function invalidateAllPortalBrandingCaches(institutionId: string): Promise<void> {
+  invalidatePublicInstitutionCache(institutionId);
+  try {
+    const { invalidateTeacherLayoutCache } = await import("@/lib/cache/layout-cache");
+    await invalidateTeacherLayoutCache(institutionId);
+  } catch {
+    // Non-fatal in isolated unit-test environments without layout cache deps
   }
 }
 
@@ -420,28 +446,92 @@ export interface SaveInstitutionBrandingInput {
   currentBranding?: ResolvedInstitutionBranding;
 }
 
+export function isAllowedRemoteLogoHost(hostname: string): boolean {
+  const host = hostname.trim();
+  return Boolean(host) && isSafeRemoteImageUrlSyntax(`https://${host}/`);
+}
+
+export function isSafeRemoteLogoUrl(raw?: string | null): boolean {
+  return typeof raw === "string" && isSafeRemoteImageUrlSyntax(raw.trim());
+}
+
 export function validateBrandingLogoUrl(raw?: string | null): string | null {
   if (raw === undefined || raw === null) return null;
   const trimmed = String(raw).trim();
   if (!trimmed) return null;
   if (/^data:/i.test(trimmed)) {
-    throw new Error(
-      "Base64 data URLs are not allowed for institution logos. Upload the image file to object storage or provide an HTTPS URL."
+    throw new BrandingValidationError(
+      "Base64 data URLs are not allowed for institution logos. Upload the image file or provide an HTTPS URL.",
+      400
+    );
+  }
+  if (/^blob:/i.test(trimmed)) {
+    throw new BrandingValidationError(
+      "Temporary browser blob URLs cannot be saved. Upload the image file or provide an HTTPS URL.",
+      400
+    );
+  }
+  if (/^[a-zA-Z]:[\\/]|^\\\\|^file:/i.test(trimmed)) {
+    throw new BrandingValidationError(
+      "Local filesystem paths (e.g. C:\\... or file://) cannot be used as a public logo URL. Use Browse Image to upload the file instead.",
+      400
     );
   }
   if (trimmed.length > 2048) {
-    throw new Error("Logo URL exceeds maximum allowed length.");
+    throw new BrandingValidationError("Logo URL exceeds maximum allowed length.", 400);
   }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error("Invalid logo URL format. Must be a valid HTTPS or HTTP URL.");
+    throw new BrandingValidationError(
+      "Invalid logo URL format. Enter a valid HTTPS image URL or upload an image file.",
+      400
+    );
   }
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error("Invalid logo URL protocol. Only HTTPS and HTTP URLs are permitted.");
+    throw new BrandingValidationError(
+      "Invalid logo URL protocol. Only HTTPS and HTTP URLs are permitted.",
+      400
+    );
+  }
+  if (!isSafeRemoteLogoUrl(trimmed)) {
+    throw new BrandingValidationError(
+      "Local, reserved, or internal network URLs cannot be used as institution logos.",
+      400
+    );
   }
   return parsed.toString();
+}
+
+const ALLOWED_LOGO_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp"]);
+const ALLOWED_LOGO_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+
+export function validateBrandingLogoExtension(
+  filename?: string | null,
+  detectedExt?: "png" | "jpg" | "webp"
+): void {
+  if (!filename || typeof filename !== "string") return;
+  const trimmed = filename.trim();
+  if (!trimmed) return;
+  const base = trimmed.split(/[\\/]/).pop() || trimmed;
+  const dotIdx = base.lastIndexOf(".");
+  const ext = dotIdx >= 0 ? base.slice(dotIdx + 1).toLowerCase() : "";
+  if (!ext || !ALLOWED_LOGO_EXTENSIONS.has(ext)) {
+    throw new BrandingValidationError(
+      "Unsupported file extension. Only .png, .jpg, .jpeg, and .webp logo files are allowed.",
+      415
+    );
+  }
+  if (detectedExt) {
+    const normalized = ext === "jpeg" ? "jpg" : ext;
+    if (normalized !== detectedExt) {
+      throw new BrandingValidationError(
+        `File extension .${ext} does not match the actual image format (${detectedExt.toUpperCase()}).`,
+        415
+      );
+    }
+  }
 }
 
 export function validateBrandingLogoBuffer(buffer: Buffer): {
@@ -449,10 +539,10 @@ export function validateBrandingLogoBuffer(buffer: Buffer): {
   contentType: string;
 } {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
-    throw new Error("Logo file is empty.");
+    throw new BrandingValidationError("Logo file is empty.", 400);
   }
   if (buffer.length > MAX_LOGO_BYTES) {
-    throw new Error("Logo file exceeds the 2 MB maximum size limit.");
+    throw new BrandingValidationError("Logo file exceeds the 2 MB maximum size limit.", 413);
   }
 
   // PNG: 89 50 4E 47 0D 0A 1A 0A
@@ -489,7 +579,10 @@ export function validateBrandingLogoBuffer(buffer: Buffer): {
     return { ext: "webp", contentType: "image/webp" };
   }
 
-  throw new Error("Unsupported or invalid image file. Only verified PNG, JPEG, and WebP images are allowed.");
+  throw new BrandingValidationError(
+    "Unsupported or invalid image file. Only verified PNG, JPEG, and WebP images are allowed.",
+    415
+  );
 }
 
 export async function saveInstitutionBranding(
@@ -535,7 +628,24 @@ export async function saveInstitutionBranding(
   );
 
   await db.$transaction(async (tx) => {
-    if (isUuid) {
+    const existingInst = await tx.institution.findUnique({
+      where: { id: institutionId },
+      select: { id: true },
+    });
+    const existingPlatformInst = isUuid
+      ? await tx.platformInstitution.findUnique({
+          where: { id: institutionId },
+          select: { id: true },
+        })
+      : null;
+
+    if (!existingInst && !existingPlatformInst) {
+      throw new Error("Institution not found for branding update.");
+    }
+
+    // InstitutionBranding belongs to PlatformInstitution. Legacy tenants with
+    // only an Institution row use the existing Institution.logoUrl field.
+    if (isUuid && existingPlatformInst) {
       await tx.institutionBranding.upsert({
         where: { institutionId },
         update: {
@@ -554,10 +664,6 @@ export async function saveInstitutionBranding(
       });
     }
 
-    const existingInst = await tx.institution.findUnique({
-      where: { id: institutionId },
-      select: { id: true },
-    });
     if (existingInst) {
       await tx.institution.update({
         where: { id: institutionId },
@@ -569,10 +675,6 @@ export async function saveInstitutionBranding(
     }
 
     if (input.displayName !== undefined) {
-      const existingPlatformInst = await tx.platformInstitution.findUnique({
-        where: { id: institutionId },
-        select: { id: true },
-      });
       if (existingPlatformInst) {
         await tx.platformInstitution.update({
           where: { id: institutionId },
@@ -599,7 +701,7 @@ export async function saveInstitutionBranding(
     }
   });
 
-  invalidatePublicInstitutionCache(institutionId);
+  await invalidateAllPortalBrandingCaches(institutionId);
   return {
     institutionId,
     displayName: nextDisplayName,
@@ -640,7 +742,7 @@ export async function resetInstitutionBrandingTheme(
     }
   });
 
-  invalidatePublicInstitutionCache(institutionId);
+  await invalidateAllPortalBrandingCaches(institutionId);
   return {
     institutionId,
     displayName: current.displayName,
@@ -656,10 +758,20 @@ export async function resetInstitutionBrandingTheme(
 export async function uploadAndSaveInstitutionLogo(params: {
   institutionId: string;
   buffer: Buffer;
+  filename?: string | null;
+  mimeType?: string | null;
   storageClient?: BrandingStorageClient;
 }): Promise<ResolvedInstitutionBranding> {
-  const { institutionId, buffer } = params;
+  const { institutionId, buffer, filename, mimeType } = params;
+  if (mimeType && !ALLOWED_LOGO_MIME_TYPES.has(mimeType.toLowerCase())) {
+    throw new BrandingValidationError(
+      "Only PNG, JPEG, and WebP logo files are supported.",
+      415
+    );
+  }
+  validateBrandingLogoExtension(filename);
   const { ext, contentType } = validateBrandingLogoBuffer(buffer);
+  validateBrandingLogoExtension(filename, ext);
 
   const storageClient: BrandingStorageClient =
     params.storageClient || (await import("@/lib/supabase/storage")).getSupabaseStorageClient();
@@ -716,9 +828,6 @@ export async function deleteInstitutionLogo(params: {
   storageClient?: BrandingStorageClient;
 }): Promise<ResolvedInstitutionBranding> {
   const { institutionId } = params;
-  const storageClient: BrandingStorageClient =
-    params.storageClient || (await import("@/lib/supabase/storage")).getSupabaseStorageClient();
-
   const previousBranding = await resolveInstitutionBranding(institutionId);
   const saved = await saveInstitutionBranding({
     institutionId,
@@ -731,7 +840,19 @@ export async function deleteInstitutionLogo(params: {
     institutionId
   );
   if (previousObjectPath) {
-    await tryRemoveStorageObject(storageClient, previousObjectPath, "deleted-logo");
+    try {
+      const storageClient: BrandingStorageClient =
+        params.storageClient ||
+        (await import("@/lib/supabase/storage")).getSupabaseStorageClient();
+      await tryRemoveStorageObject(storageClient, previousObjectPath, "deleted-logo");
+    } catch (err) {
+      // The database is the source of truth. A storage outage must not restore
+      // the removed logo or make the institution continue to display it.
+      console.warn(
+        `[Branding Storage] Logo reference cleared, but object cleanup failed for "${previousObjectPath}":`,
+        err instanceof Error ? err.message : err
+      );
+    }
   }
 
   return saved;

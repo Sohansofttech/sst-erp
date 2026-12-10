@@ -65,17 +65,6 @@ const nextConfig: NextConfig = {
   experimental: {
     optimizePackageImports: ["lucide-react", "sonner"],
   },
-  turbopack: {
-    rules: {
-      "*.css": {
-        condition: {
-          path: /(?:^|\/)(?:globals|super-admin|subscriptions)\.css$/,
-        },
-        loaders: ["@tailwindcss/turbopack"],
-        as: "*.css",
-      },
-    },
-  },
 };
 
 export default nextConfig;

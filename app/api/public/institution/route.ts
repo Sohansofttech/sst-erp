@@ -27,6 +27,8 @@ function noStoreJson(body: unknown, status = 200) {
 function publicCachedJson(body: unknown) {
   return NextResponse.json(body, {
     status: 200,
+    // The application cache is process-local. This response adds a bounded
+    // shared-cache age (30s) and a 60s stale-while-revalidate window.
     headers: { "Cache-Control": "public, max-age=30, s-maxage=30, stale-while-revalidate=60" },
   });
 }

@@ -2,6 +2,7 @@ import db from "@/lib/db";
 import { amountInWords } from "@/lib/fees/amount-in-words";
 import { detectFeeSchemaCapabilities } from "@/lib/fees/schema-capabilities";
 import { resolveInstitutionBranding } from "@/lib/services/institution-branding.service";
+import { fetchSafeRemoteImageBuffer } from "@/lib/services/safe-remote-image";
 import {
   loadReceiptConfig,
   type ReceiptConfigView,
@@ -117,17 +118,11 @@ function decodeBase64Image(value: unknown): Buffer | null {
 }
 
 async function fetchImageBuffer(url: string | null): Promise<Buffer | null> {
-  if (!url || !/^https?:\/\//i.test(url)) return null;
-  try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(4000) });
-    if (!response.ok) return null;
-    const contentType = response.headers.get("content-type") || "";
-    if (!contentType.startsWith("image/")) return null;
-    const buffer = Buffer.from(await response.arrayBuffer());
-    return buffer.length > 0 && buffer.length <= MAX_IMAGE_BYTES ? buffer : null;
-  } catch {
-    return null;
-  }
+  if (!url) return null;
+  return fetchSafeRemoteImageBuffer(url, {
+    maxBytes: MAX_IMAGE_BYTES,
+    timeoutMs: 4_000,
+  });
 }
 
 function studentDisplayName(student: any): string {
