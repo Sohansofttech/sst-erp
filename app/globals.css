@@ -478,4 +478,16 @@ button:not([data-slot="button"]):not([data-button-style="preserve"]):not([role="
     transition-duration: .01ms !important;
   }
 }
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+
+  aside,
+  header,
+  nav {
+    display: none !important;
+  }
+}
 }

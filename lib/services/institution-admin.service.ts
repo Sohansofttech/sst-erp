@@ -5954,6 +5954,7 @@ export async function recordFeePayment(
         outstandingAmount: invoice.outstandingAmount,
         transactionRef: data.transactionRef,
         confirmed: data.confirmed,
+        idempotencyKey: data.idempotencyKey,
         remarks: data.remarks,
         terminalId: data.terminalId,
         cardNetwork: data.cardNetwork,
@@ -6079,10 +6080,15 @@ export async function recordFeePayment(
         generatedByName: collectorName,
       });
 
-      const previousPaid = invoice.paidAmount;
-      const newPaid = Math.min(invoice.totalAmount, previousPaid + data.amount);
-      const newOutstanding = Math.max(0, invoice.totalAmount - newPaid);
-      const newStatus = newOutstanding === 0 ? "PAID" : "PARTIAL";
+      const totalPaise = Math.round(Number(invoice.totalAmount) * 100);
+      const previousPaidPaise = Math.round(Number(invoice.paidAmount) * 100);
+      const paymentPaise = Math.round(Number(data.amount) * 100);
+      const newPaidPaise = Math.min(totalPaise, previousPaidPaise + paymentPaise);
+      const newOutstandingPaise = Math.max(0, totalPaise - newPaidPaise);
+      const previousPaid = previousPaidPaise / 100;
+      const newPaid = newPaidPaise / 100;
+      const newOutstanding = newOutstandingPaise / 100;
+      const newStatus = newOutstandingPaise === 0 ? "PAID" : "PARTIAL";
 
       await tx.feeInvoice.update({
         where: { id: data.invoiceId },
@@ -6135,13 +6141,17 @@ export async function recordFeePayment(
       };
     }).then(async (result) => {
       if (!result.alreadyProcessed && result.status === "SUCCESS" && result.receipt) {
-        await notifyStudentAndParents({
-          institutionId,
-          studentIds: [result.studentId],
-          title: `Fee Payment Confirmed: ${result.receipt.receiptNumber}`,
-          message: `Payment of ₹${Number(data.amount).toLocaleString("en-IN")} for ${result.invoiceTitle} (${data.paymentMethod}) has been recorded. Receipt ${result.receipt.receiptNumber} generated.`,
-          category: "FEE",
-        });
+        try {
+          await notifyStudentAndParents({
+            institutionId,
+            studentIds: [result.studentId],
+            title: `Fee Payment Confirmed: ${result.receipt.receiptNumber}`,
+            message: `Payment of ₹${Number(data.amount).toLocaleString("en-IN")} for ${result.invoiceTitle} (${data.paymentMethod}) has been recorded. Receipt ${result.receipt.receiptNumber} generated.`,
+            category: "FEE",
+          });
+        } catch (notifyErr) {
+          console.warn("[recordFeePayment] Notification dispatch warning:", notifyErr);
+        }
       }
       return {
         payment: result.payment,
@@ -6300,10 +6310,15 @@ export async function verifyOfflineFeePayment(
       select: LEGACY_FEE_PAYMENT_SELECT,
     });
 
-    const previousPaid = invoice.paidAmount;
-    const newPaid = Math.min(invoice.totalAmount, previousPaid + amount);
-    const newOutstanding = Math.max(0, invoice.totalAmount - newPaid);
-    const newStatus = newOutstanding === 0 ? "PAID" : "PARTIAL";
+    const totalPaise = Math.round(Number(invoice.totalAmount) * 100);
+    const previousPaidPaise = Math.round(Number(invoice.paidAmount) * 100);
+    const paymentPaise = Math.round(Number(amount) * 100);
+    const newPaidPaise = Math.min(totalPaise, previousPaidPaise + paymentPaise);
+    const newOutstandingPaise = Math.max(0, totalPaise - newPaidPaise);
+    const previousPaid = previousPaidPaise / 100;
+    const newPaid = newPaidPaise / 100;
+    const newOutstanding = newOutstandingPaise / 100;
+    const newStatus = newOutstandingPaise === 0 ? "PAID" : "PARTIAL";
 
     await tx.feeInvoice.update({
       where: { id: invoice.id },

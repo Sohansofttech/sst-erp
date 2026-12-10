@@ -11,7 +11,7 @@ export interface ModalProps {
   description?: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
-  maxWidth?: "sm" | "md" | "lg" | "xl" | "2xl";
+  maxWidth?: "sm" | "md" | "lg" | "xl" | "2xl" | "4xl" | "5xl";
   fitViewport?: boolean;
   institutionTheme?: boolean;
 }
@@ -51,26 +51,28 @@ export const Modal: React.FC<ModalProps> = ({
     lg: "max-w-lg",
     xl: "max-w-xl",
     "2xl": "max-w-2xl",
+    "4xl": "max-w-4xl",
+    "5xl": "max-w-5xl",
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto print:static print:inset-auto print:p-0 print:overflow-visible">
       {/* Backdrop */}
       <div
-        className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs transition-opacity animate-in fade-in"
+        className="fixed inset-0 bg-[#0F172A]/50 backdrop-blur-xs transition-opacity animate-in fade-in print:hidden"
         onClick={onClose}
       />
 
       {/* Modal Dialog */}
       <div
         className={cn(
-          "relative w-full bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl z-10 overflow-hidden transform transition-all animate-in zoom-in-95",
+          "relative w-full bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl z-10 overflow-hidden transform transition-all animate-in zoom-in-95 print:max-w-none print:rounded-none print:border-0 print:shadow-none",
           maxWidthStyles[maxWidth],
           (fitViewport || institutionTheme) && "flex flex-col max-h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-3rem)]"
         )}
       >
         {/* Header */}
-        <div className={`flex shrink-0 items-center justify-between ${institutionTheme ? "gap-3 px-4 sm:px-6 bg-[color-mix(in_srgb,var(--admin-primary-btn,#F5A000)_8%,white)]" : "px-6"} py-4 border-b border-[#F1F5F9]`}>
+        <div className={`flex shrink-0 items-center justify-between ${institutionTheme ? "gap-3 px-4 sm:px-6 bg-[color-mix(in_srgb,var(--admin-primary-btn,#F5A000)_8%,white)]" : "px-6"} py-4 border-b border-[#F1F5F9] print:hidden`}>
           <div className={institutionTheme ? "min-w-0" : ""}>
             <h3 className={`text-lg font-semibold ${institutionTheme ? "text-[var(--admin-text-primary,#1E293B)]" : "text-[#1E293B]"}`}>{title}</h3>
             {description && <p className="text-xs text-[#64748B] mt-0.5">{description}</p>}
@@ -86,11 +88,11 @@ export const Modal: React.FC<ModalProps> = ({
         </div>
 
         {/* Content */}
-        <div className="px-6 py-5 min-h-0 max-h-[75vh] overflow-y-auto">{children}</div>
+        <div className="px-6 py-5 min-h-0 max-h-[75vh] overflow-y-auto print:max-h-none print:overflow-visible print:p-0">{children}</div>
 
         {/* Footer */}
         {footer && (
-          <div className="flex shrink-0 items-center justify-end gap-3 px-6 py-4 bg-[#F8FAFC] border-t border-[#F1F5F9]">
+          <div className="flex shrink-0 items-center justify-end gap-3 px-6 py-4 bg-[#F8FAFC] border-t border-[#F1F5F9] print:hidden">
             {footer}
           </div>
         )}

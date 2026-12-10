@@ -1,5 +1,6 @@
 import db from "@/lib/db";
 import { amountInWords } from "@/lib/fees/amount-in-words";
+import { detectFeeSchemaCapabilities } from "@/lib/fees/schema-capabilities";
 import { resolveInstitutionBranding } from "@/lib/services/institution-branding.service";
 import {
   loadReceiptConfig,
@@ -124,11 +125,13 @@ function studentDisplayName(student: any): string {
 
 async function loadLogo(institutionId: string, logoUrl: string | null) {
   if (logoUrl) {
+    const inlineDecoded = decodeBase64Image(logoUrl);
+    if (inlineDecoded) return inlineDecoded;
     const fetched = await fetchImageBuffer(logoUrl);
     if (fetched) return fetched;
   }
-  // Some institutions only have a stored branding logo; resolveBranding already
-  // covers that, so nothing else to do here.
+  // Some institutions only have a stored branding logo; resolveInstitutionBranding
+  // already covers that, so nothing else to do here.
   void institutionId;
   return null;
 }
@@ -146,37 +149,49 @@ export async function loadReceiptPdfModel(
   };
 
   let receipt: any;
-  try {
-    receipt = (await db.feeReceipt.findFirst({
-      where,
-      include: {
-        institution: true,
-        signatureAsset: true,
-        feePayment: {
-          include: {
-            student: {
-              include: {
-                guardians: { include: { guardian: true } },
-                currentAcademicYear: true,
-                currentCourse: true,
-                currentClass: true,
-                currentSectionRel: true,
+  const caps = await detectFeeSchemaCapabilities(db);
+  const fullSchemaReady =
+    caps.feeReceiptExtended &&
+    caps.feePaymentExtended &&
+    caps.feeInvoiceAcademicYear &&
+    caps.receiptConfigTables;
+
+  if (fullSchemaReady) {
+    try {
+      receipt = (await db.feeReceipt.findFirst({
+        where,
+        include: {
+          institution: true,
+          signatureAsset: true,
+          feePayment: {
+            include: {
+              student: {
+                include: {
+                  guardians: { include: { guardian: true } },
+                  currentAcademicYear: true,
+                  currentCourse: true,
+                  currentClass: true,
+                  currentSectionRel: true,
+                },
               },
-            },
-            invoice: {
-              include: {
-                items: true,
-                academicYear: true,
+              invoice: {
+                include: {
+                  items: true,
+                  academicYear: true,
+                },
               },
             },
           },
         },
-      },
-    })) as any;
-  } catch {
-    // Stage 1 columns/relations (signature assets, amountInWords, copyMode,
-    // generatedByName) may not exist until the migration is applied. Fall back
-    // to legacy-safe fields so existing receipts remain downloadable.
+      })) as any;
+    } catch {
+      receipt = null;
+    }
+  }
+
+  if (!receipt) {
+    // Stage 1 columns/relations may not exist until the migration is applied.
+    // Query only legacy-safe fields so existing receipts remain printable/downloadable.
     receipt = (await db.feeReceipt.findFirst({
       where,
       select: {
@@ -186,13 +201,29 @@ export async function loadReceiptPdfModel(
         paymentMode: true,
         issuedDate: true,
         pdfUrl: true,
-        institution: true,
+        institution: {
+          select: {
+            id: true,
+            name: true,
+            code: true,
+            address: true,
+            city: true,
+            state: true,
+            country: true,
+            phone: true,
+            email: true,
+            website: true,
+            logoUrl: true,
+          },
+        },
         feePayment: {
           select: {
+            id: true,
             studentId: true,
             status: true,
             backendVerified: true,
             verifiedAt: true,
+            createdAt: true,
             paymentMethod: true,
             transactionRef: true,
             gatewayOrderId: true,
@@ -233,6 +264,38 @@ export async function loadReceiptPdfModel(
   const student = payment.student || {};
   const invoice = payment.invoice || { items: [] };
   const config = await loadReceiptConfig(institutionId);
+
+  let auditGeneratedBy: string | null = null;
+  if (
+    !receipt.generatedByName &&
+    !payment.collectedByName &&
+    typeof (db as any).auditLog?.findFirst === "function" &&
+    payment.id
+  ) {
+    try {
+      const auditRow = await db.auditLog.findFirst({
+        where: {
+          institutionId,
+          entityType: "FEE_PAYMENT",
+          entityId: payment.id,
+          action: {
+            in: ["OFFLINE_FEE_PAYMENT_CONFIRMED", "OFFLINE_FEE_PAYMENT_VERIFIED"],
+          },
+        },
+        select: { actorUserId: true },
+        orderBy: { createdAt: "desc" },
+      });
+      if (auditRow?.actorUserId && typeof (db as any).user?.findUnique === "function") {
+        const actor = await db.user.findUnique({
+          where: { id: auditRow.actorUserId },
+          select: { fullName: true, name: true },
+        });
+        auditGeneratedBy = firstNonEmpty(actor?.fullName, actor?.name);
+      }
+    } catch {
+      auditGeneratedBy = null;
+    }
+  }
 
   let branding: { displayName: string | null; logoUrl: string | null } = {
     displayName: null,
@@ -295,7 +358,7 @@ export async function loadReceiptPdfModel(
   );
 
   let signatureBuffer = decodeBase64Image(receipt.signatureAsset?.imageBase64);
-  if (!signatureBuffer && config.defaultSignatureAssetId) {
+  if (!signatureBuffer && config.defaultSignatureAssetId && caps.receiptConfigTables) {
     try {
       const asset = await db.feeSignatureAsset.findFirst({
         where: {
@@ -365,7 +428,11 @@ export async function loadReceiptPdfModel(
           receipt.institution?.email,
           platformInstitution?.email
         ) || null,
-      website: firstNonEmpty(platformInstitution?.website) || null,
+      website:
+        firstNonEmpty(
+          receipt.institution?.website,
+          platformInstitution?.website
+        ) || null,
       logoUrl: branding.logoUrl || receipt.institution?.logoUrl || null,
       logoBuffer,
     },
@@ -401,7 +468,11 @@ export async function loadReceiptPdfModel(
       paymentMode: firstNonEmpty(receipt.paymentMode, payment.paymentMethod) || "N/A",
       transactionRef: firstNonEmpty(payment.transactionRef) || "N/A",
       gatewayOrderId: firstNonEmpty(payment.gatewayOrderId),
-      paymentDate: payment.paymentDate ? new Date(payment.paymentDate) : null,
+      paymentDate: payment.paymentDate
+        ? new Date(payment.paymentDate)
+        : payment.createdAt
+          ? new Date(payment.createdAt)
+          : null,
       verifiedAt: payment.verifiedAt ? new Date(payment.verifiedAt) : null,
       referenceBank: firstNonEmpty(payment.referenceBank),
       remarks: firstNonEmpty(payment.remarks),
@@ -415,33 +486,146 @@ export async function loadReceiptPdfModel(
       amountInWords:
         firstNonEmpty(receipt.amountInWords) ||
         amountInWords(Number(receipt.amountPaid || 0)),
-      generatedByName: firstNonEmpty(receipt.generatedByName),
+      generatedByName: firstNonEmpty(
+        receipt.generatedByName,
+        payment.collectedByName,
+        auditGeneratedBy
+      ),
     },
     config,
     signatureBuffer,
   };
 }
 
-function inr(value: number | null | undefined): string {
-  return `INR ${Number(value || 0).toLocaleString("en-IN", {
-    minimumFractionDigits: 2,
+function formatReceiptNumberAmount(value: number | null | undefined): string {
+  const num = Number(value || 0);
+  const rounded = Math.round(num * 100) / 100;
+  const hasPaise = Math.abs(rounded - Math.trunc(rounded)) > 0.001;
+  return rounded.toLocaleString("en-IN", {
+    minimumFractionDigits: hasPaise ? 2 : 0,
     maximumFractionDigits: 2,
-  })}`;
-}
-
-function formatDate(value: Date | null, withTime = false): string {
-  if (!value || Number.isNaN(value.getTime())) return "N/A";
-  return withTime
-    ? value.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })
-    : value.toLocaleDateString("en-IN", { dateStyle: "medium" });
-}
-
-function safeText(doc: any, text: string, x: number, y: number, options: any) {
-  doc.text(text, x, y, {
-    lineBreak: false,
-    ellipsis: true,
-    ...options,
   });
+}
+
+function pdfCurrency(value: number | null | undefined): string {
+  return `Rs. ${formatReceiptNumberAmount(value)}`;
+}
+
+function htmlCurrency(value: number | null | undefined): string {
+  return `\u20B9 ${formatReceiptNumberAmount(value)}`;
+}
+
+function formatDateDDMMYYYY(value: Date | null): string {
+  if (!value || Number.isNaN(value.getTime())) return "-";
+  const day = String(value.getDate()).padStart(2, "0");
+  const month = String(value.getMonth() + 1).padStart(2, "0");
+  const year = value.getFullYear();
+  return `${day}-${month}-${year}`;
+}
+
+function fullFinancialYearLabel(date: Date | null): string {
+  if (!date || Number.isNaN(date.getTime())) return "-";
+  const y = date.getFullYear();
+  const start = date.getMonth() >= 3 ? y : y - 1;
+  return `${start}-${start + 1}`;
+}
+
+function formatPaymentModeLabel(mode: string): string {
+  const raw = (mode || "").trim().toUpperCase();
+  if (!raw) return "-";
+  return raw.replace(/_/g, " ");
+}
+
+const DEFAULT_STAMP_EXEMPTION_NOTE =
+  "Under Schedule 1 articles 53 Exemption(B) of the India Stamp Act Charitable Institutions are not required to issue Stamp.";
+
+function buildReceiptPresentation(model: ReceiptPdfModel) {
+  const contactSegments: string[] = [];
+  if (model.institution.email) contactSegments.push(model.institution.email);
+  const phoneAndWeb = [model.institution.phone, model.institution.website]
+    .filter(Boolean)
+    .join(" | ");
+  if (phoneAndWeb) contactSegments.push(phoneAndWeb);
+
+  const yearParts = [
+    model.student.className,
+    model.student.academicYearName ? `(${model.student.academicYearName})` : null,
+  ].filter(Boolean);
+  const yearDisplay =
+    yearParts.join(" ") || model.student.academicYearName || "N/A";
+  const programDisplay =
+    firstNonEmpty(model.student.courseName, model.student.className) || "N/A";
+
+  const rawItems = Array.isArray(model.invoice.items)
+    ? model.invoice.items.filter((item) => Number(item.amount) > 0)
+    : [];
+  const itemsTotalPaise = rawItems.reduce(
+    (sum, item) => sum + Math.round(Number(item.amount || 0) * 100),
+    0
+  );
+  const paidPaise = Math.round(Number(model.receipt.amountPaid || 0) * 100);
+  const particularRows =
+    rawItems.length > 0 && Math.abs(itemsTotalPaise - paidPaise) <= 1
+      ? rawItems.map((item) => ({
+          description: item.description,
+          amount: Number(item.amount),
+        }))
+      : [
+          {
+            description:
+              rawItems.length > 0
+                ? `${model.invoice.title} (${rawItems.map((i) => i.description).join(", ")})`
+                : `${model.invoice.title}${model.invoice.invoiceNumber && model.invoice.invoiceNumber !== "N/A" ? ` (${model.invoice.invoiceNumber})` : ""}`,
+            amount: Number(model.receipt.amountPaid || 0),
+          },
+        ];
+
+  const refDate = formatDateDDMMYYYY(
+    model.payment.paymentDate || model.payment.verifiedAt || model.receipt.issuedDate
+  );
+
+  const jurisdictionLine =
+    firstNonEmpty(model.config.jurisdictionText) ||
+    (model.institution.city
+      ? `Subject to ${model.institution.city} Jurisdiction`
+      : "Subject to Bengaluru Jurisdiction");
+
+  return {
+    contactLines: contactSegments,
+    yearDisplay,
+    programDisplay,
+    receiptDateStr: formatDateDDMMYYYY(model.receipt.issuedDate),
+    financialYearStr: fullFinancialYearLabel(model.receipt.issuedDate),
+    particularRows,
+    wordsLine: `(INR: ${model.receipt.amountInWords})`,
+    paymentModeLabel: formatPaymentModeLabel(model.receipt.paymentMode),
+    refNo: firstNonEmpty(model.payment.transactionRef) || "-",
+    refDate,
+    refBank: firstNonEmpty(model.payment.referenceBank) || "-",
+    generatedBy:
+      model.config.showGeneratedBy && model.receipt.generatedByName
+        ? model.receipt.generatedByName
+        : null,
+    jurisdictionLine,
+    legalExemptionLine:
+      firstNonEmpty(model.config.legalExemptionNote) || DEFAULT_STAMP_EXEMPTION_NOTE,
+    computerNote: firstNonEmpty(model.config.computerGeneratedNote),
+    signOffLine: `For, ${model.institution.name}`,
+    signatoryTitle: firstNonEmpty(model.config.signatoryLabel),
+  };
+}
+
+function drawPdfScissorsIcon(doc: any, cx: number, cy: number, flip = false) {
+  const dir = flip ? -1 : 1;
+  doc.save();
+  doc.lineWidth(0.9).strokeColor("#334155");
+  // Finger loops
+  doc.circle(cx - 3.5 * dir, cy - 2.6, 1.9).stroke();
+  doc.circle(cx - 3.5 * dir, cy + 2.6, 1.9).stroke();
+  // Crossed cutting blades
+  doc.moveTo(cx - 1.8 * dir, cy - 1.8).lineTo(cx + 5 * dir, cy + 2.4).stroke();
+  doc.moveTo(cx - 1.8 * dir, cy + 1.8).lineTo(cx + 5 * dir, cy - 2.4).stroke();
+  doc.restore();
 }
 
 export async function renderFeeReceiptPdf(model: ReceiptPdfModel): Promise<Buffer> {
@@ -449,6 +633,7 @@ export async function renderFeeReceiptPdf(model: ReceiptPdfModel): Promise<Buffe
 
   const doc = new PDFDocument({
     size: "A4",
+    layout: "portrait",
     margin: 0,
     info: {
       Title: `Fee Receipt ${model.receipt.receiptNumber}`,
@@ -465,469 +650,403 @@ export async function renderFeeReceiptPdf(model: ReceiptPdfModel): Promise<Buffe
   });
 
   const pageWidth = doc.page.width as number;
-  const x = 28;
-  const width = pageWidth - x * 2;
+  const pageHeight = doc.page.height as number;
+  const pres = buildReceiptPresentation(model);
 
-  const drawCopy = (top: number, height: number, copyLabel: string, compact: boolean) => {
+  const drawCopy = (
+    x: number,
+    top: number,
+    width: number,
+    height: number,
+    copyLabel: string | null,
+    compact: boolean,
+    isSingleMode: boolean
+  ) => {
     const bottom = top + height;
+    const pad = compact ? 12 : 14;
+    const innerWidth = width - pad * 2;
 
-    // Subtle PAID watermark (rendered before the content so text stays crisp).
     if (model.config.showWatermark) {
       doc.save();
-      doc.fillOpacity(0.12);
-      doc.rotate(-32, { origin: [x + width / 2, top + height / 2] });
-      doc
-        .font("Helvetica-Bold")
-        .fontSize(compact ? 54 : 68)
-        .fillColor("#0F172A")
-        .text("PAID", x, top + height / 2 - 32, {
-          width,
-          align: "center",
-          lineBreak: false,
-        });
+      if (model.institution.logoBuffer) {
+        try {
+          doc.opacity(0.08);
+          const wmSize = compact ? 145 : 175;
+          doc.image(
+            model.institution.logoBuffer,
+            x + (width - wmSize) / 2,
+            top + (height - wmSize) / 2 + 16,
+            { fit: [wmSize, wmSize] }
+          );
+        } catch {
+          // Skip invalid logo watermark
+        }
+      } else {
+        doc.fillOpacity(0.07);
+        doc.rotate(-26, { origin: [x + width / 2, top + height / 2] });
+        doc
+          .font("Helvetica-Bold")
+          .fontSize(compact ? 52 : 62)
+          .fillColor("#0F172A")
+          .text("PAID", x, top + height / 2 - 24, {
+            width,
+            align: "center",
+            lineBreak: false,
+          });
+      }
       doc.restore();
       doc.fillOpacity(1);
     }
 
+    // Outer copy border
     doc.rect(x, top, width, height).lineWidth(1).stroke("#1E293B");
 
-    // Header
-    let headerTextX = x + 12;
-    const logo = model.institution.logoBuffer;
-    if (logo) {
-      try {
-        doc.image(logo, x + 12, top + 10, { fit: [46, 46] });
-        headerTextX = x + 68;
-      } catch {
-        headerTextX = x + 12;
-      }
-    }
-
-    doc
-      .font("Helvetica-Bold")
-      .fontSize(compact ? 13 : 15)
-      .fillColor("#123B5A")
-      .text(model.institution.name, headerTextX, top + 10, {
-        width: width - (headerTextX - x) - 170,
-        lineBreak: false,
-        ellipsis: true,
-      });
-
-    doc.font("Helvetica").fontSize(7).fillColor("#475569");
-    let headerY = top + 28;
-    for (const line of model.institution.addressLines.slice(0, 2)) {
-      safeText(doc, line, headerTextX, headerY, {
-        width: width - (headerTextX - x) - 170,
-      });
-      headerY += 8.5;
-    }
-    const contact = [model.institution.phone, model.institution.email, model.institution.website]
-      .filter(Boolean)
-      .join("  |  ");
-    if (contact) {
-      safeText(doc, contact, headerTextX, headerY, {
-        width: width - (headerTextX - x) - 170,
-      });
-    }
-
-    doc
-      .font("Helvetica-Bold")
-      .fontSize(7.5)
-      .fillColor("#334155")
-      .text(copyLabel, x + width - 175, top + 12, {
-        width: 163,
-        align: "right",
-        lineBreak: false,
-        ellipsis: true,
-      });
-
-    // Heading
-    doc
-      .font("Helvetica-Bold")
-      .fontSize(compact ? 11 : 12.5)
-      .fillColor("#0F172A")
-      .text(model.config.receiptHeading || "Academic Fee", x, top + 58, {
-        width,
-        align: "center",
-        lineBreak: false,
-        ellipsis: true,
-      });
-    if (model.config.headerSubtitle) {
-      doc
-        .font("Helvetica")
-        .fontSize(7.5)
-        .fillColor("#475569")
-        .text(model.config.headerSubtitle, x, top + 72, {
-          width,
-          align: "center",
-          lineBreak: false,
-          ellipsis: true,
-        });
-    }
-
-    doc
-      .moveTo(x, top + 86)
-      .lineTo(x + width, top + 86)
-      .stroke("#94A3B8");
-
-    // Detail grid
-    const classSection = [model.student.className, model.student.sectionName]
-      .filter(Boolean)
-      .join(" / ");
-    const detailRows: Array<[string, string, string, string]> = [
-      [
-        "Student Name",
-        model.student.fullName,
-        "Admission No.",
-        model.student.admissionNumber,
-      ],
-      [
-        "Roll No.",
-        model.student.rollNumber,
-        "Class / Section",
-        classSection || "N/A",
-      ],
-      [
-        "Course / Program",
-        model.student.courseName || "N/A",
-        "Academic Year",
-        model.student.academicYearName || "N/A",
-      ],
-      [
-        "Receipt No.",
-        model.receipt.receiptNumber,
-        "Receipt Date",
-        formatDate(model.receipt.issuedDate),
-      ],
-      [
-        "Invoice No.",
-        model.invoice.invoiceNumber,
-        "Payment Date",
-        formatDate(model.payment.verifiedAt || model.payment.paymentDate || model.receipt.issuedDate),
-      ],
-    ];
-    if (!compact && model.student.guardianName) {
-      detailRows.push([
-        "Guardian",
-        model.student.guardianName,
-        "Guardian Phone",
-        model.student.guardianPhone || "N/A",
-      ]);
-    }
-
-    const gridTop = top + 92;
-    const rowH = 15;
-    const gridHeight = detailRows.length * rowH;
-    const mid = x + width / 2;
-    doc.rect(x, gridTop, width, gridHeight).lineWidth(0.7).stroke("#94A3B8");
-    doc
-      .moveTo(mid, gridTop)
-      .lineTo(mid, gridTop + gridHeight)
-      .stroke("#94A3B8");
-
-    detailRows.forEach((row, index) => {
-      const rowY = gridTop + index * rowH;
-      if (index > 0) {
-        doc
-          .moveTo(x, rowY)
-          .lineTo(x + width, rowY)
-          .stroke("#CBD5E1");
-      }
-      const drawCell = (label: string, value: string, cellX: number) => {
-        doc
-          .font("Helvetica-Bold")
-          .fontSize(6.8)
-          .fillColor("#475569")
-          .text(`${label}:`, cellX + 4, rowY + 4, {
-            width: 62,
-            lineBreak: false,
-            ellipsis: true,
-          });
-        doc
-          .font("Helvetica")
-          .fontSize(7.2)
-          .fillColor("#0F172A")
-          .text(value, cellX + 64, rowY + 4, {
-            width: width / 2 - 70,
-            lineBreak: false,
-            ellipsis: true,
-          });
-      };
-      drawCell(row[0], row[1], x);
-      drawCell(row[2], row[3], mid);
-    });
-
-    // Fee particulars table
-    let tableTop = gridTop + gridHeight + 7;
-    const particularsWidth = width * 0.68;
-    const amountWidth = width - particularsWidth;
-    const maxItems = compact ? 4 : 9;
-    const visibleItems = model.invoice.items.slice(0, maxItems);
-    const hiddenCount = model.invoice.items.length - visibleItems.length;
-    const itemRows = Math.max(1, visibleItems.length);
-
-    doc
-      .rect(x, tableTop, particularsWidth, 14)
-      .fillAndStroke("#E9EEF3", "#64748B");
-    doc
-      .rect(x + particularsWidth, tableTop, amountWidth, 14)
-      .fillAndStroke("#E9EEF3", "#64748B");
-    doc
-      .font("Helvetica-Bold")
-      .fontSize(7)
-      .fillColor("#0F172A")
-      .text("Fee Particulars", x + 5, tableTop + 4, {
-        width: particularsWidth - 10,
-        lineBreak: false,
-      });
-    doc
-      .font("Helvetica-Bold")
-      .fontSize(7)
-      .fillColor("#0F172A")
-      .text("Amount (INR)", x + particularsWidth + 5, tableTop + 4, {
-        width: amountWidth - 10,
-        align: "right",
-        lineBreak: false,
-      });
-
-    let itemY = tableTop + 14;
-    for (let i = 0; i < itemRows; i += 1) {
-      const item = visibleItems[i];
-      doc
-        .rect(x, itemY, particularsWidth, 12)
-        .lineWidth(0.6)
-        .stroke("#CBD5E1");
-      doc
-        .rect(x + particularsWidth, itemY, amountWidth, 12)
-        .lineWidth(0.6)
-        .stroke("#CBD5E1");
-      const label =
-        item?.description ||
-        (i === 0
-          ? `${model.invoice.title}${hiddenCount > 0 ? ` (+${hiddenCount} more)` : ""}`
-          : "");
-      doc
-        .font("Helvetica")
-        .fontSize(7)
-        .fillColor("#0F172A")
-        .text(label, x + 4, itemY + 3, {
-          width: particularsWidth - 8,
-          lineBreak: false,
-          ellipsis: true,
-        });
-      doc
-        .font("Helvetica")
-        .fontSize(7)
-        .fillColor("#0F172A")
-        .text(item ? inr(item.amount) : "", x + particularsWidth + 4, itemY + 3, {
-          width: amountWidth - 8,
-          align: "right",
-          lineBreak: false,
-          ellipsis: true,
-        });
-      itemY += 12;
-    }
-
-    doc
-      .rect(x, itemY, particularsWidth, 14)
-      .lineWidth(0.6)
-      .stroke("#64748B");
-    doc
-      .rect(x + particularsWidth, itemY, amountWidth, 14)
-      .lineWidth(0.6)
-      .stroke("#64748B");
-    doc
-      .font("Helvetica-Bold")
-      .fontSize(7)
-      .fillColor("#0F172A")
-      .text("Total Invoice Amount", x + 4, itemY + 4, {
-        width: particularsWidth - 8,
-        lineBreak: false,
-      });
-    doc
-      .font("Helvetica-Bold")
-      .fontSize(7)
-      .fillColor("#0F172A")
-      .text(inr(model.invoice.totalAmount), x + particularsWidth + 4, itemY + 4, {
-        width: amountWidth - 8,
-        align: "right",
-        lineBreak: false,
-      });
-    tableTop = itemY + 14;
-
-    // Amount in words
-    doc.rect(x, tableTop + 5, width, 20).stroke("#94A3B8");
-    doc
-      .font("Helvetica-Bold")
-      .fontSize(7)
-      .fillColor("#475569")
-      .text("Amount in Words:", x + 5, tableTop + 10, {
-        width: 86,
-        lineBreak: false,
-      });
-    doc
-      .font("Helvetica")
-      .fontSize(7)
-      .fillColor("#0F172A")
-      .text(model.receipt.amountInWords, x + 92, tableTop + 10, {
-        width: width - 98,
-        lineBreak: false,
-        ellipsis: true,
-      });
-
-    // Payment strip
-    const paymentTop = tableTop + 31;
-    doc.rect(x, paymentTop, width, 30).stroke("#94A3B8");
-    doc
-      .moveTo(mid, paymentTop)
-      .lineTo(mid, paymentTop + 30)
-      .stroke("#94A3B8");
-    doc
-      .moveTo(x, paymentTop + 15)
-      .lineTo(x + width, paymentTop + 15)
-      .stroke("#CBD5E1");
-
-    const paymentCell = (
-      label: string,
-      value: string,
-      cellX: number,
-      cellY: number
-    ) => {
+    // Top-right external copy tag if SINGLE mode
+    if (isSingleMode && copyLabel) {
       doc
         .font("Helvetica-Bold")
-        .fontSize(6.8)
-        .fillColor("#475569")
-        .text(`${label}:`, cellX + 4, cellY + 3, {
-          width: 56,
+        .fontSize(7.5)
+        .fillColor("#334155")
+        .text(copyLabel.toUpperCase(), x, top - 12, {
+          width,
+          align: "right",
           lineBreak: false,
-          ellipsis: true,
         });
+    }
+
+    // Header: Top-left logo + Top-right institution details
+    const logo = model.institution.logoBuffer;
+    const logoSize = compact ? 50 : 58;
+    if (logo) {
+      try {
+        doc.image(logo, x + pad, top + 8, { fit: [logoSize, logoSize] });
+      } catch {
+        // Ignore broken raster logo bytes
+      }
+    }
+
+    const rightHeaderX = x + pad + (logo ? logoSize + 10 : 0);
+    const rightHeaderW = x + width - pad - rightHeaderX;
+    let headerY = top + 7;
+
+    if (!isSingleMode && copyLabel) {
       doc
-        .font("Helvetica")
-        .fontSize(7.2)
+        .font("Helvetica-Bold")
+        .fontSize(7.5)
         .fillColor("#0F172A")
-        .text(value, cellX + 60, cellY + 3, {
-          width: width / 2 - 66,
+        .text(copyLabel.toUpperCase(), rightHeaderX, headerY, {
+          width: rightHeaderW,
+          align: "right",
           lineBreak: false,
-          ellipsis: true,
         });
-    };
+      headerY += 10;
+    }
 
-    paymentCell("Payment Mode", model.receipt.paymentMode, x, paymentTop);
-    paymentCell("Amount Paid", inr(model.receipt.amountPaid), mid, paymentTop);
-    paymentCell(
-      "Reference / UTR",
-      model.payment.transactionRef,
-      x,
-      paymentTop + 15
+    doc.font("Helvetica-Bold").fontSize(compact ? 11 : 12.5).fillColor("#0F172A");
+    const instNameUpper = model.institution.name.toUpperCase();
+    doc.text(instNameUpper, rightHeaderX, headerY, {
+      width: rightHeaderW,
+      align: "right",
+    });
+    headerY += Math.max(13, doc.heightOfString(instNameUpper, { width: rightHeaderW }) + 2);
+
+    doc.font("Helvetica").fontSize(compact ? 7.8 : 8.5).fillColor("#334155");
+    for (const line of model.institution.addressLines.slice(0, 3)) {
+      doc.text(line, rightHeaderX, headerY, { width: rightHeaderW, align: "right" });
+      headerY += Math.max(9.5, doc.heightOfString(line, { width: rightHeaderW }) + 1);
+    }
+    doc.fillColor("#1D4ED8");
+    for (const contactLine of pres.contactLines) {
+      doc.text(contactLine, rightHeaderX, headerY, { width: rightHeaderW, align: "right" });
+      headerY += Math.max(9.5, doc.heightOfString(contactLine, { width: rightHeaderW }) + 1);
+    }
+    if (model.config.headerSubtitle) {
+      doc.font("Helvetica-Bold").fontSize(compact ? 8.8 : 10).fillColor("#1E293B");
+      doc.text(model.config.headerSubtitle, rightHeaderX, headerY + 1, {
+        width: rightHeaderW,
+        align: "right",
+      });
+      headerY += Math.max(11, doc.heightOfString(model.config.headerSubtitle, { width: rightHeaderW }) + 2);
+    }
+
+    // Heading: "Academic Fee"
+    const headingY = Math.max(headerY + 3, top + (logo ? logoSize + 10 : 60));
+    doc
+      .font("Helvetica-Bold")
+      .fontSize(compact ? 9.8 : 11)
+      .fillColor("#475569")
+      .text(model.config.receiptHeading || "Academic Fee", x + pad, headingY, {
+        width: innerWidth,
+        lineBreak: false,
+      });
+
+    // Metadata box (Student Name / Year / Program | Receipt No / Receipt Date / Financial Year)
+    const metaTop = headingY + 14;
+    const leftMetaW = innerWidth * 0.56;
+    const rightMetaW = innerWidth - leftMetaW;
+    const labelWLeft = compact ? 70 : 78;
+    const labelWRight = compact ? 72 : 80;
+
+    const leftRows: Array<[string, string]> = [
+      ["Student Name", model.student.fullName],
+      ["Year", pres.yearDisplay],
+      ["Program", pres.programDisplay],
+    ];
+    const rightRows: Array<[string, string]> = [
+      ["Receipt No.", model.receipt.receiptNumber],
+      ["Receipt Date", pres.receiptDateStr],
+      ["Financial Year", pres.financialYearStr],
+    ];
+
+    doc.font("Helvetica-Bold").fontSize(compact ? 8 : 8.6);
+    const metaRowHeights = leftRows.map((lr, idx) => {
+      const rr = rightRows[idx];
+      const lh = doc.heightOfString(lr[1], { width: leftMetaW - labelWLeft - 10 });
+      const rh = doc.heightOfString(rr[1], { width: rightMetaW - labelWRight - 10 });
+      return Math.max(compact ? 14 : 16, lh + 4, rh + 4);
+    });
+    const metaHeight = metaRowHeights.reduce((a, b) => a + b, 8);
+
+    doc.rect(x + pad, metaTop, innerWidth, metaHeight).lineWidth(0.9).stroke("#1E293B");
+    let metaRowY = metaTop + 4;
+    leftRows.forEach((lr, idx) => {
+      const rr = rightRows[idx];
+      doc.font("Helvetica").fontSize(compact ? 7.8 : 8.5).fillColor("#1E293B");
+      doc.text(`${lr[0]} :`, x + pad + 6, metaRowY, { width: labelWLeft, lineBreak: false });
+      doc.font("Helvetica-Bold").text(lr[1], x + pad + 6 + labelWLeft, metaRowY, {
+        width: leftMetaW - labelWLeft - 10,
+      });
+
+      const rx = x + pad + leftMetaW;
+      doc.font("Helvetica").text(`${rr[0]} :`, rx + 4, metaRowY, { width: labelWRight, lineBreak: false });
+      doc.font("Helvetica-Bold").text(rr[1], rx + 4 + labelWRight, metaRowY, {
+        width: rightMetaW - labelWRight - 10,
+      });
+      metaRowY += metaRowHeights[idx];
+    });
+
+    // 3-Column Fee Particulars & Payment Details Table
+    const tblTop = metaTop + metaHeight + 4;
+    const partColW = innerWidth * 0.44;
+    const amtColW = innerWidth * 0.17;
+    const payColW = innerWidth - partColW - amtColW;
+    const headerRowH = compact ? 18 : 21;
+
+    doc.rect(x + pad, tblTop, partColW, headerRowH).lineWidth(0.9).stroke("#1E293B");
+    doc.rect(x + pad + partColW, tblTop, amtColW, headerRowH).lineWidth(0.9).stroke("#1E293B");
+    doc.rect(x + pad + partColW + amtColW, tblTop, payColW, headerRowH).lineWidth(0.9).stroke("#1E293B");
+
+    doc.font("Helvetica-Bold").fontSize(compact ? 8 : 8.8).fillColor("#0F172A");
+    doc.text("Particular", x + pad + 6, tblTop + 5, { width: partColW - 12, lineBreak: false });
+    doc.text("Amount (Rs.)", x + pad + partColW + 4, tblTop + 5, {
+      width: amtColW - 8,
+      align: "center",
+      lineBreak: false,
+    });
+    doc.text("Payment Details", x + pad + partColW + amtColW + 6, tblTop + 5, {
+      width: payColW - 12,
+      lineBreak: false,
+    });
+
+    const footerReserved = compact ? 54 : 62;
+    const maxTblBottom = bottom - footerReserved - 6;
+    const bodyTop = tblTop + headerRowH;
+
+    // Measure Payment Details block height so the right cell never overflows
+    const payDetailRows: Array<[string, string]> = [
+      ["Pay. Mode", pres.paymentModeLabel],
+      ["Ref. No.", pres.refNo],
+      ["Ref. Date", pres.refDate],
+      ["Ref. Bank", pres.refBank],
+      ...(pres.generatedBy ? [["Generated By", pres.generatedBy] as [string, string]] : []),
+    ];
+    doc.font("Helvetica-Bold").fontSize(compact ? 7.8 : 8.5);
+    const payLabelW = compact ? 62 : 68;
+    const payValueW = payColW - payLabelW - 14;
+    const measuredPayHeight =
+      payDetailRows.reduce(
+        (acc, [, val]) => acc + Math.max(12.5, doc.heightOfString(val, { width: payValueW }) + 3),
+        10
+      ) + 6;
+
+    // Measure Particulars rows
+    const measuredItemHeights = pres.particularRows.map((item) =>
+      Math.max(compact ? 15 : 18, doc.heightOfString(item.description, { width: partColW - 12 }) + 5)
     );
-    paymentCell(
-      "Remaining Balance",
-      inr(model.invoice.outstandingAmount),
-      mid,
-      paymentTop + 15
+    const totalRowH = compact ? 18 : 21;
+    const wordsRowH = Math.max(
+      compact ? 18 : 21,
+      doc.heightOfString(pres.wordsLine, { width: partColW + amtColW - 12 }) + 8
     );
+    const availForTable = Math.max(108, maxTblBottom - bodyTop);
+    const targetItemsH = Math.max(
+      measuredItemHeights.reduce((a, b) => a + b, 0) + 8,
+      measuredPayHeight - totalRowH,
+      availForTable - totalRowH - wordsRowH
+    );
+    const itemsAreaH = Math.max(46, Math.min(targetItemsH, availForTable - totalRowH - wordsRowH));
+    const tableBodyH = itemsAreaH + totalRowH;
 
-    // Notes + signature footer
-    let noteY = paymentTop + 38;
-    const noteWidth = width - 170;
-    if (model.config.computerGeneratedNote) {
-      doc
-        .font("Helvetica")
-        .fontSize(6.5)
-        .fillColor("#64748B")
-        .text(model.config.computerGeneratedNote, x + 2, noteY, {
-          width: noteWidth,
-          lineBreak: false,
-          ellipsis: true,
-        });
-      noteY += 8;
-    }
-    if (!compact && model.config.jurisdictionText) {
-      doc
-        .font("Helvetica")
-        .fontSize(6.5)
-        .fillColor("#64748B")
-        .text(model.config.jurisdictionText, x + 2, noteY, {
-          width: noteWidth,
-          lineBreak: false,
-          ellipsis: true,
-        });
-      noteY += 8;
-    }
-    if (!compact && model.config.legalExemptionNote) {
-      doc
-        .font("Helvetica")
-        .fontSize(6.5)
-        .fillColor("#64748B")
-        .text(model.config.legalExemptionNote, x + 2, noteY, {
-          width: noteWidth,
-          lineBreak: false,
-          ellipsis: true,
-        });
-    }
+    // Draw Particulars + Amount columns
+    doc.rect(x + pad, bodyTop, partColW, itemsAreaH).lineWidth(0.9).stroke("#1E293B");
+    doc.rect(x + pad + partColW, bodyTop, amtColW, itemsAreaH).lineWidth(0.9).stroke("#1E293B");
+    let itemCursorY = bodyTop + 5;
+    pres.particularRows.forEach((item, idx) => {
+      if (itemCursorY + 10 > bodyTop + itemsAreaH) return;
+      doc.font("Helvetica-Bold").fontSize(compact ? 7.8 : 8.5).fillColor("#0F172A");
+      doc.text(item.description, x + pad + 6, itemCursorY, { width: partColW - 12 });
+      doc.text(pdfCurrency(item.amount), x + pad + partColW + 4, itemCursorY, {
+        width: amtColW - 10,
+        align: "right",
+        lineBreak: false,
+      });
+      itemCursorY += measuredItemHeights[idx];
+    });
 
-    const footerY = bottom - 40;
-    if (model.config.showGeneratedBy) {
-      doc
-        .font("Helvetica")
-        .fontSize(6.8)
-        .fillColor("#475569")
-        .text(
-          `Generated by: ${model.receipt.generatedByName || "Finance Accounts"}`,
-          x + 4,
-          footerY,
-          { width: width - 190, lineBreak: false, ellipsis: true }
-        );
+    // Total Row
+    const totY = bodyTop + itemsAreaH;
+    doc.rect(x + pad, totY, partColW, totalRowH).lineWidth(0.9).stroke("#1E293B");
+    doc.rect(x + pad + partColW, totY, amtColW, totalRowH).lineWidth(0.9).stroke("#1E293B");
+    doc.font("Helvetica-Bold").fontSize(compact ? 8 : 8.8).fillColor("#0F172A");
+    doc.text("Total", x + pad + 6, totY + 5, { width: partColW - 14, align: "right", lineBreak: false });
+    doc.text(pdfCurrency(model.receipt.amountPaid), x + pad + partColW + 4, totY + 5, {
+      width: amtColW - 10,
+      align: "right",
+      lineBreak: false,
+    });
+
+    // Payment Details cell spanning particulars + total
+    doc
+      .rect(x + pad + partColW + amtColW, bodyTop, payColW, tableBodyH)
+      .lineWidth(0.9)
+      .stroke("#1E293B");
+    let payCursorY = bodyTop + 6;
+    for (const [label, val] of payDetailRows) {
+      if (payCursorY + 10 > bodyTop + tableBodyH) break;
+      const rx = x + pad + partColW + amtColW + 6;
+      doc.font("Helvetica").fontSize(compact ? 7.6 : 8.4).fillColor("#1E293B");
+      doc.text(`${label} :`, rx, payCursorY, { width: payLabelW, lineBreak: false });
+      doc.font("Helvetica-Bold").text(val, rx + payLabelW, payCursorY, { width: payValueW });
+      payCursorY += Math.max(compact ? 11.5 : 13.5, doc.heightOfString(val, { width: payValueW }) + 3);
     }
 
-    const sigX = x + width - 172;
+    // Words Row spanning Particular + Amount columns + right empty cell border
+    const wordsY = totY + totalRowH;
+    doc.rect(x + pad, wordsY, partColW + amtColW, wordsRowH).lineWidth(0.9).stroke("#1E293B");
+    doc.rect(x + pad + partColW + amtColW, wordsY, payColW, wordsRowH).lineWidth(0.9).stroke("#1E293B");
+    doc.font("Helvetica-Bold").fontSize(compact ? 7.8 : 8.5).fillColor("#0F172A");
+    doc.text(pres.wordsLine, x + pad + 6, wordsY + 5, {
+      width: partColW + amtColW - 12,
+      align: "center",
+    });
+
+    // Footer Notes + Authorised Signatory
+    const footerTop = wordsY + wordsRowH + 7;
+    const footerNoteW = innerWidth * 0.63;
+    let noteY = footerTop;
+    doc.font("Helvetica").fontSize(compact ? 7 : 7.6).fillColor("#334155");
+    if (pres.jurisdictionLine) {
+      doc.text(pres.jurisdictionLine, x + pad, noteY, { width: footerNoteW });
+      noteY += doc.heightOfString(pres.jurisdictionLine, { width: footerNoteW }) + 1.5;
+    }
+    if (pres.legalExemptionLine) {
+      doc.text(pres.legalExemptionLine, x + pad, noteY, { width: footerNoteW });
+      noteY += doc.heightOfString(pres.legalExemptionLine, { width: footerNoteW }) + 1.5;
+    }
+    if (!isSingleMode && pres.computerNote && noteY + 9 < bottom - 4) {
+      doc.fillColor("#64748B").fontSize(6.6).text(pres.computerNote, x + pad, noteY, { width: footerNoteW });
+    }
+
+    const sigBoxW = innerWidth * 0.34;
+    const sigX = x + width - pad - sigBoxW;
     if (model.signatureBuffer) {
       try {
-        doc.image(model.signatureBuffer, sigX, footerY - 22, {
-          fit: [120, 28],
-          align: "right",
+        doc.image(model.signatureBuffer, sigX + sigBoxW - 92, bottom - 42, {
+          fit: [88, 20],
         });
       } catch {
-        // Invalid signature image: fall back to a signature line.
+        // Ignore broken signature bytes
       }
     }
     doc
-      .moveTo(sigX, footerY + 8)
-      .lineTo(sigX + 160, footerY + 8)
-      .stroke("#64748B");
-    doc
       .font("Helvetica-Bold")
-      .fontSize(6.8)
-      .fillColor("#334155")
-      .text(model.config.signatoryLabel || "Authorised Signatory", sigX, footerY + 11, {
-        width: 160,
-        align: "center",
-        lineBreak: false,
-        ellipsis: true,
-      });
+      .fontSize(compact ? 7.8 : 8.5)
+      .fillColor("#0F172A")
+      .text(pres.signOffLine, sigX, bottom - 21, { width: sigBoxW, align: "right" });
+    if (pres.signatoryTitle) {
+      doc
+        .font("Helvetica")
+        .fontSize(compact ? 6.6 : 7.2)
+        .fillColor("#475569")
+        .text(pres.signatoryTitle, sigX, bottom - 11, { width: sigBoxW, align: "right" });
+    }
+
+    if (isSingleMode && pres.computerNote) {
+      doc
+        .font("Helvetica-Bold")
+        .fontSize(8.2)
+        .fillColor("#0F172A")
+        .text(`Note: ${pres.computerNote}`, x, bottom + 6, { width });
+    }
   };
 
+  const marginX = 24;
+  const copyW = pageWidth - marginX * 2;
+
   if (model.receipt.copyMode === "SINGLE") {
-    drawCopy(28, 540, model.config.singleCopyTopLabel, false);
+    drawCopy(marginX, 32, copyW, 408, model.config.singleCopyTopLabel, false, true);
   } else {
-    drawCopy(26, 382, `FIRST COPY: ${model.config.copyLabelPrimary}`, true);
+    const marginY = 20;
+    const cutGap = 24;
+    const copyH = Math.floor((pageHeight - marginY * 2 - cutGap) / 2);
+    const cutY = marginY + copyH + cutGap / 2;
+    const bottomCopyTop = marginY + copyH + cutGap;
+
+    drawCopy(
+      marginX,
+      marginY,
+      copyW,
+      copyH,
+      model.config.copyLabelPrimary || "COLLEGE COPY",
+      true,
+      false
+    );
+
+    // Horizontal dashed cutting line with scissors and centered label between top & bottom copies
+    drawPdfScissorsIcon(doc, marginX + 6, cutY, false);
+    drawPdfScissorsIcon(doc, pageWidth - marginX - 6, cutY, true);
+
+    const cutBadgeW = 68;
+    const centerX = pageWidth / 2;
     doc
-      .moveTo(28, 416)
-      .lineTo(pageWidth - 28, 416)
-      .dash(3, { space: 3 })
-      .stroke("#64748B")
+      .moveTo(marginX + 16, cutY)
+      .lineTo(centerX - cutBadgeW / 2 - 4, cutY)
+      .dash(4, { space: 3 })
+      .lineWidth(0.9)
+      .stroke("#475569")
+      .moveTo(centerX + cutBadgeW / 2 + 4, cutY)
+      .lineTo(pageWidth - marginX - 16, cutY)
+      .stroke()
       .undash();
     doc
-      .font("Helvetica")
+      .font("Helvetica-Bold")
       .fontSize(6.5)
-      .fillColor("#64748B")
-      .text("CUT HERE", 28, 409, {
-        width: pageWidth - 56,
+      .fillColor("#475569")
+      .text("CUT HERE", centerX - cutBadgeW / 2, cutY - 3, {
+        width: cutBadgeW,
         align: "center",
         lineBreak: false,
       });
-    drawCopy(424, 382, `SECOND COPY: ${model.config.copyLabelSecondary}`, true);
+
+    drawCopy(
+      marginX,
+      bottomCopyTop,
+      copyW,
+      copyH,
+      model.config.copyLabelSecondary || "STUDENT COPY",
+      true,
+      false
+    );
   }
 
   doc.end();
@@ -971,122 +1090,153 @@ function htmlInr(value: number | null | undefined): string {
 }
 
 /**
- * Renders the shared receipt model as a print-ready HTML document. Used by the
- * student/parent receipt route (print + HTML formats) so HTML and PDF output
- * stay in sync with the same data + template configuration.
+ * Renders the shared receipt model as a print-ready HTML document formatted for
+ * A4 portrait output: two vertically stacked identical copies (College Copy on
+ * top, Student Copy below) separated by a horizontal dashed cutting line with
+ * scissors, or a single full-width receipt when explicitly configured.
  */
 export function renderFeeReceiptHtml(
   model: ReceiptPdfModel,
   options: { autoPrint?: boolean } = {}
 ): string {
-  const logo = bufferToDataUri(model.institution.logoBuffer);
-  const signature = bufferToDataUri(model.signatureBuffer);
-  const classSection = [model.student.className, model.student.sectionName]
-    .filter(Boolean)
-    .join(" / ");
-  const contact = [model.institution.phone, model.institution.email, model.institution.website]
-    .filter(Boolean)
-    .map((line) => escapeHtml(line))
-    .join(" | ");
+  const logoSrc =
+    bufferToDataUri(model.institution.logoBuffer) ||
+    (model.institution.logoUrl ? escapeHtml(model.institution.logoUrl) : null);
+  const signatureSrc = bufferToDataUri(model.signatureBuffer);
+  const pres = buildReceiptPresentation(model);
+  const isSingle = model.receipt.copyMode === "SINGLE";
 
-  const detailRows: Array<[string, string, string, string]> = [
-    ["Student Name", model.student.fullName, "Admission No.", model.student.admissionNumber],
-    ["Roll No.", model.student.rollNumber, "Class / Section", classSection || "N/A"],
-    [
-      "Course / Program",
-      model.student.courseName || "N/A",
-      "Academic Year",
-      model.student.academicYearName || "N/A",
-    ],
-    ["Receipt No.", model.receipt.receiptNumber, "Receipt Date", htmlDate(model.receipt.issuedDate)],
-    [
-      "Invoice No.",
-      model.invoice.invoiceNumber,
-      "Payment Date",
-      htmlDate(model.payment.verifiedAt || model.payment.paymentDate || model.receipt.issuedDate),
-    ],
-  ];
-  if (model.student.guardianName) {
-    detailRows.push([
-      "Guardian",
-      model.student.guardianName,
-      "Guardian Phone",
-      model.student.guardianPhone || "N/A",
-    ]);
-  }
+  const watermarkHtml = model.config.showWatermark
+    ? logoSrc
+      ? `<div class="watermark watermark-logo" aria-hidden="true"><img src="${logoSrc}" alt="" /></div>`
+      : `<div class="watermark watermark-text" aria-hidden="true">PAID</div>`
+    : "";
 
-  const detailGrid = detailRows
-    .map(
-      ([l1, v1, l2, v2]) =>
-        `<tr><td><b>${escapeHtml(l1)}:</b> ${escapeHtml(v1)}</td><td><b>${escapeHtml(l2)}:</b> ${escapeHtml(v2)}</td></tr>`
-    )
-    .join("");
+  const renderCopyCard = (copyLabel: string | null) => {
+    const feeRowsHtml = pres.particularRows
+      .map(
+        (item) => `
+          <div class="p-item-row">
+            <span class="p-item-name">${escapeHtml(item.description)}</span>
+          </div>`
+      )
+      .join("");
+    const amtRowsHtml = pres.particularRows
+      .map(
+        (item) => `
+          <div class="p-amt-row">
+            <span>${escapeHtml(htmlCurrency(item.amount))}</span>
+          </div>`
+      )
+      .join("");
 
-  const feeRows = model.invoice.items.length
-    ? model.invoice.items
-        .map(
-          (item) =>
-            `<tr><td>${escapeHtml(item.description)}</td><td>${escapeHtml(htmlInr(item.amount))}</td></tr>`
-        )
-        .join("")
-    : `<tr><td>${escapeHtml(model.invoice.title)}</td><td>${escapeHtml(htmlInr(model.invoice.totalAmount))}</td></tr>`;
+    return `
+      <section class="copy-wrap ${isSingle ? "copy-wrap-single" : "copy-wrap-dual"}">
+        ${isSingle && copyLabel ? `<div class="single-copy-top">${escapeHtml(copyLabel.toUpperCase())}</div>` : ""}
+        <article class="copy-card">
+          ${watermarkHtml}
+          <header class="receipt-header">
+            <div class="logo-slot">
+              ${logoSrc ? `<img class="logo" src="${logoSrc}" alt="${escapeHtml(model.institution.name)} logo" />` : ""}
+            </div>
+            <div class="inst-details">
+              ${!isSingle && copyLabel ? `<div class="copy-badge">${escapeHtml(copyLabel.toUpperCase())}</div>` : ""}
+              <div class="inst-name">${escapeHtml(model.institution.name.toUpperCase())}</div>
+              ${model.institution.addressLines
+                .slice(0, 3)
+                .map((line) => `<div class="inst-address">${escapeHtml(line)}</div>`)
+                .join("")}
+              ${pres.contactLines
+                .map((line) => `<div class="inst-contact">${escapeHtml(line)}</div>`)
+                .join("")}
+              ${model.config.headerSubtitle ? `<div class="inst-subtitle">${escapeHtml(model.config.headerSubtitle)}</div>` : ""}
+            </div>
+          </header>
 
-  const copyHtml = (copyLabel: string) => `
-    <section class="copy">
-      <div class="title-row">
-        <div class="institution-block">
-          ${logo ? `<img class="logo" src="${logo}" alt="Institution logo" />` : ""}
-          <div>
-            <div class="institution">${escapeHtml(model.institution.name)}</div>
-            ${model.institution.addressLines
-              .slice(0, 2)
-              .map((line) => `<div class="meta">${escapeHtml(line)}</div>`)
-              .join("")}
-            ${contact ? `<div class="meta">${contact}</div>` : ""}
+          <div class="receipt-heading">${escapeHtml(model.config.receiptHeading || "Academic Fee")}</div>
+
+          <div class="meta-box">
+            <div class="meta-col">
+              <div class="meta-row"><span class="meta-lbl">Student Name</span><span class="meta-sep">:</span><strong class="meta-val">${escapeHtml(model.student.fullName)}</strong></div>
+              <div class="meta-row"><span class="meta-lbl">Year</span><span class="meta-sep">:</span><strong class="meta-val">${escapeHtml(pres.yearDisplay)}</strong></div>
+              <div class="meta-row"><span class="meta-lbl">Program</span><span class="meta-sep">:</span><strong class="meta-val">${escapeHtml(pres.programDisplay)}</strong></div>
+            </div>
+            <div class="meta-col">
+              <div class="meta-row"><span class="meta-lbl">Receipt No.</span><span class="meta-sep">:</span><strong class="meta-val">${escapeHtml(model.receipt.receiptNumber)}</strong></div>
+              <div class="meta-row"><span class="meta-lbl">Receipt Date</span><span class="meta-sep">:</span><strong class="meta-val">${escapeHtml(pres.receiptDateStr)}</strong></div>
+              <div class="meta-row"><span class="meta-lbl">Financial Year</span><span class="meta-sep">:</span><strong class="meta-val">${escapeHtml(pres.financialYearStr)}</strong></div>
+            </div>
           </div>
-        </div>
-        <div class="copy-name">${escapeHtml(copyLabel)}</div>
-      </div>
-      <h1>${escapeHtml(model.config.receiptHeading || "Academic Fee")}</h1>
-      ${model.config.headerSubtitle ? `<p class="subtitle">${escapeHtml(model.config.headerSubtitle)}</p>` : ""}
-      <table class="grid">${detailGrid}</table>
-      <table class="fees">
-        <thead><tr><th>Fee Particulars</th><th>Amount (INR)</th></tr></thead>
-        <tbody>${feeRows}</tbody>
-        <tfoot>
-          <tr><td>Total Invoice Amount</td><td>${escapeHtml(htmlInr(model.invoice.totalAmount))}</td></tr>
-          <tr><td>Amount Paid</td><td>${escapeHtml(htmlInr(model.receipt.amountPaid))}</td></tr>
-          <tr><td>Remaining Balance</td><td>${escapeHtml(htmlInr(model.invoice.outstandingAmount))}</td></tr>
-        </tfoot>
-      </table>
-      <p class="words"><b>Amount in Words:</b> ${escapeHtml(model.receipt.amountInWords)}</p>
-      <table class="grid payment">
-        <tr><td><b>Payment Mode:</b> ${escapeHtml(model.receipt.paymentMode)}</td><td><b>Reference / UTR:</b> ${escapeHtml(model.payment.transactionRef)}</td></tr>
-        <tr><td><b>Payment Status:</b> ${escapeHtml(model.payment.status)}</td><td><b>Invoice Title:</b> ${escapeHtml(model.invoice.title)}</td></tr>
-      </table>
-      <div class="footer">
-        <div>
-          ${model.config.computerGeneratedNote ? `<div class="note">${escapeHtml(model.config.computerGeneratedNote)}</div>` : ""}
-          ${model.config.jurisdictionText ? `<div class="note">${escapeHtml(model.config.jurisdictionText)}</div>` : ""}
-          ${model.config.legalExemptionNote ? `<div class="note">${escapeHtml(model.config.legalExemptionNote)}</div>` : ""}
-          ${model.config.showGeneratedBy ? `<div class="note">Generated by: ${escapeHtml(model.receipt.generatedByName || "Finance Accounts")}</div>` : ""}
-        </div>
-        <div class="signatory">
-          ${signature ? `<img class="signature" src="${signature}" alt="Authorised signature" />` : ""}
-          <div class="signature-line"></div>
-          <div class="signatory-label">${escapeHtml(model.config.signatoryLabel || "Authorised Signatory")}</div>
-        </div>
-      </div>
-    </section>`;
 
-  const copies =
-    model.receipt.copyMode === "SINGLE"
-      ? copyHtml(model.config.singleCopyTopLabel)
-      : `${copyHtml(`FIRST COPY: ${model.config.copyLabelPrimary}`)}
-         <div class="cut">&#9986; - - - - - - - - - - - - - - - - - - CUT HERE - - - - - - - - - - - - - - - - - -</div>
-         ${copyHtml(`SECOND COPY: ${model.config.copyLabelSecondary}`)}`;
+          <table class="receipt-table">
+            <colgroup>
+              <col class="col-w-part" />
+              <col class="col-w-amt" />
+              <col class="col-w-pay" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th class="th-part">Particular</th>
+                <th class="th-amt">Amount (&#8377;)</th>
+                <th class="th-pay">Payment Details</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="items-body-row">
+                <td class="td-part">${feeRowsHtml}</td>
+                <td class="td-amt">${amtRowsHtml}</td>
+                <td class="td-pay" rowspan="2">
+                  <div class="pay-body">
+                    <div class="pay-row"><span class="pay-lbl">Pay. Mode</span><span class="pay-sep">:</span><strong class="pay-val">${escapeHtml(pres.paymentModeLabel)}</strong></div>
+                    <div class="pay-row"><span class="pay-lbl">Ref. No.</span><span class="pay-sep">:</span><strong class="pay-val wrap-any">${escapeHtml(pres.refNo)}</strong></div>
+                    <div class="pay-row"><span class="pay-lbl">Ref. Date</span><span class="pay-sep">:</span><strong class="pay-val">${escapeHtml(pres.refDate)}</strong></div>
+                    <div class="pay-row"><span class="pay-lbl">Ref. Bank</span><span class="pay-sep">:</span><strong class="pay-val wrap-any">${escapeHtml(pres.refBank)}</strong></div>
+                    ${pres.generatedBy ? `<div class="pay-row"><span class="pay-lbl">Generated By</span><span class="pay-sep">:</span><strong class="pay-val">${escapeHtml(pres.generatedBy)}</strong></div>` : ""}
+                  </div>
+                </td>
+              </tr>
+              <tr class="total-row">
+                <td class="td-total-lbl">Total</td>
+                <td class="td-total-amt">${escapeHtml(htmlCurrency(model.receipt.amountPaid))}</td>
+              </tr>
+              <tr class="words-row">
+                <td class="td-words" colspan="2">${escapeHtml(pres.wordsLine)}</td>
+                <td class="td-words-spacer"></td>
+              </tr>
+            </tbody>
+          </table>
 
-  const watermark = model.config.showWatermark ? `<div class="watermark">PAID</div>` : "";
+          <footer class="receipt-footer">
+            <div class="legal-notes">
+              ${pres.jurisdictionLine ? `<div>${escapeHtml(pres.jurisdictionLine)}</div>` : ""}
+              ${pres.legalExemptionLine ? `<div>${escapeHtml(pres.legalExemptionLine)}</div>` : ""}
+              ${!isSingle && pres.computerNote ? `<div class="muted-note">${escapeHtml(pres.computerNote)}</div>` : ""}
+            </div>
+            <div class="signatory-box">
+              ${signatureSrc ? `<img class="signature-img" src="${signatureSrc}" alt="Authorised signature" />` : '<div class="signature-space"></div>'}
+              <div class="sign-off">${escapeHtml(pres.signOffLine)}</div>
+              ${pres.signatoryTitle ? `<div class="signatory-title">${escapeHtml(pres.signatoryTitle)}</div>` : ""}
+            </div>
+          </footer>
+        </article>
+        ${isSingle && pres.computerNote ? `<div class="single-footer-note">Note: ${escapeHtml(pres.computerNote)}</div>` : ""}
+      </section>`;
+  };
+
+  const bodyMarkup = isSingle
+    ? renderCopyCard(model.config.singleCopyTopLabel)
+    : `<div class="copy-stack">
+        ${renderCopyCard(model.config.copyLabelPrimary || "COLLEGE COPY")}
+        <div class="cut-divider-row" aria-label="Horizontal dashed cutting line">
+          <span class="scissors">&#9986;</span>
+          <span class="cut-line"></span>
+          <span class="cut-label">CUT HERE</span>
+          <span class="cut-line"></span>
+          <span class="scissors scissors-flip">&#9986;</span>
+        </div>
+        ${renderCopyCard(model.config.copyLabelSecondary || "STUDENT COPY")}
+      </div>`;
+
   const printScript = options.autoPrint
     ? "<script>window.addEventListener('load',()=>{window.print();});</script>"
     : "";
@@ -1094,36 +1244,77 @@ export function renderFeeReceiptHtml(
   return `<!doctype html><html><head><meta charset="utf-8"><title>Fee Receipt ${escapeHtml(
     model.receipt.receiptNumber
   )}</title><style>
-    @page{size:A4;margin:10mm}
+    @page{size:A4 portrait;margin:7mm 8mm}
     *{box-sizing:border-box}
-    body{margin:0;font-family:Arial,Helvetica,sans-serif;color:#0f172a;background:#fff}
-    .page{position:relative;width:190mm;margin:0 auto;padding:2mm 0}
-    .watermark{position:absolute;top:35%;left:50%;transform:translate(-50%,-50%) rotate(-32deg);font-size:110px;font-weight:bold;color:rgba(15,23,42,0.08);letter-spacing:8px;pointer-events:none;z-index:0}
-    .copy{position:relative;z-index:1;height:132mm;border:1.5px solid #1f2937;padding:5mm;overflow:hidden}
-    .cut{height:12mm;line-height:12mm;text-align:center;color:#475569;font-size:9pt}
-    .title-row{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:1px solid #475569;padding-bottom:2.5mm;gap:4mm}
-    .institution-block{display:flex;gap:3mm;align-items:flex-start}
-    .logo{width:14mm;height:14mm;object-fit:contain}
-    .institution{font-size:15pt;font-weight:bold;color:#123b5a}
-    .meta{font-size:7.5pt;color:#475569;margin-top:0.8mm}
-    .copy-name{font-size:8pt;font-weight:bold;border:1px solid #334155;padding:2mm;white-space:nowrap}
-    .copy h1{text-align:center;font-size:12.5pt;margin:2.5mm 0 0}
-    .subtitle{text-align:center;font-size:7.5pt;color:#475569;margin:1mm 0 0}
-    table{border-collapse:collapse;width:100%}
-    .grid{margin-top:2.5mm}
-    .grid td{border:1px solid #94a3b8;padding:1.3mm;width:50%;font-size:8pt}
-    .fees{margin-top:2.5mm}
-    .fees th,.fees td{border:1px solid #94a3b8;padding:1.3mm;font-size:8pt;text-align:left}
-    .fees th{background:#eef2f7}
-    .fees th:last-child,.fees td:last-child{text-align:right}
-    .fees tfoot td{font-weight:bold}
-    .words{border:1px solid #94a3b8;padding:1.4mm;font-size:8pt;margin:2.5mm 0 0}
-    .payment{margin-top:2mm}
-    .footer{display:flex;justify-content:space-between;align-items:flex-end;gap:4mm;margin-top:3mm;border-top:1px solid #94a3b8;padding-top:2mm;min-height:16mm}
-    .note{font-size:6.6pt;color:#64748b;margin-top:0.5mm}
-    .signatory{text-align:center;min-width:50mm}
-    .signature{height:10mm;object-fit:contain;margin-bottom:0.5mm}
-    .signature-line{border-top:1px solid #64748b;height:0;margin-top:2mm}
-    .signatory-label{font-size:7pt;font-weight:bold;color:#334155;margin-top:1mm}
-  </style></head><body><main class="page">${watermark}${copies}</main>${printScript}</body></html>`;
+    html,body{margin:0;padding:0;background:#fff;color:#0f172a;font-family:"Segoe UI",Arial,Helvetica,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    .sheet{width:100%;max-width:194mm;margin:0 auto;padding:2mm 0}
+    .copy-stack{display:flex;flex-direction:column;gap:0;width:100%}
+    .cut-divider-row{display:flex;align-items:center;gap:2.5mm;height:7.5mm;padding:0 1mm;color:#475569;user-select:none}
+    .cut-line{flex:1;height:0;border-top:1.5px dashed #475569}
+    .cut-label{font-size:7pt;font-weight:700;letter-spacing:1.2px;color:#475569;white-space:nowrap}
+    .scissors{font-size:11pt;line-height:1;display:inline-block}
+    .scissors-flip{transform:scaleX(-1)}
+    .copy-wrap{min-width:0;display:flex;flex-direction:column;break-inside:avoid;page-break-inside:avoid}
+    .copy-wrap-dual .copy-card{min-height:129mm}
+    .copy-wrap-single .copy-card{min-height:136mm}
+    .single-copy-top{text-align:right;font-size:8pt;font-weight:700;letter-spacing:0.6px;color:#334155;margin-bottom:1.5mm}
+    .copy-card{position:relative;display:flex;flex-direction:column;border:1.2px solid #0f172a;background:#fff;overflow:hidden}
+    .watermark{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;z-index:0}
+    .watermark-logo img{width:56mm;height:56mm;object-fit:contain;opacity:0.08}
+    .watermark-text{font-size:50pt;font-weight:800;letter-spacing:8px;color:rgba(15,23,42,0.07);transform:rotate(-26deg)}
+    .receipt-header{position:relative;z-index:1;display:flex;justify-content:space-between;align-items:flex-start;gap:4mm;padding:3mm 4mm 2mm}
+    .logo-slot{flex:0 0 auto}
+    .logo{width:18mm;height:18mm;object-fit:contain;display:block}
+    .inst-details{flex:1;min-width:0;text-align:right}
+    .copy-badge{display:inline-block;font-size:7.2pt;font-weight:700;letter-spacing:0.6px;color:#0f172a;border:1px solid #334155;padding:0.4mm 2mm;margin-bottom:1mm}
+    .inst-name{font-size:11pt;font-weight:800;color:#0f172a;letter-spacing:0.2px;line-height:1.2;overflow-wrap:break-word}
+    .inst-address{font-size:8pt;color:#1e293b;line-height:1.28;margin-top:0.4mm;overflow-wrap:break-word}
+    .inst-contact{font-size:7.8pt;color:#1d4ed8;line-height:1.28;margin-top:0.4mm;overflow-wrap:anywhere}
+    .inst-subtitle{font-size:9.5pt;font-weight:700;color:#0f172a;letter-spacing:0.8px;margin-top:0.8mm}
+    .receipt-heading{position:relative;z-index:1;padding:0.8mm 4mm 1.5mm;font-size:10pt;font-weight:600;color:#475569;border-bottom:1px solid #0f172a}
+    .meta-box{position:relative;z-index:1;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,0.95fr);gap:4mm;padding:2.2mm 4mm;border-bottom:1px solid #0f172a;font-size:8.4pt}
+    .meta-col{min-width:0;display:flex;flex-direction:column;gap:0.9mm}
+    .meta-row{display:flex;align-items:baseline;gap:1.5mm;min-width:0}
+    .meta-lbl{flex:0 0 24mm;color:#1e293b;white-space:nowrap}
+    .meta-sep{flex:0 0 auto;color:#1e293b}
+    .meta-val{flex:1;min-width:0;color:#0f172a;font-weight:700;overflow-wrap:anywhere;word-break:break-word}
+    .receipt-table{position:relative;z-index:1;width:100%;flex:1;border-collapse:collapse;table-layout:fixed;font-size:8.4pt}
+    .col-w-part{width:44%}
+    .col-w-amt{width:17%}
+    .col-w-pay{width:39%}
+    .receipt-table thead th{padding:1.6mm 2.8mm;border-bottom:1px solid #0f172a;text-align:left;font-weight:700;color:#0f172a;background:rgba(248,250,252,0.7)}
+    .receipt-table thead th.th-amt{text-align:center;border-left:1px solid #0f172a;border-right:1px solid #0f172a}
+    .items-body-row{height:100%}
+    .td-part,.td-amt{padding:2mm 2.8mm;vertical-align:top;color:#0f172a;font-weight:700;min-height:22mm}
+    .td-part{overflow-wrap:anywhere;word-break:break-word}
+    .td-amt{text-align:right;border-left:1px solid #0f172a;border-right:1px solid #0f172a;white-space:nowrap}
+    .p-item-row + .p-item-row,.p-amt-row + .p-amt-row{margin-top:1.4mm}
+    .td-pay{padding:2mm 3mm;vertical-align:top}
+    .pay-body{display:flex;flex-direction:column;gap:1mm;font-size:8.3pt}
+    .pay-row{display:flex;align-items:baseline;gap:1.2mm;min-width:0}
+    .pay-lbl{flex:0 0 21mm;color:#1e293b;white-space:nowrap}
+    .pay-sep{flex:0 0 auto}
+    .pay-val{flex:1;min-width:0;color:#0f172a;font-weight:700}
+    .wrap-any{overflow-wrap:anywhere;word-break:break-word}
+    .total-row td{border-top:1px solid #0f172a;font-weight:700;padding:1.5mm 2.8mm}
+    .td-total-lbl{text-align:right}
+    .td-total-amt{text-align:right;border-left:1px solid #0f172a;border-right:1px solid #0f172a;white-space:nowrap}
+    .words-row td{border-top:1px solid #0f172a;border-bottom:1px solid #0f172a;padding:1.7mm 2.8mm;font-weight:700;font-size:8.2pt}
+    .td-words{text-align:center;border-right:1px solid #0f172a;overflow-wrap:anywhere}
+    .receipt-footer{position:relative;z-index:1;display:flex;justify-content:space-between;align-items:flex-end;gap:4mm;padding:2.5mm 4mm 2.8mm}
+    .legal-notes{flex:1;min-width:0;font-size:7.3pt;line-height:1.35;color:#1e293b}
+    .muted-note{color:#64748b;margin-top:0.8mm;font-size:6.8pt}
+    .signatory-box{flex:0 0 auto;text-align:right;min-width:44mm}
+    .signature-img{max-height:10mm;max-width:34mm;object-fit:contain;margin-left:auto;display:block;margin-bottom:1mm}
+    .signature-space{height:6mm}
+    .sign-off{font-size:8.4pt;font-weight:700;color:#0f172a}
+    .signatory-title{font-size:7pt;color:#475569;margin-top:0.4mm}
+    .single-footer-note{margin-top:2mm;font-size:8.4pt;font-weight:700;color:#0f172a}
+    @media print{
+      html,body{width:auto;height:auto;margin:0;padding:0;background:#fff !important}
+      .sheet{width:100% !important;max-width:none !important;margin:0 !important;padding:0 !important}
+      .no-print{display:none !important}
+      .copy-stack,.copy-wrap,.copy-card{break-inside:avoid;page-break-inside:avoid}
+    }
+  </style></head><body><main class="sheet">${bodyMarkup}</main>${printScript}</body></html>`;
 }

@@ -1,7 +1,10 @@
 import crypto from "node:crypto";
 import db from "@/lib/db";
 import { amountInWords } from "@/lib/fees/amount-in-words";
-import { LEGACY_FEE_RECEIPT_SELECT } from "@/lib/fees/schema-capabilities";
+import {
+  detectFeeSchemaCapabilities,
+  LEGACY_FEE_RECEIPT_SELECT,
+} from "@/lib/fees/schema-capabilities";
 
 /**
  * Centralised institution-scoped fee receipt configuration, numbering and
@@ -180,10 +183,14 @@ function normaliseConfig(
   };
 }
 
-/** Read-only config resolver; never creates rows. */
+/** Read-only config resolver; never creates rows or queries missing tables. */
 export async function loadReceiptConfig(
   institutionId: string
 ): Promise<ReceiptConfigView> {
+  const caps = await detectFeeSchemaCapabilities(db);
+  if (!caps.receiptConfigTables || typeof (db as any)?.feeReceiptConfig?.findUnique !== "function") {
+    return normaliseConfig(institutionId, null);
+  }
   try {
     const row = await db.feeReceiptConfig.findUnique({
       where: { institutionId },
@@ -194,12 +201,13 @@ export async function loadReceiptConfig(
   }
 }
 
-/** Lazily creates the institution config row and returns normalised defaults. */
+/** Lazily creates the institution config row when migrated; safe inside tx on legacy DBs. */
 export async function ensureReceiptConfig(
   tx: any,
   institutionId: string
 ): Promise<ReceiptConfigView> {
-  if (typeof tx?.feeReceiptConfig?.upsert !== "function") {
+  const caps = await detectFeeSchemaCapabilities(tx);
+  if (!caps.receiptConfigTables || typeof tx?.feeReceiptConfig?.upsert !== "function") {
     return normaliseConfig(institutionId, null);
   }
   try {
@@ -224,10 +232,12 @@ export async function allocateReceiptNumber(
   issuedAt: Date,
   config?: ReceiptConfigView
 ): Promise<AllocatedReceiptNumber> {
+  const caps = await detectFeeSchemaCapabilities(tx);
   const resolved = config ?? (await ensureReceiptConfig(tx, institutionId));
   const periodKey = resolveReceiptPeriodKey(resolved, issuedAt);
 
   if (
+    caps.receiptConfigTables &&
     typeof tx?.$executeRaw === "function" &&
     typeof tx?.$queryRaw === "function"
   ) {
@@ -269,8 +279,8 @@ export async function allocateReceiptNumber(
         return { receiptNumber, periodKey, sequence, source: "sequence" };
       }
     } catch {
-      // Sequence table unavailable (migration not yet applied) or mock without
-      // raw-SQL support. Fall through to the legacy-safe random number.
+      // Sequence table unavailable or mock without raw-SQL sequence rows.
+      // Fall through to the legacy-safe random number.
     }
   }
 
@@ -293,37 +303,9 @@ export interface IssueReceiptInput {
   copyMode?: ReceiptCopyMode | null;
 }
 
-/**
- * Snapshot columns on `fee_receipts` and the sequence/config tables are added by
- * the Stage 1 migration. Until that migration is applied we must keep writing
- * legacy-compatible rows, so capability is probed once per process.
- */
-let receiptSnapshotColumnsAvailable: boolean | null = null;
-
 async function feeReceiptSnapshotSupported(tx: any): Promise<boolean> {
-  if (receiptSnapshotColumnsAvailable !== null) {
-    return receiptSnapshotColumnsAvailable;
-  }
-  if (typeof tx?.$queryRaw !== "function") {
-    // Unit-test mocks emulate a current Prisma client; assume supported.
-    receiptSnapshotColumnsAvailable = true;
-    return true;
-  }
-  try {
-    const rows = await tx.$queryRaw`
-      SELECT column_name
-      FROM information_schema.columns
-      WHERE table_schema = current_schema()
-        AND table_name = 'fee_receipts'
-        AND column_name IN ('amountInWords', 'copyMode', 'generatedByName', 'signatureAssetId')
-    `;
-    const supported = Array.isArray(rows) && rows.length >= 4;
-    receiptSnapshotColumnsAvailable = supported;
-    return supported;
-  } catch {
-    receiptSnapshotColumnsAvailable = false;
-    return false;
-  }
+  const caps = await detectFeeSchemaCapabilities(tx);
+  return caps.feeReceiptExtended;
 }
 
 /**
