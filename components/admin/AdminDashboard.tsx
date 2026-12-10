@@ -37,6 +37,7 @@ import {
   RefreshCw,
   Upload,
   FileSpreadsheet,
+  Receipt,
 } from "lucide-react";
 import { TrialSubscriptionBanner } from "@/components/admin/TrialSubscriptionBanner";
 import { getTerminology, isFeatureEnabled } from "@/lib/institution-type-config";
@@ -929,6 +930,16 @@ export default function DashboardPage() {
                 </div>
                 <span className="text-xs font-bold text-[#1E293B] group-hover:text-[#F5A000]">Import History</span>
                 <span className="text-[10px] text-[#64748B]">Past Import Reports</span>
+              </div>
+            </Link>
+
+            <Link href="/admin/financial-dashboard" className="group">
+              <div className="p-3 rounded-xl bg-[#F0FDF4] border border-[#BBF7D0] group-hover:border-[#F5A000] group-hover:shadow-xs transition-all text-center h-full flex flex-col items-center justify-center">
+                <div className="w-9 h-9 rounded-lg bg-[#16A34A] text-white flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
+                  <Receipt className="w-4 h-4" />
+                </div>
+                <span className="text-xs font-bold text-[#166534] group-hover:text-[#F5A000]">Financial Dashboard</span>
+                <span className="text-[10px] text-[#166534]">PUC Fee & Expense Summary</span>
               </div>
             </Link>
           </div>

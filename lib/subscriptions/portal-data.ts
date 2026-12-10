@@ -16,6 +16,7 @@ import {
   institutionSubscriptionStatus,
   institutionSubscriptionWhere,
 } from "@/lib/subscriptions/portal-metrics";
+import { normalizePlanDisplayName } from "@/lib/billing/plan-catalog";
 
 export type SubscriptionPortalScope =
   | { role: "SUPER_ADMIN"; institutionId?: never }
@@ -487,8 +488,13 @@ export async function getPortalInstitutionList(scope: SubscriptionPortalScope): 
         : membershipAdministrators.get(institution.id) ?? "Not assigned",
       plan: subscriptionsResult.error
         ? "Unavailable"
-        : subscription?.plan.name ?? "No subscription assigned",
-      pendingPlan: history.find((item) => item.status === "PAST_DUE" && item.id !== subscription?.id)?.plan.name ?? null,
+        : subscription?.plan.name
+          ? normalizePlanDisplayName(subscription.plan.name)
+          : "No subscription assigned",
+      pendingPlan: (() => {
+        const pending = history.find((item) => item.status === "PAST_DUE" && item.id !== subscription?.id);
+        return pending ? normalizePlanDisplayName(pending.plan.name) : null;
+      })(),
       amount: subscription?.plan.price != null ? Number(subscription.plan.price) : null,
       currency: subscription?.plan.currency ?? null,
       billingCycle: subscription?.plan.billingCycle ?? null,

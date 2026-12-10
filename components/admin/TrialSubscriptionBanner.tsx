@@ -147,7 +147,7 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-base font-bold text-[#92400E]">
-                    14-Day Free Trial Has Expired
+                    Trial Subscription Has Expired
                   </h3>
                   <Badge variant="destructive" className="bg-[#DC2626] text-white text-[10px] font-semibold">
                     Restricted Mode
@@ -157,7 +157,7 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
                   </span>
                 </div>
                 <p className="text-xs text-[#78350F] max-w-2xl leading-relaxed">
-                  Your complimentary 14-day institutional trial has ended. Standard operational ERP mutations are temporarily restricted. Your historical data, academic records, and student rosters remain 100% secure.
+                  Your institutional trial period has ended. Standard operational ERP mutations are temporarily restricted. Your historical data, academic records, and student rosters remain 100% secure.
                 </p>
                 <div className="flex flex-wrap items-center gap-4 pt-1 text-[11px] text-[#92400E]">
                   <span><strong>Start Date:</strong> {startDateFormatted}</span>
@@ -198,11 +198,11 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-base font-bold text-white tracking-tight">
-                    Current Subscription: {subscription.planName || "Free Trial"}
+                    Current Plan: {subscription.planName === "Free Trial" ? "Trial" : (subscription.planName || "Trial")}
                   </h3>
                   <Badge className="bg-[#10B981] hover:bg-[#059669] text-white text-[10px] font-bold px-2 py-0.5">
                     <span className="w-1.5 h-1.5 rounded-full bg-white mr-1.5 animate-pulse" />
-                    Trial Active
+                    Active
                   </Badge>
                   <span className={`text-xs font-bold px-2 py-0.5 rounded-md ${isUrgent ? "bg-[#EF4444] text-white" : "bg-[#F5A000]/30 text-[#FCD34D] border border-[#F5A000]/40"}`}>
                     <Clock className="w-3 h-3 inline mr-1" />
@@ -211,15 +211,15 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
                 </div>
 
                 <p className="text-xs text-[#94A3B8] max-w-2xl leading-relaxed">
-                  Complimentary 14-day institutional trial active with full ERP operational access across academics, admissions, attendance, and campus management.
+                  Trial plan active with full ERP operational access across academics, admissions, attendance, and campus management.
                 </p>
 
                 <div className="flex flex-wrap items-center gap-4 pt-1 text-[11px] text-[#CBD5E1]">
                   <span><strong className="text-white">Trial Started:</strong> {startDateFormatted}</span>
-                  <span>â€¢</span>
+                  <span>•</span>
                   <span><strong className="text-white">Trial Expiry:</strong> {expiryDateFormatted}</span>
-                  <span>â€¢</span>
-                  <span><strong className="text-white">Status:</strong> {subscription.statusLabel || "Free Trial"}</span>
+                  <span>•</span>
+                  <span><strong className="text-white">Status:</strong> {subscription.statusLabel === "Free Trial" ? "Active" : (subscription.statusLabel || "Active")}</span>
                 </div>
               </div>
             </div>

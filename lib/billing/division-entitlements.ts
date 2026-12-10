@@ -48,8 +48,38 @@ export const DEFAULT_PLAN_DIVISION_CONFIG: Record<
   string,
   { maxDivisions: number | null; allowedTypes: DivisionType[] }
 > = {
+  TRIAL: {
+    maxDivisions: 2, // Allows testing multi-division structures during trial
+    allowedTypes: [
+      DivisionType.MONTESSORI,
+      DivisionType.SCHOOL,
+      DivisionType.HIGHER_SECONDARY,
+      DivisionType.COLLEGE,
+      DivisionType.ACADEMY,
+    ],
+  },
   FREE_TRIAL: {
-    maxDivisions: 2, // Allows testing multi-division structures (e.g., School + College)
+    maxDivisions: 2, // Legacy compatibility alias for TRIAL
+    allowedTypes: [
+      DivisionType.MONTESSORI,
+      DivisionType.SCHOOL,
+      DivisionType.HIGHER_SECONDARY,
+      DivisionType.COLLEGE,
+      DivisionType.ACADEMY,
+    ],
+  },
+  STANDARD: {
+    maxDivisions: 2,
+    allowedTypes: [
+      DivisionType.MONTESSORI,
+      DivisionType.SCHOOL,
+      DivisionType.HIGHER_SECONDARY,
+      DivisionType.COLLEGE,
+      DivisionType.ACADEMY,
+    ],
+  },
+  PREMIUM: {
+    maxDivisions: null, // Unlimited divisions for Premium tier
     allowedTypes: [
       DivisionType.MONTESSORI,
       DivisionType.SCHOOL,

@@ -11,7 +11,7 @@ import {
   getSubscriptionRazorpayConfiguration,
 } from "@/lib/billing/razorpay";
 import { createAndPersistOrder } from "@/lib/billing/order-persistence";
-import { FREE_TRIAL_PLAN_CODE } from "@/lib/billing/subscription-period";
+import { FREE_TRIAL_PLAN_CODE, TRIAL_PLAN_CODE, isTrialPlanCode } from "@/lib/billing/subscription-period";
 import { applySubscriptionPurchase } from "@/lib/billing/subscription-settlement";
 import {
   fingerprintCheckoutIntent,
@@ -92,8 +92,8 @@ export async function POST(req: NextRequest) {
     }
 
     const renewalSubscriptionId = input.data.renewalSubscriptionId ?? null;
-    if (plan.code === FREE_TRIAL_PLAN_CODE && renewalSubscriptionId) {
-      return NextResponse.json({ success: false, error: "The free trial plan cannot be renewed." }, { status: 409 });
+    if (isTrialPlanCode(plan.code) && renewalSubscriptionId) {
+      return NextResponse.json({ success: false, error: "The trial plan cannot be renewed." }, { status: 409 });
     }
 
     const price = Number(plan.price);
@@ -123,16 +123,16 @@ export async function POST(req: NextRequest) {
     };
 
     const assertCheckoutEligible = async (tx: Prisma.TransactionClient) => {
-      if (plan.code === FREE_TRIAL_PLAN_CODE) {
+      if (isTrialPlanCode(plan.code)) {
         const priorTrial = await tx.institutionSubscription.findFirst({
           where: {
             institutionId: institution.id,
-            OR: [{ planId: plan.id }, { plan: { code: FREE_TRIAL_PLAN_CODE } }],
+            OR: [{ planId: plan.id }, { plan: { code: { in: [TRIAL_PLAN_CODE, FREE_TRIAL_PLAN_CODE] } } }],
           },
           select: { id: true },
         });
         if (priorTrial) {
-          throw new BillingIntegrationError("This institution has already used its free trial.", 409, "FREE_TRIAL_ALREADY_USED");
+          throw new BillingIntegrationError("This institution has already used its trial.", 409, "FREE_TRIAL_ALREADY_USED");
         }
       }
 

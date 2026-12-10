@@ -1,9 +1,20 @@
 import "server-only";
 import { prisma } from "@/lib/super-admin/prisma";
 import type { PlanCatalogue } from "./management-types";
+import {
+  DEFAULT_RENEWAL_CONFIG,
+  DEFAULT_TRIAL_DURATION_DAYS,
+  inferPlanCategory,
+  isTrialPlanCode,
+  isTrialPlanName,
+  normalizePlanDisplayName,
+  type PlanExtendedConfig,
+} from "@/lib/billing/plan-catalog";
 
 const COLUMN_CHECK_TTL_MS = 60_000;
 const PLAN_CATALOGUE_TTL_MS = 30_000;
+export const PLAN_EXTENDED_CONFIG_SETTING_KEY = "subscription.plan_configs";
+
 let studentLimitColCache: { value: boolean; timestamp: number } | null = null;
 let planCatalogueCache: { data: PlanCatalogue; timestamp: number } | null = null;
 
@@ -35,40 +46,90 @@ export async function hasBillingDocumentColumns() {
   return Number(rows[0].count) === 2;
 }
 
+function parsePlanConfigMap(raw: unknown): Record<string, Partial<PlanExtendedConfig>> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  return raw as Record<string, Partial<PlanExtendedConfig>>;
+}
+
 export async function getPlanCatalogue(): Promise<PlanCatalogue> {
   const now = Date.now();
   if (planCatalogueCache && now - planCatalogueCache.timestamp < PLAN_CATALOGUE_TTL_MS) {
     return planCatalogueCache.data;
   }
   const studentLimitAvailable = await hasStudentLimitColumn();
-  const [plans, features] = await Promise.all([
+  const [plans, features, configSetting] = await Promise.all([
     prisma.subscriptionPlan.findMany({
       where: { archivedAt: null },
-      orderBy: { name: "asc" },
+      orderBy: [{ price: "asc" }, { name: "asc" }],
       select: {
-        id: true, code: true, name: true, description: true, billingCycle: true, customCycleDays: true,
-        price: true, currency: true, storageLimitMb: true, institutionTypes: true, isActive: true,
+        id: true,
+        code: true,
+        name: true,
+        description: true,
+        billingCycle: true,
+        customCycleDays: true,
+        price: true,
+        currency: true,
+        storageLimitMb: true,
+        institutionTypes: true,
+        isActive: true,
         ...(studentLimitAvailable ? { studentLimit: true } : {}),
         features: { select: { featureId: true, enabled: true, limitValue: true } },
         _count: { select: { subscriptions: true } },
       },
     }),
     prisma.platformFeature.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true, code: true, isAvailable: true } }),
+    prisma.platformSetting.findUnique({ where: { key: PLAN_EXTENDED_CONFIG_SETTING_KEY }, select: { value: true } }).catch(() => null),
   ]);
+
+  const configMap = parsePlanConfigMap(configSetting?.value);
+
   const catalogue: PlanCatalogue = {
     studentLimitAvailable,
     features,
-    plans: plans.map((plan) => ({
-      ...plan,
-      price: Number(plan.price),
-      storageLimitMb: plan.storageLimitMb === null ? null : Number(plan.storageLimitMb),
-      studentLimit: "studentLimit" in plan && typeof plan.studentLimit === "number" ? plan.studentLimit : null,
-      institutionTypes: plan.institutionTypes.filter(
-        (type): type is "COLLEGE" | "SCHOOL" | "ACADEMY" =>
-          type === "COLLEGE" || type === "SCHOOL" || type === "ACADEMY",
-      ),
-      subscriptionCount: plan._count.subscriptions,
-    })),
+    plans: plans.map((plan) => {
+      const price = Number(plan.price);
+      const ext = configMap[plan.id] ?? {};
+      const planCategory = inferPlanCategory({
+        code: plan.code,
+        name: plan.name,
+        price,
+        explicitCategory: ext.category,
+      });
+      const isTrial = planCategory === "TRIAL" || isTrialPlanCode(plan.code);
+      const isLegacyFreeTrial =
+        plan.code.trim().toUpperCase() === "FREE_TRIAL" || isTrialPlanName(plan.name) && plan.name.trim().toLowerCase() === "free trial";
+
+      return {
+        ...plan,
+        name: normalizePlanDisplayName(plan.name, plan.code),
+        price,
+        storageLimitMb: plan.storageLimitMb === null ? null : Number(plan.storageLimitMb),
+        studentLimit: "studentLimit" in plan && typeof plan.studentLimit === "number" ? plan.studentLimit : null,
+        institutionTypes: plan.institutionTypes.filter(
+          (type): type is "COLLEGE" | "SCHOOL" | "ACADEMY" =>
+            type === "COLLEGE" || type === "SCHOOL" || type === "ACADEMY",
+        ),
+        subscriptionCount: plan._count.subscriptions,
+        planCategory,
+        trialDurationDays:
+          typeof ext.trialDurationDays === "number" && ext.trialDurationDays > 0
+            ? ext.trialDurationDays
+            : isTrial
+              ? (plan.customCycleDays ?? DEFAULT_TRIAL_DURATION_DAYS)
+              : null,
+        institutionCapacity:
+          typeof ext.institutionCapacity === "number" && ext.institutionCapacity > 0
+            ? ext.institutionCapacity
+            : null,
+        renewalConfig: {
+          autoRenew: ext.renewalConfig?.autoRenew ?? DEFAULT_RENEWAL_CONFIG.autoRenew,
+          gracePeriodDays: ext.renewalConfig?.gracePeriodDays ?? DEFAULT_RENEWAL_CONFIG.gracePeriodDays,
+          reminderDaysBeforeExpiry: ext.renewalConfig?.reminderDaysBeforeExpiry ?? DEFAULT_RENEWAL_CONFIG.reminderDaysBeforeExpiry,
+        },
+        isLegacyFreeTrial,
+      };
+    }),
   };
   planCatalogueCache = { data: catalogue, timestamp: Date.now() };
   return catalogue;

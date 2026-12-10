@@ -8,10 +8,32 @@ export interface RateLimitCheckResult {
   reason?: "ACCOUNT" | "IP" | "DATABASE_UNAVAILABLE";
 }
 
-const ACCOUNT_MAX_FAILURES = 5;
-const IP_MAX_FAILURES = 20;
+const DEFAULT_ACCOUNT_MAX_FAILURES = 5;
+const DEFAULT_IP_MAX_FAILURES = 20;
 const WINDOW_MS = 15 * 60 * 1000; // 15 minutes
-const LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes lockout
+const DEFAULT_LOCKOUT_MS = 15 * 60 * 1000; // 15 minutes lockout
+
+async function resolveRateLimitThresholds(): Promise<{
+  accountMaxFailures: number;
+  ipMaxFailures: number;
+  lockoutMs: number;
+}> {
+  try {
+    const mod = await import("@/lib/security/password-policy");
+    const policy = await mod.getSecurityPasswordPolicy();
+    return {
+      accountMaxFailures: Math.max(3, Number(policy.maxFailedLoginAttempts) || DEFAULT_ACCOUNT_MAX_FAILURES),
+      ipMaxFailures: Math.max(10, Number(policy.ipRateLimitMaxAttempts) || DEFAULT_IP_MAX_FAILURES),
+      lockoutMs: Math.max(5, Number(policy.lockoutDurationMinutes) || 15) * 60 * 1000,
+    };
+  } catch {
+    return {
+      accountMaxFailures: DEFAULT_ACCOUNT_MAX_FAILURES,
+      ipMaxFailures: DEFAULT_IP_MAX_FAILURES,
+      lockoutMs: DEFAULT_LOCKOUT_MS,
+    };
+  }
+}
 
 // In-memory fallback map for multi-process or table-pending environments
 interface MemoryBucket {
@@ -43,7 +65,12 @@ function normalizeIpKey(ip?: string | null, namespace?: string | null): string |
   return namespace ? `${namespace}:${base}` : base;
 }
 
-function checkMemoryBucket(key: string, maxFailures: number, now: number): { allowed: boolean; retryAfter?: number } {
+function checkMemoryBucket(
+  key: string,
+  maxFailures: number,
+  lockoutMs: number,
+  now: number
+): { allowed: boolean; retryAfter?: number } {
   const bucket = memoryBuckets.get(key);
   if (!bucket) return { allowed: true };
 
@@ -58,15 +85,15 @@ function checkMemoryBucket(key: string, maxFailures: number, now: number): { all
   }
 
   if (bucket.count >= maxFailures) {
-    bucket.lockedUntil = now + LOCKOUT_MS;
-    const retryAfter = Math.ceil(LOCKOUT_MS / 1000);
+    bucket.lockedUntil = now + lockoutMs;
+    const retryAfter = Math.ceil(lockoutMs / 1000);
     return { allowed: false, retryAfter };
   }
 
   return { allowed: true };
 }
 
-function recordMemoryFailure(key: string, maxFailures: number, now: number): void {
+function recordMemoryFailure(key: string, maxFailures: number, lockoutMs: number, now: number): void {
   const bucket = memoryBuckets.get(key) || { count: 0, windowStart: now, lockedUntil: null };
   if (now - bucket.windowStart >= WINDOW_MS) {
     bucket.count = 1;
@@ -75,7 +102,7 @@ function recordMemoryFailure(key: string, maxFailures: number, now: number): voi
   } else {
     bucket.count += 1;
     if (bucket.count >= maxFailures) {
-      bucket.lockedUntil = now + LOCKOUT_MS;
+      bucket.lockedUntil = now + lockoutMs;
     }
   }
   setBoundedMap(memoryBuckets, key, bucket, MAX_MEMORY_BUCKETS, isMemoryBucketExpired);
@@ -98,18 +125,19 @@ export async function checkLoginRateLimit(params: {
   namespace?: string | null;
 }): Promise<RateLimitCheckResult> {
   const now = Date.now();
+  const thresholds = await resolveRateLimitThresholds();
   const accountKey = normalizeIdentifierKey(params.identifier, params.namespace);
   const ipKey = normalizeIpKey(params.ip, params.namespace);
 
   // 1. In-memory check
   if (accountKey) {
-    const memCheck = checkMemoryBucket(accountKey, ACCOUNT_MAX_FAILURES, now);
+    const memCheck = checkMemoryBucket(accountKey, thresholds.accountMaxFailures, thresholds.lockoutMs, now);
     if (!memCheck.allowed) {
       return { allowed: false, retryAfterSeconds: memCheck.retryAfter, reason: "ACCOUNT" };
     }
   }
   if (ipKey) {
-    const memCheck = checkMemoryBucket(ipKey, IP_MAX_FAILURES, now);
+    const memCheck = checkMemoryBucket(ipKey, thresholds.ipMaxFailures, thresholds.lockoutMs, now);
     if (!memCheck.allowed) {
       return { allowed: false, retryAfterSeconds: memCheck.retryAfter, reason: "IP" };
     }
@@ -133,8 +161,8 @@ export async function checkLoginRateLimit(params: {
     });
 
     for (const record of records) {
-      const isAccount = record.key.startsWith("user:");
-      const maxFailures = isAccount ? ACCOUNT_MAX_FAILURES : IP_MAX_FAILURES;
+      const isAccount = record.key.startsWith("user:") || record.key.includes(":user:");
+      const maxFailures = isAccount ? thresholds.accountMaxFailures : thresholds.ipMaxFailures;
 
       // Active lockout
       if (record.lockedUntil && record.lockedUntil.getTime() > now) {
@@ -149,7 +177,7 @@ export async function checkLoginRateLimit(params: {
       // Check current window failures
       const windowAge = now - record.windowStart.getTime();
       if (windowAge < WINDOW_MS && record.failureCount >= maxFailures) {
-        const lockedUntil = new Date(now + LOCKOUT_MS);
+        const lockedUntil = new Date(now + thresholds.lockoutMs);
         await db.loginRateLimit.update({
           where: { key: record.key },
           data: { lockedUntil },
@@ -157,7 +185,7 @@ export async function checkLoginRateLimit(params: {
 
         return {
           allowed: false,
-          retryAfterSeconds: Math.ceil(LOCKOUT_MS / 1000),
+          retryAfterSeconds: Math.ceil(thresholds.lockoutMs / 1000),
           reason: isAccount ? "ACCOUNT" : "IP",
         };
       }
@@ -193,23 +221,24 @@ export async function recordFailedLogin(params: {
 }): Promise<void> {
   const now = Date.now();
   const nowDate = new Date(now);
+  const thresholds = await resolveRateLimitThresholds();
   const accountKey = normalizeIdentifierKey(params.identifier, params.namespace);
   const ipKey = normalizeIpKey(params.ip, params.namespace);
 
   // Update memory
-  if (accountKey) recordMemoryFailure(accountKey, ACCOUNT_MAX_FAILURES, now);
-  if (ipKey) recordMemoryFailure(ipKey, IP_MAX_FAILURES, now);
+  if (accountKey) recordMemoryFailure(accountKey, thresholds.accountMaxFailures, thresholds.lockoutMs, now);
+  if (ipKey) recordMemoryFailure(ipKey, thresholds.ipMaxFailures, thresholds.lockoutMs, now);
 
   // Update Database
   const updates = [
-    { key: accountKey, max: ACCOUNT_MAX_FAILURES },
-    { key: ipKey, max: IP_MAX_FAILURES },
+    { key: accountKey, max: thresholds.accountMaxFailures },
+    { key: ipKey, max: thresholds.ipMaxFailures },
   ].filter((item): item is { key: string; max: number } => Boolean(item.key));
 
   for (const item of updates) {
     try {
       const windowCutoff = new Date(now - WINDOW_MS);
-      const lockoutDate = new Date(now + LOCKOUT_MS);
+      const lockoutDate = new Date(now + thresholds.lockoutMs);
       const randomId = crypto.randomUUID();
 
       const queryPromise = db.$executeRaw`

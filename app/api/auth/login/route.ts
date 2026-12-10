@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import db from "@/lib/db";
 import {
@@ -48,6 +49,8 @@ import { getClientIp } from "@/lib/security/client-ip";
 import { LoginSchema } from "@/lib/validation/auth.schema";
 import { getSecureCookieOptions } from "@/lib/auth/cookies";
 import { apiErrorResponse, isInternalDatabaseError } from "@/lib/api/response";
+import { registerSecuritySession } from "@/lib/security/session-registry";
+import { recordSecurityAuthEvent } from "@/lib/security/security-centre.service";
 
 export async function POST(req: NextRequest) {
   try {
@@ -109,11 +112,23 @@ export async function POST(req: NextRequest) {
     }
 
     const clientIp = getClientIp(req);
+    const userAgent = req.headers.get("user-agent");
 
     const rateLimit = await checkLoginRateLimit({ ip: clientIp, identifier: email });
     if (!rateLimit.allowed) {
       const isDbDown = rateLimit.reason === "DATABASE_UNAVAILABLE";
       const retryAfter = rateLimit.retryAfterSeconds ?? (isDbDown ? 60 : 900);
+      if (!isDbDown) {
+        await recordSecurityAuthEvent({
+          action: "AUTH_LOGIN_LOCKED",
+          success: false,
+          email,
+          ipAddress: clientIp,
+          userAgent,
+          portal: typeof requestedPortalRole === "string" ? requestedPortalRole : null,
+          reason: rateLimit.reason === "IP" ? "IP_RATE_LIMIT_LOCKOUT" : "ACCOUNT_LOCKOUT",
+        });
+      }
       return NextResponse.json(
         {
           success: false,
@@ -261,6 +276,17 @@ export async function POST(req: NextRequest) {
 
     if (!user || !user.isActive || user.status !== "ACTIVE") {
       await recordFailedLogin({ ip: clientIp, identifier: email });
+      await recordSecurityAuthEvent({
+        action: "AUTH_LOGIN_FAILED",
+        success: false,
+        userId: user?.id ?? null,
+        email,
+        institutionId: user?.institutionId ?? null,
+        ipAddress: clientIp,
+        userAgent,
+        portal: typeof requestedPortalRole === "string" ? requestedPortalRole : null,
+        reason: !user ? "ACCOUNT_NOT_FOUND" : "ACCOUNT_INACTIVE",
+      });
       return NextResponse.json(
         { success: false, error: "Invalid email or password." },
         { status: 401 }
@@ -358,6 +384,19 @@ export async function POST(req: NextRequest) {
       const isPwValid = user.passwordHash ? await bcrypt.compare(password, user.passwordHash) : false;
       if (!isPwValid) {
         await recordFailedLogin({ ip: clientIp, identifier: email });
+        await recordSecurityAuthEvent({
+          action: "AUTH_LOGIN_FAILED",
+          success: false,
+          userId: user.id,
+          email: user.email,
+          role: user.role || user.platformRole || null,
+          institutionId: user.institutionId ?? null,
+          institutionName: user.institution?.name ?? null,
+          ipAddress: clientIp,
+          userAgent,
+          portal: typeof requestedPortalRole === "string" ? requestedPortalRole : null,
+          reason: "INVALID_PASSWORD",
+        });
         return NextResponse.json(
           { success: false, error: "Invalid email or password." },
           { status: 401 }
@@ -677,6 +716,7 @@ export async function POST(req: NextRequest) {
       ? await resolveUserPermissionsFromDb(user.id, user.institutionId, userRole)
       : { assignedRoles: [userRole], permissions: [] };
 
+    const sessionId = crypto.randomUUID();
     const sessionUser: SessionUser = {
       userId: user.id,
       email: user.email,
@@ -695,6 +735,7 @@ export async function POST(req: NextRequest) {
       assignedRoles,
       mustChangePassword,
       passwordSig,
+      jti: sessionId,
     };
 
     // For SUPER_ADMIN role: Check if MFA is required
@@ -730,6 +771,33 @@ export async function POST(req: NextRequest) {
 
     const token = await signToken(sessionUser);
 
+    await registerSecuritySession({
+      sessionId,
+      userId: user.id,
+      email: user.email,
+      fullName: user.fullName || null,
+      role: userRole || "STUDENT",
+      institutionId: fullInst?.id || user.institutionId || null,
+      institutionName: institutionName || null,
+      ipAddress: clientIp,
+      userAgent,
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    });
+
+    await recordSecurityAuthEvent({
+      action: userRole === "SUPER_ADMIN" ? "SUPER_ADMIN_LOGIN" : "AUTH_LOGIN_SUCCESS",
+      success: true,
+      userId: user.id,
+      email: user.email,
+      role: userRole || "STUDENT",
+      institutionId: fullInst?.id || user.institutionId || null,
+      institutionName: institutionName || null,
+      ipAddress: clientIp,
+      userAgent,
+      sessionId,
+      portal: typeof requestedPortalRole === "string" ? requestedPortalRole : userRole,
+    });
+
     // Update last login timestamp without corrupting audit history
     try {
       await db.$executeRaw`
@@ -747,6 +815,7 @@ export async function POST(req: NextRequest) {
       institution: institutionDetails,
     };
     delete safeUser.passwordSig;
+    delete safeUser.jti;
     delete (safeUser as any).passwordSignature;
 
     const response = NextResponse.json({

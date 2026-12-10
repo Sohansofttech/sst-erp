@@ -1,8 +1,10 @@
 import { Prisma } from "@prisma/client";
 import {
   FREE_TRIAL_PLAN_CODE,
-  getFreeTrialEnd,
+  TRIAL_PLAN_CODE,
+  getTrialEnd,
   getSubscriptionEnd,
+  isTrialPlanCode,
 } from "@/lib/billing/subscription-period";
 import { getInitialSubscriptionStatus } from "@/lib/billing/subscription-plan";
 
@@ -32,11 +34,12 @@ export async function createInitialInstitutionSubscription(
     };
   }
 
-  if (plan.code === FREE_TRIAL_PLAN_CODE) {
+  const isTrial = isTrialPlanCode(plan.code);
+  if (isTrial) {
     const previousTrial = await tx.institutionSubscription.findFirst({
       where: {
         institutionId: input.institutionId,
-        plan: { is: { code: FREE_TRIAL_PLAN_CODE } },
+        plan: { is: { code: { in: [TRIAL_PLAN_CODE, FREE_TRIAL_PLAN_CODE] } } },
       },
       select: { id: true, planId: true, status: true },
       orderBy: [{ startsAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
@@ -54,16 +57,17 @@ export async function createInitialInstitutionSubscription(
   const status = getInitialSubscriptionStatus(Number(plan.price));
   const endsAt =
     status === "ACTIVE"
-      ? plan.code === FREE_TRIAL_PLAN_CODE
-        ? getFreeTrialEnd(startsAt)
+      ? isTrial
+        ? getTrialEnd(startsAt)
         : getSubscriptionEnd(startsAt, plan)
       : null;
+  const subscriptionStatus = isTrial && status === "ACTIVE" ? "TRIALING" : status;
   const subscription = await tx.institutionSubscription.create({
     data: {
       institutionId: input.institutionId,
       planId: plan.id,
       createdById: input.actorId,
-      status,
+      status: subscriptionStatus,
       startsAt,
       endsAt,
       renewsAt: endsAt,
@@ -73,10 +77,10 @@ export async function createInitialInstitutionSubscription(
     data: {
       subscriptionId: subscription.id,
       actorId: input.actorId,
-      action: status === "ACTIVE" ? "ASSIGNED_FREE" : "ASSIGNED_PENDING_PAYMENT",
-      details: { planId: plan.id, status },
+      action: isTrial ? "TRIAL_ASSIGNED" : status === "ACTIVE" ? "ASSIGNED_FREE" : "ASSIGNED_PENDING_PAYMENT",
+      details: { planId: plan.id, planCode: plan.code, status: subscriptionStatus },
     },
   });
 
-  return { planId: plan.id, status, subscriptionId: subscription.id };
+  return { planId: plan.id, status: subscriptionStatus, subscriptionId: subscription.id };
 }

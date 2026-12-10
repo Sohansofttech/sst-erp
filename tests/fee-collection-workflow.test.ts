@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import Module from "node:module";
 import { test } from "node:test";
 import {
+  getFeeInvoiceSummary,
   buildFeeCollectionStudentWhere,
   parseAmountInPaise,
 } from "../lib/services/fee-collection.service";
+import { getRootPrismaClient } from "../lib/db";
+import type { Prisma } from "@prisma/client";
 
 test("fee collection amounts are accepted only as positive values with paise precision", () => {
   assert.equal(parseAmountInPaise("1250"), 125000);
@@ -42,6 +45,40 @@ test("student collection search scopes institution, academic filters, parent nam
   assert.equal(invoices.some.institutionId, "institution-a");
   assert.equal(invoices.some.outstandingAmount.gt, 0);
   assert.equal(invoices.some.dueDate.lt, now);
+});
+
+test("fee summary covers all invoices and scopes both aggregates to the institution and division", async () => {
+  const delegate = getRootPrismaClient().feeInvoice;
+  const original = delegate.aggregate;
+  const calls: Prisma.FeeInvoiceAggregateArgs[] = [];
+  Reflect.set(delegate, "aggregate", async (args: Prisma.FeeInvoiceAggregateArgs) => {
+    calls.push(args);
+    if (args.where?.dueDate) return { _sum: { outstandingAmount: 500 } };
+    return {
+      _count: { _all: 205 },
+      _sum: { totalAmount: 20500, paidAmount: 10250, outstandingAmount: 10250 },
+    };
+  });
+  try {
+    const now = new Date("2026-12-07T08:00:00.000Z");
+    const result = await getFeeInvoiceSummary("institution-a", undefined, "division-a", now);
+    assert.deepEqual(result, {
+      totalInvoices: 205, totalBilled: 20500, totalCollected: 10250,
+      totalOutstanding: 10250, totalOverdue: 500, collectionRate: 50,
+    });
+    assert.equal(calls.length, 2);
+    for (const call of calls) {
+      assert.equal(call.where?.institutionId, "institution-a");
+      assert.deepEqual(call.where?.status, { notIn: ["CANCELLED", "VOID"] });
+      assert.deepEqual(call.where?.OR, [
+        { divisionId: "division-a" },
+        { divisionId: null, student: { currentDivisionId: "division-a" } },
+      ]);
+    }
+    assert.deepEqual(calls[1].where?.dueDate, { lt: now });
+  } finally {
+    Reflect.set(delegate, "aggregate", original);
+  }
 });
 
 test("accountant fee collection issues receipt for cash and marks non-cash as pending verification", async () => {

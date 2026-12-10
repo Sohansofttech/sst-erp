@@ -18,7 +18,7 @@ const navigationIcons: Record<string, LucideIcon> = {
   "/super-admin/subscription-plans": CreditCard, "/super-admin/billing": CreditCard, "/super-admin/branding": Palette,
   "/super-admin/domains": Globe2, "/super-admin/usage": Activity,
   "/super-admin/users": Users, "/super-admin/support": CircleHelp, "/super-admin/support-access": KeyRound,
-  "/super-admin/notifications": Megaphone, "/super-admin/audit-logs": ShieldCheck,
+  "/super-admin/notifications": Megaphone, "/super-admin/security": ShieldCheck, "/super-admin/audit-logs": ShieldCheck,
   "/super-admin/deletion": Archive,
 };
 

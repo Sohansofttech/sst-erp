@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { connection } from "next/server";
+import QRCode from "qrcode";
 import { getSession } from "@/lib/auth/session";
 import {
   verifyMfaChallengeToken,
@@ -7,6 +8,8 @@ import {
   getAdminMfaRecord,
   MFA_CHALLENGE_COOKIE,
 } from "@/lib/security/totp-mfa";
+import { recordSecurityAuthEvent } from "@/lib/security/security-centre.service";
+import { getClientIp } from "@/lib/security/client-ip";
 
 export async function GET(req: NextRequest) {
   await connection();
@@ -64,11 +67,28 @@ export async function GET(req: NextRequest) {
     }
 
     const mfaData = await setupAdminMfa(userId, email);
+    const qrCodeDataUrl = await QRCode.toDataURL(mfaData.otpauthUri, {
+      width: 220,
+      margin: 2,
+      color: { dark: "#0F172A", light: "#FFFFFF" },
+    });
+
+    await recordSecurityAuthEvent({
+      action: "MFA_SETUP_INITIATED",
+      success: true,
+      userId,
+      email,
+      role: "SUPER_ADMIN",
+      ipAddress: getClientIp(req),
+      userAgent: req.headers.get("user-agent"),
+      portal: "SUPER_ADMIN",
+    });
 
     return NextResponse.json({
       success: true,
       data: {
         otpauthUri: mfaData.otpauthUri,
+        qrCodeDataUrl,
         secretBase32: mfaData.secretBase32,
         backupCodes: mfaData.backupCodes,
       },

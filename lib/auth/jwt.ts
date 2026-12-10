@@ -75,6 +75,11 @@ export async function signToken(
     tokenPayload.passwordSignature = tokenPayload.passwordSig;
   }
 
+  // Assign a unique session identifier (jti) if not already supplied
+  if (!tokenPayload.jti || typeof tokenPayload.jti !== "string") {
+    tokenPayload.jti = crypto.randomUUID();
+  }
+
   // Strictly strip raw passwordHash to never expose bcrypt hash in JWT payload
   delete tokenPayload.passwordHash;
 

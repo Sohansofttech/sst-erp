@@ -1,11 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
 import {
-  validatePasswordStrength,
   checkPwnedPassword,
   hashPassword,
 } from "@/lib/auth/password-security";
 import { computePasswordSignature, verifyPasswordResetToken } from "@/lib/auth/jwt";
+import {
+  getSecurityPasswordPolicy,
+  isPasswordReused,
+  recordPasswordHistoryHash,
+  validatePasswordWithPolicy,
+} from "@/lib/security/password-policy";
+import { revokeAllAccountSessions } from "@/lib/security/session-registry";
 
 export async function POST(req: NextRequest) {
   try {
@@ -69,8 +75,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 3. Validate strong password criteria
-    const strengthResult = validatePasswordStrength(newPassword, {
+    // 3. Validate strong password criteria against Security Control Centre policy
+    const passwordPolicy = await getSecurityPasswordPolicy();
+    const strengthResult = validatePasswordWithPolicy(newPassword, passwordPolicy, {
       email: user.email,
       fullName: user.fullName || undefined,
     });
@@ -81,6 +88,19 @@ export async function POST(req: NextRequest) {
           success: false,
           error: strengthResult.errors[0] || "Password does not meet complexity requirements.",
           details: strengthResult.errors,
+        },
+        { status: 400 }
+      );
+    }
+
+    if (
+      passwordPolicy.preventPasswordReuseCount > 0 &&
+      (await isPasswordReused(user.id, newPassword, passwordPolicy.preventPasswordReuseCount))
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Cannot reuse any of your last ${passwordPolicy.preventPasswordReuseCount} passwords.`,
         },
         { status: 400 }
       );
@@ -119,6 +139,18 @@ export async function POST(req: NextRequest) {
         { status: 401 }
       );
     }
+
+    await recordPasswordHistoryHash(
+      user.id,
+      user.passwordHash,
+      newHash,
+      passwordPolicy.preventPasswordReuseCount
+    );
+    await revokeAllAccountSessions({
+      targetUserId: user.id,
+      actorId: user.id,
+      reason: "PASSWORD_RESET",
+    });
 
     // 7. Audit log (Never log password!)
     try {

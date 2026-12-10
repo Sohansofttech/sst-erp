@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { connection } from "next/server";
+import crypto from "crypto";
 import db from "@/lib/db";
 import {
   signToken,
   AUTH_COOKIE_NAME,
   computePasswordSignature,
 } from "@/lib/auth/jwt";
+import { getSecureCookieOptions } from "@/lib/auth/cookies";
 import {
   verifyMfaChallengeToken,
   verifyAdminMfaLogin,
@@ -17,6 +19,8 @@ import {
   recordSuccessfulLogin,
 } from "@/lib/security/login-rate-limiter";
 import { getClientIp } from "@/lib/security/client-ip";
+import { registerSecuritySession } from "@/lib/security/session-registry";
+import { recordSecurityAuthEvent } from "@/lib/security/security-centre.service";
 import { SessionUser } from "@/types";
 
 export async function POST(req: NextRequest) {
@@ -55,10 +59,22 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json().catch(() => ({}));
     const { totpCode, backupCode } = body;
+    const userAgent = req.headers.get("user-agent");
 
     const mfaResult = await verifyAdminMfaLogin(challenge.userId, { totpCode, backupCode });
     if (!mfaResult.success) {
       await recordFailedLogin({ ip: clientIp, identifier: challenge.email });
+      await recordSecurityAuthEvent({
+        action: "MFA_LOGIN_FAILED",
+        success: false,
+        userId: challenge.userId,
+        email: challenge.email,
+        role: "SUPER_ADMIN",
+        ipAddress: clientIp,
+        userAgent,
+        portal: "SUPER_ADMIN",
+        reason: mfaResult.error || "INVALID_MFA_CODE",
+      });
       return NextResponse.json(
         { success: false, error: mfaResult.error || "Authentication code verification failed." },
         { status: 401 }
@@ -91,6 +107,8 @@ export async function POST(req: NextRequest) {
 
     const userRole = (user.role || (user.platformRole === "SUPER_ADMIN" ? "SUPER_ADMIN" : "")).toUpperCase();
     const passwordSig = computePasswordSignature(user.passwordHash || "");
+    const sessionId = crypto.randomUUID();
+    const sessionMaxAge = 24 * 60 * 60;
 
     const sessionUser: SessionUser = {
       userId: user.id,
@@ -103,9 +121,42 @@ export async function POST(req: NextRequest) {
       permissions: ["*"],
       assignedRoles: ["SUPER_ADMIN"],
       passwordSig,
+      jti: sessionId,
     };
 
     const sessionToken = await signToken(sessionUser);
+    await db.user
+      .update({
+        where: { id: user.id },
+        data: { lastLoginAt: new Date() },
+      })
+      .catch(() => undefined);
+
+    await registerSecuritySession({
+      sessionId,
+      userId: user.id,
+      email: user.email,
+      fullName: user.fullName || "Super Admin",
+      role: userRole || "SUPER_ADMIN",
+      institutionId: user.institutionId || null,
+      institutionName: "SST-ERP Platform",
+      ipAddress: clientIp,
+      userAgent,
+      expiresAt: new Date(Date.now() + sessionMaxAge * 1000),
+    });
+
+    await recordSecurityAuthEvent({
+      action: backupCode ? "MFA_BACKUP_CODE_USED" : "MFA_LOGIN_SUCCESS",
+      success: true,
+      userId: user.id,
+      email: user.email,
+      role: userRole || "SUPER_ADMIN",
+      institutionId: user.institutionId || null,
+      ipAddress: clientIp,
+      userAgent,
+      sessionId,
+      portal: "SUPER_ADMIN",
+    });
 
     const res = NextResponse.json({
       success: true,
@@ -113,15 +164,18 @@ export async function POST(req: NextRequest) {
       redirectTo: "/super-admin",
     });
 
-    // Set production session cookie
+    const cookieOpts = getSecureCookieOptions(req, { maxAge: sessionMaxAge });
+
+    // Set production session cookies across both cookie names
     res.cookies.set({
       name: AUTH_COOKIE_NAME,
       value: sessionToken,
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      maxAge: 7 * 24 * 60 * 60,
+      ...cookieOpts,
+    });
+    res.cookies.set({
+      name: "sst_session",
+      value: sessionToken,
+      ...cookieOpts,
     });
 
     // Clear challenge cookie

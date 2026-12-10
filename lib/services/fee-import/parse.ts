@@ -8,6 +8,8 @@ import type {
   SheetImportConfig,
 } from "./types";
 import { MAX_IMPORT_ROWS } from "@/lib/constants/student-import";
+import { parseImportedFeeAmount } from "./reconcile";
+import { getSheetConfigs } from "./config";
 
 export const IMPORT_TARGET_FIELDS: Array<{ key: FeeImportTargetField; label: string }> = [
   { key: "fullName", label: "Full Name" },
@@ -17,8 +19,10 @@ export const IMPORT_TARGET_FIELDS: Array<{ key: FeeImportTargetField; label: str
   { key: "phone", label: "Phone" },
   { key: "email", label: "Email" },
   { key: "dateOfBirth", label: "Date of Birth" },
+  { key: "gender", label: "Gender" },
   { key: "academicFee", label: "Academic Fee" },
   { key: "paidAmount", label: "Fee Paid" },
+  { key: "outstandingAmount", label: "Outstanding Balance" },
   { key: "receiptNumber", label: "Receipt No" },
   { key: "paymentMode", label: "Payment Mode" },
   { key: "refDate", label: "Ref Date" },
@@ -37,8 +41,10 @@ const HEADER_ALIASES: Record<FeeImportTargetField, string[]> = {
   phone: ["phone", "mobile", "mobileno", "contact", "phonenumber"],
   email: ["email", "studentemail", "emailaddress"],
   dateOfBirth: ["dateofbirth", "dob", "registereddateofbirth", "birthdate"],
+  gender: ["gender", "sex"],
   academicFee: ["academicfee", "totalamount", "fee", "invoiceamount"],
   paidAmount: ["feepaid", "paidamount", "amountpaid", "amount"],
+  outstandingAmount: ["balance", "outstanding", "outstandingbalance", "outstandingfee", "balancedue"],
   receiptNumber: ["receiptno", "receiptnumber", "receipt"],
   paymentMode: ["paymentmode", "mode", "paymentmethod"],
   refDate: ["refdate", "referencedate", "paymentdate", "date"],
@@ -153,11 +159,7 @@ export function normalizeImportCellValue(value: unknown): string {
 }
 
 function toNumber(value: string): number | null {
-  if (!value) return null;
-  const cleaned = value.replace(/[^0-9.\-]/g, "");
-  if (!cleaned) return null;
-  const n = Number(cleaned);
-  return Number.isFinite(n) ? n : null;
+  return parseImportedFeeAmount(value);
 }
 
 export function applyColumnMapping(rows: RawSheetRow[], mapping: ColumnMapping): MappedFeeRow[] {
@@ -176,8 +178,10 @@ export function applyColumnMapping(rows: RawSheetRow[], mapping: ColumnMapping):
       phone: get("phone"),
       email: get("email"),
       dateOfBirth: get("dateOfBirth"),
+      gender: get("gender"),
       academicFee: toNumber(get("academicFee")),
       paidAmount: toNumber(get("paidAmount")),
+      outstandingAmount: toNumber(get("outstandingAmount")),
       receiptNumber: get("receiptNumber"),
       paymentMode: get("paymentMode"),
       refDate: get("refDate"),
@@ -188,4 +192,24 @@ export function applyColumnMapping(rows: RawSheetRow[], mapping: ColumnMapping):
       expenseDate: get("expenseDate"),
     };
   });
+}
+
+export interface ParsedImportFile {
+  sheets: ParsedSheet[];
+  sheetConfigs: SheetImportConfig[];
+}
+
+export async function parseImportFileBuffer(buffer: Buffer): Promise<ParsedImportFile> {
+  const workbook = await loadWorkbook(buffer);
+  const sheetConfigs = getSheetConfigs();
+  const sheets: ParsedSheet[] = [];
+
+  for (const config of sheetConfigs) {
+    const sheet = workbook.getWorksheet(config.sheetName);
+    if (!sheet) continue;
+    const parsed = parseSheet(workbook, config);
+    sheets.push(parsed);
+  }
+
+  return { sheets, sheetConfigs };
 }

@@ -491,4 +491,138 @@ export async function verifyAdminMfaLogin(
   return { success: false, error: "Either TOTP code or backup code is required." };
 }
 
+async function safeMfaAudit(params: {
+  action: "MFA_SETUP_INITIATED" | "MFA_ENROLLED" | "MFA_BACKUP_CODES_REGENERATED" | "MFA_DISABLED";
+  success: boolean;
+  userId: string;
+  email?: string | null;
+  reason?: string | null;
+}) {
+  try {
+    const mod = await import("@/lib/security/security-centre.service");
+    await mod.recordSecurityAuthEvent({
+      action: params.action,
+      success: params.success,
+      userId: params.userId,
+      email: params.email ?? null,
+      role: "SUPER_ADMIN",
+      portal: "SUPER_ADMIN",
+      reason: params.reason ?? null,
+    });
+  } catch {
+    // Do not block unit tests or non-DB environments
+  }
+}
+
+export async function getAdminMfaStatus(userId: string): Promise<{
+  isEnrolled: boolean;
+  enrolledAt: string | null;
+  remainingBackupCodes: number;
+  totalBackupCodes: number;
+}> {
+  const record = await getAdminMfaRecord(userId).catch(() => null);
+  if (!record) {
+    return {
+      isEnrolled: false,
+      enrolledAt: null,
+      remainingBackupCodes: 0,
+      totalBackupCodes: 0,
+    };
+  }
+  const rawCodes: unknown[] = Array.isArray(record.backupCodes) ? (record.backupCodes as unknown[]) : [];
+  let remainingBackupCodes = 0;
+  for (const entry of rawCodes) {
+    if (entry !== null && typeof entry === "object" && !Array.isArray(entry)) {
+      const usedFlag = (entry as Record<string, unknown>).used;
+      if (!usedFlag) remainingBackupCodes += 1;
+    }
+  }
+  return {
+    isEnrolled: Boolean(record.isEnrolled),
+    enrolledAt: record.enrolledAt ? new Date(record.enrolledAt).toISOString() : null,
+    remainingBackupCodes,
+    totalBackupCodes: rawCodes.length,
+  };
+}
+
+export async function regenerateAdminBackupCodes(
+  userId: string,
+  totpCode: string,
+  email?: string | null,
+  options?: { failClosedOnDbError?: boolean }
+): Promise<{ success: boolean; backupCodes?: string[]; error?: string }> {
+  const verified = await verifyAdminMfaLogin(userId, { totpCode }, options);
+  if (!verified.success) {
+    return { success: false, error: verified.error || "Invalid authenticator code." };
+  }
+
+  const { plaintextCodes, hashedEntries } = generateBackupCodes(10);
+  try {
+    await db.platformAdminMfa.update({
+      where: { userId },
+      data: { backupCodes: hashedEntries },
+    });
+  } catch (error: any) {
+    const failClosed = options?.failClosedOnDbError ?? process.env.NODE_ENV === "production";
+    if (failClosed) {
+      throw new MfaDatabaseError("Failed to regenerate backup recovery codes", error);
+    }
+    const mem = memoryMfaStore.get(userId);
+    if (!mem) return { success: false, error: "MFA record not found." };
+    mem.backupCodes = hashedEntries;
+  }
+
+  await safeMfaAudit({
+    action: "MFA_BACKUP_CODES_REGENERATED",
+    success: true,
+    userId,
+    email,
+  });
+
+  return { success: true, backupCodes: plaintextCodes };
+}
+
+export async function disableAdminMfa(
+  userId: string,
+  params: { totpCode?: string | null; backupCode?: string | null },
+  email?: string | null,
+  options?: { failClosedOnDbError?: boolean }
+): Promise<{ success: boolean; error?: string }> {
+  const verified = await verifyAdminMfaLogin(userId, params, options);
+  if (!verified.success) {
+    return { success: false, error: verified.error || "Verification code failed." };
+  }
+
+  try {
+    await db.platformAdminMfa.update({
+      where: { userId },
+      data: {
+        isEnrolled: false,
+        enrolledAt: null,
+        backupCodes: [],
+      },
+    });
+  } catch (error: any) {
+    const failClosed = options?.failClosedOnDbError ?? process.env.NODE_ENV === "production";
+    if (failClosed) {
+      throw new MfaDatabaseError("Failed to disable MFA in database", error);
+    }
+    const mem = memoryMfaStore.get(userId);
+    if (mem) {
+      mem.isEnrolled = false;
+      mem.enrolledAt = null;
+      mem.backupCodes = [];
+    }
+  }
+
+  await safeMfaAudit({
+    action: "MFA_DISABLED",
+    success: true,
+    userId,
+    email,
+  });
+
+  return { success: true };
+}
+
 export { MFA_CHALLENGE_COOKIE };

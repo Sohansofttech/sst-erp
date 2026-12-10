@@ -12,6 +12,7 @@ import {
 } from "@/lib/services/email.service";
 import { recordAuditLog } from "@/lib/services/institution-admin.service";
 import { assertStudentRegistrationCapacity } from "@/lib/billing/student-capacity";
+import { studentNamePhoneKey } from "@/lib/services/student-import-identity";
 
 export type ApprovalDecision = "APPROVE" | "REJECT";
 
@@ -43,8 +44,8 @@ function createApprovalValidationError(message: string, statusCode = 400): Error
 function splitNameParts(fullName: string): { firstName: string; lastName: string } {
   const parts = fullName.trim().split(/\s+/);
   return {
-    firstName: parts[0] || "Student",
-    lastName: parts.slice(1).join(" ") || "Enrolled",
+    firstName: parts[0] || "",
+    lastName: parts.slice(1).join(" "),
   };
 }
 
@@ -694,8 +695,8 @@ export async function adjudicateImportedStudentRecords(params: {
                 fullName: rec.fullName,
                 email: rec.email,
                 phone: rec.phone,
-                gender: isPdf && !rec.gender ? null : normalizeGender(rec.gender),
-                dateOfBirth: isPdf ? rec.dateOfBirth : rec.dateOfBirth || new Date("2004-01-01"),
+                gender: rec.gender ? normalizeGender(rec.gender) : null,
+                dateOfBirth: rec.dateOfBirth,
                 rollNumber: rec.rollNumber,
                 admissionNumber: rec.admissionNumber,
                 currentAcademicYearId: rec.academicYearId,
@@ -717,6 +718,30 @@ export async function adjudicateImportedStudentRecords(params: {
 
           if (!student) {
             throw createApprovalValidationError("Imported student could not be resolved.", 409);
+          }
+
+          const identity = studentNamePhoneKey(
+            student.fullName || `${student.firstName} ${student.lastName}`,
+            student.phone,
+          );
+          if (identity) {
+            const lockKey = JSON.stringify([institutionId, identity]);
+            await tx.$queryRaw(
+              Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
+            );
+            const candidates = await tx.student.findMany({
+              where: { institutionId, id: { not: student.id }, phone: { not: null } },
+              select: { id: true, fullName: true, firstName: true, lastName: true, phone: true },
+            });
+            if (candidates.some((candidate) =>
+              candidate.id !== student?.id &&
+              studentNamePhoneKey(candidate.fullName || `${candidate.firstName} ${candidate.lastName}`, candidate.phone) === identity
+            )) {
+              throw createApprovalValidationError(
+                "Another student has the same normalized name and phone; reconcile the identity before approval.",
+                409,
+              );
+            }
           }
 
           if (rec.academicYearId && rec.courseId) {

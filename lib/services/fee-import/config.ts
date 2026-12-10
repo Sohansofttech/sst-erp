@@ -27,6 +27,7 @@ export const PR101_SHEET_CONFIGS: SheetImportConfig[] = [
       dateOfBirth: "Registered Date of Birth",
       academicFee: "Academic Fee",
       paidAmount: "Fee Paid",
+      outstandingAmount: "Balance",
     },
   },
   {
@@ -39,6 +40,7 @@ export const PR101_SHEET_CONFIGS: SheetImportConfig[] = [
       dateOfBirth: "Registered Date of Birth",
       academicFee: "Academic Fee",
       paidAmount: "Fee Paid",
+      outstandingAmount: "Balance",
     },
   },
   {

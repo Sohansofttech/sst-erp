@@ -8,6 +8,7 @@ import type {
   ValidatedFeeRow,
 } from "./types";
 import { deriveImportKeys, normKey } from "./keys";
+import { reconcileImportedFee } from "./reconcile";
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE_REGEX = /^\+?[0-9\s\-()]{7,18}$/;
@@ -40,9 +41,18 @@ export function validateRows(
     if (row.phone && !PHONE_REGEX.test(row.phone.trim())) errors.push(`Invalid phone number.`);
     if (!isValidDate(row.dateOfBirth)) errors.push(`Invalid date of birth.`);
     if (!isValidDate(row.refDate)) errors.push(`Invalid reference date.`);
-    if (row.academicFee !== null && row.academicFee < 0) errors.push(`Academic fee cannot be negative.`);
+    if (config.target === "STUDENT_FEE") {
+      errors.push(...reconcileImportedFee({
+        totalAmount: row.academicFee,
+        suppliedHistoricalPaid: row.paidAmount,
+        suppliedBalance: row.outstandingAmount,
+      }).issues);
+    }
     if (row.academicFee === 0) errors.push(`Academic fee is zero; row quarantined pending approval.`);
-    if (row.paidAmount !== null && row.paidAmount < 0) errors.push(`Paid amount cannot be negative.`);
+    if (config.target !== "STUDENT_FEE" && row.paidAmount !== null &&
+        (!Number.isFinite(row.paidAmount) || row.paidAmount < 0)) {
+      errors.push("Paid amount must be a valid non-negative amount.");
+    }
 
     const keyParts = config.keyFields.map((f: FeeImportTargetField) => norm(String((row as any)[f] ?? "")));
     const key = keyParts.join("|");

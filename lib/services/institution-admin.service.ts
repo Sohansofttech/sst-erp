@@ -21,6 +21,7 @@ import {
 } from "@/lib/fees/schema-capabilities";
 import { issueReceiptForPayment } from "./fee-receipt.service";
 import { assertUserRegistrationCapacity } from "@/lib/billing/user-capacity";
+import { buildFeeInvoiceScopeWhere } from "@/lib/services/fee-collection.service";
 import {
   applyProfileCorrectionInTransaction,
   parseProfileCorrectionSummary,
@@ -5720,18 +5721,7 @@ export async function getIssuedCertificates(institutionId: string) {
 export async function getFeeInvoices(institutionId: string, studentId?: string, divisionId?: string) {
   try {
     const invoices = await db.feeInvoice.findMany({
-      where: {
-        institutionId,
-        ...(studentId ? { studentId } : {}),
-        ...(divisionId
-          ? {
-              OR: [
-                { divisionId },
-                { divisionId: null, student: { currentDivisionId: divisionId } },
-              ],
-            }
-          : {}),
-      },
+      where: buildFeeInvoiceScopeWhere(institutionId, studentId, divisionId),
       // Explicit legacy-safe select. Using `include`/no-select would make Prisma
       // request the Stage-1 columns (fee_invoices.academicYearId,
       // fee_payments.paymentDate, fee_receipts.amountInWords, …) and fail with
