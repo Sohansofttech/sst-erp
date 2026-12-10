@@ -158,9 +158,6 @@ export function SectionResultsClient({
   const [sectionLabel, setSectionLabel] = React.useState<string>(
     initialData?.sectionLabel || user?.homeroomClass || "Assigned Homeroom"
   )
-  const [canActAsHod, setCanActAsHod] = React.useState<boolean>(
-    Boolean(initialData?.canActAsHod)
-  )
 
   const [standingTags, setStandingTags] = React.useState<Record<string, StandingTag>>({})
   const [remarks, setRemarks] = React.useState<Record<string, string>>({})
@@ -203,7 +200,6 @@ export function SectionResultsClient({
         const res = await getSectionResultsWorkspaceData(slug, examScheduleId)
         setExamOptions(res.examOptions)
         setSectionLabel(res.sectionLabel)
-        setCanActAsHod(res.canActAsHod)
         syncFromCompilation(res.compilation)
       } catch (err: any) {
         setError(err?.message || "Failed to compile section results.")
@@ -562,28 +558,14 @@ export function SectionResultsClient({
           )}
 
           {compilation.status === "submitted" && (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
-              <div className="flex items-start gap-2.5">
-                <Clock className="mt-0.5 size-4 shrink-0 text-amber-600" />
-                <div>
-                  <p className="font-bold">Awaiting HoD Approval</p>
-                  <p className="mt-0.5">
-                    Submitted by {compilation.submittedBy || "Class Teacher"}. Students and parents cannot see report cards until HoD approves and publishes.
-                  </p>
-                </div>
+            <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+              <Clock className="mt-0.5 size-4 shrink-0 text-amber-600" />
+              <div>
+                <p className="font-bold">Awaiting HoD Approval</p>
+                <p className="mt-0.5">
+                  Submitted by {compilation.submittedBy || "Class Teacher"}. Students and parents cannot see report cards until HoD approves and publishes.
+                </p>
               </div>
-              {canActAsHod && (
-                <Button
-                  asChild
-                  size="sm"
-                  className="shrink-0 rounded-xl bg-[#123B5A] text-white hover:bg-[#1B4D70]"
-                >
-                  <Link href={`/campus/${slug}/teacher/hod/result-approvals`} prefetch={false}>
-                    Review in HoD Queue
-                    <ExternalLink className="ml-1.5 size-3.5" />
-                  </Link>
-                </Button>
-              )}
             </div>
           )}
 

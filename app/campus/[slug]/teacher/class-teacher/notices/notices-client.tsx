@@ -47,7 +47,6 @@ interface SentNotice {
   priority: "normal" | "important" | "urgent"
   sentAt: string
   recipientCount: number
-  isSample?: boolean
 }
 
 export type ParentNoticesInitialData = Awaited<
@@ -146,7 +145,7 @@ export function ParentNoticesClient({
         recipientCount: count,
       }
 
-      setSentHistory((prev) => [newNotice, ...prev.filter((p) => !p.isSample)])
+      setSentHistory((prev) => [newNotice, ...prev])
       setTitle("")
       setContent("")
       toast.success(

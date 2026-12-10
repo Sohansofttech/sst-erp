@@ -192,7 +192,7 @@ export function TeacherShellPreview({
                   <TableRow>
                     <TableHead>Component</TableHead>
                     <TableHead>Token Role</TableHead>
-                    <TableHead>Sample Status</TableHead>
+                    <TableHead>Status</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
