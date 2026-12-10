@@ -330,7 +330,7 @@ test("Cash collection succeeds inside simulated legacy Postgres tx without poiso
   );
 });
 
-test("Official two-copy and single-copy landscape receipt HTML and PDF match college references", async () => {
+test("Official two-copy and single-copy portrait receipt HTML and PDF match college references", async () => {
   await withMocks(
     {
       "@/lib/db": { __esModule: true, default: {} },
@@ -411,12 +411,16 @@ test("Official two-copy and single-copy landscape receipt HTML and PDF match col
       };
 
       const dualHtml = renderFeeReceiptHtml(baseModel);
-      assert.ok(dualHtml.includes("@page{size:A4 landscape;margin:8mm}"));
+      assert.ok(dualHtml.includes("@page{size:A4 portrait;"));
+      assert.ok(!dualHtml.includes("@page{size:A4 landscape"));
+      assert.ok(dualHtml.includes('class="copy-stack"'));
+      assert.ok(dualHtml.includes('class="cut-divider-row"'));
       assert.ok(dualHtml.includes(".no-print{display:none !important}"));
       assert.ok(dualHtml.includes("overflow-wrap:anywhere"));
-      assert.ok(dualHtml.includes("COLLEGE COPY"));
-      assert.ok(dualHtml.includes("STUDENT COPY"));
-      assert.ok(dualHtml.includes("CUT HERE"));
+      const collegeIdx = dualHtml.indexOf("COLLEGE COPY");
+      const cutIdx = dualHtml.indexOf("CUT HERE");
+      const studentIdx = dualHtml.indexOf("STUDENT COPY");
+      assert.ok(collegeIdx > 0 && cutIdx > collegeIdx && studentIdx > cutIdx);
       assert.ok(dualHtml.includes("&#9986;"));
       assert.ok(dualHtml.includes("Academic Fee"));
       assert.ok(dualHtml.includes("Pay. Mode"));
@@ -433,7 +437,8 @@ test("Official two-copy and single-copy landscape receipt HTML and PDF match col
       const dualPdf = await renderFeeReceiptPdf(baseModel);
       const dualPdfText = dualPdf.toString("latin1");
       assert.equal(dualPdf.subarray(0, 5).toString("ascii"), "%PDF-");
-      assert.ok(dualPdfText.includes("841.89 595.28"));
+      assert.ok(dualPdfText.includes("595.28 841.89"));
+      assert.equal((dualPdfText.match(/\/Type \/Page\b/g) || []).length, 1);
 
       const singleModel = {
         ...baseModel,
@@ -445,12 +450,15 @@ test("Official two-copy and single-copy landscape receipt HTML and PDF match col
       assert.ok(!singleHtml.includes("CUT HERE"));
 
       const singlePdf = await renderFeeReceiptPdf(singleModel);
+      const singlePdfText = singlePdf.toString("latin1");
       assert.equal(singlePdf.subarray(0, 5).toString("ascii"), "%PDF-");
+      assert.ok(singlePdfText.includes("595.28 841.89"));
+      assert.equal((singlePdfText.match(/\/Type \/Page\b/g) || []).length, 1);
     }
   );
 });
 
-test("Receipt route and UI print controls use isolated landscape preview and hide portal chrome", async () => {
+test("Receipt route and UI print controls use isolated A4 portrait preview and hide portal chrome", async () => {
   const root = path.resolve(__dirname, "..");
   const feesPage = fs.readFileSync(path.join(root, "app/admin/fees/page.tsx"), "utf8");
   const workspace = fs.readFileSync(path.join(root, "components/admin/FeeCollectionWorkspace.tsx"), "utf8");
@@ -461,7 +469,9 @@ test("Receipt route and UI print controls use isolated landscape preview and hid
   assert.ok(!feesPage.includes("onClick={() => window.print()}"));
   assert.ok(feesPage.includes("/api/admin/fees/receipts?html=1"));
   assert.ok(feesPage.includes("/api/admin/fees/receipts?download=1"));
+  assert.ok(feesPage.includes("A4 Portrait"));
   assert.ok(workspace.includes("/api/admin/fees/receipts?html=1"));
+  assert.ok(workspace.includes("A4 Portrait"));
   assert.ok(modal.includes("print:hidden"));
   assert.ok(globalsCss.includes("@media print"));
 });

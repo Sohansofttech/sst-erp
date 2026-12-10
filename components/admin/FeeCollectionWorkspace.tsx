@@ -701,10 +701,10 @@ export function FeeCollectionWorkspace({
         title="Official fee payment receipt"
         description={
           receiptContext
-            ? `Receipt ${receiptContext.receiptNumber} — A4 Landscape Print & PDF Preview`
+            ? `Receipt ${receiptContext.receiptNumber} — A4 Portrait Print & PDF Preview`
             : undefined
         }
-        maxWidth="5xl"
+        maxWidth="4xl"
         fitViewport
       >
         {receiptContext && (
@@ -716,7 +716,7 @@ export function FeeCollectionWorkspace({
                   receiptContext.receiptNumber
                 )}`}
                 title={`Official Fee Receipt ${receiptContext.receiptNumber}`}
-                className="w-full h-[540px] rounded-lg bg-white border border-[#E2E8F0]"
+                className="w-full h-[68vh] min-h-[560px] max-h-[820px] rounded-lg bg-white border border-[#E2E8F0]"
               />
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 print:hidden">

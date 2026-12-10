@@ -1253,10 +1253,10 @@ export default function FeesFinancePage() {
         title="Official Fee Payment Receipt"
         description={
           selectedReceipt?.receiptNumber
-            ? `Receipt ${selectedReceipt.receiptNumber} — A4 Landscape Print & PDF Preview`
+            ? `Receipt ${selectedReceipt.receiptNumber} — A4 Portrait Print & PDF Preview`
             : undefined
         }
-        maxWidth="5xl"
+        maxWidth="4xl"
         fitViewport
       >
         {selectedReceipt && (
@@ -1270,7 +1270,7 @@ export default function FeesFinancePage() {
                     selectedReceipt.receiptNumber
                   )}`}
                   title={`Official Fee Receipt ${selectedReceipt.receiptNumber}`}
-                  className="w-full h-[540px] rounded-lg bg-white border border-[#E2E8F0]"
+                  className="w-full h-[68vh] min-h-[560px] max-h-[820px] rounded-lg bg-white border border-[#E2E8F0]"
                 />
               </div>
             ) : (
