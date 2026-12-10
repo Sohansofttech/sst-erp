@@ -90,7 +90,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId, permissions, userRole } = await requireActiveSubscription(req, {
+    const { institutionId, userId, actorDisplayName, permissions, userRole } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.FEES_WRITE,
     });
     await requireWriteReq(req, institutionId);
@@ -281,6 +281,7 @@ export async function POST(req: NextRequest) {
         paymentMethod: request.paymentMethod,
         transactionRef: request.transactionRef,
         actorUserId: userId,
+        actorDisplayName: actorDisplayName ?? undefined,
         remarks: request.remarks || undefined,
         confirmed: body.confirmed !== undefined ? Boolean(body.confirmed) : true,
         idempotencyKey: request.idempotencyKey,

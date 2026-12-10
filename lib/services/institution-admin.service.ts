@@ -5875,6 +5875,67 @@ export async function createFeeInvoice(
   return invoice;
 }
 
+const FEE_ACTOR_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function sanitizeFeeActorDisplayName(
+  ...candidates: Array<string | null | undefined>
+): string | null {
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string") continue;
+    const trimmed = candidate.trim();
+    if (!trimmed) continue;
+    if (trimmed.toLowerCase() === "admin") continue;
+    if (FEE_ACTOR_UUID_RE.test(trimmed)) continue;
+    return trimmed.slice(0, 120);
+  }
+  return null;
+}
+
+async function resolveFeeActorDisplayName(
+  client: any,
+  institutionId: string,
+  actorUserId?: string | null,
+  fallbackDisplayName?: string | null
+): Promise<string | null> {
+  if (actorUserId) {
+    try {
+      let userRow: { fullName?: string | null; name?: string | null } | null = null;
+      if (typeof client?.user?.findFirst === "function") {
+        userRow = await client.user.findFirst({
+          where: {
+            id: actorUserId,
+            OR: [{ institutionId }, { role: "SUPER_ADMIN" }],
+          },
+          select: { name: true, fullName: true },
+        });
+      } else if (typeof client?.user?.findUnique === "function") {
+        userRow = await client.user.findUnique({
+          where: { id: actorUserId },
+          select: { name: true, fullName: true },
+        });
+      }
+      const fromUser = sanitizeFeeActorDisplayName(userRow?.fullName, userRow?.name);
+      if (fromUser) return fromUser;
+
+      if (typeof client?.staff?.findFirst === "function") {
+        const staffRow = await client.staff.findFirst({
+          where: { userId: actorUserId, institutionId },
+          select: { fullName: true, firstName: true, lastName: true },
+        });
+        const fromStaff = sanitizeFeeActorDisplayName(
+          staffRow?.fullName,
+          [staffRow?.firstName, staffRow?.lastName].filter(Boolean).join(" ")
+        );
+        if (fromStaff) return fromStaff;
+      }
+    } catch {
+      // Fall back safely to authenticated server context if staff/user lookup is mocked
+    }
+  }
+  return sanitizeFeeActorDisplayName(fallbackDisplayName);
+}
+
 export async function recordFeePayment(
   institutionId: string,
   data: {
@@ -5884,6 +5945,7 @@ export async function recordFeePayment(
     paymentMethod: string;
     transactionRef: string;
     actorUserId?: string;
+    actorDisplayName?: string;
     remarks?: string;
     terminalId?: string;
     cardNetwork?: string;
@@ -5935,18 +5997,55 @@ export async function recordFeePayment(
         throw new Error(`Invoice ${invoice.invoiceNumber || data.invoiceId} is not eligible for collection.`);
       }
 
+      if (data.idempotencyKey) {
+        const idempotentTx = await tx.feePayment.findFirst({
+          where: {
+            institutionId,
+            invoiceId: invoice.id,
+            gatewayOrderId: data.idempotencyKey,
+          },
+          select: LEGACY_FEE_PAYMENT_SELECT,
+        });
+        if (
+          idempotentTx &&
+          idempotentTx.gatewayOrderId === data.idempotencyKey &&
+          idempotentTx.invoiceId === invoice.id
+        ) {
+          const existingReceipt = await tx.feeReceipt.findUnique({
+            where: { feePaymentId: idempotentTx.id },
+            select: LEGACY_FEE_RECEIPT_SELECT,
+          });
+          const collectorName = await resolveFeeActorDisplayName(
+            tx,
+            institutionId,
+            data.actorUserId,
+            data.actorDisplayName
+          );
+          return {
+            payment: idempotentTx,
+            receipt: existingReceipt,
+            status: idempotentTx.status,
+            studentId: invoice.studentId,
+            invoiceTitle: invoice.title,
+            invoiceNumber: invoice.invoiceNumber,
+            previousPaid: invoice.paidAmount,
+            remainingBalance: invoice.outstandingAmount,
+            collectorName,
+            alreadyProcessed: true,
+          };
+        }
+      }
+
       if (invoice.status === "PAID" || invoice.outstandingAmount <= 0) {
         throw new Error(`Invoice ${invoice.invoiceNumber || data.invoiceId} is already fully settled.`);
       }
 
-      const collector =
-        data.actorUserId && typeof (tx as any).user?.findUnique === "function"
-          ? await (tx as any).user.findUnique({
-              where: { id: data.actorUserId },
-              select: { name: true, fullName: true },
-            })
-          : null;
-      const collectorName = collector?.fullName || collector?.name || null;
+      const collectorName = await resolveFeeActorDisplayName(
+        tx,
+        institutionId,
+        data.actorUserId,
+        data.actorDisplayName
+      );
 
       const validated = validateOfflinePaymentInput({
         paymentMethod: data.paymentMethod,
@@ -6039,7 +6138,8 @@ export async function recordFeePayment(
         if (typeof (tx as any).$executeRaw === "function") {
           await recordAuditLog(tx, {
             institutionId,
-            userId: data.actorUserId || "admin",
+            userId: data.actorUserId || null,
+            actorUserId: data.actorUserId || null,
             action: "OFFLINE_FEE_PAYMENT_PENDING",
             entityType: "FEE_PAYMENT",
             entityId: payment.id,
@@ -6053,6 +6153,7 @@ export async function recordFeePayment(
               remarks: data.remarks || null,
               methodDetails: data.methodDetails || null,
               cashierUserId: data.actorUserId || null,
+              generatedByName: collectorName,
             }),
           });
         }
@@ -6103,7 +6204,8 @@ export async function recordFeePayment(
       if (typeof (tx as any).$executeRaw === "function") {
         await recordAuditLog(tx, {
           institutionId,
-          userId: data.actorUserId || "admin",
+          userId: data.actorUserId || null,
+          actorUserId: data.actorUserId || null,
           action: "OFFLINE_FEE_PAYMENT_CONFIRMED",
           entityType: "FEE_PAYMENT",
           entityId: payment.id,
@@ -6123,6 +6225,7 @@ export async function recordFeePayment(
             cardNetwork: data.cardNetwork || null,
             authCode: data.authCode || null,
             cashierUserId: data.actorUserId || null,
+            generatedByName: collectorName,
           }),
         });
       }
@@ -6180,6 +6283,7 @@ export async function verifyOfflineFeePayment(
   data: {
     paymentId: string;
     actorUserId?: string;
+    actorDisplayName?: string;
     verificationReference: string;
     remarks?: string;
     verifiedAt?: string | Date;
@@ -6292,6 +6396,13 @@ export async function verifyOfflineFeePayment(
       );
     }
 
+    const verifierName = await resolveFeeActorDisplayName(
+      tx,
+      institutionId,
+      data.actorUserId,
+      data.actorDisplayName
+    );
+
     const verifiedAt = data.verifiedAt ? new Date(data.verifiedAt) : new Date();
     const updatedPayment = await tx.feePayment.update({
       where: { id: payment.id },
@@ -6303,6 +6414,8 @@ export async function verifyOfflineFeePayment(
           ? {
               paymentDate: verifiedAt,
               paymentSource: "OFFLINE_VERIFIED",
+              ...(data.actorUserId ? { collectedByUserId: data.actorUserId } : {}),
+              ...(verifierName ? { collectedByName: verifierName } : {}),
               remarks: data.remarks || undefined,
             }
           : {}),
@@ -6337,13 +6450,14 @@ export async function verifyOfflineFeePayment(
       amountPaid: amount,
       paymentMode: updatedPayment.paymentMethod,
       issuedAt: verifiedAt,
-      generatedByName: "Offline Verification",
+      generatedByName: verifierName,
     });
 
     if (typeof (tx as any).$executeRaw === "function") {
       await recordAuditLog(tx, {
         institutionId,
-        userId: data.actorUserId || "admin",
+        userId: data.actorUserId || null,
+        actorUserId: data.actorUserId || null,
         action: "OFFLINE_FEE_PAYMENT_CONFIRMED",
         entityType: "FEE_PAYMENT",
         entityId: payment.id,
@@ -6360,6 +6474,7 @@ export async function verifyOfflineFeePayment(
           verificationReference,
           remarks: data.remarks || null,
           verifiedByUserId: data.actorUserId || null,
+          generatedByName: verifierName,
         }),
       });
     }
