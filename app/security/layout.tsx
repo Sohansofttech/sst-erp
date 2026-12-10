@@ -7,7 +7,7 @@ import { getPortalBrandingProviderKey } from "@/lib/portal-branding";
 
 async function SecurityAccessGuard({ children }: { children: React.ReactNode }) {
   const auth = await verifySecurityPageAccess();
-  const initialBranding = null;
+  const initialBranding = auth?.branding ?? null;
   return (
     <PortalBrandingProvider
       key={getPortalBrandingProviderKey(initialBranding)}
