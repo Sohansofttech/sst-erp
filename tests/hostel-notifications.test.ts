@@ -9,38 +9,44 @@ let mode: Mode = "create";
 let notifyThrows = false;
 const notifications: any[] = [];
 
+function makeSqlStub() {
+  return async (strings: TemplateStringsArray) => {
+    const sql = strings.join("?");
+    if (sql.includes("information_schema")) return [];
+    if (sql.includes("FROM \"students\"")) return [{ id: "s1", fullName: "Student One" }];
+    if (sql.includes("AND \"studentId\" =") && sql.includes("SELECT id FROM")) {
+      return mode === "create-existing" ? [{ id: "a0" }] : [];
+    }
+    if (sql.includes("\"bedNumber\" =") && sql.includes("SELECT id FROM")) {
+      return [];
+    }
+    if (sql.includes("FROM \"hostel_allocations\"")) {
+      if (mode === "transfer" && sql.includes("ORDER BY")) {
+        return [{ id: "a1", institutionId: INST, studentId: "s1", hostelName: "New", roomNumber: "2", bedNumber: "2" }];
+      }
+      if (mode === "transfer") {
+        return [{ id: "a1", institutionId: INST, studentId: "s1", hostelName: "Old", roomNumber: "1", bedNumber: "1" }];
+      }
+      return [{ id: "a1", institutionId: INST, studentId: "s1", hostelName: "H", roomNumber: "1", bedNumber: "1", wardenName: "W", wardenContact: "0" }];
+    }
+    return [];
+  };
+}
+
 function makeTx() {
   return {
-    hostelAllocation: {
-      findFirst: async ({ where }: any) => {
-        if (mode === "create-existing" && where?.studentId) return { id: "a0", studentId: "s0" };
-        if (mode === "transfer" && where?.id && !where?.bedNumber) {
-          return { id: "a1", studentId: "s1", hostelName: "Old", roomNumber: "1", bedNumber: "1" };
-        }
-        return null;
-      },
-      create: async ({ data }: any) => ({ id: "a1", studentId: data.studentId, ...data }),
-      update: async ({ data }: any) => ({ id: "a1", studentId: "s1", hostelName: "New", roomNumber: "2", bedNumber: "2", ...data }),
-      count: async () => 0,
-      delete: async () => ({ id: "a1" }),
-      deleteMany: async () => ({ count: 1 }),
-    },
+    auditLog: { create: async () => ({}) },
     user: { findUnique: async () => ({ id: "u1" }) },
-    $executeRaw: async () => {},
-    $queryRaw: async () => [{ id: INST }],
+    $executeRaw: async () => 1,
+    $queryRaw: makeSqlStub(),
   };
 }
 
 const dbStub: any = {
   $transaction: async (cb: any) => cb(makeTx()),
+  $executeRaw: async () => 1,
+  $queryRaw: makeSqlStub(),
   platformSetting: { findUnique: async () => null },
-  hostelAllocation: {
-    findFirst: async () => (mode === "vacate" || mode === "delete"
-      ? { id: "a1", studentId: "s1", hostelName: "H", roomNumber: "1", bedNumber: "1" }
-      : null),
-    deleteMany: async () => ({ count: 1 }),
-    delete: async () => ({ id: "a1" }),
-  },
 };
 
 let mod: any;

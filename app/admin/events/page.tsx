@@ -185,10 +185,10 @@ export default function EventsResourcesPage() {
       </div>
 
       {/* Tabs */}
-      <div className="flex items-center gap-2 border-b border-[#E2E8F0]">
+      <div className="flex gap-2 overflow-x-auto border-b border-[#E2E8F0]">
         <button
           onClick={() => setActiveTab("events")}
-          className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors ${
+          className={`pb-3 px-4 text-xs font-bold border-b-2 flex shrink-0 items-center gap-2 whitespace-nowrap transition-colors ${
             activeTab === "events"
               ? "border-[#F5A000] text-[#F5A000]"
               : "border-transparent text-[#64748B] hover:text-[#1E293B]"
@@ -199,7 +199,7 @@ export default function EventsResourcesPage() {
         </button>
         <button
           onClick={() => setActiveTab("bookings")}
-          className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors ${
+          className={`pb-3 px-4 text-xs font-bold border-b-2 flex shrink-0 items-center gap-2 whitespace-nowrap transition-colors ${
             activeTab === "bookings"
               ? "border-[#F5A000] text-[#F5A000]"
               : "border-transparent text-[#64748B] hover:text-[#1E293B]"
@@ -210,7 +210,7 @@ export default function EventsResourcesPage() {
         </button>
         <button
           onClick={() => setActiveTab("facilities")}
-          className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors ${
+          className={`pb-3 px-4 text-xs font-bold border-b-2 flex shrink-0 items-center gap-2 whitespace-nowrap transition-colors ${
             activeTab === "facilities"
               ? "border-[#F5A000] text-[#F5A000]"
               : "border-transparent text-[#64748B] hover:text-[#1E293B]"

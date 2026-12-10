@@ -1152,7 +1152,7 @@ export default function StudentsPage() {
                       {/* Actions */}
                       <TableCell className="text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1 whitespace-nowrap">
-                          <button
+                          <button data-icon-only="true"
                             onClick={() => handleOpenCredentialModal(stu)}
                             className="p-1.5 rounded text-[#64748B] hover:text-[#123B5A] hover:bg-[#EFF6FF] transition-colors cursor-pointer"
                             title="Manage Portal Credentials & Access"
@@ -1160,7 +1160,7 @@ export default function StudentsPage() {
                             <KeyRound className="w-4 h-4 text-[#F5A000]" />
                           </button>
 
-                          <button
+                          <button data-icon-only="true"
                             onClick={() => {
                               setEmailStudent(stu);
                               setIsEmailModalOpen(true);
@@ -1171,7 +1171,7 @@ export default function StudentsPage() {
                             <Mail className="w-4 h-4 text-[#123B5A]" />
                           </button>
 
-                          <button
+                          <button data-icon-only="true"
                             onClick={() => handleOpenProfile(stu)}
                             className="p-1.5 rounded text-[#64748B] hover:text-[#F5A000] hover:bg-[#EFF6FF] transition-colors cursor-pointer"
                             title="View Full Profile"
@@ -1179,7 +1179,7 @@ export default function StudentsPage() {
                             <Eye className="w-4 h-4" />
                           </button>
 
-                          <button
+                          <button data-icon-only="true"
                             onClick={() => handleOpenEditModal(stu)}
                             className="p-1.5 rounded text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9] transition-colors cursor-pointer"
                             title="Edit Student"
@@ -1205,7 +1205,7 @@ export default function StudentsPage() {
                           </button>
 
                           {stu.status !== "Archived" ? (
-                            <button
+                            <button data-icon-only="true"
                               onClick={async () => {
                                 if (
                                   confirm(
@@ -1224,7 +1224,7 @@ export default function StudentsPage() {
                               <Archive className="w-4 h-4" />
                             </button>
                           ) : (
-                            <button
+                            <button data-icon-only="true"
                               onClick={async () => {
                                 if (
                                   confirm(
@@ -1400,10 +1400,10 @@ export default function StudentsPage() {
             </div>
 
             {/* Profile Navigation Tabs */}
-            <div className="flex border-b border-[#E2E8F0] gap-4 text-xs font-bold">
+            <div className="flex gap-4 overflow-x-auto text-xs font-bold border-b border-[#E2E8F0]">
               <button
                 onClick={() => setActiveTab("overview")}
-                className={`pb-2.5 transition-colors cursor-pointer border-b-2 ${
+                className={`shrink-0 whitespace-nowrap pb-2.5 transition-colors cursor-pointer border-b-2 ${
                   activeTab === "overview"
                     ? "border-[#F5A000] text-[#F5A000]"
                     : "border-transparent text-[#64748B] hover:text-[#1E293B]"
@@ -1413,7 +1413,7 @@ export default function StudentsPage() {
               </button>
               <button
                 onClick={() => setActiveTab("academics")}
-                className={`pb-2.5 transition-colors cursor-pointer border-b-2 ${
+                className={`shrink-0 whitespace-nowrap pb-2.5 transition-colors cursor-pointer border-b-2 ${
                   activeTab === "academics"
                     ? "border-[#F5A000] text-[#F5A000]"
                     : "border-transparent text-[#64748B] hover:text-[#1E293B]"
@@ -1423,7 +1423,7 @@ export default function StudentsPage() {
               </button>
               <button
                 onClick={() => setActiveTab("guardians")}
-                className={`pb-2.5 transition-colors cursor-pointer border-b-2 ${
+                className={`shrink-0 whitespace-nowrap pb-2.5 transition-colors cursor-pointer border-b-2 ${
                   activeTab === "guardians"
                     ? "border-[#F5A000] text-[#F5A000]"
                     : "border-transparent text-[#64748B] hover:text-[#1E293B]"
@@ -1433,7 +1433,7 @@ export default function StudentsPage() {
               </button>
               <button
                 onClick={() => setActiveTab("history")}
-                className={`pb-2.5 transition-colors cursor-pointer border-b-2 ${
+                className={`shrink-0 whitespace-nowrap pb-2.5 transition-colors cursor-pointer border-b-2 ${
                   activeTab === "history"
                     ? "border-[#F5A000] text-[#F5A000]"
                     : "border-transparent text-[#64748B] hover:text-[#1E293B]"
@@ -1443,7 +1443,7 @@ export default function StudentsPage() {
               </button>
               <button
                 onClick={() => setActiveTab("credentials")}
-                className={`pb-2.5 transition-colors cursor-pointer border-b-2 ${
+                className={`shrink-0 whitespace-nowrap pb-2.5 transition-colors cursor-pointer border-b-2 ${
                   activeTab === "credentials"
                     ? "border-[#F5A000] text-[#F5A000]"
                     : "border-transparent text-[#64748B] hover:text-[#1E293B]"

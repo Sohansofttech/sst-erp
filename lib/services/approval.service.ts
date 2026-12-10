@@ -1,4 +1,5 @@
 import db from "../db";
+import { applyProfileCorrectionInTransaction } from "../student/profile-correction";
 import { recordAudit } from "./audit.service";
 import { sendNotification } from "./notification.service";
 
@@ -55,11 +56,15 @@ export async function reviewRequest(params: ReviewApprovalRequestParams) {
     throw new Error("Request not found or cross-tenant access prevented.");
   }
 
-  let profileAuditData: { studentId: string; oldValues: any; newValues: Record<string, unknown> } | null = null;
+  if (existing.status !== "PENDING") {
+    throw new Error(`Request is already ${existing.status}.`);
+  }
+
+  let profileAuditData: { studentId: string; newValues: Record<string, unknown> } | null = null;
 
   const updated = await db.$transaction(async (tx) => {
-    const updatedReq = await tx.approvalRequest.update({
-      where: { id: params.requestId },
+    const claim = await tx.approvalRequest.updateMany({
+      where: { id: params.requestId, institutionId: params.institutionId, status: "PENDING" },
       data: {
         status: params.status,
         adminRemarks: params.adminRemarks,
@@ -68,47 +73,38 @@ export async function reviewRequest(params: ReviewApprovalRequestParams) {
       },
     });
 
+    if (claim.count === 0) {
+      throw new Error("Request was already processed.");
+    }
+
+    const updatedReq = await tx.approvalRequest.findFirst({
+      where: { id: params.requestId, institutionId: params.institutionId },
+    });
+
     // If approved and it's a PROFILE_CORRECTION, apply the requested changes atomically
     if (params.status === "APPROVED" && existing.requestType === "PROFILE_CORRECTION") {
-      const payload = JSON.parse(existing.requestedDataJson);
-      const student = await tx.student.findFirst({
-        where: { userId: existing.userId, institutionId: params.institutionId },
+      const applied = await applyProfileCorrectionInTransaction(tx, {
+        institutionId: params.institutionId,
+        requestUserId: existing.userId,
+        requestedDataJson: existing.requestedDataJson,
       });
-      if (student) {
-        const updateData: Record<string, unknown> = {};
-        if (payload.proposedEmergencyContact) updateData.emergencyContact = payload.proposedEmergencyContact;
-        if (payload.proposedAddressLine) updateData.addressLine = payload.proposedAddressLine;
-        if (payload.proposedCity) updateData.city = payload.proposedCity;
-        if (payload.proposedState) updateData.state = payload.proposedState;
-        if (payload.proposedPincode) updateData.pincode = payload.proposedPincode;
-        if (payload.proposedBloodGroup) updateData.bloodGroup = payload.proposedBloodGroup;
-
-        if (Object.keys(updateData).length > 0) {
-          await tx.student.updateMany({
-            where: { id: student.id, institutionId: params.institutionId },
-            data: updateData,
-          });
-          profileAuditData = {
-            studentId: student.id,
-            oldValues: student,
-            newValues: updateData,
-          };
-        }
-      }
+      profileAuditData = {
+        studentId: applied.studentId,
+        newValues: { updatedFields: applied.updatedFields },
+      };
     }
 
     return updatedReq;
   });
 
   if (profileAuditData) {
-    const audit = profileAuditData as { studentId: string; oldValues: any; newValues: Record<string, unknown> };
+    const audit = profileAuditData as { studentId: string; newValues: Record<string, unknown> };
     await recordAudit({
       institutionId: params.institutionId,
       actorUserId: params.adminUserId,
       action: "UPDATE",
       entityType: "STUDENT_PROFILE",
       entityId: audit.studentId,
-      oldValues: audit.oldValues,
       newValues: audit.newValues,
     });
   }

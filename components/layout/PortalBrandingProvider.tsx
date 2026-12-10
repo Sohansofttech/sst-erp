@@ -107,6 +107,7 @@ export function getPortalBrandingSnapshot(
       branding?.logoUrl !== undefined
         ? branding.logoUrl
         : institution?.logoUrl || null,
+    avatarUrl: session.avatarUrl ?? null,
     themeConfig: resolveTheme(
       rawTheme,
       branding?.primaryColor || institution?.primaryColor,
@@ -130,6 +131,7 @@ function sameBranding(
     left.institutionName === right.institutionName &&
     left.institutionCode === right.institutionCode &&
     left.institutionLogo === right.institutionLogo &&
+    (left.avatarUrl ?? null) === (right.avatarUrl ?? null) &&
     left.sessionIdentity === right.sessionIdentity &&
     JSON.stringify(left.themeConfig) === JSON.stringify(right.themeConfig)
   );

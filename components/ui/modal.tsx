@@ -13,6 +13,7 @@ export interface ModalProps {
   footer?: React.ReactNode;
   maxWidth?: "sm" | "md" | "lg" | "xl" | "2xl";
   fitViewport?: boolean;
+  institutionTheme?: boolean;
 }
 
 export const Modal: React.FC<ModalProps> = ({
@@ -24,6 +25,7 @@ export const Modal: React.FC<ModalProps> = ({
   footer,
   maxWidth = "lg",
   fitViewport = false,
+  institutionTheme = false,
 }) => {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -64,18 +66,19 @@ export const Modal: React.FC<ModalProps> = ({
         className={cn(
           "relative w-full bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl z-10 overflow-hidden transform transition-all animate-in zoom-in-95",
           maxWidthStyles[maxWidth],
-          fitViewport && "flex flex-col max-h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-3rem)]"
+          (fitViewport || institutionTheme) && "flex flex-col max-h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-3rem)]"
         )}
       >
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between px-6 py-4 border-b border-[#F1F5F9]">
-          <div>
-            <h3 className="text-lg font-semibold text-[#1E293B]">{title}</h3>
+        <div className={`flex shrink-0 items-center justify-between ${institutionTheme ? "gap-3 px-4 sm:px-6 bg-[color-mix(in_srgb,var(--admin-primary-btn,#F5A000)_8%,white)]" : "px-6"} py-4 border-b border-[#F1F5F9]`}>
+          <div className={institutionTheme ? "min-w-0" : ""}>
+            <h3 className={`text-lg font-semibold ${institutionTheme ? "text-[var(--admin-text-primary,#1E293B)]" : "text-[#1E293B]"}`}>{title}</h3>
             {description && <p className="text-xs text-[#64748B] mt-0.5">{description}</p>}
           </div>
-          <button
+          <button data-icon-only="true"
+            type={institutionTheme ? "button" : undefined}
             onClick={onClose}
-            className="p-1.5 rounded-lg text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9] transition-colors cursor-pointer"
+            className={institutionTheme ? "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--admin-primary-btn,#F5A000)] bg-[var(--admin-primary-btn,#F5A000)] text-[var(--admin-primary-btn-text,#FFFFFF)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn,#F5A000)] focus-visible:ring-offset-2 hover:brightness-95 active:brightness-90" : "p-1.5 rounded-lg text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9] transition-colors cursor-pointer"}
             aria-label="Close"
           >
             <X className="w-5 h-5" />

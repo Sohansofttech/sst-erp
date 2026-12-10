@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState } from "react";
-import { Menu, School, LogOut, Calendar, ChevronDown, KeyRound } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { Menu, School, LogOut, Calendar, ChevronDown, KeyRound, User } from "lucide-react";
 import { NotificationDropdown } from "../shared/NotificationDropdown";
 import { Badge } from "../shared/Badge";
 import { ChangePasswordModal } from "../shared/ChangePasswordModal";
@@ -15,6 +16,7 @@ interface HeaderProps {
   userFullName?: string;
   userRole?: string;
   userEmail?: string;
+  userAvatarUrl?: string | null;
   institutionName?: string;
   institutionCode?: string | null;
   institutionLogo?: string | null;
@@ -29,6 +31,7 @@ export const Header: React.FC<HeaderProps> = ({
   userFullName = "User",
   userRole = "STUDENT",
   userEmail,
+  userAvatarUrl,
   institutionName = "Campus Portal",
   institutionCode,
   institutionLogo,
@@ -38,6 +41,30 @@ export const Header: React.FC<HeaderProps> = ({
   onMenuToggle,
 }) => {
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
+  const [isProfileMenuOpen, setIsProfileMenuOpen] = useState(false);
+  const [avatarOverride, setAvatarOverride] = useState<string | null | undefined>(undefined);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(event.target as Node)) {
+        setIsProfileMenuOpen(false);
+      }
+    };
+    const handleAvatarUpdated = (event: Event) => {
+      const customEvent = event as CustomEvent<{ avatarUrl?: string | null }>;
+      setAvatarOverride(customEvent.detail?.avatarUrl ?? null);
+    };
+    document.addEventListener("mousedown", handleOutsideClick);
+    window.addEventListener("studentAvatarUpdated", handleAvatarUpdated);
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      window.removeEventListener("studentAvatarUpdated", handleAvatarUpdated);
+    };
+  }, []);
+
+  const effectiveAvatarUrl =
+    avatarOverride !== undefined ? avatarOverride : userAvatarUrl;
 
   const handleLogout = async () => {
     try {
@@ -60,7 +87,7 @@ export const Header: React.FC<HeaderProps> = ({
     <header className="sticky top-0 z-30 flex items-center justify-between h-16 px-4 md:px-6 bg-[var(--portal-card-bg,#FFFFFF)] border-b border-[#E2E8F0] shadow-xs shrink-0">
       {/* Left side: Mobile Toggle & Institution Breadcrumb */}
       <div className="flex items-center gap-3">
-        <button
+        <button data-icon-only="true"
           onClick={onMenuToggle}
           className="p-2 rounded-lg text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9] transition-colors cursor-pointer lg:hidden"
           aria-label="Toggle Navigation"
@@ -130,43 +157,89 @@ export const Header: React.FC<HeaderProps> = ({
 
         <div className="h-6 w-px bg-[#E2E8F0] hidden sm:block" />
 
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-full bg-[var(--portal-sidebar-bg,#123B5A)] text-[var(--portal-sidebar-text,#FFFFFF)] flex items-center justify-center font-bold text-xs shadow-xs">
-            {userFullName
-              .split(" ")
-              .map((n) => n[0])
-              .join("")
-              .substring(0, 2)
-              .toUpperCase()}
-          </div>
-          <div className="hidden md:block text-left">
-            <p className="text-xs font-semibold text-[var(--portal-primary-text,#1E293B)] leading-tight">
-              {userFullName}
-            </p>
-            <p className="text-[11px] text-[var(--portal-secondary-text,#64748B)] truncate max-w-[150px]" title={userEmail || userRole.toLowerCase()}>
-              {userEmail || userRole.toLowerCase()}
-            </p>
-          </div>
-
+        <div className="relative" ref={profileMenuRef}>
           <button
-            onClick={() => setIsPasswordModalOpen(true)}
-            title="Change Password"
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] text-xs font-medium text-[var(--portal-secondary-text,#64748B)] hover:text-[var(--portal-sidebar-bg,#123B5A)] hover:bg-slate-50 hover:border-[#123B5A]/30 transition-colors ml-1 cursor-pointer"
-            aria-label="Change Password"
+            type="button"
+            onClick={() => setIsProfileMenuOpen((prev) => !prev)}
+            className="sst-btn-glass flex items-center gap-2 rounded-full border border-slate-200/80 px-2.5 py-1.5 text-left transition-all hover:-translate-y-0.5 active:scale-[0.985] cursor-pointer"
+            aria-haspopup="menu"
+            aria-expanded={isProfileMenuOpen}
+            aria-label="User Profile Menu"
           >
-            <KeyRound className="w-3.5 h-3.5 text-[var(--portal-accent,#F5A000)]" />
-            <span className="hidden sm:inline">Password</span>
+            <div className="w-8 h-8 rounded-full overflow-hidden bg-[var(--portal-sidebar-bg,#123B5A)] text-[var(--portal-sidebar-text,#FFFFFF)] flex items-center justify-center font-bold text-xs shadow-xs shrink-0">
+              {effectiveAvatarUrl ? (
+                <img
+                  src={effectiveAvatarUrl}
+                  alt={userFullName}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                userFullName
+                  .split(" ")
+                  .map((n) => n[0])
+                  .join("")
+                  .substring(0, 2)
+                  .toUpperCase()
+              )}
+            </div>
+            <div className="hidden md:block text-left">
+              <p className="text-xs font-semibold text-[var(--portal-primary-text,#1E293B)] leading-tight">
+                Hi, <span className="text-[#0EA5E9] font-bold">{userFullName}</span>
+              </p>
+              <p
+                className="text-[11px] text-[var(--portal-secondary-text,#64748B)] truncate max-w-[160px]"
+                title={userEmail || userRole.toLowerCase()}
+              >
+                {userEmail || userRole.toLowerCase()}
+              </p>
+            </div>
+            <ChevronDown className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
           </button>
 
-          <button
-            onClick={handleLogout}
-            title="Log Out"
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] text-xs font-medium text-[#64748B] hover:text-red-600 hover:bg-red-50 hover:border-red-200 transition-colors ml-1 cursor-pointer"
-            aria-label="Log Out"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Logout</span>
-          </button>
+          {isProfileMenuOpen && (
+            <div
+              role="menu"
+              className="absolute right-0 mt-2 w-52 rounded-xl bg-[#27323F] text-slate-100 shadow-xl border border-slate-700/80 py-1.5 z-50 animate-in fade-in"
+            >
+              <div className="px-3.5 py-2 border-b border-slate-700/80 md:hidden">
+                <p className="text-xs font-bold text-white truncate">Hi, {userFullName}</p>
+                <p className="text-[11px] text-slate-400 truncate">{userEmail || userRole.toLowerCase()}</p>
+              </div>
+              <Link
+                href={portalType === "PARENT" ? "/parent/dashboard" : "/student/profile"}
+                role="menuitem"
+                onClick={() => setIsProfileMenuOpen(false)}
+                className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-white/10 hover:text-white transition-colors"
+              >
+                <User className="w-3.5 h-3.5 text-[#38BDF8]" />
+                <span>My Profile</span>
+              </Link>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setIsProfileMenuOpen(false);
+                  setIsPasswordModalOpen(true);
+                }}
+                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium bg-transparent text-slate-200 hover:bg-white/10 hover:text-white text-left transition-colors cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-[#F5A000]" />
+                <span>Change Password</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setIsProfileMenuOpen(false);
+                  handleLogout();
+                }}
+                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium bg-transparent text-slate-200 hover:bg-red-500/20 hover:text-red-200 text-left transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5 text-slate-300" />
+                <span>Log Out</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
 

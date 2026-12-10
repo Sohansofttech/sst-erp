@@ -839,7 +839,7 @@ export default function DivisionsManagementPage() {
             </p>
           )}
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
+          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-gray-100">
             <Button
               variant="outline"
               size="sm"

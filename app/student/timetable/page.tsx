@@ -14,7 +14,7 @@ export default function TimetablePage() {
   const [viewMode, setViewMode] = useState<"DAILY" | "WEEKLY">("DAILY");
   const [selectedDay, setSelectedDay] = useState("MONDAY");
 
-  const days = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
+  const days = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
 
   const fetchTimetable = async () => {
     try {

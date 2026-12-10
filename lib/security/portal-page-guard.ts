@@ -35,6 +35,7 @@ export async function resolveServerPortalBranding(params: {
   role: string;
   institutionId?: string | null;
   fallbackName?: string | null;
+  avatarUrl?: string | null;
   jti?: string;
   iat?: number;
   exp?: number;
@@ -59,6 +60,7 @@ export async function resolveServerPortalBranding(params: {
       institutionName: resolved.displayName,
       institutionCode: resolved.code,
       institutionLogo: resolved.logoUrl,
+      avatarUrl: params.avatarUrl ?? null,
       themeConfig: resolved.themeConfig,
       sessionIdentity: getClientSessionIdentity({
         userId: params.userId,
@@ -98,6 +100,7 @@ export async function verifyPortalPageAccess(
           isActive: true,
           status: true,
           passwordHash: true,
+          avatarUrl: true,
         },
       }),
     computePasswordSignature,

@@ -228,7 +228,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                       </span>
                     </div>
                     {!item.isRead && (
-                      <button
+                      <button data-icon-only="true"
                         onClick={() => markRead(item.id)}
                         title="Mark as read"
                         className="p-1 text-[#788391] hover:text-[#16A34A] rounded transition-colors shrink-0 cursor-pointer"

@@ -1,0 +1,83 @@
+import { NextRequest, NextResponse } from "next/server";
+import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
+import { PERMISSIONS } from "@/lib/security/rbac";
+import {
+  getHostelBlocks,
+  createHostelBlock,
+  updateHostelBlock,
+  deleteHostelBlock,
+} from "@/lib/services/institution-admin.service";
+import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
+import { parsePaginationParams, buildPaginationMeta, PaginationValidationError } from "@/lib/pagination";
+
+export async function GET(req: NextRequest) {
+  try {
+    const { institutionId } = await resolveAdminContext(req, {
+      requiredPermission: PERMISSIONS.HOSTEL_READ,
+    });
+    await requireReadReq(req, institutionId);
+
+    const { page, take, skip } = parsePaginationParams(req.nextUrl.searchParams, {
+      defaultTake: 50,
+      maxTake: 100,
+    });
+
+    const blocks = await getHostelBlocks(institutionId);
+    const total = blocks.length;
+    const paginatedBlocks = blocks.slice(skip, skip + take);
+
+    return NextResponse.json({
+      success: true,
+      data: paginatedBlocks,
+      pagination: buildPaginationMeta(page, take, total),
+    });
+  } catch (error) {
+    if (error instanceof PaginationValidationError) {
+      return NextResponse.json({ success: false, error: error.message }, { status: 400 });
+    }
+    return handleAdminApiError(error);
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const { institutionId, userId } = await resolveAdminContext(req, {
+      requiredPermission: PERMISSIONS.HOSTEL_WRITE,
+    });
+    await requireWriteReq(req, institutionId);
+    const body = await req.json();
+
+    const { name, type, wardenUserId, address, phone } = body;
+
+    if (!name?.trim() || !type) {
+      return NextResponse.json(
+        { success: false, error: "Block name and type are required." },
+        { status: 400 }
+      );
+    }
+
+    if (!["BOYS", "GIRLS", "COED"].includes(type)) {
+      return NextResponse.json(
+        { success: false, error: "Invalid block type. Must be BOYS, GIRLS, or COED." },
+        { status: 400 }
+      );
+    }
+
+    const block = await createHostelBlock(institutionId, {
+      name: name.trim(),
+      type: type as "BOYS" | "GIRLS" | "COED",
+      wardenUserId: wardenUserId || undefined,
+      address: address?.trim() || undefined,
+      phone: phone?.trim() || undefined,
+      actorUserId: userId,
+    });
+
+    return NextResponse.json({
+      success: true,
+      message: "Hostel block created successfully.",
+      data: block,
+    });
+  } catch (error) {
+    return handleAdminApiError(error);
+  }
+}

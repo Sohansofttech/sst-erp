@@ -329,32 +329,32 @@ export default function AdminReportsPage() {
       </div>
 
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="inline-flex items-center gap-1.5 rounded-xl bg-[#F1F5F9] p-1.5 border border-[#E2E8F0]">
+        <div className="inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-xl bg-[#F1F5F9] p-1.5 border border-[#E2E8F0]">
           {canFinance && (
             <>
               <button
                 type="button"
                 onClick={() => handleTabChange("finance")}
-                className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
                   reportTab === "finance"
                     ? "bg-[#123B5A] text-white shadow-xs"
                     : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
                 }`}
               >
-                <TrendingUp className="w-3.5 h-3.5" />
-                Financial Reports
+                <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+                <span>Financial Reports</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleTabChange("daily")}
-                className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
                   reportTab === "daily"
                     ? "bg-[#123B5A] text-white shadow-xs"
                     : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
                 }`}
               >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                Daily Collection
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Daily Collection</span>
               </button>
             </>
           )}
@@ -362,14 +362,14 @@ export default function AdminReportsPage() {
             <button
               type="button"
               onClick={() => handleTabChange("expenses")}
-              className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+              className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
                 reportTab === "expenses"
                   ? "bg-[#123B5A] text-white shadow-xs"
                   : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
               }`}
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              Expense Reports
+              <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+              <span>Expense Reports</span>
             </button>
           )}
         </div>

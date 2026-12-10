@@ -977,15 +977,41 @@ async function main() {
   });
 
   // 14. CAMPUS SERVICES (HOSTEL & TRANSPORT)
+  const hostelBlockB = await prisma.hostelBlock.create({
+    data: {
+      institutionId: instApex.id,
+      name: "Kaveri Boys Residency Block B",
+      type: "BOYS",
+      phone: "+91 94441 22334",
+    },
+  });
+
+  const hostelRoomB304 = await prisma.hostelRoom.create({
+    data: {
+      institutionId: instApex.id,
+      blockId: hostelBlockB.id,
+      roomNumber: "B-304",
+      capacity: 2,
+      floor: 3,
+    },
+  });
+
+  const hostelBed1 = await prisma.hostelBed.create({
+    data: {
+      institutionId: instApex.id,
+      roomId: hostelRoomB304.id,
+      bedNumber: "Bed 1 (Window Side)",
+      status: "OCCUPIED",
+    },
+  });
+
   await prisma.hostelAllocation.create({
     data: {
       institutionId: instApex.id,
       studentId: student1.id,
-      hostelName: "Kaveri Boys Residency Block B",
-      roomNumber: "B-304",
-      bedNumber: "Bed 1 (Window Side)",
-      wardenName: "Mr. M. Narayanan",
-      wardenContact: "+91 94441 22334",
+      bedId: hostelBed1.id,
+      roomId: hostelRoomB304.id,
+      status: "ACTIVE",
     },
   });
 

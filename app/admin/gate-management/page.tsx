@@ -323,7 +323,7 @@ export default function GateManagementPage() {
             Real-time campus perimeter monitoring, visitor badge pass generation, entry/exit logs, and security staff management.
           </p>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <Button
             onClick={() => setIsStudentModalOpen(true)}
             variant="outline"
@@ -420,10 +420,10 @@ export default function GateManagementPage() {
       </div>
 
       {/* Tabs */}
-      <div className="flex border-b border-[#E2E8F0] gap-4">
+      <div className="flex gap-4 overflow-x-auto border-b border-[#E2E8F0]">
         <button
           onClick={() => setActiveTab("visitors")}
-          className={`pb-2.5 text-xs font-bold transition-colors cursor-pointer border-b-2 flex items-center gap-2 ${
+          className={`pb-2.5 text-xs font-bold transition-colors cursor-pointer border-b-2 flex shrink-0 items-center gap-2 whitespace-nowrap ${
             activeTab === "visitors"
               ? "border-[#F5A000] text-[#F5A000]"
               : "border-transparent text-[#64748B] hover:text-[#1E293B]"
@@ -438,7 +438,7 @@ export default function GateManagementPage() {
 
         <button
           onClick={() => setActiveTab("student_logs")}
-          className={`pb-2.5 text-xs font-bold transition-colors cursor-pointer border-b-2 flex items-center gap-2 ${
+          className={`pb-2.5 text-xs font-bold transition-colors cursor-pointer border-b-2 flex shrink-0 items-center gap-2 whitespace-nowrap ${
             activeTab === "student_logs"
               ? "border-[#F5A000] text-[#F5A000]"
               : "border-transparent text-[#64748B] hover:text-[#1E293B]"
@@ -453,7 +453,7 @@ export default function GateManagementPage() {
 
         <button
           onClick={() => setActiveTab("security_staff")}
-          className={`pb-2.5 text-xs font-bold transition-colors cursor-pointer border-b-2 flex items-center gap-2 ${
+          className={`pb-2.5 text-xs font-bold transition-colors cursor-pointer border-b-2 flex shrink-0 items-center gap-2 whitespace-nowrap ${
             activeTab === "security_staff"
               ? "border-[#7C3AED] text-[#7C3AED]"
               : "border-transparent text-[#64748B] hover:text-[#1E293B]"

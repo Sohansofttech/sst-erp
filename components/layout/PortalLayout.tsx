@@ -88,6 +88,7 @@ const PortalLayoutFrame: React.FC<PortalLayoutProps> = ({
         institutionCode: branding.institutionCode,
         institutionLogo: branding.institutionLogo,
         email: branding.email,
+        avatarUrl: branding.avatarUrl ?? null,
       }
     : null;
 
@@ -156,6 +157,7 @@ const PortalLayoutFrame: React.FC<PortalLayoutProps> = ({
           selectedChildId={currentChildId}
           userFullName={user?.fullName}
           userEmail={user?.email}
+          userAvatarUrl={user?.avatarUrl}
           institutionName={user?.institutionName}
           institutionLogo={user?.institutionLogo}
         />
@@ -169,6 +171,7 @@ const PortalLayoutFrame: React.FC<PortalLayoutProps> = ({
             userFullName={user?.fullName || "User"}
             userRole={effectiveRole}
             userEmail={user?.email}
+            userAvatarUrl={user?.avatarUrl}
             institutionName={user?.institutionName || "Campus Portal"}
             institutionCode={user?.institutionCode}
             institutionLogo={user?.institutionLogo}

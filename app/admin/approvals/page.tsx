@@ -66,7 +66,9 @@ export interface ImportedStudentApprovalRecord {
 }
 
 export default function ApprovalsPage() {
-  const [activeTab, setActiveTab] = useState<"APPROVALS" | "IMPORTED_STUDENTS">("APPROVALS");
+  const [activeTab, setActiveTab] = useState<
+    "APPROVALS" | "PROFILE_CORRECTIONS" | "IMPORTED_STUDENTS"
+  >("APPROVALS");
 
   // --- Bulk Imported Student Approvals State ---
   const [importedRecords, setImportedRecords] = useState<ImportedStudentApprovalRecord[]>([]);
@@ -125,7 +127,11 @@ export default function ApprovalsPage() {
   useEffect(() => {
     if (typeof window !== "undefined") {
       const tabParam = new URLSearchParams(window.location.search).get("tab");
-      if (tabParam === "IMPORTED_STUDENTS" || tabParam === "APPROVALS") {
+      if (
+        tabParam === "IMPORTED_STUDENTS" ||
+        tabParam === "APPROVALS" ||
+        tabParam === "PROFILE_CORRECTIONS"
+      ) {
         setActiveTab(tabParam);
       }
     }
@@ -135,6 +141,18 @@ export default function ApprovalsPage() {
   const [requests, setRequests] = useState<any[]>([]);
   const [loadingApprovals, setLoadingApprovals] = useState(true);
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [profileStatusFilter, setProfileStatusFilter] = useState("ALL");
+  const [profileCorrectionModal, setProfileCorrectionModal] = useState<{
+    isOpen: boolean;
+    request: any | null;
+    remarks: string;
+    submitting: boolean;
+  }>({
+    isOpen: false,
+    request: null,
+    remarks: "",
+    submitting: false,
+  });
   const [decisionModal, setDecisionModal] = useState<{
     isOpen: boolean;
     id: string;
@@ -284,6 +302,7 @@ export default function ApprovalsPage() {
       const data = await res.json();
       if (data.success) {
         setDecisionModal({ isOpen: false, id: "", status: "APPROVED", remarks: "" });
+        setProfileCorrectionModal({ isOpen: false, request: null, remarks: "", submitting: false });
         fetchRequests();
       } else {
         alert(data.error || "Decision processing failed.");
@@ -293,10 +312,34 @@ export default function ApprovalsPage() {
     }
   };
 
+  const handleProfileCorrectionDecision = async (status: "APPROVED" | "REJECTED") => {
+    if (!profileCorrectionModal.request) return;
+    setProfileCorrectionModal((prev) => ({ ...prev, submitting: true }));
+    try {
+      await handleDecision(
+        profileCorrectionModal.request.id,
+        status,
+        profileCorrectionModal.remarks.trim() || undefined,
+      );
+    } finally {
+      setProfileCorrectionModal((prev) => ({ ...prev, submitting: false }));
+    }
+  };
+
 
   const filteredRequests = requests.filter(
     (r) => statusFilter === "ALL" || r.status === statusFilter
   );
+
+  const profileCorrectionRequests = requests.filter(
+    (r) => r.requestType === "PROFILE_CORRECTION"
+  );
+  const filteredProfileCorrections = profileCorrectionRequests.filter(
+    (r) => profileStatusFilter === "ALL" || r.status === profileStatusFilter
+  );
+  const pendingProfileCorrectionCount = profileCorrectionRequests.filter(
+    (r) => r.status === "PENDING"
+  ).length;
 
   const pendingApprovalCount = requests.filter((r) => r.status === "PENDING").length;
 
@@ -304,13 +347,15 @@ export default function ApprovalsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Approvals"
-        subtitle="Adjudicate official campus leave requests and review bulk-imported students."
+        subtitle="Adjudicate official campus leave requests, student profile corrections, and bulk-imported students."
       />
 
       {/* Section Navigation Tabs */}
       <Tabs
         value={activeTab}
-        onValueChange={(val) => setActiveTab(val as "APPROVALS" | "IMPORTED_STUDENTS")}
+        onValueChange={(val) =>
+          setActiveTab(val as "APPROVALS" | "PROFILE_CORRECTIONS" | "IMPORTED_STUDENTS")
+        }
         className="w-full"
       >
         <TabsList>
@@ -321,6 +366,14 @@ export default function ApprovalsPage() {
             countLabel={pendingApprovalCount > 0 ? "pending" : undefined}
           >
             Administrative Approvals
+          </TabsTrigger>
+          <TabsTrigger
+            value="PROFILE_CORRECTIONS"
+            icon={<User />}
+            count={pendingProfileCorrectionCount > 0 ? pendingProfileCorrectionCount : undefined}
+            countLabel={pendingProfileCorrectionCount > 0 ? "pending" : undefined}
+          >
+            Student Profile Corrections
           </TabsTrigger>
           <TabsTrigger
             value="IMPORTED_STUDENTS"
@@ -520,6 +573,131 @@ export default function ApprovalsPage() {
                         </TableCell>
                       </TableRow>
                     ))
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* =========================================================================
+          TAB: STUDENT PROFILE CORRECTION REQUESTS
+      ========================================================================= */}
+      {activeTab === "PROFILE_CORRECTIONS" && (
+        <div className="space-y-6">
+          <Card className="border-[#E2E8F0] shadow-xs">
+            <CardHeader className="border-b border-[#F1F5F9] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <CardTitle className="text-base font-bold text-[#123B5A]">
+                  Student Profile Correction Requests
+                </CardTitle>
+                <p className="text-xs text-[#64748B] mt-0.5">
+                  Compare current student/guardian records with requested corrections before approving.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {["ALL", "PENDING", "APPROVED", "REJECTED"].map((statusKey) => (
+                  <Button
+                    key={statusKey}
+                    size="xs"
+                    variant={profileStatusFilter === statusKey ? "primary" : "outline"}
+                    onClick={() => setProfileStatusFilter(statusKey)}
+                  >
+                    {statusKey}
+                  </Button>
+                ))}
+              </div>
+            </CardHeader>
+            <CardContent className="p-0">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Student</TableHead>
+                    <TableHead>Requested Changes</TableHead>
+                    <TableHead>Reason</TableHead>
+                    <TableHead>Submitted</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead className="text-right">Action</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {loadingApprovals ? (
+                    <TableRow>
+                      <TableCell colSpan={6} className="text-center py-8 text-xs text-[#64748B]">
+                        Loading profile correction requests...
+                      </TableCell>
+                    </TableRow>
+                  ) : filteredProfileCorrections.length === 0 ? (
+                    <TableEmpty
+                      colSpan={6}
+                      message="No student profile correction requests match the selected status filter."
+                    />
+                  ) : (
+                    filteredProfileCorrections.map((req: any) => {
+                      const summary = req.profileCorrectionSummary;
+                      const changes = Array.isArray(summary?.changes) ? summary.changes : [];
+                      return (
+                        <TableRow key={req.id}>
+                          <TableCell>
+                            <p className="text-xs font-bold text-[#1E293B]">
+                              {req.studentProfile?.fullName || req.user?.fullName || "Student"}
+                            </p>
+                            <p className="text-[11px] text-[#64748B]">
+                              {req.studentProfile?.rollNumber || "—"}
+                              {req.studentProfile?.admissionNumber
+                                ? ` • ${req.studentProfile.admissionNumber}`
+                                : ""}
+                            </p>
+                          </TableCell>
+                          <TableCell>
+                            <p className="text-xs font-semibold text-[#123B5A]">
+                              {changes.length} field{changes.length === 1 ? "" : "s"}
+                            </p>
+                            <p className="text-[11px] text-[#64748B] truncate max-w-[240px]">
+                              {changes.map((c: any) => c.label).join(", ") || "Profile Update"}
+                            </p>
+                          </TableCell>
+                          <TableCell>
+                            <p className="text-xs text-[#334155] truncate max-w-[220px]">
+                              {summary?.reason || "—"}
+                            </p>
+                          </TableCell>
+                          <TableCell className="text-xs text-[#64748B]">
+                            {new Date(req.createdAt).toLocaleDateString("en-IN")}
+                          </TableCell>
+                          <TableCell>
+                            <Badge
+                              variant={
+                                req.status === "APPROVED"
+                                  ? "success"
+                                  : req.status === "REJECTED"
+                                    ? "error"
+                                    : "warning"
+                              }
+                            >
+                              {req.status}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <Button
+                              size="xs"
+                              variant={req.status === "PENDING" ? "primary" : "outline"}
+                              onClick={() =>
+                                setProfileCorrectionModal({
+                                  isOpen: true,
+                                  request: req,
+                                  remarks: req.adminRemarks || "",
+                                  submitting: false,
+                                })
+                              }
+                            >
+                              {req.status === "PENDING" ? "Review & Compare" : "View Details"}
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })
                   )}
                 </TableBody>
               </Table>
@@ -1054,6 +1232,182 @@ export default function ApprovalsPage() {
             </Button>
           </div>
         </div>
+      </Modal>
+
+      {/* =========================================================================
+          MODAL: PROFILE CORRECTION COMPARISON & DECISION
+      ========================================================================= */}
+      <Modal
+        isOpen={profileCorrectionModal.isOpen}
+        onClose={() =>
+          setProfileCorrectionModal({
+            isOpen: false,
+            request: null,
+            remarks: "",
+            submitting: false,
+          })
+        }
+        title="Review Student Profile Correction"
+      >
+        {profileCorrectionModal.request && (() => {
+          const req = profileCorrectionModal.request;
+          const summary = req.profileCorrectionSummary;
+          const changes = Array.isArray(summary?.changes) ? summary.changes : [];
+          const isPending = req.status === "PENDING";
+
+          return (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-[#1E293B]">
+                    {req.studentProfile?.fullName || req.user?.fullName || "Student"}
+                  </p>
+                  <p className="text-[11px] text-[#64748B]">
+                    Roll: {req.studentProfile?.rollNumber || "—"} • Adm:{" "}
+                    {req.studentProfile?.admissionNumber || "—"}
+                  </p>
+                  <p className="text-[11px] text-[#64748B]">
+                    Submitted: {new Date(req.createdAt).toLocaleString("en-IN")}
+                  </p>
+                </div>
+                <Badge
+                  variant={
+                    req.status === "APPROVED"
+                      ? "success"
+                      : req.status === "REJECTED"
+                        ? "error"
+                        : "warning"
+                  }
+                >
+                  {req.status}
+                </Badge>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 overflow-hidden">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-[#475569]">
+                    <tr>
+                      <th className="text-left px-3 py-2 font-semibold">Field</th>
+                      <th className="text-left px-3 py-2 font-semibold">Current Value</th>
+                      <th className="text-left px-3 py-2 font-semibold">Requested Value</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {changes.map((item: any) => (
+                      <tr key={item.key}>
+                        <td className="px-3 py-2 font-semibold text-[#1E293B]">
+                          {item.label}
+                          <span className="block text-[10px] font-normal text-[#64748B]">
+                            {item.section}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-[#64748B] break-words">
+                          {item.currentValue || "—"}
+                        </td>
+                        <td className="px-3 py-2 font-semibold text-[#0284C7] break-words">
+                          {item.requestedValue}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 p-3 bg-white space-y-1.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+                  Student Reason
+                </p>
+                <p className="text-xs text-[#1E293B]">{summary?.reason || "—"}</p>
+                {summary?.supportingDocument?.fileUrl && (
+                  <div className="pt-1">
+                    <a
+                      href={summary.supportingDocument.fileUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      download={summary.supportingDocument.fileName}
+                      className="text-xs font-semibold text-[#0284C7] hover:underline"
+                    >
+                      View Supporting Document ({summary.supportingDocument.fileName})
+                    </a>
+                  </div>
+                )}
+              </div>
+
+              {isPending ? (
+                <div className="space-y-3">
+                  <div>
+                    <label className="text-xs font-semibold text-[#1E293B] block mb-1">
+                      Admin Remarks
+                    </label>
+                    <Input
+                      value={profileCorrectionModal.remarks}
+                      onChange={(e) =>
+                        setProfileCorrectionModal((prev) => ({
+                          ...prev,
+                          remarks: e.target.value,
+                        }))
+                      }
+                      placeholder="Enter verification notes or rejection reason..."
+                    />
+                  </div>
+                  <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                    <Button
+                      variant="outline"
+                      disabled={profileCorrectionModal.submitting}
+                      onClick={() =>
+                        setProfileCorrectionModal({
+                          isOpen: false,
+                          request: null,
+                          remarks: "",
+                          submitting: false,
+                        })
+                      }
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      variant="destructive"
+                      isLoading={profileCorrectionModal.submitting}
+                      onClick={() => handleProfileCorrectionDecision("REJECTED")}
+                    >
+                      Reject Request
+                    </Button>
+                    <Button
+                      variant="primary"
+                      isLoading={profileCorrectionModal.submitting}
+                      onClick={() => handleProfileCorrectionDecision("APPROVED")}
+                    >
+                      Approve Request
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 text-xs space-y-1">
+                  <p className="font-semibold text-[#1E293B]">
+                    Reviewed By:{" "}
+                    <span className="font-normal text-[#475569]">
+                      {req.reviewedByUser?.fullName || "Administration"}
+                    </span>
+                  </p>
+                  {req.reviewedAt && (
+                    <p className="font-semibold text-[#1E293B]">
+                      Reviewed At:{" "}
+                      <span className="font-normal text-[#475569]">
+                        {new Date(req.reviewedAt).toLocaleString("en-IN")}
+                      </span>
+                    </p>
+                  )}
+                  <p className="font-semibold text-[#1E293B]">
+                    Admin Remarks:{" "}
+                    <span className="font-normal text-[#475569]">
+                      {req.adminRemarks || "—"}
+                    </span>
+                  </p>
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </Modal>
 
       {/* =========================================================================

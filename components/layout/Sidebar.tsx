@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
@@ -39,6 +39,7 @@ interface SidebarProps {
   userEmail?: string;
   institutionName?: string;
   institutionLogo?: string | null;
+  userAvatarUrl?: string | null;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -49,6 +50,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   userEmail,
   institutionName: propInstitutionName,
   institutionLogo,
+  userAvatarUrl,
 }) => {
   const pathname = usePathname();
   const router = useRouter();
@@ -58,6 +60,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
     fullName: userFullName || "User",
     email: userEmail || "user@campus.portal",
   };
+  const [avatarOverride, setAvatarOverride] = useState<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    const handleAvatarUpdated = (event: Event) => {
+      const customEvent = event as CustomEvent<{ avatarUrl?: string | null }>;
+      setAvatarOverride(customEvent.detail?.avatarUrl ?? null);
+    };
+    window.addEventListener("studentAvatarUpdated", handleAvatarUpdated);
+    return () => {
+      window.removeEventListener("studentAvatarUpdated", handleAvatarUpdated);
+    };
+  }, []);
+
+  const effectiveAvatarUrl =
+    avatarOverride !== undefined ? avatarOverride : userAvatarUrl;
 
   const isParent = userRole === "PARENT";
   const isInstitutionAdmin = userRole === "INSTITUTION_ADMIN";
@@ -66,7 +83,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Role-Aware Navigation: Separated Parent-Specific vs Student-Specific routes
   const studentNavItems = [
     { label: "Dashboard", href: "/student/dashboard", icon: LayoutDashboard },
-    { label: "Student Profile", href: "/student/profile", icon: User },
     { label: "Academic History", href: "/student/academic-history", icon: GraduationCap },
     { label: "Timetable", href: "/student/timetable", icon: Calendar },
     { label: "Attendance & In/Out", href: "/student/attendance", icon: CheckCircle2 },
@@ -193,7 +209,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="text-[10px] font-semibold bg-white/15 text-inherit border border-white/20 px-1.5 py-0.5 rounded">
               {isInstitutionAdmin ? "Institution Admin" : isSecurity ? "Security" : isParent ? "Parent" : "Student"}
             </span>
-            <button
+            <button data-icon-only="true"
               onClick={onClose}
               className="p-1 text-white/70 hover:text-white lg:hidden rounded-lg shrink-0 ml-1"
               aria-label="Close sidebar"
@@ -206,7 +222,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* User Profile Card */}
         <div className="p-2.5 mx-3 my-2.5 rounded-lg bg-white/[0.08] border border-white/15 flex items-center gap-2.5 shrink-0">
           <div className="relative w-8 h-8 rounded-full bg-white/10 border border-white/20 flex items-center justify-center text-[var(--portal-accent,#F5A000)] font-bold text-xs shrink-0 shadow-xs">
-            {userInfo.fullName
+            {effectiveAvatarUrl ? (
+              <img
+                src={effectiveAvatarUrl}
+                alt={userInfo.fullName}
+                className="w-full h-full object-cover rounded-full"
+              />
+            ) : userInfo.fullName
               ? userInfo.fullName
                   .split(" ")
                   .map((n) => n[0])
