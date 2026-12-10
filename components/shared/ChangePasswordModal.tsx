@@ -9,12 +9,14 @@ interface ChangePasswordModalProps {
   isOpen: boolean;
   onClose: () => void;
   isMandatory?: boolean;
+  institutionTheme?: boolean;
 }
 
 export function ChangePasswordModal({
   isOpen,
   onClose,
   isMandatory = false,
+  institutionTheme = false,
 }: ChangePasswordModalProps) {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -105,15 +107,15 @@ export function ChangePasswordModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-      <div className="relative w-full max-w-md bg-white rounded-2xl border border-[#E5E9EF] shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+      <div className={`relative w-full max-w-md bg-white rounded-2xl border border-[#E5E9EF] shadow-2xl animate-in fade-in zoom-in-95 duration-150 ${institutionTheme ? "max-h-[calc(100dvh-2rem)] overflow-y-auto" : "overflow-hidden"}`}>
         {/* Modal Header */}
-        <div className="flex items-center justify-between px-6 py-5 border-b border-[#E5E9EF] bg-slate-50/50">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 text-[#F5A000] flex items-center justify-center">
+        <div className={`flex items-center justify-between ${institutionTheme ? "gap-3 px-4 sm:px-6" : "px-6"} py-5 border-b border-[#E5E9EF] ${institutionTheme ? "bg-[color-mix(in_srgb,var(--admin-primary-btn,#F5A000)_8%,white)]" : "bg-slate-50/50"}`}>
+          <div className={`flex items-center gap-3 ${institutionTheme ? "min-w-0" : ""}`}>
+            <div className={`w-10 h-10 rounded-xl border flex items-center justify-center ${institutionTheme ? "shrink-0 bg-[color-mix(in_srgb,var(--admin-primary-btn,#F5A000)_10%,white)] border-[color-mix(in_srgb,var(--admin-primary-btn,#F5A000)_30%,white)] text-[var(--admin-primary-btn,#F5A000)]" : "bg-amber-50 border-amber-200 text-[#F5A000]"}`}>
               <Lock className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-[#202936]">
+              <h3 className={`text-base font-bold ${institutionTheme ? "text-[var(--admin-text-primary,#202936)]" : "text-[#202936]"}`}>
                 {isMandatory ? "Action Required: Update Password" : "Change Password"}
               </h3>
               <p className="text-xs text-[#788391]">
@@ -125,8 +127,10 @@ export function ChangePasswordModal({
           </div>
           {!isMandatory && (
             <button data-icon-only="true"
+              type={institutionTheme ? "button" : undefined}
               onClick={onClose}
-              className="p-1 text-[#788391] hover:text-[#202936] rounded-lg transition-colors cursor-pointer"
+              aria-label={institutionTheme ? "Close change password dialog" : undefined}
+              className={institutionTheme ? "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--admin-primary-btn,#F5A000)] bg-[var(--admin-primary-btn,#F5A000)] text-[var(--admin-primary-btn-text,#FFFFFF)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn,#F5A000)] focus-visible:ring-offset-2 hover:brightness-95 active:brightness-90" : "p-1 text-[#788391] hover:text-[#202936] rounded-lg transition-colors cursor-pointer"}
             >
               <X className="w-5 h-5" />
             </button>
@@ -162,7 +166,7 @@ export function ChangePasswordModal({
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
                   placeholder="Enter current password"
-                  className="w-full h-10 px-3.5 pr-10 text-xs rounded-xl border border-[#E5E9EF] bg-slate-50/50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F5A000]/30 focus:border-[#F5A000] text-[#202936]"
+                  className={`w-full h-10 px-3.5 pr-10 text-xs rounded-xl border border-[#E5E9EF] bg-slate-50/50 focus:bg-white focus:outline-none focus:ring-2 text-[#202936] ${institutionTheme ? "focus:ring-[color-mix(in_srgb,var(--admin-primary-btn,#F5A000)_30%,transparent)] focus:border-[var(--admin-primary-btn,#F5A000)]" : "focus:ring-[#F5A000]/30 focus:border-[#F5A000]"}`}
                   required
                 />
                 <button
@@ -188,7 +192,7 @@ export function ChangePasswordModal({
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="At least 8 chars, uppercase, number & symbol"
-                className="w-full h-10 px-3.5 pr-10 text-xs rounded-xl border border-[#E5E9EF] bg-slate-50/50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F5A000]/30 focus:border-[#F5A000] text-[#202936]"
+                className={`w-full h-10 px-3.5 pr-10 text-xs rounded-xl border border-[#E5E9EF] bg-slate-50/50 focus:bg-white focus:outline-none focus:ring-2 text-[#202936] ${institutionTheme ? "focus:ring-[color-mix(in_srgb,var(--admin-primary-btn,#F5A000)_30%,transparent)] focus:border-[var(--admin-primary-btn,#F5A000)]" : "focus:ring-[#F5A000]/30 focus:border-[#F5A000]"}`}
                 required
               />
               <button
@@ -256,7 +260,7 @@ export function ChangePasswordModal({
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Re-enter new password"
-                className="w-full h-10 px-3.5 pr-10 text-xs rounded-xl border border-[#E5E9EF] bg-slate-50/50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#F5A000]/30 focus:border-[#F5A000] text-[#202936]"
+                className={`w-full h-10 px-3.5 pr-10 text-xs rounded-xl border border-[#E5E9EF] bg-slate-50/50 focus:bg-white focus:outline-none focus:ring-2 text-[#202936] ${institutionTheme ? "focus:ring-[color-mix(in_srgb,var(--admin-primary-btn,#F5A000)_30%,transparent)] focus:border-[var(--admin-primary-btn,#F5A000)]" : "focus:ring-[#F5A000]/30 focus:border-[#F5A000]"}`}
                 required
               />
               <button
@@ -289,6 +293,7 @@ export function ChangePasswordModal({
               type="submit"
               variant="primary"
               size="sm"
+              className={institutionTheme ? "!bg-[var(--admin-primary-btn,#F5A000)] !text-[var(--admin-primary-btn-text,#FFFFFF)] hover:!opacity-90 focus-visible:!ring-[var(--admin-primary-btn,#F5A000)]" : ""}
               isLoading={isLoading}
               disabled={isLoading || !minLength || !matches}
               icon={<ShieldCheck className="w-3.5 h-3.5" />}
