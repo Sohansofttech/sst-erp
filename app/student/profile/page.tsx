@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { PortalLayout } from "@/components/layout/PortalLayout";
@@ -76,8 +76,8 @@ export default function StudentProfilePage() {
     try {
       setLoading(true);
       const [profileRes, requestsRes] = await Promise.all([
-        fetch("/api/student/profile", { credentials: "include" }).then((r) => r.json()),
-        fetch("/api/student/profile/requests", { credentials: "include" }).then((r) => r.json()),
+        fetch("/api/student/profile", { credentials: "include", cache: "no-store" }).then((r) => r.json()),
+        fetch("/api/student/profile/requests", { credentials: "include", cache: "no-store" }).then((r) => r.json()),
       ]);
 
       if (profileRes.success) setStudent(profileRes.data);
@@ -216,6 +216,15 @@ export default function StudentProfilePage() {
       setSubmitting(false);
     }
   };
+
+  const handleCloseCorrectionModal = useCallback(() => {
+    setIsModalOpen(false);
+  }, []);
+
+  const currentProfileValues = useMemo(
+    () => buildStudentCurrentValues(student),
+    [student],
+  );
 
   const guardianLinks: any[] = useMemo(
     () => (Array.isArray(student?.guardianLinks) ? student.guardianLinks : []),
@@ -953,13 +962,10 @@ export default function StudentProfilePage() {
       {/* Correction Request Modal */}
       <Modal
         isOpen={isModalOpen}
-        onClose={() => setIsModalOpen(false)}
+        onClose={handleCloseCorrectionModal}
         title="Request Profile Correction"
       >
-        {(() => {
-          const current = buildStudentCurrentValues(student);
-          return (
-            <form onSubmit={handleSubmitCorrection} className="space-y-5 max-h-[75vh] overflow-y-auto pr-1">
+        <form onSubmit={handleSubmitCorrection} className="space-y-5 max-h-[75vh] overflow-y-auto pr-1">
               <p className="text-xs text-[#64748B]">
                 Fill only the fields you want to update. All changes require Institution Admin approval before official records are updated.
               </p>
@@ -980,7 +986,7 @@ export default function StudentProfilePage() {
                     <div className="flex items-center justify-between gap-2">
                       <label className="text-xs font-semibold text-[#1E293B]">Blood Group</label>
                       <span className="text-[10px] text-[#64748B]">
-                        Current: {current.proposedBloodGroup || "—"}
+                        Current: {currentProfileValues.proposedBloodGroup || "—"}
                       </span>
                     </div>
                     <select
@@ -1000,8 +1006,8 @@ export default function StudentProfilePage() {
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <label className="text-xs font-semibold text-[#1E293B]">Email Address</label>
-                      <span className="text-[10px] text-[#64748B] truncate max-w-[140px]" title={current.proposedEmail || "—"}>
-                        Current: {current.proposedEmail || "—"}
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[140px]" title={currentProfileValues.proposedEmail || "—"}>
+                        Current: {currentProfileValues.proposedEmail || "—"}
                       </span>
                     </div>
                     <input
@@ -1017,7 +1023,7 @@ export default function StudentProfilePage() {
                     <div className="flex items-center justify-between gap-2">
                       <label className="text-xs font-semibold text-[#1E293B]">Phone Number</label>
                       <span className="text-[10px] text-[#64748B]">
-                        Current: {current.proposedPhone || "—"}
+                        Current: {currentProfileValues.proposedPhone || "—"}
                       </span>
                     </div>
                     <input
@@ -1033,7 +1039,7 @@ export default function StudentProfilePage() {
                     <div className="flex items-center justify-between gap-2">
                       <label className="text-xs font-semibold text-[#1E293B]">Emergency Phone</label>
                       <span className="text-[10px] text-[#64748B]">
-                        Current: {current.proposedEmergencyPhone || "—"}
+                        Current: {currentProfileValues.proposedEmergencyPhone || "—"}
                       </span>
                     </div>
                     <input
@@ -1048,8 +1054,8 @@ export default function StudentProfilePage() {
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <label className="text-xs font-semibold text-[#1E293B]">Residential Address</label>
-                      <span className="text-[10px] text-[#64748B] truncate max-w-[140px]" title={current.proposedAddressLine || "—"}>
-                        Current: {current.proposedAddressLine || "—"}
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[140px]" title={currentProfileValues.proposedAddressLine || "—"}>
+                        Current: {currentProfileValues.proposedAddressLine || "—"}
                       </span>
                     </div>
                     <input
@@ -1072,8 +1078,8 @@ export default function StudentProfilePage() {
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-1">
                       <label className="text-xs font-semibold text-[#1E293B]">Father&apos;s Name</label>
-                      <span className="text-[10px] text-[#64748B] truncate max-w-[90px]" title={current.proposedFatherName || "—"}>
-                        {current.proposedFatherName || "—"}
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[90px]" title={currentProfileValues.proposedFatherName || "—"}>
+                        {currentProfileValues.proposedFatherName || "—"}
                       </span>
                     </div>
                     <input
@@ -1088,7 +1094,7 @@ export default function StudentProfilePage() {
                     <div className="flex items-center justify-between gap-1">
                       <label className="text-xs font-semibold text-[#1E293B]">Father&apos;s Phone</label>
                       <span className="text-[10px] text-[#64748B] truncate max-w-[90px]">
-                        {current.proposedFatherPhone || "—"}
+                        {currentProfileValues.proposedFatherPhone || "—"}
                       </span>
                     </div>
                     <input
@@ -1102,8 +1108,8 @@ export default function StudentProfilePage() {
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-1">
                       <label className="text-xs font-semibold text-[#1E293B]">Father&apos;s Email</label>
-                      <span className="text-[10px] text-[#64748B] truncate max-w-[90px]" title={current.proposedFatherEmail || "—"}>
-                        {current.proposedFatherEmail || "—"}
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[90px]" title={currentProfileValues.proposedFatherEmail || "—"}>
+                        {currentProfileValues.proposedFatherEmail || "—"}
                       </span>
                     </div>
                     <input
@@ -1118,8 +1124,8 @@ export default function StudentProfilePage() {
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-1">
                       <label className="text-xs font-semibold text-[#1E293B]">Mother&apos;s Name</label>
-                      <span className="text-[10px] text-[#64748B] truncate max-w-[90px]" title={current.proposedMotherName || "—"}>
-                        {current.proposedMotherName || "—"}
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[90px]" title={currentProfileValues.proposedMotherName || "—"}>
+                        {currentProfileValues.proposedMotherName || "—"}
                       </span>
                     </div>
                     <input
@@ -1134,7 +1140,7 @@ export default function StudentProfilePage() {
                     <div className="flex items-center justify-between gap-1">
                       <label className="text-xs font-semibold text-[#1E293B]">Mother&apos;s Phone</label>
                       <span className="text-[10px] text-[#64748B] truncate max-w-[90px]">
-                        {current.proposedMotherPhone || "—"}
+                        {currentProfileValues.proposedMotherPhone || "—"}
                       </span>
                     </div>
                     <input
@@ -1148,8 +1154,8 @@ export default function StudentProfilePage() {
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-1">
                       <label className="text-xs font-semibold text-[#1E293B]">Mother&apos;s Email</label>
-                      <span className="text-[10px] text-[#64748B] truncate max-w-[90px]" title={current.proposedMotherEmail || "—"}>
-                        {current.proposedMotherEmail || "—"}
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[90px]" title={currentProfileValues.proposedMotherEmail || "—"}>
+                        {currentProfileValues.proposedMotherEmail || "—"}
                       </span>
                     </div>
                     <input
@@ -1173,7 +1179,7 @@ export default function StudentProfilePage() {
                     <div className="flex items-center justify-between gap-1">
                       <label className="text-xs font-semibold text-[#1E293B]">Guardian Name</label>
                       <span className="text-[10px] text-[#64748B] truncate max-w-[120px]">
-                        Current: {current.proposedGuardianName || "—"}
+                        Current: {currentProfileValues.proposedGuardianName || "—"}
                       </span>
                     </div>
                     <input
@@ -1188,7 +1194,7 @@ export default function StudentProfilePage() {
                     <div className="flex items-center justify-between gap-1">
                       <label className="text-xs font-semibold text-[#1E293B]">Relationship</label>
                       <span className="text-[10px] text-[#64748B]">
-                        Current: {current.proposedGuardianRelationship || "—"}
+                        Current: {currentProfileValues.proposedGuardianRelationship || "—"}
                       </span>
                     </div>
                     <input
@@ -1205,7 +1211,7 @@ export default function StudentProfilePage() {
                     <div className="flex items-center justify-between gap-1">
                       <label className="text-xs font-semibold text-[#1E293B]">Guardian Phone</label>
                       <span className="text-[10px] text-[#64748B]">
-                        Current: {current.proposedGuardianPhone || "—"}
+                        Current: {currentProfileValues.proposedGuardianPhone || "—"}
                       </span>
                     </div>
                     <input
@@ -1220,7 +1226,7 @@ export default function StudentProfilePage() {
                     <div className="flex items-center justify-between gap-1">
                       <label className="text-xs font-semibold text-[#1E293B]">Guardian Email</label>
                       <span className="text-[10px] text-[#64748B] truncate max-w-[120px]">
-                        Current: {current.proposedGuardianEmail || "—"}
+                        Current: {currentProfileValues.proposedGuardianEmail || "—"}
                       </span>
                     </div>
                     <input
@@ -1273,7 +1279,7 @@ export default function StudentProfilePage() {
                   type="button"
                   variant="outline"
                   disabled={submitting}
-                  onClick={() => setIsModalOpen(false)}
+                  onClick={handleCloseCorrectionModal}
                 >
                   Cancel
                 </Button>
@@ -1282,8 +1288,6 @@ export default function StudentProfilePage() {
                 </Button>
               </div>
             </form>
-          );
-        })()}
       </Modal>
     </PortalLayout>
   );

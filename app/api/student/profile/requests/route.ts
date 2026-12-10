@@ -130,10 +130,17 @@ export async function GET(req: NextRequest) {
       summary: parseProfileCorrectionSummary(r.requestedDataJson),
     }));
 
-    return NextResponse.json({
-      success: true,
-      data: sanitized,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        data: sanitized,
+      },
+      {
+        headers: {
+          "Cache-Control": "private, no-cache, no-store, must-revalidate",
+        },
+      },
+    );
   } catch (err: any) {
     const status =
       err instanceof UnauthorizedError ? 401 : err instanceof ForbiddenError ? 403 : 500;
@@ -152,7 +159,7 @@ export async function POST(req: NextRequest) {
         institutionId: session.institutionId,
       },
       include: {
-        user: { select: { email: true } },
+        user: { select: { email: true, phone: true } },
         guardianLinks: {
           include: {
             guardianAccount: {

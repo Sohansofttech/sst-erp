@@ -35,7 +35,7 @@ export const Modal: React.FC<ModalProps> = ({
 
       // Focus first interactive element or modal container when modal opens
       const focusTimer = setTimeout(() => {
-        if (modalRef.current) {
+        if (modalRef.current && !modalRef.current.contains(document.activeElement)) {
           const focusable = modalRef.current.querySelectorAll<HTMLElement>(
             'input, select, textarea, button, [href], [tabindex]:not([tabindex="-1"])'
           );
