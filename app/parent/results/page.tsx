@@ -6,12 +6,15 @@ import { Card } from "@/components/shared/Card";
 import { StatCard } from "@/components/shared/StatCard";
 import { Badge } from "@/components/shared/Badge";
 import { Table } from "@/components/shared/Table";
-import { Award, CheckCircle2, ShieldCheck } from "lucide-react";
+import { ReportCardPreviewModal } from "@/components/shared/ReportCardPreviewModal";
+import type { StudentReportCard } from "@/types/teacher";
+import { Award, CheckCircle2, Download, Eye, FileText, ShieldCheck } from "lucide-react";
 
 export default function ParentResultsPage() {
   const [selectedChildId, setSelectedChildId] = useState("");
   const [examData, setExamData] = useState<any>(null);
   const [iaData, setIaData] = useState<any>(null);
+  const [selectedReportCard, setSelectedReportCard] = useState<StudentReportCard | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -59,7 +62,7 @@ export default function ParentResultsPage() {
     }
   }, [selectedChildId]);
 
-  const { results, cgpa, schedules, supplementaryExams } = examData || {};
+  const { results, reportCards, cgpa, institutionName } = examData || {};
   const { subjectWise } = iaData || {};
 
   return (
@@ -117,6 +120,81 @@ export default function ParentResultsPage() {
           </div>
 
           <div className="space-y-6">
+            {/* Official Published Report Cards */}
+            <Card title="Published Report Cards & Class Teacher Remarks">
+              {!reportCards || reportCards.length === 0 ? (
+                <div className="p-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-xs text-[#64748B] flex items-center gap-2.5">
+                  <FileText className="w-4 h-4 text-[#123B5A] shrink-0" />
+                  <span>
+                    No official report cards published yet for this student.
+                  </span>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {reportCards.map((rc: StudentReportCard) => (
+                    <div
+                      key={rc.id}
+                      className="p-4 rounded-xl border border-[#E2E8F0] bg-white shadow-xs flex flex-col justify-between gap-3"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="text-sm font-bold text-[#123B5A]">{rc.examName}</p>
+                            <p className="text-xs text-[#64748B]">
+                              {rc.className}-{rc.section} · AY {rc.academicYearName}
+                            </p>
+                          </div>
+                          <Badge variant={rc.totals.resultStatus === "PASS" ? "success" : "warning"} size="sm">
+                            {rc.totals.resultStatus}
+                          </Badge>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] p-2.5 text-xs">
+                          <div>
+                            <span className="text-[10px] text-[#64748B] block">Total</span>
+                            <span className="font-bold text-[#123B5A]">
+                              {rc.totals.obtainedMarks}/{rc.totals.maxMarks}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] text-[#64748B] block">% / Grade</span>
+                            <span className="font-bold text-[#123B5A]">
+                              {rc.totals.percentage}% ({rc.totals.overallGrade})
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] text-[#64748B] block">Standing</span>
+                            <span className="font-bold text-[#123B5A]">{rc.standingTag}</span>
+                          </div>
+                        </div>
+                        <p className="text-xs text-[#475569] italic bg-[#FFFBEB] border border-[#FDE68A] rounded-lg p-2.5">
+                          &ldquo;{rc.classTeacherRemark || "Consistent progress."}&rdquo;
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E2E8F0]">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedReportCard(rc)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-[#123B5A] text-white hover:bg-[#1B4D70] cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          View Report Card
+                        </button>
+                        <a
+                          href={`/api/student/report-card/pdf?studentId=${encodeURIComponent(selectedChildId)}&examScheduleId=${encodeURIComponent(rc.examScheduleId)}&download=1`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-[#F5A000] text-[#123B5A] hover:bg-[#E09200]"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Download PDF
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+
             {/* Exam results */}
             <Card title="Published Examination Grades & Performance">
               <Table
@@ -170,6 +248,17 @@ export default function ParentResultsPage() {
           </div>
         </>
       )}
+      <ReportCardPreviewModal
+        open={Boolean(selectedReportCard)}
+        onOpenChange={(open) => !open && setSelectedReportCard(null)}
+        reportCard={selectedReportCard}
+        institutionName={institutionName || "Campus Institution"}
+        pdfUrl={
+          selectedReportCard && selectedChildId
+            ? `/api/student/report-card/pdf?studentId=${encodeURIComponent(selectedChildId)}&examScheduleId=${encodeURIComponent(selectedReportCard.examScheduleId)}&download=1`
+            : null
+        }
+      />
     </PortalLayout>
   );
 }

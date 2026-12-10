@@ -60,6 +60,9 @@ export function ClassTeacherDashboardClient({
   const [leaveRequests, setLeaveRequests] = React.useState<StudentLeaveRequest[]>(
     initialData?.leaveRequests ?? []
   )
+  const [sectionResultSummary, setSectionResultSummary] = React.useState(
+    initialData?.sectionResultSummary ?? null
+  )
   const [loading, setLoading] = React.useState(!initialData)
   const [error, setError] = React.useState<string | null>(null)
 
@@ -67,9 +70,14 @@ export function ClassTeacherDashboardClient({
     setLoading(true)
     setError(null)
     try {
-      const { students: roster, leaveRequests: leaves } = await getClassTeacherDashboardData(slug)
+      const {
+        students: roster,
+        leaveRequests: leaves,
+        sectionResultSummary: secSummary,
+      } = await getClassTeacherDashboardData(slug)
       setStudents(roster)
       setLeaveRequests(leaves)
+      setSectionResultSummary(secSummary ?? null)
     } catch (err: any) {
       setError(err?.message || "Failed to load homeroom section data.")
     } finally {
@@ -343,7 +351,7 @@ export function ClassTeacherDashboardClient({
             </div>
             <div>
               <p className="font-bold text-sm text-[#202936]">Roster Directory</p>
-              <p className="text-xs text-[#788391]">All 18 students & contacts</p>
+              <p className="text-xs text-[#788391]">{students.length} students &amp; contacts</p>
             </div>
           </div>
           <Button asChild variant="outline" className="mt-4 w-full rounded-xl border-[#E5E9EF] text-xs font-bold text-[#123B5A] hover:bg-[#EEF1F5]">
@@ -357,12 +365,16 @@ export function ClassTeacherDashboardClient({
               <FileBarChart2 className="size-5" />
             </div>
             <div>
-              <p className="font-bold text-sm text-[#202936]">Section Remarks</p>
-              <p className="text-xs text-[#788391]">Assign term recommendations</p>
+              <p className="font-bold text-sm text-[#202936]">Section Results &amp; Report Cards</p>
+              <p className="text-xs text-[#788391]">
+                {sectionResultSummary
+                  ? `${sectionResultSummary.subjectsReadyCount}/${sectionResultSummary.totalSubjectsCount} subjects · ${sectionResultSummary.status.toUpperCase()}`
+                  : "Compile all subjects, remarks & submit to HoD"}
+              </p>
             </div>
           </div>
           <Button asChild variant="outline" className="mt-4 w-full rounded-xl border-[#E5E9EF] text-xs font-bold text-[#123B5A] hover:bg-[#EEF1F5]">
-            <Link href={`${base}/recommendations`} prefetch={false}>Open Recommendations</Link>
+            <Link href={`${base}/results`} prefetch={false}>Open Section Results</Link>
           </Button>
         </Card>
 

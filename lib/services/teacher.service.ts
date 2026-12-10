@@ -57,6 +57,10 @@ import type {
   ResultMarkRow,
   SaveIAMarksInput,
   SaveResultMarksInput,
+  SectionExamOption,
+  SectionResultAuditEntry,
+  SectionResultCompilation,
+  SectionResultStatus,
   StandingTag,
   StudentLeaveRequest,
   StudentLogReview,
@@ -81,6 +85,14 @@ import { getSession } from "@/lib/auth/session"
 import type { TeacherRole } from "@/lib/auth/roles"
 import { calculateAttendance, RawAttendanceRecord } from "@/lib/services/attendance-calculator"
 import { notifyStudentAndParents, sendNotification } from "@/lib/services/notification.service"
+import { recordAudit } from "@/lib/services/audit.service"
+import {
+  compileSectionResultData,
+  makeSectionResultKey,
+  normalizeSectionStatus,
+  parseSectionResultKey,
+  reconcileRegisterStatuses,
+} from "@/lib/services/section-results.service"
 import { after } from "next/server"
 import { getTeacherAssignedDivisions } from "@/lib/auth/teacher-divisions"
 import { invalidateTeacherLayoutCache } from "@/lib/cache/layout-cache"
@@ -414,7 +426,12 @@ export async function checkTeacherSectionAllocation(
   sectionId: string
 ): Promise<boolean> {
   if (resolved.isAdmin) return true
-  if (resolved.activeRole === "hod" || resolved.availableRoles?.includes("hod")) return true
+  if (
+    resolved.activeRole === "hod" ||
+    (!resolved.activeRole && resolved.availableRoles?.includes("hod"))
+  ) {
+    return true
+  }
 
   const { semester, section } = parseSectionId(sectionId)
 
@@ -5387,18 +5404,18 @@ export async function getResultEntries(): Promise<ResultEntry[]> {
       prisma.approval_requests.findMany({
         where: {
           institutionId: activeTenantId,
-          requestType: { in: ["RESULT_MODERATION", "RESULT_PUBLICATION"] },
+          requestType: { in: ["RESULT_MODERATION", "RESULT_PUBLICATION", "SECTION_RESULT"] },
         },
         orderBy: { createdAt: "desc" },
-        take: 300,
+        take: 400,
       }).catch(() => []),
       getScopedTeacherSlots(teacher.id, activeTenantId).catch(() => []),
       resolveCurrentAcademicYearId(activeTenantId),
-      isHodOrAdmin
+      isHodOrAdmin || resolved.activeRole === "class_teacher"
         ? prisma.subjects.findMany({
             where: { institutionId: activeTenantId },
             include: { course: true },
-            take: 15,
+            take: 30,
           }).catch(() => [])
         : Promise.resolve([]),
     ])
@@ -5414,14 +5431,35 @@ export async function getResultEntries(): Promise<ResultEntry[]> {
 
   const modMap = new Map<string, any>()
   const pubMap = new Map<string, any>()
+  const secResultMap = new Map<string, SectionResultStatus>()
   for (const apr of dbModRequests) {
     try {
       const parsed = JSON.parse(apr.requestedDataJson || "{}")
+      if (apr.requestType === "SECTION_RESULT") {
+        if (parsed?.examScheduleId && parsed?.section) {
+          const secKey = makeSectionResultKey(
+            parsed.examScheduleId,
+            Number(parsed.semester ?? 1),
+            String(parsed.section)
+          )
+          if (!secResultMap.has(secKey)) {
+            secResultMap.set(secKey, normalizeSectionStatus(apr.status))
+          }
+        }
+        continue
+      }
       const key = parsed.resultEntryId || apr.id.replace(/^apr-(res|pub)-/, "")
+      const ts = String(parsed.updatedAt || apr.reviewedAt || apr.createdAt || "")
       if (apr.requestType === "RESULT_MODERATION") {
-        if (!modMap.has(key)) modMap.set(key, { ...parsed, dbStatus: apr.status })
+        const prev = modMap.get(key)
+        if (!prev || ts >= String(prev._ts || "")) {
+          modMap.set(key, { ...parsed, dbStatus: apr.status, _ts: ts })
+        }
       } else if (apr.requestType === "RESULT_PUBLICATION") {
-        if (!pubMap.has(key)) pubMap.set(key, { ...parsed, dbStatus: apr.status })
+        const prev = pubMap.get(key)
+        if (!prev || ts >= String(prev._ts || "")) {
+          pubMap.set(key, { ...parsed, dbStatus: apr.status, _ts: ts })
+        }
       }
     } catch {}
   }
@@ -5468,35 +5506,36 @@ export async function getResultEntries(): Promise<ResultEntry[]> {
       const fSub = first.subject ?? first.subjects
       const fSched = first.examSchedule ?? first.exam_schedules
       const fCourse = fSub?.course ?? fSub?.courses
-      const rawEntryStatus = String(modMeta?.dbStatus || "DRAFT").toLowerCase()
-      const entryStatus: ApprovalStatus =
-        pubMeta?.dbStatus === "LOCKED"
-          ? "locked"
-          : rawEntryStatus === "pending" || rawEntryStatus === "submitted"
-            ? "submitted"
-            : rawEntryStatus === "approved"
-              ? "approved"
-              : rawEntryStatus === "returned" || rawEntryStatus === "rejected"
-                ? "returned"
-                : "draft"
-      const pubStatus: ResultEntry["publicationStatus"] =
-        pubMeta?.dbStatus === "LOCKED"
-          ? "locked"
-          : fSched?.isPublished
-            ? "published"
-            : "draft"
+      const sectionLetter = String(results[0]?.student?.currentSection || modMeta?.section || "A").toUpperCase()
+      const semesterNum = Number(fSched?.semester ?? 1)
+      const secStatus = secResultMap.get(
+        makeSectionResultKey(first.examScheduleId, semesterNum, sectionLetter)
+      )
+
+      const { entryStatus, publicationStatus: pubStatus } = reconcileRegisterStatuses({
+        rawModStatus: modMeta?.dbStatus,
+        rawPubStatus: pubMeta?.dbStatus,
+        hasModRecord: Boolean(modMeta),
+        hasPubRecord: Boolean(pubMeta),
+        isSchedulePublished: Boolean(fSched?.isPublished),
+        hasPersistedMarks: rows.length > 0,
+        coveringSectionStatus: secStatus ?? null,
+      })
 
       liveEntries.push({
         id: entryId,
         institutionId: activeTenantId,
         academicYearId: fSched?.academicYearId || activeAYId,
         teacherId: teacher.id,
+        examScheduleId: first.examScheduleId,
         examName: fSched?.title ?? "Final Exam",
+        semester: semesterNum,
         classId: fSub?.courseId ?? "cls-10",
-        className: fCourse?.name || "Class 10",
+        className: fCourse?.name || (semesterNum === 1 ? "Class 10" : `Sem ${semesterNum}`),
         sectionId: modMeta?.sectionId || "",
-        section: results[0]?.student?.currentSection || modMeta?.section || "A",
+        section: sectionLetter,
         subjectId: first.subjectId,
+        subjectCode: fSub?.code || undefined,
         subjectName: fSub?.name ?? "Mathematics",
         maxTheoryMarks: Number(modMeta?.maxTheoryMarks ?? 70),
         maxPracticalMarks: Number(modMeta?.maxPracticalMarks ?? 30),
@@ -5510,7 +5549,7 @@ export async function getResultEntries(): Promise<ResultEntry[]> {
     }
   }
 
-  // Initialize empty sheets for ExamSchedules + teacher's allocated subjects (or dept subjects for HoD)
+  // Initialize empty sheets for ExamSchedules + teacher's allocated subjects (or section/dept subjects for CT/HoD)
   if (dbSchedules.length > 0) {
     const allocBySubject = new Map<string, { semester: number; section: string; subject: any }>()
     for (const s of teacherSlots) {
@@ -5522,55 +5561,99 @@ export async function getResultEntries(): Promise<ResultEntry[]> {
         })
       }
     }
-    if (isHodOrAdmin && allocBySubject.size === 0) {
+    if ((isHodOrAdmin || resolved.activeRole === "class_teacher") && hodSubjects.length > 0) {
+      const homeParsed = resolved.homeroomClass ? parseSectionId(resolved.homeroomClass) : null
+      const defaultSec = homeParsed?.section || "A"
       for (const sub of hodSubjects) {
-        allocBySubject.set(sub.id, { semester: sub.semester, section: "A", subject: sub })
+        if (!allocBySubject.has(sub.id)) {
+          allocBySubject.set(sub.id, {
+            semester: sub.semester ?? 1,
+            section: defaultSec,
+            subject: sub,
+          })
+        }
       }
     }
 
-    const latestSched = dbSchedules[0]
-    const pendingInits = Array.from(allocBySubject.entries()).filter(
-      ([subId, info]) =>
-        info.semester === latestSched.semester && !seenKeys.has(`${latestSched.id}_${subId}`)
-    )
+    const schedsToInit = dbSchedules.slice(0, 5)
+    const schedSemesters = Array.from(new Set(schedsToInit.map((s: any) => Number(s.semester ?? 1))))
+    const allInitStudents =
+      schedSemesters.length > 0
+        ? await prisma.students
+            .findMany({
+              where: {
+                institutionId: activeTenantId,
+                currentSemester: { in: schedSemesters },
+                status: "ACTIVE",
+              },
+              select: {
+                id: true,
+                rollNumber: true,
+                firstName: true,
+                lastName: true,
+                currentSection: true,
+                currentSemester: true,
+              },
+              orderBy: { rollNumber: "asc" },
+            })
+            .catch(() => [])
+        : []
 
-    if (pendingInits.length > 0) {
-      const students = await prisma.students.findMany({
-        where: {
-          institutionId: activeTenantId,
-          currentSemester: latestSched.semester,
-          status: "ACTIVE",
-        },
-        select: { id: true, rollNumber: true, firstName: true, lastName: true, currentSection: true },
-        orderBy: { rollNumber: "asc" },
-      }).catch(() => [])
+    for (const sched of schedsToInit) {
+      const pendingInits = Array.from(allocBySubject.entries()).filter(
+        ([subId, info]) =>
+          info.semester === sched.semester && !seenKeys.has(`${sched.id}_${subId}`)
+      )
+      if (pendingInits.length === 0) continue
+
+      const semStudents = allInitStudents.filter(
+        (st: any) => Number(st.currentSemester ?? 1) === Number(sched.semester ?? 1)
+      )
 
       for (const [subId, info] of pendingInits) {
-        const entryId = `re-${latestSched.id}-${subId}`
-        const secStudents = students.filter(
+        const entryId = `re-${sched.id}-${subId}`
+        const secStudents = semStudents.filter(
           (st: any) => String(st.currentSection || "A").toUpperCase() === info.section.toUpperCase()
         )
-        const targetRoster = secStudents.length > 0 ? secStudents : students
+        const targetRoster = secStudents.length > 0 ? secStudents : semStudents
         if (targetRoster.length === 0) continue
+
+        const modMeta = modMap.get(entryId)
+        const pubMeta = pubMap.get(entryId)
+        const secStatus = secResultMap.get(
+          makeSectionResultKey(sched.id, Number(sched.semester ?? 1), info.section)
+        )
+        const { entryStatus, publicationStatus } = reconcileRegisterStatuses({
+          rawModStatus: modMeta?.dbStatus,
+          rawPubStatus: pubMeta?.dbStatus,
+          hasModRecord: Boolean(modMeta),
+          hasPubRecord: Boolean(pubMeta),
+          isSchedulePublished: Boolean(sched.isPublished),
+          hasPersistedMarks: false,
+          coveringSectionStatus: secStatus ?? null,
+        })
 
         liveEntries.push({
           id: entryId,
           institutionId: activeTenantId,
-          academicYearId: latestSched.academicYearId || activeAYId,
+          academicYearId: sched.academicYearId || activeAYId,
           teacherId: teacher.id,
-          examName: latestSched.title,
+          examScheduleId: sched.id,
+          examName: sched.title,
+          semester: Number(sched.semester ?? 1),
           classId: info.subject?.courseId ?? "cls-10",
-          className: info.subject?.course?.name || (latestSched.semester === 1 ? "Class 10" : "Class 11"),
-          sectionId: `sec-${latestSched.semester === 1 ? "10" : "11"}${info.section.toLowerCase()}`,
+          className: info.subject?.course?.name || (sched.semester === 1 ? "Class 10" : `Sem ${sched.semester}`),
+          sectionId: `sec-${sched.semester === 1 ? "10" : "11"}${info.section.toLowerCase()}`,
           section: info.section,
           subjectId: subId,
+          subjectCode: info.subject?.code || undefined,
           subjectName: info.subject?.name || "Subject",
           maxTheoryMarks: 70,
           maxPracticalMarks: 30,
           maxTotalMarks: 100,
-          entryStatus: "draft",
-          publicationStatus: latestSched.isPublished ? "published" : "draft",
-          submissionDeadline: latestSched.endDate ? new Date(latestSched.endDate).toISOString().slice(0, 10) : "2026-12-15",
+          entryStatus,
+          publicationStatus,
+          submissionDeadline: sched.endDate ? new Date(sched.endDate).toISOString().slice(0, 10) : "2026-12-15",
           lastUpdatedAt: new Date().toISOString(),
           rows: targetRoster.map((st: any) => ({
             studentId: st.id,
@@ -5618,9 +5701,13 @@ export async function saveResultMarks(
     throw new TeacherAuthError("Forbidden: You are not assigned to teach the subject for this result entry.", "FORBIDDEN", 403)
   }
 
-  // Prevent modifying results for published entries unless HoD/Admin
-  if (entry.publicationStatus === "published" && !resolved.isAdmin && resolved.activeRole !== "hod") {
-    throw new TeacherAuthError("Cannot edit marks for an already published examination result.", "FORBIDDEN", 403)
+  // Prevent modifying results for published/locked registers
+  if (
+    entry.publicationStatus === "locked" ||
+    entry.entryStatus === "locked" ||
+    (entry.publicationStatus === "published" && !resolved.isAdmin && resolved.activeRole !== "hod")
+  ) {
+    throw new TeacherAuthError("Cannot edit marks for an already published or locked examination result.", "FORBIDDEN", 403)
   }
 
   // Resolve valid exam schedule in this institution using full UUID parser
@@ -5663,13 +5750,21 @@ export async function saveResultMarks(
     }
   }
 
-  // PREVENT post-publication modifications without permission
-  const scheduleCheck = await prisma.exam_schedules.findFirst({
-    where: { id: examScheduleId, institutionId: activeTenantId },
-  })
-  if (scheduleCheck?.isPublished) {
+  // Check if the covering section result is already published/locked
+  const secResultId = deterministicApprovalUuid(
+    "apr-sec-res",
+    makeSectionResultKey(examScheduleId || "", entry.semester ?? 1, entry.section || "A")
+  )
+  const coveringSectionApr = await prisma.approval_requests.findFirst({
+    where: { id: secResultId, institutionId: activeTenantId },
+    select: { status: true },
+  }).catch(() => null)
+  if (
+    coveringSectionApr &&
+    ["PUBLISHED", "LOCKED"].includes(String(coveringSectionApr.status).toUpperCase())
+  ) {
     throw new Error(
-      "Cannot modify marks: This examination result batch has already been published. Post-publication modifications require administrative authorization."
+      "Cannot modify marks: This section's consolidated result has already been published or locked."
     )
   }
 
@@ -5857,7 +5952,7 @@ export async function saveResultMarks(
     await tx.approval_requests.upsert({
       where: { id: deterministicApprovalUuid("apr-res", input.resultEntryId) },
       update: {
-        status: input.entryStatus ? input.entryStatus.toUpperCase() : "PENDING",
+        status: input.entryStatus ? input.entryStatus.toUpperCase() : "DRAFT",
         requestedDataJson: modPayload,
       },
       create: {
@@ -5866,10 +5961,25 @@ export async function saveResultMarks(
         userId: user.id,
         requestType: "RESULT_MODERATION",
         title: `Exam Marks Entry — ${entry.subjectName} (${entry.className})`,
-        status: input.entryStatus ? input.entryStatus.toUpperCase() : "PENDING",
+        status: input.entryStatus ? input.entryStatus.toUpperCase() : "DRAFT",
         requestedDataJson: modPayload,
       },
     })
+  }, { timeout: 20000 })
+
+  await recordAudit({
+    institutionId: activeTenantId,
+    actorUserId: user.id,
+    action: input.entryStatus === "submitted" ? "SUBMIT_RESULT_MODERATION" : "SAVE_RESULT_MARKS",
+    entityType: "MARKS",
+    entityId: input.resultEntryId,
+    oldValues: { entryStatus: entry.entryStatus },
+    newValues: {
+      entryStatus: input.entryStatus ?? entry.entryStatus,
+      subjectName: entry.subjectName,
+      section: entry.section,
+      rowCount: input.rows.length,
+    },
   })
 
   if (input.entryStatus === "submitted") {
@@ -5926,47 +6036,122 @@ export async function publishResultEntry(
     throw new TeacherAuthError(`Result entry "${resultEntryId}" not found in this institution.`, "NOT_FOUND", 404)
   }
 
-  // Resolve specific exam schedule ID cleanly without splitting UUID hyphens
-  const { examScheduleId } = parseResultEntryId(resultEntryId)
-
-  if (publicationStatus === "published" || publicationStatus === "locked") {
-    if (examScheduleId) {
-      await prisma.exam_schedules.updateMany({
-        where: { id: examScheduleId, institutionId: activeTenantId },
-        data: { isPublished: true },
-      })
-    } else {
-      await prisma.exam_schedules.updateMany({
-        where: { institutionId: activeTenantId, title: current.examName },
-        data: { isPublished: true },
-      })
-    }
+  const hasAnyEnteredMarks = current.rows?.some(
+    (r) => r.isAbsent || r.theoryMarks !== null || r.totalMarks !== null
+  )
+  if ((publicationStatus === "published" || publicationStatus === "locked") && !hasAnyEnteredMarks) {
+    throw new TeacherAuthError(
+      "Cannot publish a result register with zero marks entered.",
+      "BAD_REQUEST",
+      400
+    )
   }
 
-  const pubAprStatus = publicationStatus === "locked" ? "LOCKED" : entryStatus ? entryStatus.toUpperCase() : "APPROVED"
-  await prisma.approval_requests.upsert({
-    where: { id: deterministicApprovalUuid("apr-pub", resultEntryId) },
-    update: {
-      status: pubAprStatus,
-      reviewedAt: new Date(),
-    },
-    create: {
-      id: deterministicApprovalUuid("apr-pub", resultEntryId),
-      institutionId: activeTenantId,
-      userId: user.id,
-      requestType: "RESULT_PUBLICATION",
-      title: `Result Publication — ${current.subjectName}`,
-      status: pubAprStatus,
-      requestedDataJson: JSON.stringify({ resultEntryId, publicationStatus }),
-      reviewedAt: new Date(),
-    },
+  // Resolve specific exam schedule ID cleanly without splitting UUID hyphens
+  const { examScheduleId, subjectId } = parseResultEntryId(resultEntryId)
+  const resolvedModStatus: ApprovalStatus =
+    publicationStatus === "locked"
+      ? "locked"
+      : entryStatus && entryStatus !== "draft" && entryStatus !== "returned"
+        ? entryStatus
+        : "approved"
+  const modAprStatus = resolvedModStatus === "locked" ? "LOCKED" : "APPROVED"
+  const pubAprStatus = publicationStatus === "locked" ? "LOCKED" : "APPROVED"
+  const now = new Date()
+  const nowIso = now.toISOString()
+
+  await prisma.$transaction(async (tx: any) => {
+    if (publicationStatus === "published" || publicationStatus === "locked") {
+      if (examScheduleId) {
+        await tx.exam_schedules.updateMany({
+          where: { id: examScheduleId, institutionId: activeTenantId },
+          data: { isPublished: true },
+        })
+      } else {
+        await tx.exam_schedules.updateMany({
+          where: { institutionId: activeTenantId, title: current.examName },
+          data: { isPublished: true },
+        })
+      }
+    }
+
+    const rowRemarks: Record<string, string> = {}
+    for (const r of current.rows || []) {
+      if (r.remarks && r.remarks.trim()) rowRemarks[r.studentId] = r.remarks.trim()
+    }
+
+    const modPayload = JSON.stringify({
+      resultEntryId,
+      examScheduleId: examScheduleId || current.examScheduleId,
+      subjectId: subjectId || current.subjectId,
+      sectionId: current.sectionId,
+      section: current.section,
+      maxTheoryMarks: current.maxTheoryMarks,
+      maxPracticalMarks: current.maxPracticalMarks,
+      rowCount: current.rows?.length ?? 0,
+      rowRemarks,
+      updatedAt: nowIso,
+    })
+
+    // Sync BOTH RESULT_MODERATION and RESULT_PUBLICATION atomically so Draft + Published mismatch never occurs
+    await tx.approval_requests.upsert({
+      where: { id: deterministicApprovalUuid("apr-res", resultEntryId) },
+      update: {
+        status: modAprStatus,
+        reviewedByUserId: user.id,
+        reviewedAt: now,
+        requestedDataJson: modPayload,
+      },
+      create: {
+        id: deterministicApprovalUuid("apr-res", resultEntryId),
+        institutionId: activeTenantId,
+        userId: user.id,
+        requestType: "RESULT_MODERATION",
+        title: `Exam Marks Entry — ${current.subjectName} (${current.className})`,
+        status: modAprStatus,
+        reviewedByUserId: user.id,
+        reviewedAt: now,
+        requestedDataJson: modPayload,
+      },
+    })
+
+    await tx.approval_requests.upsert({
+      where: { id: deterministicApprovalUuid("apr-pub", resultEntryId) },
+      update: {
+        status: pubAprStatus,
+        reviewedByUserId: user.id,
+        reviewedAt: now,
+        requestedDataJson: JSON.stringify({ resultEntryId, publicationStatus, updatedAt: nowIso }),
+      },
+      create: {
+        id: deterministicApprovalUuid("apr-pub", resultEntryId),
+        institutionId: activeTenantId,
+        userId: user.id,
+        requestType: "RESULT_PUBLICATION",
+        title: `Result Publication — ${current.subjectName}`,
+        status: pubAprStatus,
+        reviewedByUserId: user.id,
+        reviewedAt: now,
+        requestedDataJson: JSON.stringify({ resultEntryId, publicationStatus, updatedAt: nowIso }),
+      },
+    })
+  }, { timeout: 20000 })
+
+  await recordAudit({
+    institutionId: activeTenantId,
+    actorUserId: user.id,
+    action: publicationStatus === "locked" ? "LOCK_RESULT_ENTRY" : "PUBLISH_RESULT_ENTRY",
+    entityType: "MARKS",
+    entityId: resultEntryId,
+    oldValues: { entryStatus: current.entryStatus, publicationStatus: current.publicationStatus },
+    newValues: { entryStatus: resolvedModStatus, publicationStatus, subjectName: current.subjectName },
   })
 
   const updated: ResultEntry = {
     ...current,
     publicationStatus,
-    entryStatus: entryStatus ?? current.entryStatus,
-    lastUpdatedAt: new Date().toISOString(),
+    entryStatus: resolvedModStatus,
+    lastUpdatedAt: nowIso,
   }
 
   if (publicationStatus === "published" && current.rows?.length > 0) {
@@ -8074,22 +8259,42 @@ export async function getHodLeavePageData(slug?: string) {
 
 export async function getHodDashboardData(slug?: string) {
   return runInTeacherScope(slug, async () => {
-    const [facultyLoad, assessments, allLeaves] = await Promise.all([
+    const [facultyLoad, assessments, allLeaves, sectionRes] = await Promise.all([
       getDepartmentFacultyLoad(),
       getInternalAssessments(),
       getTeacherLeaveRequests("department"),
+      getHodSectionResultApprovalsPageData(slug).catch(() => ({ compilations: [] })),
     ])
-    return { facultyLoad, assessments, allLeaves }
+    return {
+      facultyLoad,
+      assessments,
+      allLeaves,
+      sectionResults: sectionRes.compilations,
+    }
   })
 }
 
 export async function getClassTeacherDashboardData(slug?: string) {
   return runInTeacherScope(slug, async () => {
-    const [students, leaveRequests] = await Promise.all([
+    const [students, leaveRequests, sectionResData] = await Promise.all([
       getSectionStudents(),
       getStudentLeaveRequests(),
+      getSectionResultsWorkspaceData(slug).catch(() => null),
     ])
-    return { students, leaveRequests }
+    return {
+      students,
+      leaveRequests,
+      sectionResultSummary: sectionResData?.compilation
+        ? {
+            examName: sectionResData.compilation.examName,
+            status: sectionResData.compilation.status,
+            subjectsReadyCount: sectionResData.compilation.summary.subjectsReadyCount,
+            totalSubjectsCount: sectionResData.compilation.summary.totalSubjectsCount,
+            passRate: sectionResData.compilation.summary.passRate,
+            classAveragePercent: sectionResData.compilation.summary.classAveragePercent,
+          }
+        : null,
+    }
   })
 }
 
@@ -8532,4 +8737,1320 @@ export async function saveFacultyAttendance(
   const updated = await getDepartmentTimetableAndAttendance()
   return updated.attendance
 }
+
+// ---------------------------------------------------------------------------
+// Part 3: Section-Level Results Compilation, HoD Approval & Report Card Publish
+// ---------------------------------------------------------------------------
+
+async function resolveSectionScopeForTeacher(
+  resolved: ResolvedTeacher,
+  sectionIdOverride?: string
+): Promise<{
+  semester: number
+  section: string
+  classId: string
+  className: string
+  sectionId: string
+}> {
+  const activeTenantId = resolved.institutionId
+
+  if (sectionIdOverride) {
+    const allowed = await checkTeacherSectionAllocation(resolved, sectionIdOverride)
+    if (!allowed) {
+      throw new TeacherAuthError(
+        "Forbidden: You are not assigned to this homeroom section.",
+        "FORBIDDEN",
+        403
+      )
+    }
+    const parsed = parseSectionId(sectionIdOverride)
+    const fmt = formatSectionIdentifiers(parsed.semester, parsed.section)
+    return {
+      semester: parsed.semester,
+      section: fmt.cleanSection,
+      classId: fmt.classId,
+      className: fmt.className,
+      sectionId: fmt.sectionId,
+    }
+  }
+
+  if (resolved.homeroomClass) {
+    const parsed = parseSectionId(resolved.homeroomClass)
+    const fmt = formatSectionIdentifiers(parsed.semester, parsed.section)
+    return {
+      semester: parsed.semester,
+      section: fmt.cleanSection,
+      classId: fmt.classId,
+      className: fmt.className,
+      sectionId: fmt.sectionId,
+    }
+  }
+
+  if (isUuid(activeTenantId) && isUuid(resolved.teacher.id)) {
+    try {
+      const secRecord: any = await prisma.$queryRaw`
+        SELECT s.id, s.name, c.semester
+        FROM "Section" s
+        LEFT JOIN "Class" c ON c.id = s."classId"
+        WHERE s."institutionId" = ${activeTenantId}::uuid
+          AND s."classTeacherStaffId" = ${resolved.teacher.id}::uuid
+        LIMIT 1
+      `
+      if (secRecord && secRecord.length > 0) {
+        const sem = Number(secRecord[0].semester ?? 1)
+        const fmt = formatSectionIdentifiers(sem, String(secRecord[0].name || "A"))
+        return {
+          semester: sem,
+          section: fmt.cleanSection,
+          classId: fmt.classId,
+          className: fmt.className,
+          sectionId: fmt.sectionId,
+        }
+      }
+    } catch {}
+  }
+
+  const slots = await getScopedTeacherSlots(resolved.teacher.id, activeTenantId).catch(() => [])
+  if (slots.length > 0) {
+    const sem = Number(slots[0].semester ?? 1)
+    const fmt = formatSectionIdentifiers(sem, String(slots[0].section || "A"))
+    return {
+      semester: sem,
+      section: fmt.cleanSection,
+      classId: fmt.classId,
+      className: fmt.className,
+      sectionId: fmt.sectionId,
+    }
+  }
+
+  const firstStudent = await prisma.students
+    .findFirst({
+      where: { institutionId: activeTenantId, status: "ACTIVE" },
+      orderBy: [{ currentSemester: "asc" }, { currentSection: "asc" }],
+      select: { currentSemester: true, currentSection: true },
+    })
+    .catch(() => null)
+
+  const fallbackSem = Number(firstStudent?.currentSemester ?? 1)
+  const fallbackFmt = formatSectionIdentifiers(
+    fallbackSem,
+    String(firstStudent?.currentSection || "A")
+  )
+  return {
+    semester: fallbackSem,
+    section: fallbackFmt.cleanSection,
+    classId: fallbackFmt.classId,
+    className: fallbackFmt.className,
+    sectionId: fallbackFmt.sectionId,
+  }
+}
+
+async function buildSectionResultCompilation(params: {
+  institutionId: string
+  examSchedule: any
+  semester: number
+  section: string
+  classId: string
+  className: string
+  sectionId: string
+  academicYearName: string
+}): Promise<SectionResultCompilation> {
+  const { institutionId, examSchedule, semester, section, classId, className, sectionId, academicYearName } =
+    params
+  const cleanSection = String(section || "A").trim().toUpperCase()
+  const key = makeSectionResultKey(examSchedule.id, semester, cleanSection)
+  const aprId = deterministicApprovalUuid("apr-sec-res", key)
+
+  const currentAY = await getScopedCurrentAcademicYear(institutionId)
+  const prismaAttendance = (prisma as any).attendance_records ?? (prisma as any).attendanceRecord
+
+  const [
+    students,
+    timetableSlots,
+    semesterSubjects,
+    examSlots,
+    examResults,
+    aprRequests,
+    standingReqs,
+    dbAuditLogs,
+  ] = await Promise.all([
+    prisma.students.findMany({
+      where: {
+        institutionId,
+        currentSemester: semester,
+        currentSection: { equals: cleanSection, mode: "insensitive" },
+        status: "ACTIVE",
+      },
+      select: {
+        id: true,
+        rollNumber: true,
+        admissionNumber: true,
+        firstName: true,
+        lastName: true,
+      },
+      orderBy: { rollNumber: "asc" },
+    }),
+    prisma.timetable_slots.findMany({
+      where: {
+        institutionId,
+        semester,
+        section: { equals: cleanSection, mode: "insensitive" },
+      },
+      include: {
+        subject: { select: { id: true, code: true, name: true, credits: true } },
+        teacher: { include: { user: { select: { fullName: true } } } },
+      },
+    }),
+    prisma.subjects.findMany({
+      where: { institutionId, semester },
+      select: { id: true, code: true, name: true, credits: true },
+      orderBy: { code: "asc" },
+      take: 30,
+    }),
+    prisma.exam_slots.findMany({
+      where: { examScheduleId: examSchedule.id },
+      select: { subjectCode: true, subjectName: true },
+    }),
+    prisma.exam_results.findMany({
+      where: {
+        institutionId,
+        examScheduleId: examSchedule.id,
+        student: {
+          currentSemester: semester,
+          currentSection: { equals: cleanSection, mode: "insensitive" },
+        },
+      },
+      include: {
+        subject: { select: { id: true, code: true, name: true, credits: true } },
+      },
+    }),
+    prisma.approval_requests.findMany({
+      where: {
+        institutionId,
+        requestType: { in: ["RESULT_MODERATION", "RESULT_PUBLICATION", "SECTION_RESULT"] },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 400,
+    }),
+    prisma.approval_requests.findMany({
+      where: {
+        institutionId,
+        requestType: "SECTION_STANDING",
+      },
+      select: { requestedDataJson: true },
+      take: 500,
+    }),
+    prisma.audit_logs.findMany({
+      where: {
+        institutionId,
+        entityType: "SECTION_RESULT",
+        entityId: key,
+      },
+      include: {
+        actorUser: { select: { fullName: true, name: true, role: true } },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 50,
+    }).catch(() => []),
+  ])
+
+  const studentIds = students.map((s: any) => s.id)
+  const attendanceRecords =
+    studentIds.length > 0
+      ? await prismaAttendance
+          .findMany({
+            where: {
+              institutionId,
+              studentId: { in: studentIds },
+              date: { gte: currentAY.startDate },
+            },
+            select: { studentId: true, status: true, date: true, subjectId: true },
+          })
+          .catch(() => [])
+      : []
+
+  // Discover all subjects belonging to this section
+  const subjectMap = new Map<
+    string,
+    { id: string; code: string | null; name: string; credits: number; teacherName?: string }
+  >()
+
+  for (const sl of timetableSlots as any[]) {
+    const sub = sl.subject ?? sl.subjects
+    if (!sub?.id) continue
+    const tName = sl.teacher?.user?.fullName || sl.teacher?.users?.fullName
+    if (!subjectMap.has(sub.id)) {
+      subjectMap.set(sub.id, {
+        id: sub.id,
+        code: sub.code,
+        name: sub.name,
+        credits: Number(sub.credits || 4),
+        teacherName: tName || "Subject Faculty",
+      })
+    } else if (tName && subjectMap.get(sub.id)!.teacherName === "Subject Faculty") {
+      subjectMap.get(sub.id)!.teacherName = tName
+    }
+  }
+
+  for (const sub of semesterSubjects as any[]) {
+    if (!subjectMap.has(sub.id)) {
+      subjectMap.set(sub.id, {
+        id: sub.id,
+        code: sub.code,
+        name: sub.name,
+        credits: Number(sub.credits || 4),
+        teacherName: "Subject Faculty",
+      })
+    }
+  }
+
+  for (const er of examResults as any[]) {
+    const sub = er.subject ?? er.subjects
+    if (sub?.id && !subjectMap.has(sub.id)) {
+      subjectMap.set(sub.id, {
+        id: sub.id,
+        code: sub.code,
+        name: sub.name,
+        credits: Number(sub.credits || 4),
+        teacherName: "Subject Faculty",
+      })
+    }
+  }
+
+  // Also match ExamSlot codes/names against institution subjects if timetable/semester subjects missed any
+  if ((examSlots as any[]).length > 0) {
+    const allInstSubjs = await prisma.subjects
+      .findMany({
+        where: { institutionId },
+        select: { id: true, code: true, name: true, credits: true },
+      })
+      .catch(() => [])
+    for (const slot of examSlots as any[]) {
+      const matched = (allInstSubjs as any[]).find(
+        (s) =>
+          (slot.subjectCode && s.code && s.code.toLowerCase() === slot.subjectCode.toLowerCase()) ||
+          (slot.subjectName && s.name && s.name.toLowerCase() === slot.subjectName.toLowerCase())
+      )
+      if (matched && !subjectMap.has(matched.id)) {
+        subjectMap.set(matched.id, {
+          id: matched.id,
+          code: matched.code,
+          name: matched.name,
+          credits: Number(matched.credits || 4),
+          teacherName: "Subject Faculty",
+        })
+      }
+    }
+  }
+
+  const modMap = new Map<string, any>()
+  const pubMap = new Map<string, any>()
+  let savedSectionMeta: any = null
+
+  for (const apr of aprRequests as any[]) {
+    try {
+      const parsed = JSON.parse(apr.requestedDataJson || "{}")
+      if (apr.requestType === "SECTION_RESULT") {
+        if (
+          apr.id === aprId ||
+          parsed.key === key ||
+          (parsed.examScheduleId === examSchedule.id &&
+            Number(parsed.semester) === semester &&
+            String(parsed.section || "").toUpperCase() === cleanSection)
+        ) {
+          if (!savedSectionMeta) {
+            savedSectionMeta = {
+              ...parsed,
+              dbStatus: apr.status,
+              reviewedAt: apr.reviewedAt?.toISOString() || parsed.reviewedAt,
+              hodRemarks: apr.adminRemarks || parsed.hodRemarks,
+            }
+          }
+        }
+        continue
+      }
+      const entryKey = parsed.resultEntryId || apr.id.replace(/^apr-(res|pub)-/, "")
+      const ts = String(parsed.updatedAt || apr.reviewedAt || apr.createdAt || "")
+      if (apr.requestType === "RESULT_MODERATION") {
+        const prev = modMap.get(entryKey)
+        if (!prev || ts >= String(prev._ts || "")) {
+          modMap.set(entryKey, { ...parsed, dbStatus: apr.status, _ts: ts })
+        }
+      } else if (apr.requestType === "RESULT_PUBLICATION") {
+        const prev = pubMap.get(entryKey)
+        if (!prev || ts >= String(prev._ts || "")) {
+          pubMap.set(entryKey, { ...parsed, dbStatus: apr.status, _ts: ts })
+        }
+      }
+    } catch {}
+  }
+
+  const standingMap = new Map<string, { standing: StandingTag; remark?: string }>()
+  for (const sr of standingReqs as any[]) {
+    try {
+      const meta = JSON.parse(sr.requestedDataJson || "{}")
+      if (meta?.studentId && meta?.standing) {
+        standingMap.set(meta.studentId, {
+          standing: meta.standing as StandingTag,
+          remark: meta.remark || undefined,
+        })
+      }
+    } catch {}
+  }
+
+  const subjectsList = Array.from(subjectMap.values()).sort((a, b) =>
+    String(a.code || a.name).localeCompare(String(b.code || b.name))
+  )
+
+  return compileSectionResultData({
+    institutionId,
+    academicYearId: examSchedule.academicYearId || currentAY.id,
+    academicYearName,
+    examSchedule: {
+      id: examSchedule.id,
+      title: examSchedule.title,
+      examType: examSchedule.examType || "FINAL",
+      semester: Number(examSchedule.semester ?? semester),
+      startDate: new Date(examSchedule.startDate),
+      endDate: new Date(examSchedule.endDate),
+      isPublished: Boolean(examSchedule.isPublished),
+    },
+    classId,
+    className,
+    sectionId,
+    section: cleanSection,
+    students,
+    subjects: subjectsList,
+    examResults,
+    modMap,
+    pubMap,
+    attendanceRecords,
+    standingMap,
+    savedSectionMeta,
+    dbAuditLogs,
+  })
+}
+
+export async function getSectionResultsWorkspaceData(
+  slug?: string,
+  examScheduleId?: string,
+  sectionIdOverride?: string
+): Promise<{
+  examOptions: SectionExamOption[]
+  compilation: SectionResultCompilation | null
+  sectionLabel: string
+  canActAsHod: boolean
+}> {
+  return runInTeacherScope(slug, async (resolved) => {
+    requireTeacherRole(resolved, ["class_teacher", "hod"], "getSectionResultsWorkspaceData")
+    const activeTenantId = resolved.institutionId
+
+    const scope = await resolveSectionScopeForTeacher(resolved, sectionIdOverride)
+    const isAllocated = await checkTeacherSectionAllocation(resolved, scope.sectionId)
+    if (!isAllocated) {
+      throw new TeacherAuthError(
+        "Forbidden: You are not assigned to this section.",
+        "FORBIDDEN",
+        403
+      )
+    }
+
+    const [currentAY, allSchedules] = await Promise.all([
+      getScopedCurrentAcademicYear(activeTenantId),
+      prisma.exam_schedules.findMany({
+        where: { institutionId: activeTenantId },
+        orderBy: { startDate: "desc" },
+        take: 25,
+      }),
+    ])
+
+    const matchingSchedules = (allSchedules as any[]).filter(
+      (s) => Number(s.semester ?? 1) === Number(scope.semester)
+    )
+    const candidateSchedules = matchingSchedules.length > 0 ? matchingSchedules : (allSchedules as any[])
+
+    const examOptions: SectionExamOption[] = candidateSchedules.map((s) => ({
+      examScheduleId: s.id,
+      examName: s.title,
+      examType: s.examType || "FINAL",
+      semester: Number(s.semester ?? 1),
+      startDate: s.startDate ? new Date(s.startDate).toISOString().slice(0, 10) : "",
+      endDate: s.endDate ? new Date(s.endDate).toISOString().slice(0, 10) : "",
+      isSchedulePublished: Boolean(s.isPublished),
+    }))
+
+    const selectedSchedule =
+      (examScheduleId
+        ? candidateSchedules.find((s) => s.id === examScheduleId)
+        : null) || candidateSchedules[0] || null
+
+    const compilation = selectedSchedule
+      ? await buildSectionResultCompilation({
+          institutionId: activeTenantId,
+          examSchedule: selectedSchedule,
+          semester: scope.semester,
+          section: scope.section,
+          classId: scope.classId,
+          className: scope.className,
+          sectionId: scope.sectionId,
+          academicYearName: currentAY.name,
+        })
+      : null
+
+    return {
+      examOptions,
+      compilation,
+      sectionLabel: `${scope.className} - ${scope.section}`,
+      canActAsHod: Boolean(resolved.isAdmin || resolved.availableRoles?.includes("hod")),
+    }
+  })
+}
+
+async function persistSectionResultChanges(params: {
+  resolved: ResolvedTeacher
+  examScheduleId: string
+  sectionId?: string
+  overallNote?: string
+  entries: Array<{
+    studentId: string
+    standingTag: StandingTag
+    classTeacherRemark: string
+  }>
+  targetStatus: "draft" | "submitted"
+}): Promise<SectionResultCompilation> {
+  const { resolved, examScheduleId, sectionId, overallNote, entries, targetStatus } = params
+  const activeTenantId = resolved.institutionId
+  const { user } = resolved
+
+  const scope = await resolveSectionScopeForTeacher(resolved, sectionId)
+  const isAllocated = await checkTeacherSectionAllocation(resolved, scope.sectionId)
+  if (!isAllocated) {
+    throw new TeacherAuthError("Forbidden: Not allocated to this section.", "FORBIDDEN", 403)
+  }
+
+  const [currentAY, schedule] = await Promise.all([
+    getScopedCurrentAcademicYear(activeTenantId),
+    prisma.exam_schedules.findFirst({
+      where: { id: examScheduleId, institutionId: activeTenantId },
+    }),
+  ])
+  if (!schedule) {
+    throw new TeacherAuthError("Examination schedule not found in this institution.", "NOT_FOUND", 404)
+  }
+
+  const key = makeSectionResultKey(schedule.id, scope.semester, scope.section)
+  const aprId = deterministicApprovalUuid("apr-sec-res", key)
+
+  const existingApr = await prisma.approval_requests.findFirst({
+    where: { id: aprId, institutionId: activeTenantId },
+  })
+  const prevStatus = existingApr ? normalizeSectionStatus(existingApr.status) : "draft"
+
+  if (prevStatus === "published" || prevStatus === "locked") {
+    throw new TeacherAuthError(
+      "Cannot modify a section result that is already published or locked.",
+      "FORBIDDEN",
+      403
+    )
+  }
+
+  // Re-compile live marks first to ensure marks authenticity
+  const compiled = await buildSectionResultCompilation({
+    institutionId: activeTenantId,
+    examSchedule: schedule,
+    semester: scope.semester,
+    section: scope.section,
+    classId: scope.classId,
+    className: scope.className,
+    sectionId: scope.sectionId,
+    academicYearName: currentAY.name,
+  })
+
+  if (targetStatus === "submitted" && compiled.summary.evaluatedStudents === 0) {
+    throw new TeacherAuthError(
+      "Cannot submit to HoD: Enter marks for at least one subject in Results Tracker first.",
+      "BAD_REQUEST",
+      400
+    )
+  }
+
+  let prevMeta: any = {}
+  if (existingApr?.requestedDataJson) {
+    try {
+      prevMeta = JSON.parse(existingApr.requestedDataJson)
+    } catch {}
+  }
+
+  const studentRemarks: Record<string, string> = { ...(prevMeta.studentRemarks || {}) }
+  const standingTags: Record<string, StandingTag> = { ...(prevMeta.standingTags || {}) }
+  const validStudentIds = new Set(compiled.students.map((s) => s.studentId))
+
+  for (const e of entries) {
+    if (!validStudentIds.has(e.studentId)) continue
+    standingTags[e.studentId] = e.standingTag
+    studentRemarks[e.studentId] = e.classTeacherRemark?.trim() || ""
+  }
+
+  const now = new Date()
+  const nowIso = now.toISOString()
+  const actorName = user.fullName || "Class Teacher"
+  const newDbStatus = targetStatus === "submitted" ? "SUBMITTED" : "DRAFT"
+
+  const prevHistory: SectionResultAuditEntry[] = Array.isArray(prevMeta.statusHistory)
+    ? prevMeta.statusHistory
+    : []
+  const newHistEntry: SectionResultAuditEntry = {
+    id: crypto.randomUUID(),
+    timestamp: nowIso,
+    actorId: user.id,
+    actorName,
+    actorRole: resolved.activeRole || "class_teacher",
+    action: targetStatus === "submitted" ? "SUBMIT_TO_HOD" : "SAVE_DRAFT",
+    previousStatus: prevStatus,
+    newStatus: targetStatus,
+    note: overallNote?.trim() || undefined,
+  }
+
+  const payload = {
+    key,
+    examScheduleId: schedule.id,
+    examName: schedule.title,
+    semester: scope.semester,
+    classId: scope.classId,
+    className: scope.className,
+    sectionId: scope.sectionId,
+    section: scope.section,
+    overallNote: overallNote !== undefined ? overallNote.trim() : prevMeta.overallNote || "",
+    hodRemarks: prevMeta.hodRemarks,
+    submittedAt: targetStatus === "submitted" ? nowIso : prevMeta.submittedAt,
+    submittedBy: targetStatus === "submitted" ? actorName : prevMeta.submittedBy,
+    submittedByUserId: targetStatus === "submitted" ? user.id : prevMeta.submittedByUserId,
+    reviewedAt: prevMeta.reviewedAt,
+    reviewedBy: prevMeta.reviewedBy,
+    publishedAt: prevMeta.publishedAt,
+    publishedBy: prevMeta.publishedBy,
+    standingTags,
+    studentRemarks,
+    statusHistory: [newHistEntry, ...prevHistory].slice(0, 40),
+    updatedAt: nowIso,
+  }
+
+  const validEntries = entries.filter((e) => validStudentIds.has(e.studentId))
+  const standingIds = validEntries.map((e) => `apr-standing-${e.studentId}`)
+  const existingStandings =
+    standingIds.length > 0
+      ? await prisma.approval_requests.findMany({
+          where: { id: { in: standingIds } },
+          select: { id: true },
+        })
+      : []
+  const existingStandingSet = new Set(existingStandings.map((r: any) => r.id))
+
+  const standingToCreate: any[] = []
+  const standingToUpdate: Array<{ id: string; title: string; requestedDataJson: string }> = []
+  for (const e of validEntries) {
+    const stAprId = `apr-standing-${e.studentId}`
+    const stPayload = JSON.stringify({
+      studentId: e.studentId,
+      standing: e.standingTag,
+      remark: e.classTeacherRemark?.trim() || undefined,
+      sectionName: `${scope.className}-${scope.section}`,
+      updatedBy: actorName,
+      updatedAt: nowIso.slice(0, 10),
+    })
+    if (existingStandingSet.has(stAprId)) {
+      standingToUpdate.push({
+        id: stAprId,
+        title: `Standing: ${e.standingTag}`,
+        requestedDataJson: stPayload,
+      })
+    } else {
+      standingToCreate.push({
+        id: stAprId,
+        institutionId: activeTenantId,
+        userId: user.id,
+        requestType: "SECTION_STANDING",
+        title: `Standing: ${e.standingTag}`,
+        status: "ACTIVE",
+        reviewedByUserId: user.id,
+        reviewedAt: now,
+        requestedDataJson: stPayload,
+      })
+    }
+  }
+
+  await prisma.$transaction(
+    async (tx: any) => {
+      await tx.approval_requests.upsert({
+        where: { id: aprId },
+        update: {
+          status: newDbStatus,
+          title: `Section Result — ${scope.className}-${scope.section} (${schedule.title})`,
+          requestedDataJson: JSON.stringify(payload),
+        },
+        create: {
+          id: aprId,
+          institutionId: activeTenantId,
+          userId: user.id,
+          requestType: "SECTION_RESULT",
+          title: `Section Result — ${scope.className}-${scope.section} (${schedule.title})`,
+          status: newDbStatus,
+          requestedDataJson: JSON.stringify(payload),
+        },
+      })
+
+      if (standingToCreate.length > 0) {
+        await tx.approval_requests.createMany({
+          data: standingToCreate,
+          skipDuplicates: true,
+        })
+      }
+      if (standingToUpdate.length > 0) {
+        await Promise.all(
+          standingToUpdate.map((u) =>
+            tx.approval_requests.update({
+              where: { id: u.id },
+              data: {
+                status: "ACTIVE",
+                title: u.title,
+                reviewedByUserId: user.id,
+                reviewedAt: now,
+                requestedDataJson: u.requestedDataJson,
+              },
+            })
+          )
+        )
+      }
+    },
+    { timeout: 20000 }
+  )
+
+  await recordAudit({
+    institutionId: activeTenantId,
+    actorUserId: user.id,
+    action: targetStatus === "submitted" ? "SUBMIT_SECTION_RESULT_TO_HOD" : "SAVE_SECTION_RESULT_DRAFT",
+    entityType: "SECTION_RESULT",
+    entityId: key,
+    oldValues: { status: prevStatus },
+    newValues: {
+      status: targetStatus,
+      actorName,
+      actorRole: resolved.activeRole || "class_teacher",
+      note: overallNote?.trim() || undefined,
+      studentsCount: validStudentIds.size,
+    },
+  })
+
+  if (targetStatus === "submitted") {
+    const hods = await prisma.teachers.findMany({
+      where: {
+        institutionId: activeTenantId,
+        OR: [
+          { designation: { contains: "HoD", mode: "insensitive" } },
+          { designation: { contains: "Head of Department", mode: "insensitive" } },
+        ],
+      },
+      select: { userId: true },
+    })
+    const hodUserIds = Array.from(
+      new Set(hods.map((h: any) => h.userId).filter(Boolean) as string[])
+    )
+    if (hodUserIds.length > 0) {
+      await sendNotification({
+        institutionId: activeTenantId,
+        title: `Section Result Submitted for Approval: ${scope.className}-${scope.section}`,
+        message: `${actorName} compiled and submitted ${schedule.title} results for ${scope.className}-${scope.section} (${compiled.summary.evaluatedStudents}/${compiled.summary.totalStudents} students evaluated, ${compiled.summary.passRate}% pass rate).`,
+        category: "EXAMINATION",
+        audienceRole: "TEACHER",
+        recipientUserIds: hodUserIds,
+      }).catch((err) => console.warn("[submitSectionResultToHod:notify]", err))
+    }
+  }
+
+  clearCacheForInst(sectionRosterCache, activeTenantId)
+  clearCacheForInst(resultsCache, activeTenantId)
+
+  return buildSectionResultCompilation({
+    institutionId: activeTenantId,
+    examSchedule: schedule,
+    semester: scope.semester,
+    section: scope.section,
+    classId: scope.classId,
+    className: scope.className,
+    sectionId: scope.sectionId,
+    academicYearName: currentAY.name,
+  })
+}
+
+export async function saveSectionResultDraft(input: {
+  slug?: string
+  examScheduleId: string
+  sectionId?: string
+  overallNote?: string
+  entries: Array<{
+    studentId: string
+    standingTag: StandingTag
+    classTeacherRemark: string
+  }>
+}): Promise<SectionResultCompilation> {
+  const resolved = await resolveActiveTeacher(undefined, undefined, input.slug)
+  requireTeacherRole(resolved, ["class_teacher", "hod"], "saveSectionResultDraft")
+  return persistSectionResultChanges({
+    resolved,
+    examScheduleId: input.examScheduleId,
+    sectionId: input.sectionId,
+    overallNote: input.overallNote,
+    entries: input.entries,
+    targetStatus: "draft",
+  })
+}
+
+export async function submitSectionResultToHod(input: {
+  slug?: string
+  examScheduleId: string
+  sectionId?: string
+  overallNote?: string
+  entries: Array<{
+    studentId: string
+    standingTag: StandingTag
+    classTeacherRemark: string
+  }>
+}): Promise<SectionResultCompilation> {
+  const resolved = await resolveActiveTeacher(undefined, undefined, input.slug)
+  requireTeacherRole(resolved, ["class_teacher", "hod"], "submitSectionResultToHod")
+  return persistSectionResultChanges({
+    resolved,
+    examScheduleId: input.examScheduleId,
+    sectionId: input.sectionId,
+    overallNote: input.overallNote,
+    entries: input.entries,
+    targetStatus: "submitted",
+  })
+}
+
+export async function getHodSectionResultApprovalsPageData(slug?: string): Promise<{
+  compilations: SectionResultCompilation[]
+}> {
+  return runInTeacherScope(slug, async (resolved) => {
+    requireTeacherRole(resolved, ["hod"], "getHodSectionResultApprovalsPageData")
+    const activeTenantId = resolved.institutionId
+
+    const [currentAY, sectionReqs, allSchedules] = await Promise.all([
+      getScopedCurrentAcademicYear(activeTenantId),
+      prisma.approval_requests.findMany({
+        where: {
+          institutionId: activeTenantId,
+          requestType: "SECTION_RESULT",
+        },
+        orderBy: { createdAt: "desc" },
+        take: 50,
+      }),
+      prisma.exam_schedules.findMany({
+        where: { institutionId: activeTenantId },
+        take: 50,
+      }),
+    ])
+
+    const schedById = new Map((allSchedules as any[]).map((s) => [s.id, s]))
+    const compilations: SectionResultCompilation[] = []
+
+    for (const req of sectionReqs as any[]) {
+      try {
+        const meta = JSON.parse(req.requestedDataJson || "{}")
+        const schedule = schedById.get(meta.examScheduleId)
+        if (!schedule) continue
+        const semNum = Number(meta.semester ?? schedule.semester ?? 1)
+        const secIds = formatSectionIdentifiers(semNum, String(meta.section || "A"))
+        const compiled = await buildSectionResultCompilation({
+          institutionId: activeTenantId,
+          examSchedule: schedule,
+          semester: semNum,
+          section: secIds.cleanSection,
+          classId: meta.classId || secIds.classId,
+          className: meta.className || secIds.className,
+          sectionId: meta.sectionId || secIds.sectionId,
+          academicYearName: currentAY.name,
+        })
+        compilations.push(compiled)
+      } catch (err) {
+        console.warn("[getHodSectionResultApprovalsPageData] compile error:", err)
+      }
+    }
+
+    return { compilations }
+  })
+}
+
+async function executeSectionResultPublishOrReview(params: {
+  resolved: ResolvedTeacher
+  sectionResultKey: string
+  action: "approve" | "return" | "publish" | "lock"
+  hodRemarks?: string
+}): Promise<SectionResultCompilation> {
+  const { resolved, sectionResultKey, action, hodRemarks } = params
+  const activeTenantId = resolved.institutionId
+  const { user } = resolved
+
+  const parsedKey = parseSectionResultKey(sectionResultKey)
+  if (!parsedKey) {
+    throw new TeacherAuthError("Invalid section result key.", "BAD_REQUEST", 400)
+  }
+
+  const [currentAY, schedule] = await Promise.all([
+    getScopedCurrentAcademicYear(activeTenantId),
+    prisma.exam_schedules.findFirst({
+      where: { id: parsedKey.examScheduleId, institutionId: activeTenantId },
+    }),
+  ])
+  if (!schedule) {
+    throw new TeacherAuthError("Examination schedule not found in this institution.", "NOT_FOUND", 404)
+  }
+
+  const aprId = deterministicApprovalUuid("apr-sec-res", sectionResultKey)
+  const existingApr = await prisma.approval_requests.findFirst({
+    where: { id: aprId, institutionId: activeTenantId },
+  })
+  if (!existingApr) {
+    throw new TeacherAuthError("Section result compilation not found.", "NOT_FOUND", 404)
+  }
+
+  const prevStatus = normalizeSectionStatus(existingApr.status)
+  let prevMeta: any = {}
+  try {
+    prevMeta = JSON.parse(existingApr.requestedDataJson || "{}")
+  } catch {}
+
+  // Strict role & state-machine checks (enforce activeRole when present)
+  if (action === "approve" || action === "return" || action === "lock") {
+    if (!resolved.isAdmin && resolved.activeRole !== "hod") {
+      throw new TeacherAuthError(
+        `Forbidden: '${action}' requires active HoD role.`,
+        "FORBIDDEN",
+        403
+      )
+    }
+  } else if (action === "publish") {
+    const isHodOrAdmin = Boolean(resolved.isAdmin || resolved.activeRole === "hod")
+    if (!isHodOrAdmin) {
+      // Class teacher may publish ONLY after HoD approval
+      requireTeacherRole(resolved, ["class_teacher"], "publishApprovedSectionResult")
+      if (prevStatus !== "approved") {
+        throw new TeacherAuthError(
+          "Section results must be approved by HoD before a Class Teacher can publish them.",
+          "FORBIDDEN",
+          403
+        )
+      }
+      const secIdent = formatSectionIdentifiers(parsedKey.semester, parsedKey.section)
+      const isAllocated = await checkTeacherSectionAllocation(resolved, secIdent.sectionId)
+      if (!isAllocated) {
+        throw new TeacherAuthError("Forbidden: Not allocated to this section.", "FORBIDDEN", 403)
+      }
+    }
+  }
+
+  if (action === "return" && !hodRemarks?.trim()) {
+    throw new TeacherAuthError("Please provide remarks explaining what needs correction.", "BAD_REQUEST", 400)
+  }
+  if (prevStatus === "locked") {
+    throw new TeacherAuthError("This section result is permanently locked.", "FORBIDDEN", 403)
+  }
+  if (action === "approve" && prevStatus !== "submitted" && prevStatus !== "returned") {
+    throw new TeacherAuthError(
+      `Cannot approve section result from '${prevStatus}' state.`,
+      "BAD_REQUEST",
+      400
+    )
+  }
+  if (action === "return" && prevStatus !== "submitted" && prevStatus !== "approved") {
+    throw new TeacherAuthError(
+      `Cannot return section result from '${prevStatus}' state.`,
+      "BAD_REQUEST",
+      400
+    )
+  }
+  if (action === "publish" && prevStatus !== "submitted" && prevStatus !== "approved") {
+    throw new TeacherAuthError(
+      `Cannot publish section result from '${prevStatus}' state.`,
+      "BAD_REQUEST",
+      400
+    )
+  }
+  if (action === "lock" && prevStatus !== "published") {
+    throw new TeacherAuthError(
+      "Only published section results can be locked.",
+      "BAD_REQUEST",
+      400
+    )
+  }
+
+  const secIdent = formatSectionIdentifiers(parsedKey.semester, parsedKey.section)
+  const compiled = await buildSectionResultCompilation({
+    institutionId: activeTenantId,
+    examSchedule: schedule,
+    semester: parsedKey.semester,
+    section: parsedKey.section,
+    classId: prevMeta.classId || secIdent.classId,
+    className: prevMeta.className || secIdent.className,
+    sectionId: prevMeta.sectionId || secIdent.sectionId,
+    academicYearName: currentAY.name,
+  })
+
+  if (action === "publish" && compiled.summary.evaluatedStudents === 0) {
+    throw new TeacherAuthError(
+      "Cannot publish report cards with zero evaluated students.",
+      "BAD_REQUEST",
+      400
+    )
+  }
+
+  const now = new Date()
+  const nowIso = now.toISOString()
+  const actorName = user.fullName || "Head of Department"
+  const nextStatus: SectionResultStatus =
+    action === "approve"
+      ? "approved"
+      : action === "return"
+        ? "returned"
+        : action === "publish"
+          ? "published"
+          : "locked"
+  const nextDbStatus = nextStatus.toUpperCase()
+
+  const prevHistory: SectionResultAuditEntry[] = Array.isArray(prevMeta.statusHistory)
+    ? prevMeta.statusHistory
+    : []
+  const newHistEntry: SectionResultAuditEntry = {
+    id: crypto.randomUUID(),
+    timestamp: nowIso,
+    actorId: user.id,
+    actorName,
+    actorRole: resolved.activeRole || "hod",
+    action: `${action.toUpperCase()}_SECTION_RESULT`,
+    previousStatus: prevStatus,
+    newStatus: nextStatus,
+    note: hodRemarks?.trim() || undefined,
+  }
+
+  const publishedSnapshot =
+    action === "publish" || action === "lock"
+      ? {
+          examScheduleId: schedule.id,
+          examName: schedule.title,
+          examType: schedule.examType || "FINAL",
+          academicYearName: currentAY.name,
+          className: compiled.className,
+          section: compiled.section,
+          semester: compiled.semester,
+          classTeacherName: prevMeta.submittedBy || "Class Teacher",
+          hodName: action === "publish" && resolved.activeRole === "class_teacher"
+            ? prevMeta.reviewedBy || "Head of Department"
+            : actorName,
+          hodRemarks: hodRemarks?.trim() || prevMeta.hodRemarks,
+          publishedAt: prevMeta.publishedAt || nowIso,
+          students: compiled.students,
+        }
+      : prevMeta.publishedSnapshot
+
+  const nextPayload = {
+    ...prevMeta,
+    key: sectionResultKey,
+    examScheduleId: schedule.id,
+    examName: schedule.title,
+    semester: compiled.semester,
+    classId: compiled.classId,
+    className: compiled.className,
+    sectionId: compiled.sectionId,
+    section: compiled.section,
+    hodRemarks: hodRemarks !== undefined ? hodRemarks.trim() : prevMeta.hodRemarks,
+    reviewedAt: action === "approve" || action === "return" ? nowIso : prevMeta.reviewedAt || nowIso,
+    reviewedBy: action === "approve" || action === "return" ? actorName : prevMeta.reviewedBy || actorName,
+    publishedAt: action === "publish" ? nowIso : prevMeta.publishedAt,
+    publishedBy: action === "publish" ? actorName : prevMeta.publishedBy,
+    lockedAt: action === "lock" ? nowIso : prevMeta.lockedAt,
+    publishedSnapshot,
+    statusHistory: [newHistEntry, ...prevHistory].slice(0, 40),
+    updatedAt: nowIso,
+  }
+
+  await prisma.$transaction(
+    async (tx: any) => {
+      await tx.approval_requests.update({
+        where: { id: aprId },
+        data: {
+          status: nextDbStatus,
+          adminRemarks: hodRemarks?.trim() || null,
+          reviewedByUserId: user.id,
+          reviewedAt: now,
+          requestedDataJson: JSON.stringify(nextPayload),
+        },
+      })
+
+      if (action === "approve" || action === "publish" || action === "lock") {
+        const targetSubModStatus = action === "lock" ? "LOCKED" : "APPROVED"
+        const activeSubs = compiled.subjects.filter((s) => s.enteredCount > 0)
+        await Promise.all(
+          activeSubs.map(async (sub) => {
+            const modAprId = deterministicApprovalUuid("apr-res", sub.resultEntryId)
+            await tx.approval_requests.upsert({
+              where: { id: modAprId },
+              update: {
+                status: targetSubModStatus,
+                reviewedByUserId: user.id,
+                reviewedAt: now,
+              },
+              create: {
+                id: modAprId,
+                institutionId: activeTenantId,
+                userId: user.id,
+                requestType: "RESULT_MODERATION",
+                title: `Exam Marks Entry — ${sub.subjectName} (${compiled.className})`,
+                status: targetSubModStatus,
+                reviewedByUserId: user.id,
+                reviewedAt: now,
+                requestedDataJson: JSON.stringify({
+                  resultEntryId: sub.resultEntryId,
+                  examScheduleId: schedule.id,
+                  subjectId: sub.subjectId,
+                  sectionId: compiled.sectionId,
+                  section: compiled.section,
+                  maxTheoryMarks: sub.maxTheoryMarks,
+                  maxPracticalMarks: sub.maxPracticalMarks,
+                  updatedAt: nowIso,
+                }),
+              },
+            })
+
+            if (action === "publish" || action === "lock") {
+              const pubAprId = deterministicApprovalUuid("apr-pub", sub.resultEntryId)
+              const pubStr = action === "lock" ? "locked" : "published"
+              await tx.approval_requests.upsert({
+                where: { id: pubAprId },
+                update: {
+                  status: targetSubModStatus,
+                  reviewedByUserId: user.id,
+                  reviewedAt: now,
+                  requestedDataJson: JSON.stringify({
+                    resultEntryId: sub.resultEntryId,
+                    publicationStatus: pubStr,
+                    updatedAt: nowIso,
+                  }),
+                },
+                create: {
+                  id: pubAprId,
+                  institutionId: activeTenantId,
+                  userId: user.id,
+                  requestType: "RESULT_PUBLICATION",
+                  title: `Result Publication — ${sub.subjectName}`,
+                  status: targetSubModStatus,
+                  reviewedByUserId: user.id,
+                  reviewedAt: now,
+                  requestedDataJson: JSON.stringify({
+                    resultEntryId: sub.resultEntryId,
+                    publicationStatus: pubStr,
+                    updatedAt: nowIso,
+                  }),
+                },
+              })
+            }
+          })
+        )
+      }
+
+      if (action === "publish" || action === "lock") {
+        await tx.exam_schedules.updateMany({
+          where: { id: schedule.id, institutionId: activeTenantId },
+          data: { isPublished: true },
+        })
+
+        const secStudentIds = compiled.students.map((s) => s.studentId)
+        if (secStudentIds.length > 0) {
+          await tx.exam_results.updateMany({
+            where: {
+              institutionId: activeTenantId,
+              examScheduleId: schedule.id,
+              studentId: { in: secStudentIds },
+            },
+            data: { publishedAt: now },
+          })
+        }
+      }
+    },
+    { timeout: 20000 }
+  )
+
+  await recordAudit({
+    institutionId: activeTenantId,
+    actorUserId: user.id,
+    action: `${action.toUpperCase()}_SECTION_RESULT`,
+    entityType: "SECTION_RESULT",
+    entityId: sectionResultKey,
+    oldValues: { status: prevStatus },
+    newValues: {
+      status: nextStatus,
+      actorName,
+      actorRole: resolved.activeRole || "hod",
+      hodRemarks: hodRemarks?.trim() || undefined,
+    },
+  })
+
+  // Notify submitting Class Teacher on approve / return
+  if ((action === "approve" || action === "return") && prevMeta.submittedByUserId) {
+    await sendNotification({
+      institutionId: activeTenantId,
+      title: `Section Result ${action === "approve" ? "Approved" : "Returned"}: ${compiled.className}-${compiled.section}`,
+      message: `${actorName} ${action === "approve" ? "approved" : "returned for corrections"} ${schedule.title} (${compiled.className}-${compiled.section}).${hodRemarks ? ` Note: ${hodRemarks.trim()}` : ""}`,
+      category: "EXAMINATION",
+      audienceRole: "TEACHER",
+      recipientUserIds: [prevMeta.submittedByUserId],
+    }).catch((err) => console.warn("[reviewSectionResult:notifyCT]", err))
+  }
+
+  // Notify every student and verified parent when report cards are published
+  if (action === "publish" && compiled.students.length > 0) {
+    await notifyStudentAndParents({
+      institutionId: activeTenantId,
+      studentIds: compiled.students.map((s) => s.studentId),
+      title: `Report Card Published: ${schedule.title}`,
+      message: `Your complete ${schedule.title} report card for ${compiled.className}-${compiled.section} is now available with subject marks, Class Teacher remarks, and official PDF download.`,
+      category: "EXAMINATION",
+    }).catch((err) => console.warn("[publishSectionResult:notifyStudents]", err))
+  }
+
+  clearCacheForInst(resultsCache, activeTenantId)
+  clearCacheForInst(sectionRosterCache, activeTenantId)
+
+  return buildSectionResultCompilation({
+    institutionId: activeTenantId,
+    examSchedule: { ...schedule, isPublished: action === "publish" || action === "lock" ? true : schedule.isPublished },
+    semester: compiled.semester,
+    section: compiled.section,
+    classId: compiled.classId,
+    className: compiled.className,
+    sectionId: compiled.sectionId,
+    academicYearName: currentAY.name,
+  })
+}
+
+export async function reviewSectionResultAsHod(input: {
+  slug?: string
+  sectionResultKey: string
+  action: "approve" | "return" | "publish" | "lock"
+  hodRemarks?: string
+}): Promise<SectionResultCompilation> {
+  const resolved = await resolveActiveTeacher(undefined, undefined, input.slug)
+  if (!resolved.isAdmin && resolved.activeRole !== "hod") {
+    throw new TeacherAuthError(
+      `Forbidden: 'reviewSectionResultAsHod' requires active HoD role.`,
+      "FORBIDDEN",
+      403
+    )
+  }
+  return executeSectionResultPublishOrReview({
+    resolved,
+    sectionResultKey: input.sectionResultKey,
+    action: input.action,
+    hodRemarks: input.hodRemarks,
+  })
+}
+
+export async function publishApprovedSectionResult(input: {
+  slug?: string
+  sectionResultKey: string
+  note?: string
+}): Promise<SectionResultCompilation> {
+  const resolved = await resolveActiveTeacher(undefined, undefined, input.slug)
+  requireTeacherRole(resolved, ["class_teacher", "hod"], "publishApprovedSectionResult")
+  return executeSectionResultPublishOrReview({
+    resolved,
+    sectionResultKey: input.sectionResultKey,
+    action: "publish",
+    hodRemarks: input.note,
+  })
+}
+
+export async function getStaffPreviewReportCard(params: {
+  institutionId: string
+  studentId: string
+  examScheduleId: string
+  fallbackTeacherName?: string
+}) {
+  const { institutionId, studentId, examScheduleId, fallbackTeacherName } = params
+  const [currentAY, schedule, student] = await Promise.all([
+    getScopedCurrentAcademicYear(institutionId),
+    prisma.exam_schedules.findFirst({
+      where: { id: examScheduleId, institutionId },
+    }),
+    prisma.students.findFirst({
+      where: { id: studentId, institutionId },
+      select: {
+        id: true,
+        currentSemester: true,
+        currentSection: true,
+      },
+    }),
+  ])
+
+  if (!schedule || !student) return null
+
+  const secIdent = formatSectionIdentifiers(
+    Number(student.currentSemester ?? schedule.semester ?? 1),
+    String(student.currentSection || "A")
+  )
+
+  const compilation = await buildSectionResultCompilation({
+    institutionId,
+    examSchedule: schedule,
+    semester: Number(student.currentSemester ?? schedule.semester ?? 1),
+    section: secIdent.cleanSection,
+    classId: secIdent.classId,
+    className: secIdent.className,
+    sectionId: secIdent.sectionId,
+    academicYearName: currentAY.name,
+  })
+
+  const row = compilation.students.find((s) => s.studentId === studentId)
+  if (!row) return null
+
+  return {
+    id: compilation.key,
+    examScheduleId: compilation.examScheduleId,
+    examName: compilation.examName,
+    examType: compilation.examType,
+    academicYearName: compilation.academicYearName,
+    className: compilation.className,
+    section: compilation.section,
+    semester: compilation.semester,
+    status: (compilation.status === "locked" ? "locked" : "published") as "locked" | "published",
+    publishedAt: compilation.publishedAt || new Date().toISOString(),
+    student: {
+      id: row.studentId,
+      fullName: row.fullName,
+      rollNumber: row.rollNo,
+      admissionNumber: row.admissionNo,
+    },
+    attendance: {
+      presentDays: row.attendancePresentDays ?? 0,
+      totalDays: row.attendanceTotalDays ?? 0,
+      percentage: row.attendancePercent,
+    },
+    subjects: row.subjectMarks,
+    totals: {
+      obtainedMarks: row.obtainedTotal,
+      maxMarks: row.maxTotal,
+      percentage: row.overallPercentage,
+      overallGrade: row.overallGrade,
+      sgpa: row.sgpa,
+      resultStatus: row.resultStatus,
+      rank: row.rank,
+      sectionSize: compilation.students.length,
+    },
+    standingTag: row.standingTag,
+    classTeacherRemark: row.classTeacherRemark,
+    classTeacherName: compilation.submittedBy || fallbackTeacherName || "Class Teacher",
+    hodName: compilation.reviewedBy || "Head of Department",
+    hodRemarks: compilation.hodRemarks,
+  }
+}
+
 
