@@ -74,6 +74,9 @@ export function HodDashboardClient({
         l.teacherName?.toLowerCase() !== user.name.toLowerCase()
     )
   })
+  const [sectionResults, setSectionResults] = React.useState(
+    initialData?.sectionResults ?? []
+  )
   const [loading, setLoading] = React.useState(!initialData)
   const [error, setError] = React.useState<string | null>(null)
 
@@ -81,7 +84,12 @@ export function HodDashboardClient({
     setLoading(true)
     setError(null)
     try {
-      const { facultyLoad: facs, assessments: ias, allLeaves } = await getHodDashboardData(slug)
+      const {
+        facultyLoad: facs,
+        assessments: ias,
+        allLeaves,
+        sectionResults: secRes,
+      } = await getHodDashboardData(slug)
 
       // HoD's own leave must not appear in their own approval queue (route to Principal)
       const deptLeaves = allLeaves.filter(
@@ -93,6 +101,7 @@ export function HodDashboardClient({
       setFacultyLoad(facs)
       setAssessments(ias)
       setFacultyLeaves(deptLeaves)
+      setSectionResults(secRes ?? [])
     } catch (err: any) {
       setError(err?.message || "Failed to load department dashboard.")
     } finally {
@@ -128,6 +137,7 @@ export function HodDashboardClient({
   const pendingIA = assessments.filter(
     (a) => a.status === "submitted" || a.status === "in_review" || a.status === "draft"
   )
+  const pendingSectionResults = sectionResults.filter((s) => s.status === "submitted")
   const pendingLeaves = facultyLeaves.filter(
     (l) => l.status === "submitted" || l.status === "in_review"
   )
@@ -163,6 +173,12 @@ export function HodDashboardClient({
         subtitle="Departmental leadership workspace: internal assessment approvals & locking, faculty workload balancing, and faculty leave substitution allocations."
         action={
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
+            <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
+              <Link href={`${base}/result-approvals`} prefetch={false}>
+                <ShieldCheck className="mr-1.5 size-4 text-[#123B5A]" />
+                Section Results ({pendingSectionResults.length})
+              </Link>
+            </Button>
             <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
               <Link href={`${base}/ia-approvals`} prefetch={false}>
                 <ClipboardCheck className="mr-1.5 size-4 text-[#123B5A]" />
@@ -325,6 +341,21 @@ export function HodDashboardClient({
 
       {/* Leadership Quick Hub */}
       <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
+        <Card className="rounded-2xl border-[#E5E9EF] bg-white p-5 shadow-xs hover:border-[#123B5A] transition-colors">
+          <div className="flex items-center gap-3">
+            <div className="flex size-10 items-center justify-center rounded-xl bg-[#123B5A]/10 text-[#123B5A]">
+              <ShieldCheck className="size-5" />
+            </div>
+            <div>
+              <p className="font-bold text-sm text-[#202936]">Section Results</p>
+              <p className="text-xs text-[#788391]">{pendingSectionResults.length} pending approval</p>
+            </div>
+          </div>
+          <Button asChild variant="outline" className="mt-4 w-full rounded-xl border-[#E5E9EF] text-xs font-bold text-[#123B5A] hover:bg-[#EEF1F5]">
+            <Link href={`${base}/result-approvals`} prefetch={false}>Open Result Queue</Link>
+          </Button>
+        </Card>
+
         <Card className="rounded-2xl border-[#E5E9EF] bg-white p-5 shadow-xs hover:border-[#123B5A] transition-colors">
           <div className="flex items-center gap-3">
             <div className="flex size-10 items-center justify-center rounded-xl bg-[#123B5A]/10 text-[#123B5A]">

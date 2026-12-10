@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/session";
 import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
 import db from "@/lib/db";
+import {
+  filterPublishedExamResultsForStudent,
+  getStudentPublishedReportCards,
+} from "@/lib/services/section-results.service";
 
 export async function GET(req: NextRequest) {
   try {
@@ -61,9 +65,9 @@ export async function GET(req: NextRequest) {
       orderBy: { generatedAt: "desc" },
     });
 
-    // 3. Past examination results (ONLY published examination schedules)
+    // 3. Past examination results (ONLY published examination schedules & published section results)
     const RESULTS_LIMIT = 500;
-    const [results, moderationRecords, totalResults] = await Promise.all([
+    const [rawResults, moderationRecords, reportCards] = await Promise.all([
       db.examResult.findMany({
         where: {
           studentId,
@@ -88,16 +92,16 @@ export async function GET(req: NextRequest) {
           requestedDataJson: true,
         },
       }),
-      db.examResult.count({
-        where: {
-          studentId,
-          institutionId: session.institutionId,
-          examSchedule: {
-            isPublished: true,
-          },
-        },
-      }),
+      getStudentPublishedReportCards(session.institutionId, studentId),
     ]);
+
+    const results = await filterPublishedExamResultsForStudent({
+      institutionId: session.institutionId,
+      semester: student.currentSemester,
+      section: student.currentSection,
+      results: rawResults,
+    });
+    const totalResults = results.length;
 
     const remarksByScheduleAndSubject = new Map<string, Record<string, string>>();
     for (const rec of moderationRecords) {
@@ -161,6 +165,7 @@ export async function GET(req: NextRequest) {
             publishedAt: r.publishedAt,
           };
         }),
+        reportCards,
         cgpa,
         supplementaryExams: supplementaryResults,
         resultsPagination: {

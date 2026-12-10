@@ -7,6 +7,7 @@ import {
   calculateSubjectWiseAttendance,
   RawAttendanceRecord,
 } from "@/lib/services/attendance-calculator";
+import { filterPublishedExamResultsForStudent } from "@/lib/services/section-results.service";
 
 export async function GET(req: NextRequest) {
   try {
@@ -192,7 +193,7 @@ export async function GET(req: NextRequest) {
         orderBy: { notification: { createdAt: "desc" } },
         take: 5,
       }),
-      // 8. Exam Results & Dynamic CGPA Calculation (ONLY published examination schedules)
+      // 8. Exam Results & Dynamic CGPA Calculation (ONLY published examination schedules & published section results)
       db.examResult.findMany({
         where: {
           studentId,
@@ -201,12 +202,15 @@ export async function GET(req: NextRequest) {
         },
         select: {
           id: true,
+          examScheduleId: true,
+          subjectId: true,
           grade: true,
           gradePoint: true,
           credits: true,
           totalMarks: true,
           isPassed: true,
           subject: { select: { code: true, name: true } },
+          examSchedule: { select: { isPublished: true } },
         },
         orderBy: { publishedAt: "desc" },
         take: 200,
@@ -292,11 +296,18 @@ export async function GET(req: NextRequest) {
     const totalOutstanding = Number(feeSummary?._sum?.outstandingAmount || 0);
     const totalPaid = Number(feeSummary?._sum?.paidAmount || 0);
 
-    const totalCredits = allResults.reduce((sum, r) => sum + r.credits, 0);
-    const totalWeightedPoints = allResults.reduce((sum, r) => sum + r.gradePoint * r.credits, 0);
+    const filteredResults = await filterPublishedExamResultsForStudent({
+      institutionId: session.institutionId,
+      semester: student.currentSemester,
+      section: student.currentSection,
+      results: allResults,
+    });
+
+    const totalCredits = filteredResults.reduce((sum, r) => sum + r.credits, 0);
+    const totalWeightedPoints = filteredResults.reduce((sum, r) => sum + r.gradePoint * r.credits, 0);
     const dynamicCgpa = totalCredits > 0 ? parseFloat((totalWeightedPoints / totalCredits).toFixed(2)) : 0.0;
 
-    const recentResults = allResults.slice(0, 4);
+    const recentResults = filteredResults.slice(0, 4);
 
     const isParent = session.role === "PARENT";
 

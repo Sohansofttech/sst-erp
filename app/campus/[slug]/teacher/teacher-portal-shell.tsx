@@ -676,8 +676,8 @@ function TeacherPortalShellInner({
               badgeTone: "warning",
             },
             {
-              label: "Section Summary & Remarks",
-              href: `${base}/class-teacher/recommendations`,
+              label: "Section Results & Report Cards",
+              href: `${base}/class-teacher/results`,
               icon: <FileBarChart2 className="size-4" />,
             },
             {
@@ -801,6 +801,11 @@ function TeacherPortalShellInner({
               label: "Results Moderation",
               href: `${base}/results`,
               icon: <FileSpreadsheet className="size-4" />,
+            },
+            {
+              label: "Section Result Approvals",
+              href: `${base}/hod/result-approvals`,
+              icon: <Award className="size-4" />,
             },
           ],
         },
