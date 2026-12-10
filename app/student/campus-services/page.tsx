@@ -20,6 +20,8 @@ import {
   Phone,
   User,
   Plus,
+  BookOpen,
+  Megaphone,
 } from "lucide-react";
 
 export default function CampusServicesPage() {
@@ -236,7 +238,7 @@ export default function CampusServicesPage() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
         {/* Electives Selection Workflow (Section 16) */}
         <Card
-          title="Elective Courses & Requests"
+          title={<span className="flex items-center gap-2"><BookOpen className="w-4 h-4 text-[#123B5A]" />Elective Courses & Requests</span>}
           subtitle="Select professional electives for your degree program"
         >
           <div className="space-y-3">
@@ -276,7 +278,7 @@ export default function CampusServicesPage() {
         </Card>
 
         {/* Institutional Events (Section 20) */}
-        <Card title="Campus Events & Announcements">
+        <Card title={<span className="flex items-center gap-2"><Megaphone className="w-4 h-4 text-[#F5A000]" />Campus Events & Announcements</span>}>
           <div className="space-y-3">
             {events.map((ev) => (
               <div

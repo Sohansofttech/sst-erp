@@ -74,7 +74,7 @@ export default function InternalAssessmentsPage() {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-[#1E293B]">{sa.assessmentName}</span>
-                    <Badge variant={sa.mode === "ONLINE" ? "info" : "warning"} size="sm">
+                    <Badge variant={sa.mode === "ONLINE" ? "info" : "error"} size="sm">
                       {sa.mode || "OFFLINE"}
                     </Badge>
                   </div>

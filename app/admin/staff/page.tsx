@@ -974,8 +974,8 @@ export default function StaffPage() {
                           title={st.status === "Active" ? "Deactivate / Set Inactive" : "Set Active"}
                           className={`h-8 w-8 p-0 ${
                             st.status === "Active"
-                              ? "text-slate-400 hover:text-amber-600 hover:bg-amber-50"
-                              : "text-teal-600 hover:text-teal-700 hover:bg-teal-50"
+                              ? "text-rose-600 hover:text-rose-700 hover:bg-rose-50"
+                              : "text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50"
                           }`}
                         >
                           {st.status === "Active" ? (
