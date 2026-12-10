@@ -503,7 +503,7 @@ export default function DivisionsManagementPage() {
                         </TableCell>
                         <TableCell>
                           <Badge
-                            variant={div.status === "ACTIVE" ? "default" : div.status === "ARCHIVED" ? "destructive" : "secondary"}
+                            variant={div.status === "ACTIVE" ? "success" : div.status === "ARCHIVED" ? "destructive" : "secondary"}
                             className="text-xs capitalize"
                           >
                             {div.status.toLowerCase()}
@@ -541,7 +541,7 @@ export default function DivisionsManagementPage() {
                               size="sm"
                               onClick={() => handleToggleStatus(div)}
                               title={div.status === "ACTIVE" ? "Deactivate division" : "Activate division"}
-                              className="h-8 px-2 text-xs text-gray-600 hover:text-gray-900"
+                              className={`h-8 px-2 text-xs ${div.status === "ACTIVE" ? "text-rose-600 hover:text-rose-700 hover:bg-rose-50" : "text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50"}`}
                             >
                               {div.status === "ACTIVE" ? "Deactivate" : "Activate"}
                             </Button>

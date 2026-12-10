@@ -68,8 +68,8 @@ const STATUS_STYLES: Record<StatusType, StatusStyle> = {
   },
   Locked: {
     label: "Locked",
-    badgeClass: "border-[#123B5A]/20 bg-[#123B5A]/10 text-[#123B5A] font-semibold",
-    dotClass: "bg-[#123B5A]",
+    badgeClass: "border-rose-200 bg-rose-50 text-rose-700 font-semibold",
+    dotClass: "bg-rose-600",
   },
 }
 

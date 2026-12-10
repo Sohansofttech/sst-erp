@@ -349,6 +349,20 @@ export async function DELETE(req: NextRequest) {
     }
 
     await db.$transaction(async (tx) => {
+      const [academicYear] = await tx.$queryRaw<Array<{ isCurrent: boolean }>>`
+        SELECT "isCurrent"
+        FROM academic_years
+        WHERE id = ${id} AND "institutionId" = ${institutionId}
+        FOR UPDATE
+      `;
+
+      if (!academicYear) {
+        throw new ApiError(404, "Academic year not found or access denied.");
+      }
+      if (academicYear.isCurrent) {
+        throw new ApiError(409, "The active academic year cannot be deleted. Set another year as active first.");
+      }
+
       const tableCheck: any[] = await tx.$queryRaw`SELECT to_regclass('public.academic_terms')::text as tbl;`;
       if (tableCheck && tableCheck[0]?.tbl !== null) {
         await tx.$executeRawUnsafe(
@@ -359,7 +373,7 @@ export async function DELETE(req: NextRequest) {
       }
 
       const result = await tx.academicYear.deleteMany({
-        where: { id, institutionId },
+        where: { id, institutionId, isCurrent: false },
       });
 
       if (result.count === 0) {

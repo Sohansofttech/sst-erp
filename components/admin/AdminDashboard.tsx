@@ -480,7 +480,7 @@ export default function DashboardPage() {
       </div>
 
       {/* 3. Analytics Section & Interactive Charts */}
-      <Card className="shadow-xs">
+      <Card className="shadow-xs border-white/70 bg-white/70 backdrop-blur-md">
         <CardHeader className="p-4 pb-3 border-b border-[#E2E8F0]">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -831,7 +831,7 @@ export default function DashboardPage() {
         <CardContent className="p-4">
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
             <Link href="/admin/admissions" className="group">
-              <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] group-hover:border-[#F5A000] group-hover:shadow-xs transition-all text-center h-full flex flex-col items-center justify-center">
+              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
                 <div className="w-9 h-9 rounded-lg bg-[#FEF3C7] text-[#F5A000] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
                   <UserPlus className="w-4 h-4" />
                 </div>
@@ -841,7 +841,7 @@ export default function DashboardPage() {
             </Link>
 
             <Link href="/admin/fees" className="group">
-              <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] group-hover:border-[#F5A000] group-hover:shadow-xs transition-all text-center h-full flex flex-col items-center justify-center">
+              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
                 <div className="w-9 h-9 rounded-lg bg-[#EFF6FF] text-[#F5A000] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
                   <CreditCard className="w-4 h-4" />
                 </div>
@@ -852,7 +852,7 @@ export default function DashboardPage() {
 
             {showHostelShortcut && (
             <Link href="/admin/hostel" className="group">
-              <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] group-hover:border-[#F5A000] group-hover:shadow-xs transition-all text-center h-full flex flex-col items-center justify-center">
+              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
                 <div className="w-9 h-9 rounded-lg bg-[#E0E7FF] text-[#123B5A] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
                   <Home className="w-4 h-4" />
                 </div>
@@ -863,7 +863,7 @@ export default function DashboardPage() {
             )}
 
             <Link href="/admin/transport" className="group">
-              <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] group-hover:border-[#F5A000] group-hover:shadow-xs transition-all text-center h-full flex flex-col items-center justify-center">
+              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
                 <div className="w-9 h-9 rounded-lg bg-[#FEF3C7] text-[#F59E0B] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
                   <Bus className="w-4 h-4" />
                 </div>
@@ -873,7 +873,7 @@ export default function DashboardPage() {
             </Link>
 
             <Link href="/admin/gate-management" className="group">
-              <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] group-hover:border-[#F5A000] group-hover:shadow-xs transition-all text-center h-full flex flex-col items-center justify-center">
+              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
                 <div className="w-9 h-9 rounded-lg bg-[#E0E7FF] text-[#123B5A] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
                   <ShieldCheck className="w-4 h-4" />
                 </div>
@@ -883,7 +883,7 @@ export default function DashboardPage() {
             </Link>
 
             <Link href="/admin/events" className="group">
-              <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] group-hover:border-[#F5A000] group-hover:shadow-xs transition-all text-center h-full flex flex-col items-center justify-center">
+              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
                 <div className="w-9 h-9 rounded-lg bg-[#FEF3C7] text-[#F5A000] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
                   <CalendarDays className="w-4 h-4" />
                 </div>
@@ -893,7 +893,7 @@ export default function DashboardPage() {
             </Link>
 
             <Link href="/admin/approvals" className="group">
-              <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] group-hover:border-[#F5A000] group-hover:shadow-xs transition-all text-center h-full flex flex-col items-center justify-center">
+              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
                 <div className="w-9 h-9 rounded-lg bg-[#EFF6FF] text-[#F5A000] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
                   <CheckSquare className="w-4 h-4" />
                 </div>
@@ -903,7 +903,7 @@ export default function DashboardPage() {
             </Link>
 
             <Link href="/admin/audit-logs" className="group">
-              <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] group-hover:border-[#F5A000] group-hover:shadow-xs transition-all text-center h-full flex flex-col items-center justify-center">
+              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
                 <div className="w-9 h-9 rounded-lg bg-[#F1F5F9] text-[#64748B] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
                   <History className="w-4 h-4" />
                 </div>
@@ -923,7 +923,7 @@ export default function DashboardPage() {
             </Link>
 
             <Link href="/admin/students/import?tab=history" className="group">
-              <div className="p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] group-hover:border-[#F5A000] group-hover:shadow-xs transition-all text-center h-full flex flex-col items-center justify-center">
+              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
                 <div className="w-9 h-9 rounded-lg bg-[#FEF3C7] text-[#F5A000] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
                   <Upload className="w-4 h-4" />
                 </div>

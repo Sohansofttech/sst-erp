@@ -216,7 +216,7 @@ export default function TransportPage() {
           onClick={() => navigateToTab("overview")}
           className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
             activeTab === "overview"
-              ? "border-[#F5A000] text-[#F5A000]"
+              ? "border-emerald-600 text-emerald-700"
               : "border-transparent text-[#64748B] hover:text-[#1E293B]"
           }`}
         >
@@ -227,7 +227,7 @@ export default function TransportPage() {
           onClick={() => navigateToTab("allocations")}
           className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
             activeTab === "allocations"
-              ? "border-[#F5A000] text-[#F5A000]"
+              ? "border-emerald-600 text-emerald-700"
               : "border-transparent text-[#64748B] hover:text-[#1E293B]"
           }`}
         >
@@ -238,7 +238,7 @@ export default function TransportPage() {
           onClick={() => navigateToTab("fleet")}
           className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
             activeTab === "fleet"
-              ? "border-[#F5A000] text-[#F5A000]"
+              ? "border-emerald-600 text-emerald-700"
               : "border-transparent text-[#64748B] hover:text-[#1E293B]"
           }`}
         >
@@ -249,7 +249,7 @@ export default function TransportPage() {
           onClick={() => navigateToTab("routes")}
           className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
             activeTab === "routes"
-              ? "border-[#F5A000] text-[#F5A000]"
+              ? "border-emerald-600 text-emerald-700"
               : "border-transparent text-[#64748B] hover:text-[#1E293B]"
           }`}
         >
@@ -260,7 +260,7 @@ export default function TransportPage() {
           onClick={() => navigateToTab("maintenance")}
           className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
             activeTab === "maintenance"
-              ? "border-[#F5A000] text-[#F5A000]"
+              ? "border-emerald-600 text-emerald-700"
               : "border-transparent text-[#64748B] hover:text-[#1E293B]"
           }`}
         >
@@ -271,7 +271,7 @@ export default function TransportPage() {
           onClick={() => navigateToTab("team")}
           className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
             activeTab === "team"
-              ? "border-[#F5A000] text-[#F5A000]"
+              ? "border-emerald-600 text-emerald-700"
               : "border-transparent text-[#64748B] hover:text-[#1E293B]"
           }`}
         >
