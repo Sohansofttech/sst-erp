@@ -78,12 +78,12 @@ export const Modal: React.FC<ModalProps> = ({
             {description && <p className="text-xs text-[#64748B] mt-0.5">{description}</p>}
           </div>
           <button data-icon-only="true"
-            type={institutionTheme ? "button" : undefined}
+            type="button"
             onClick={onClose}
-            className={institutionTheme ? "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--admin-primary-btn,#F5A000)] bg-[var(--admin-primary-btn,#F5A000)] text-[var(--admin-primary-btn-text,#FFFFFF)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn,#F5A000)] focus-visible:ring-offset-2 hover:brightness-95 active:brightness-90" : "p-1.5 rounded-lg text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9] transition-colors cursor-pointer"}
+            className={institutionTheme ? "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[var(--admin-primary-btn,#F5A000)] bg-[var(--admin-primary-btn,#F5A000)] text-[var(--admin-primary-btn-text,#FFFFFF)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn,#F5A000)] focus-visible:ring-offset-2 hover:brightness-95 active:brightness-90" : "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9] transition-colors cursor-pointer"}
             aria-label="Close"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 

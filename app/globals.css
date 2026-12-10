@@ -419,9 +419,12 @@ button:not([data-slot="button"]):not([data-button-style="preserve"]):not([role="
 
 /* Use an explicit opt-in: :only-child ignores text nodes and can collapse labeled controls. */
 button:not([data-slot="button"]):not([data-button-style="preserve"]):not([role="switch"]):not([role="option"]):not([class~="absolute"]):not(.sc-switch):not(.sa-backdrop):not(.sc-mobile-backdrop):not(.sa-button-primary):not(.sc-button-primary)[data-icon-only="true"] {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
   width: 2.5rem;
   height: 2.5rem;
-  padding: 0;
+  padding: 0 !important;
   border-radius: 9999px !important;
 }
 
