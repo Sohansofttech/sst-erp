@@ -80,13 +80,13 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId } = await requireActiveSubscription(req, {
+    const { institutionId, userId, actorDisplayName } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.FEES_WRITE,
     });
     await requireWriteReq(req, institutionId);
     const body = await req.json();
     // Canonical validation shared with the legacy `/api/admin/fees` PAYMENT
-    // action. Never trust client amounts or payment status.
+    // action. Never trust client amounts, payment status, or generator names.
     const request = parseOfflineCollectionRequest(body);
 
     const result = await recordFeePayment(institutionId, {
@@ -96,6 +96,7 @@ export async function POST(req: NextRequest) {
       paymentMethod: request.paymentMethod,
       transactionRef: request.transactionRef,
       actorUserId: userId,
+      actorDisplayName: actorDisplayName ?? undefined,
       remarks: request.remarks,
       confirmed: request.confirmed,
       idempotencyKey: request.idempotencyKey,

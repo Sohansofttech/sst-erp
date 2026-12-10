@@ -23,7 +23,7 @@ function readText(value: unknown, maxLength = 200) {
  */
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId } = await requireActiveSubscription(req, {
+    const { institutionId, userId, actorDisplayName } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.FEES_WRITE,
     });
     await requireWriteReq(req, institutionId);
@@ -65,6 +65,7 @@ export async function POST(req: NextRequest) {
     const result = await verifyOfflineFeePayment(institutionId, {
       paymentId,
       actorUserId: userId,
+      actorDisplayName: actorDisplayName ?? undefined,
       verificationReference,
       remarks: remarks || undefined,
       verifiedAt,

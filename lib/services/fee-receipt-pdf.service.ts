@@ -80,10 +80,26 @@ export interface ReceiptPdfLookup {
 }
 
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+const ACTOR_UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function firstNonEmpty(...values: Array<string | null | undefined>): string | null {
   for (const value of values) {
     if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return null;
+}
+
+function sanitizeActorName(
+  ...values: Array<string | null | undefined>
+): string | null {
+  for (const value of values) {
+    if (typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    if (trimmed.toLowerCase() === "admin") continue;
+    if (ACTOR_UUID_REGEX.test(trimmed)) continue;
+    return trimmed.slice(0, 120);
   }
   return null;
 }
@@ -267,30 +283,79 @@ export async function loadReceiptPdfModel(
 
   let auditGeneratedBy: string | null = null;
   if (
-    !receipt.generatedByName &&
-    !payment.collectedByName &&
+    !sanitizeActorName(receipt.generatedByName, payment.collectedByName) &&
     typeof (db as any).auditLog?.findFirst === "function" &&
     payment.id
   ) {
     try {
-      const auditRow = await db.auditLog.findFirst({
+      const auditRow = (await db.auditLog.findFirst({
         where: {
           institutionId,
           entityType: "FEE_PAYMENT",
           entityId: payment.id,
           action: {
-            in: ["OFFLINE_FEE_PAYMENT_CONFIRMED", "OFFLINE_FEE_PAYMENT_VERIFIED"],
+            in: [
+              "OFFLINE_FEE_PAYMENT_CONFIRMED",
+              "OFFLINE_FEE_PAYMENT_VERIFIED",
+              "PAYMENT_VERIFIED",
+              "FEE_PAYMENT_PROCESSED_VIA_WEBHOOK",
+            ],
           },
         },
-        select: { actorUserId: true },
+        select: { actorUserId: true, userId: true, newValuesJson: true },
         orderBy: { createdAt: "desc" },
-      });
-      if (auditRow?.actorUserId && typeof (db as any).user?.findUnique === "function") {
-        const actor = await db.user.findUnique({
-          where: { id: auditRow.actorUserId },
-          select: { fullName: true, name: true },
-        });
-        auditGeneratedBy = firstNonEmpty(actor?.fullName, actor?.name);
+      })) as
+        | {
+            actorUserId?: string | null;
+            userId?: string | null;
+            newValuesJson?: string | null;
+          }
+        | null;
+
+      let parsedAudit: Record<string, unknown> | null = null;
+      if (typeof auditRow?.newValuesJson === "string" && auditRow.newValuesJson.trim()) {
+        try {
+          parsedAudit = JSON.parse(auditRow.newValuesJson) as Record<string, unknown>;
+        } catch {
+          parsedAudit = null;
+        }
+      }
+
+      auditGeneratedBy = sanitizeActorName(
+        typeof parsedAudit?.generatedByName === "string"
+          ? parsedAudit.generatedByName
+          : null
+      );
+
+      if (!auditGeneratedBy) {
+        const actorId = firstNonEmpty(
+          auditRow?.actorUserId,
+          auditRow?.userId,
+          typeof parsedAudit?.cashierUserId === "string"
+            ? parsedAudit.cashierUserId
+            : null,
+          typeof parsedAudit?.verifiedByUserId === "string"
+            ? parsedAudit.verifiedByUserId
+            : null
+        );
+        if (actorId && actorId.toLowerCase() !== "admin") {
+          let actor: { fullName?: string | null; name?: string | null } | null = null;
+          if (typeof (db as any).user?.findFirst === "function") {
+            actor = await (db as any).user.findFirst({
+              where: {
+                id: actorId,
+                OR: [{ institutionId }, { role: "SUPER_ADMIN" }],
+              },
+              select: { fullName: true, name: true },
+            });
+          } else if (typeof (db as any).user?.findUnique === "function") {
+            actor = await db.user.findUnique({
+              where: { id: actorId },
+              select: { fullName: true, name: true },
+            });
+          }
+          auditGeneratedBy = sanitizeActorName(actor?.fullName, actor?.name);
+        }
       }
     } catch {
       auditGeneratedBy = null;
@@ -486,7 +551,7 @@ export async function loadReceiptPdfModel(
       amountInWords:
         firstNonEmpty(receipt.amountInWords) ||
         amountInWords(Number(receipt.amountPaid || 0)),
-      generatedByName: firstNonEmpty(
+      generatedByName: sanitizeActorName(
         receipt.generatedByName,
         payment.collectedByName,
         auditGeneratedBy
@@ -602,10 +667,9 @@ function buildReceiptPresentation(model: ReceiptPdfModel) {
     refNo: firstNonEmpty(model.payment.transactionRef) || "-",
     refDate,
     refBank: firstNonEmpty(model.payment.referenceBank) || "-",
-    generatedBy:
-      model.config.showGeneratedBy && model.receipt.generatedByName
-        ? model.receipt.generatedByName
-        : null,
+    generatedBy: model.config.showGeneratedBy
+      ? sanitizeActorName(model.receipt.generatedByName) || "Not Recorded"
+      : null,
     jurisdictionLine,
     legalExemptionLine:
       firstNonEmpty(model.config.legalExemptionNote) || DEFAULT_STAMP_EXEMPTION_NOTE,
@@ -675,20 +739,20 @@ export async function renderFeeReceiptPdf(model: ReceiptPdfModel): Promise<Buffe
           doc.image(
             model.institution.logoBuffer,
             x + (width - wmSize) / 2,
-            top + (height - wmSize) / 2 + 16,
+            top + (height - wmSize) / 2 + 24,
             { fit: [wmSize, wmSize] }
           );
         } catch {
           // Skip invalid logo watermark
         }
       } else {
-        doc.fillOpacity(0.07);
-        doc.rotate(-26, { origin: [x + width / 2, top + height / 2] });
+        doc.fillOpacity(0.06);
+        doc.rotate(-26, { origin: [x + width / 2, top + height * 0.57] });
         doc
           .font("Helvetica-Bold")
-          .fontSize(compact ? 52 : 62)
+          .fontSize(compact ? 50 : 60)
           .fillColor("#0F172A")
-          .text("PAID", x, top + height / 2 - 24, {
+          .text("PAID", x, top + height * 0.57 - 24, {
             width,
             align: "center",
             lineBreak: false,
@@ -716,7 +780,7 @@ export async function renderFeeReceiptPdf(model: ReceiptPdfModel): Promise<Buffe
 
     // Header: Top-left logo + Top-right institution details
     const logo = model.institution.logoBuffer;
-    const logoSize = compact ? 50 : 58;
+    const logoSize = compact ? 54 : 60;
     if (logo) {
       try {
         doc.image(logo, x + pad, top + 8, { fit: [logoSize, logoSize] });
@@ -732,14 +796,14 @@ export async function renderFeeReceiptPdf(model: ReceiptPdfModel): Promise<Buffe
     if (!isSingleMode && copyLabel) {
       doc
         .font("Helvetica-Bold")
-        .fontSize(7.5)
-        .fillColor("#0F172A")
+        .fontSize(7)
+        .fillColor("#334155")
         .text(copyLabel.toUpperCase(), rightHeaderX, headerY, {
           width: rightHeaderW,
           align: "right",
           lineBreak: false,
         });
-      headerY += 10;
+      headerY += 9.5;
     }
 
     doc.font("Helvetica-Bold").fontSize(compact ? 11 : 12.5).fillColor("#0F172A");
@@ -1255,18 +1319,18 @@ export function renderFeeReceiptHtml(
     .scissors{font-size:11pt;line-height:1;display:inline-block}
     .scissors-flip{transform:scaleX(-1)}
     .copy-wrap{min-width:0;display:flex;flex-direction:column;break-inside:avoid;page-break-inside:avoid}
-    .copy-wrap-dual .copy-card{min-height:129mm}
+    .copy-wrap-dual .copy-card{min-height:127mm}
     .copy-wrap-single .copy-card{min-height:136mm}
     .single-copy-top{text-align:right;font-size:8pt;font-weight:700;letter-spacing:0.6px;color:#334155;margin-bottom:1.5mm}
     .copy-card{position:relative;display:flex;flex-direction:column;border:1.2px solid #0f172a;background:#fff;overflow:hidden}
-    .watermark{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;z-index:0}
+    .watermark{position:absolute;inset:0;padding-top:22mm;display:flex;align-items:center;justify-content:center;pointer-events:none;z-index:0}
     .watermark-logo img{width:56mm;height:56mm;object-fit:contain;opacity:0.08}
-    .watermark-text{font-size:50pt;font-weight:800;letter-spacing:8px;color:rgba(15,23,42,0.07);transform:rotate(-26deg)}
-    .receipt-header{position:relative;z-index:1;display:flex;justify-content:space-between;align-items:flex-start;gap:4mm;padding:3mm 4mm 2mm}
+    .watermark-text{font-size:48pt;font-weight:800;letter-spacing:8px;color:rgba(15,23,42,0.06);transform:rotate(-26deg)}
+    .receipt-header{position:relative;z-index:1;display:flex;justify-content:space-between;align-items:flex-start;gap:4mm;padding:3mm 4mm 1.8mm}
     .logo-slot{flex:0 0 auto}
-    .logo{width:18mm;height:18mm;object-fit:contain;display:block}
+    .logo{width:20mm;height:20mm;object-fit:contain;display:block}
     .inst-details{flex:1;min-width:0;text-align:right}
-    .copy-badge{display:inline-block;font-size:7.2pt;font-weight:700;letter-spacing:0.6px;color:#0f172a;border:1px solid #334155;padding:0.4mm 2mm;margin-bottom:1mm}
+    .copy-badge{display:inline-block;font-size:7pt;font-weight:700;letter-spacing:0.7px;color:#334155;background:#f8fafc;border:1px solid #cbd5e1;border-radius:2px;padding:0.35mm 2mm;margin-bottom:0.8mm}
     .inst-name{font-size:11pt;font-weight:800;color:#0f172a;letter-spacing:0.2px;line-height:1.2;overflow-wrap:break-word}
     .inst-address{font-size:8pt;color:#1e293b;line-height:1.28;margin-top:0.4mm;overflow-wrap:break-word}
     .inst-contact{font-size:7.8pt;color:#1d4ed8;line-height:1.28;margin-top:0.4mm;overflow-wrap:anywhere}
@@ -1302,12 +1366,12 @@ export function renderFeeReceiptHtml(
     .words-row td{border-top:1px solid #0f172a;border-bottom:1px solid #0f172a;padding:1.7mm 2.8mm;font-weight:700;font-size:8.2pt}
     .td-words{text-align:center;border-right:1px solid #0f172a;overflow-wrap:anywhere}
     .receipt-footer{position:relative;z-index:1;display:flex;justify-content:space-between;align-items:flex-end;gap:4mm;padding:2.5mm 4mm 2.8mm}
-    .legal-notes{flex:1;min-width:0;font-size:7.3pt;line-height:1.35;color:#1e293b}
-    .muted-note{color:#64748b;margin-top:0.8mm;font-size:6.8pt}
+    .legal-notes{flex:1;min-width:0;font-size:7.6pt;line-height:1.35;color:#1e293b}
+    .muted-note{color:#64748b;margin-top:0.8mm;font-size:7.1pt}
     .signatory-box{flex:0 0 auto;text-align:right;min-width:44mm}
     .signature-img{max-height:10mm;max-width:34mm;object-fit:contain;margin-left:auto;display:block;margin-bottom:1mm}
     .signature-space{height:6mm}
-    .sign-off{font-size:8.4pt;font-weight:700;color:#0f172a}
+    .sign-off{font-size:8.6pt;font-weight:700;color:#0f172a}
     .signatory-title{font-size:7pt;color:#475569;margin-top:0.4mm}
     .single-footer-note{margin-top:2mm;font-size:8.4pt;font-weight:700;color:#0f172a}
     @media print{

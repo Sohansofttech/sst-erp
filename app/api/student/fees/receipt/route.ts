@@ -166,7 +166,7 @@ export async function GET(req: NextRequest) {
         website: model.institution.website,
         logoUrl: model.institution.logoUrl,
       },
-      generatedBy: model.receipt.generatedByName || "Finance Accounts",
+      generatedBy: model.receipt.generatedByName || "Not Recorded",
     };
 
     return NextResponse.json({ success: true, data });
