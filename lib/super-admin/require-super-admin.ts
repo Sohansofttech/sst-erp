@@ -7,6 +7,7 @@ import { computePasswordSignature } from "@/lib/auth/jwt";
 import { emailsMatch } from "@/lib/auth/email";
 import { prisma } from "@/lib/super-admin/prisma";
 import { getAdminMfaRecord } from "@/lib/security/totp-mfa";
+import { isSessionActiveAndValid } from "@/lib/security/session-registry";
 
 export interface SuperAdminActor {
   id: string | null;
@@ -68,6 +69,15 @@ export async function requireSuperAdmin(): Promise<SuperAdminActor> {
     }
     if (!session.passwordSig || session.passwordSig !== computePasswordSignature(dbUser.passwordHash || "")) {
       throw new Error("Super Admin access is required: session is invalid or expired.");
+    }
+
+    const sessionValidity = await isSessionActiveAndValid({
+      userId: dbUser.id,
+      jti: session.jti ?? null,
+      iat: session.iat ?? null,
+    });
+    if (!sessionValidity.valid) {
+      throw new Error("Super Admin access is required: session has been revoked.");
     }
 
     // Require exact PlatformUser.id === dbUser.id correspondence (no email fallback, no auto-provisioning)

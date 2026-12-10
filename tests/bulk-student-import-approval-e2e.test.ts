@@ -6,7 +6,7 @@ import bcrypt from "bcryptjs";
 import ExcelJS from "exceljs";
 import { NextRequest } from "next/server";
 import { PGlite } from "@electric-sql/pglite";
-import db from "../lib/db";
+import { getRootPrismaClient } from "../lib/db";
 import { adjudicateImportedStudentRecords } from "../lib/services/student-import-approval.service";
 import { AUTH_COOKIE_NAME, computePasswordSignature, signToken } from "../lib/auth/jwt";
 import { POST as validatePost } from "../app/api/admin/students/import/validate/route";
@@ -20,6 +20,8 @@ import {
   GET as setupPasswordGet,
   POST as setupPasswordPost,
 } from "../app/api/auth/setup-password/route";
+
+process.env.DATABASE_URL = "postgresql://test:test@127.0.0.1:1/test";
 
 function isPrismaSqlObject(arg: unknown): arg is { strings: readonly string[]; values: readonly unknown[] } {
   return Boolean(
@@ -991,6 +993,7 @@ function patchDb(
   t: { after: (fn: () => Promise<void> | void) => void },
   harness: Awaited<ReturnType<typeof createBulkImportPgHarness>>,
 ) {
+  const db = getRootPrismaClient();
   const propKeys = [
     "$queryRaw",
     "$queryRawUnsafe",
@@ -1091,6 +1094,45 @@ test("PDF approval preserves unknown demographics and rechecks names within the 
   assert.equal(saved.rows[0].phone, "9876543210");
   assert.equal(saved.rows[0].gender, null);
   assert.equal(saved.rows[0].dateOfBirth, null);
+});
+
+test("spreadsheet approval rechecks name and phone and rolls back a duplicate", async (t) => {
+  const harness = await createBulkImportPgHarness();
+  patchDb(t, harness);
+  const institutionId = randomUUID();
+  const otherInstitution = randomUUID();
+  const actor = randomUUID();
+  const job = randomUUID();
+  const otherJob = randomUUID();
+  const first = randomUUID();
+  const duplicate = randomUUID();
+  const other = randomUUID();
+  await harness.pg.query(`INSERT INTO "institutions" ("id") VALUES ($1::uuid), ($2::uuid)`, [institutionId, otherInstitution]);
+  await harness.pg.query(
+    `INSERT INTO "student_import_jobs" ("id", "institutionId", "actorUserId", "fileName", "fileType")
+     VALUES ($1::uuid, $3::uuid, $5, 'one.xlsx', 'XLSX'),
+            ($2::uuid, $4::uuid, $5, 'two.xlsx', 'XLSX')`,
+    [job, otherJob, institutionId, otherInstitution, actor],
+  );
+  await harness.pg.query(
+    `INSERT INTO "student_import_records" ("id", "institutionId", "importJobId", "rowNumber", "operation", "approvalStatus", "fullName", "rollNumber", "admissionNumber", "phone")
+     VALUES ($1::uuid, $4::uuid, $6::uuid, 1, 'CREATE', 'PENDING_APPROVAL', 'Example Student', 'R1', 'A1', '9876543210'),
+            ($2::uuid, $4::uuid, $6::uuid, 2, 'CREATE', 'PENDING_APPROVAL', ' example  STUDENT ', 'R2', 'A2', '98765-43210'),
+            ($3::uuid, $5::uuid, $7::uuid, 1, 'CREATE', 'PENDING_APPROVAL', 'Example Student', 'R1', 'A1', '9876543210')`,
+    [first, duplicate, other, institutionId, otherInstitution, job, otherJob],
+  );
+  const result = await adjudicateImportedStudentRecords({
+    institutionId, recordIds: [first, duplicate], decision: "APPROVE", actorUserId: actor, dispatchEmails: false,
+  });
+  assert.equal(result.approvedCount, 1);
+  assert.equal(result.failedCount, 1);
+  assert.match(result.results[1].error || "", /same normalized name and phone/);
+  const isolated = await adjudicateImportedStudentRecords({
+    institutionId: otherInstitution, recordIds: [other], decision: "APPROVE", actorUserId: actor, dispatchEmails: false,
+  });
+  assert.equal(isolated.approvedCount, 1);
+  const saved = await harness.pg.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM "students"`);
+  assert.equal(saved.rows[0].count, "2");
 });
 
 test("Full E2E Bulk Student Import -> Create/Update -> Submit -> Bulk Approve/Reject -> Credential Setup -> Email Outbox Retry -> Cross-Tenant Isolation", async (t) => {

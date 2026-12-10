@@ -6,11 +6,18 @@ import { signToken, AUTH_COOKIE_NAME, computePasswordSignature } from "@/lib/aut
 import { SessionUser } from "@/types";
 import { getSecureCookieOptions } from "@/lib/auth/cookies";
 import {
-  validatePasswordStrength,
   checkPwnedPassword,
   hashPassword,
   verifyPassword,
 } from "@/lib/auth/password-security";
+import {
+  getSecurityPasswordPolicy,
+  isPasswordReused,
+  recordPasswordHistoryHash,
+  validatePasswordWithPolicy,
+} from "@/lib/security/password-policy";
+import { registerSecuritySession, revokeAllAccountSessions } from "@/lib/security/session-registry";
+import { getClientIp } from "@/lib/security/client-ip";
 
 export async function POST(req: NextRequest) {
   try {
@@ -81,8 +88,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 4. Validate new password strength
-    const strengthResult = validatePasswordStrength(newPassword, {
+    // 4. Validate new password strength against configurable Security Control Centre policy
+    const passwordPolicy = await getSecurityPasswordPolicy();
+    const strengthResult = validatePasswordWithPolicy(newPassword, passwordPolicy, {
       email: user.email,
       fullName: user.fullName || session.fullName,
     });
@@ -93,6 +101,19 @@ export async function POST(req: NextRequest) {
           success: false,
           error: strengthResult.errors[0] || "Password does not meet complexity requirements.",
           details: strengthResult.errors,
+        },
+        { status: 400 }
+      );
+    }
+
+    if (
+      passwordPolicy.preventPasswordReuseCount > 0 &&
+      (await isPasswordReused(user.id, newPassword, passwordPolicy.preventPasswordReuseCount))
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Cannot reuse any of your last ${passwordPolicy.preventPasswordReuseCount} passwords.`,
         },
         { status: 400 }
       );
@@ -124,6 +145,18 @@ export async function POST(req: NextRequest) {
       },
     });
 
+    await recordPasswordHistoryHash(
+      user.id,
+      user.passwordHash,
+      newHash,
+      passwordPolicy.preventPasswordReuseCount
+    );
+    await revokeAllAccountSessions({
+      targetUserId: user.id,
+      actorId: user.id,
+      reason: "PASSWORD_CHANGED",
+    });
+
     // 8. Log audit trail safely
     try {
       const auditId = crypto.randomUUID();
@@ -143,13 +176,27 @@ export async function POST(req: NextRequest) {
       // Non-critical audit log
     }
 
-    // 9. Re-issue updated session token with mustChangePassword cleared and updated signature
+    // 9. Re-issue updated session token with mustChangePassword cleared, fresh jti, and updated signature
+    const nextSessionId = crypto.randomUUID();
     const updatedSession: SessionUser = {
       ...session,
       mustChangePassword: false,
       passwordSig: updatedSig,
+      jti: nextSessionId,
     };
     const newToken = await signToken(updatedSession);
+    await registerSecuritySession({
+      sessionId: nextSessionId,
+      userId: user.id,
+      email: user.email,
+      fullName: user.fullName || session.fullName,
+      role: session.role,
+      institutionId: user.institutionId || session.institutionId || null,
+      institutionName: session.institutionName || null,
+      ipAddress: getClientIp(req),
+      userAgent: req.headers.get("user-agent"),
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    });
 
     const response = NextResponse.json({
       success: true,

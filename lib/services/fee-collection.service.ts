@@ -57,6 +57,7 @@ export interface OfflineCollectionRequest {
   amount: number;
   idempotencyKey?: string;
   remarks: string;
+  confirmed?: boolean;
   methodDetails: Record<string, string>;
   transactionRef: string;
 }
@@ -78,6 +79,8 @@ export function parseOfflineCollectionRequest(body: any): OfflineCollectionReque
     body?.methodDetails && typeof body.methodDetails === "object"
       ? body.methodDetails
       : {};
+  const confirmed =
+    typeof body?.confirmed === "boolean" ? body.confirmed : undefined;
   // Backwards compatibility for older clients that sent a bare transactionRef.
   const directRef = readText(body?.transactionRef, 200);
 
@@ -154,6 +157,7 @@ export function parseOfflineCollectionRequest(body: any): OfflineCollectionReque
     amount: amountPaise / 100,
     idempotencyKey,
     remarks,
+    confirmed,
     methodDetails,
     transactionRef,
   };
@@ -190,6 +194,53 @@ export interface FeeCollectionStudentFilters {
 }
 
 const excludedInvoiceStatuses = ["CANCELLED", "VOID"];
+
+export function buildFeeInvoiceScopeWhere(
+  institutionId: string,
+  studentId?: string,
+  divisionId?: string,
+): Prisma.FeeInvoiceWhereInput {
+  return {
+    institutionId,
+    ...(studentId ? { studentId } : {}),
+    ...(divisionId
+      ? { OR: [{ divisionId }, { divisionId: null, student: { currentDivisionId: divisionId } }] }
+      : {}),
+  };
+}
+
+export async function getFeeInvoiceSummary(
+  institutionId: string,
+  studentId?: string,
+  divisionId?: string,
+  now = new Date(),
+) {
+  const where: Prisma.FeeInvoiceWhereInput = {
+    ...buildFeeInvoiceScopeWhere(institutionId, studentId, divisionId),
+    status: { notIn: excludedInvoiceStatuses },
+  };
+  const [totals, overdue] = await Promise.all([
+    db.feeInvoice.aggregate({
+      where,
+      _count: { _all: true },
+      _sum: { totalAmount: true, paidAmount: true, outstandingAmount: true },
+    }),
+    db.feeInvoice.aggregate({
+      where: { ...where, dueDate: { lt: now }, outstandingAmount: { gt: 0 } },
+      _sum: { outstandingAmount: true },
+    }),
+  ]);
+  const totalBilled = totals._sum.totalAmount ?? 0;
+  const totalCollected = totals._sum.paidAmount ?? 0;
+  return {
+    totalInvoices: totals._count._all,
+    totalBilled,
+    totalCollected,
+    totalOutstanding: totals._sum.outstandingAmount ?? 0,
+    totalOverdue: overdue._sum.outstandingAmount ?? 0,
+    collectionRate: totalBilled > 0 ? Number(((totalCollected / totalBilled) * 100).toFixed(1)) : 0,
+  };
+}
 
 export function buildFeeCollectionStudentWhere(
   institutionId: string,

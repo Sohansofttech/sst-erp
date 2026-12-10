@@ -303,6 +303,11 @@ export default function AttendancePage() {
         <Card
           title="Monthly Attendance Summary"
           subtitle="Monthly session attendance tracking and academic percentage"
+          action={
+            <Button variant="outline" size="sm" onClick={fetchData} isLoading={loading} icon={<RefreshCw className="w-3.5 h-3.5" />}>
+              Refresh
+            </Button>
+          }
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
             {monthlyAttendance?.map((m: any) => {
@@ -371,7 +376,11 @@ export default function AttendancePage() {
 
       {tab === "DAILY_HISTORY" && (
         <div className="space-y-6">
-          <Card title="Absence History & Remark Log">
+          <Card title="Absence History & Remark Log" action={
+            <Button variant="outline" size="sm" onClick={fetchData} isLoading={loading} icon={<RefreshCw className="w-3.5 h-3.5" />}>
+              Refresh
+            </Button>
+          }>
             <Table
               columns={[
                 {

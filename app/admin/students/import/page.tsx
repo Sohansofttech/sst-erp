@@ -42,6 +42,8 @@ const TARGET_FIELDS = [
   { key: "dateOfBirth", label: "Date of Birth", required: false },
   { key: "academicYear", label: "Academic Year", required: false },
   { key: "courseCode", label: "Course Code / Name", required: false },
+  { key: "className", label: "Class / Standard", required: false },
+  { key: "satsNumber", label: "SATS Number", required: false },
   { key: "department", label: "Department Code / Name", required: false },
   { key: "semester", label: "Semester", required: false },
   { key: "section", label: "Section", required: false },
@@ -50,6 +52,9 @@ const TARGET_FIELDS = [
   { key: "city", label: "City", required: false },
   { key: "state", label: "State", required: false },
   { key: "postalCode", label: "Postal Code", required: false },
+  { key: "feeTotal", label: "Total Fee", required: false },
+  { key: "feePaid", label: "Historical Fee Paid", required: false },
+  { key: "feeBalance", label: "Supplied Fee Balance", required: false },
 ] as const;
 
 const EDITABLE_INLINE_FIELDS = [
@@ -60,10 +65,15 @@ const EDITABLE_INLINE_FIELDS = [
   { key: "phone", label: "Phone", placeholder: "e.g. +919876543210" },
   { key: "academicYear", label: "Academic Year", placeholder: "e.g. 2026-27" },
   { key: "courseCode", label: "Course", placeholder: "e.g. BTECH-CSE" },
+  { key: "className", label: "Class", placeholder: "Class / standard" },
+  { key: "satsNumber", label: "SATS Number", placeholder: "SATS number" },
   { key: "department", label: "Department", placeholder: "e.g. CSE" },
   { key: "semester", label: "Semester", placeholder: "1" },
   { key: "section", label: "Section", placeholder: "A" },
   { key: "batch", label: "Batch", placeholder: "2026-2030" },
+  { key: "feeTotal", label: "Total Fee", placeholder: "Total fee" },
+  { key: "feePaid", label: "Historical Fee Paid", placeholder: "Historical paid amount" },
+  { key: "feeBalance", label: "Supplied Balance", placeholder: "Source balance" },
 ] as const;
 
 const WIZARD_STEPS = [
@@ -730,6 +740,9 @@ function BulkStudentImportContent() {
           </div>
           <p className="text-xs sm:text-sm text-slate-600 max-w-2xl">
             Upload PDF, CSV, XLSX or XLS rosters, validate identifiers and academic references, review create vs update decisions, and submit batches for Institution Admin approval.
+          </p>
+          <p className="text-xs text-amber-800">
+            Rows containing fees, class names or separate SATS numbers need manual review; these fields cannot yet be saved by this spreadsheet workflow.
           </p>
         </div>
 
@@ -1455,6 +1468,16 @@ function BulkStudentImportContent() {
                                     {r.data.academicYear || "—"}
                                     {r.data.batch ? ` • ${r.data.batch}` : ""}
                                   </div>
+                                  {r.data.className && <div>Class: {r.data.className}</div>}
+                                  {r.feeReconciliation && (
+                                    <div className="mt-1 text-amber-800">
+                                      Fee: {r.data.feeTotal || "not supplied"}; historical paid: {r.data.feePaid || "not supplied"};
+                                      supplied balance: {r.data.feeBalance || "not supplied"}; calculated:{" "}
+                                      {r.feeReconciliation.calculatedBalance === null
+                                        ? "unknown"
+                                        : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(Number(r.feeReconciliation.calculatedBalance))}
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="p-2.5 text-xs max-w-xs">
                                   {missingRequired.length > 0 && (

@@ -6,8 +6,10 @@ export type FeeImportTargetField =
   | "phone"
   | "email"
   | "dateOfBirth"
+  | "gender"
   | "academicFee"
   | "paidAmount"
+  | "outstandingAmount"
   | "receiptNumber"
   | "paymentMode"
   | "refDate"
@@ -51,8 +53,10 @@ export interface MappedFeeRow {
   phone: string;
   email: string;
   dateOfBirth: string;
+  gender: string;
   academicFee: number | null;
   paidAmount: number | null;
+  outstandingAmount: number | null;
   receiptNumber: string;
   paymentMode: string;
   refDate: string;

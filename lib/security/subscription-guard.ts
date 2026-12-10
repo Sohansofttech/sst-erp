@@ -8,7 +8,7 @@ export class SubscriptionExpiredError extends Error {
   upgradeUrl = "/subscription";
 
   constructor(
-    message = "Your 14-day free trial has expired. Normal ERP operational features are restricted until a subscription is activated."
+    message = "Your 14-day trial subscription has expired. Normal ERP operational features are restricted until a Standard or Premium subscription is activated."
   ) {
     super(message);
     this.name = "SubscriptionExpiredError";
@@ -42,7 +42,7 @@ export async function assertActiveSubscription(
 
   if (subStatus.isExpired || subStatus.status === "EXPIRED") {
     throw new SubscriptionExpiredError(
-      `Your 14-day free trial for ${subStatus.planName || "Free Trial"} has expired. Please upgrade your subscription to continue using ERP operational features.`
+      `Your subscription (${subStatus.planName || "Trial"}) has expired. Please upgrade or renew your subscription to continue using ERP operational features.`
     );
   }
 

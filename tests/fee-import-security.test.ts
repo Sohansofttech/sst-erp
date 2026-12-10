@@ -44,7 +44,7 @@ async function buildWorkbookBuffer(): Promise<Buffer> {
   return Buffer.from(out as ArrayBuffer);
 }
 
-test("Fee import security: isolation, partial, no name-only, gateway rejection, audit", async () => {
+test("Fee import security: isolation, no name-only, disabled apply, gateway rejection", async () => {
   const pg = new PGlite();
   for (const stmt of extractSqlStatements()) {
     try {
@@ -98,44 +98,20 @@ test("Fee import security: isolation, partial, no name-only, gateway rejection, 
     assert.equal(planA.create, 1, "one creatable (partial) row");
     assert.equal(planA.reject, 1, "name-only row rejected");
 
-    const resA = await runSheet(db, { institutionId: instA, actorUserId: actorA, config, plan: planA });
-    assert.equal(resA.created, 1, "A created one");
-
-    const invA = await db.feeInvoice.findFirst({ where: { institutionId: instA, studentId: studentA.id } });
-    assert.ok(invA, "invoice A exists");
-    assert.equal(invA!.totalAmount, 1000, "total = academic fee");
-    assert.equal(invA!.paidAmount, 400, "paid = fee paid");
-    assert.equal(invA!.outstandingAmount, 600, "outstanding recomputed");
-    assert.equal(invA!.status, "PARTIAL", "partial status");
-
-    const payA = await db.feePayment.findFirst({ where: { institutionId: instA, studentId: studentA.id } });
-    assert.ok(payA, "payment A exists");
-    const txnA = payA!.transactionRef;
-
-    // No student accounts auto-created
+    await assert.rejects(runSheet(db, { institutionId: instA, actorUserId: actorA, config, plan: planA }), /disabled/i);
+    assert.equal(await db.feeInvoice.count({ where: { institutionId: instA, studentId: studentA.id } }), 0);
+    assert.equal(await db.feePayment.count({ where: { institutionId: instA } }), 0);
+    assert.equal(await db.feeReceipt.count({ where: { institutionId: instA } }), 0);
     assert.equal(await db.student.count(), beforeCount, "no student auto-created");
 
     // --- Institution B import (same admissionNumber, must not collide) ---
     const existingB = await loadExistingKeyIndex(db, instB);
     const studentsB = await db.student.findMany({ where: { institutionId: instB }, select: { id: true, admissionNumber: true, rollNumber: true, studentUniqueId: true } });
     const { plan: planB } = previewSheet(workbook, config, existingB, studentsB, instB);
-    const resB = await runSheet(db, { institutionId: instB, actorUserId: crypto.randomUUID(), config, plan: planB });
-    assert.equal(resB.created, 1, "B created one");
-    const payB = await db.feePayment.findFirst({ where: { institutionId: instB, studentId: studentB.id } });
-    assert.ok(payB, "payment B exists");
-    assert.notEqual(payB!.transactionRef, txnA, "transactionRef differs across institutions");
-
-    // Same receiptNumber allowed in both institutions (per-institution uniqueness)
-    const recA = await db.feeReceipt.findFirst({ where: { institutionId: instA } });
-    const recB = await db.feeReceipt.findFirst({ where: { institutionId: instB } });
-    assert.ok(recA && recB, "receipts in both institutions");
-    assert.equal(recA!.receiptNumber, recB!.receiptNumber, "same original receipt number across institutions is allowed");
-
-    // --- Audit records correct institution + actor ---
-    const audits = await db.auditLog.findMany({ where: { institutionId: instA, action: "FEE_HISTORICAL_IMPORT" } });
-    assert.ok(audits.length >= 1, "audit for A");
-    assert.equal(audits[0].institutionId, instA, "audit institution correct");
-    assert.ok(String(audits[0].newValuesJson || "").includes(actorA), "audit records importing user");
+    await assert.rejects(runSheet(db, { institutionId: instB, actorUserId: crypto.randomUUID(), config, plan: planB }), /disabled/i);
+    assert.equal(await db.feeInvoice.count({ where: { institutionId: instB, studentId: studentB.id } }), 0);
+    assert.equal(await db.feePayment.count({ where: { institutionId: instB } }), 0);
+    assert.equal(await db.feeReceipt.count({ where: { institutionId: instB } }), 0);
 
     // --- Historical signature cannot pass gateway verification ---
     const invForVerify = await db.feeInvoice.findFirst({ where: { institutionId: instB, studentId: studentB.id } });

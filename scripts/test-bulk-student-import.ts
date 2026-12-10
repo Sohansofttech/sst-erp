@@ -11,7 +11,7 @@ import path from "path";
 import ExcelJS from "exceljs";
 import * as XLSX from "xlsx";
 import { NextRequest } from "next/server";
-import db from "../lib/db";
+import db, { getRootPrismaClient } from "../lib/db";
 import { signToken, computePasswordSignature, AUTH_COOKIE_NAME } from "../lib/auth/jwt";
 import {
   buildCsvTemplate,
@@ -32,6 +32,7 @@ import { GET as historyGet } from "../app/api/admin/students/import/history/rout
 import { GET as studentsGet } from "../app/api/admin/students/route";
 import { canAccessAdminPage, getDefaultPermissionsForRole, hasPermission, PERMISSIONS } from "../lib/security/rbac";
 
+process.env.DATABASE_URL = "postgresql://test:test@127.0.0.1:1/test";
 process.env.JWT_SECRET = crypto.randomBytes(48).toString("base64");
 
 let passCount = 0;
@@ -82,15 +83,16 @@ async function makeReq(url: string, method: string, body?: any, role = "INSTITUT
 
 async function main() {
   console.log("\n=== SST-ERP Bulk Student Import Verification Suite ===\n");
+  const rootDb = getRootPrismaClient();
 
   const orig = {
     userFindUnique: db.user.findUnique,
     userFindMany: db.user.findMany,
-    queryRaw: db.$queryRaw,
-    queryRawUnsafe: db.$queryRawUnsafe,
-    executeRaw: db.$executeRaw,
-    executeRawUnsafe: db.$executeRawUnsafe,
-    transaction: db.$transaction,
+    queryRaw: rootDb.$queryRaw,
+    queryRawUnsafe: rootDb.$queryRawUnsafe,
+    executeRaw: rootDb.$executeRaw,
+    executeRawUnsafe: rootDb.$executeRawUnsafe,
+    transaction: rootDb.$transaction,
     subFindFirst: db.institutionSubscription.findFirst,
     subFindMany: db.institutionSubscription.findMany,
     platformUserFindMany: db.platformUser.findMany,
@@ -102,6 +104,7 @@ async function main() {
     jobFindMany: db.studentImportJob.findMany,
     recGroupBy: (db as any).studentImportRecord?.groupBy,
     studentFindMany: db.student.findMany,
+    studentCount: db.student.count,
     academicYearFindMany: db.academicYear.findMany,
     courseFindMany: db.course.findMany,
     departmentFindMany: db.department.findMany,
@@ -116,6 +119,7 @@ async function main() {
   let userCreateCalled = false;
   let subExpired = false;
   let explicitRoleAssignments: any[] = [];
+  let failJobLock = false;
 
   function resetMocks() {
     studentsStore = [{ id: "stu-existing", institutionId: INST_A, rollNumber: "EXIST001", admissionNumber: "ADM-EXIST-01", status: "ACTIVE" }];
@@ -125,6 +129,7 @@ async function main() {
     userCreateCalled = false;
     subExpired = false;
     explicitRoleAssignments = [];
+    failJobLock = false;
 
     (db.user as any).findUnique = async ({ where }: any) => {
       if (where?.id === ADMIN_ID) {
@@ -146,6 +151,11 @@ async function main() {
         student.institutionId === where.institutionId &&
         (!where.status || student.status === where.status)
       );
+    (db.student as any).count = async ({ where }: any) =>
+      studentsStore.filter((student) =>
+        student.institutionId === where.institutionId &&
+        (!where.status || student.status === where.status)
+      ).length;
     (db.academicYear as any).findMany = async () => [
       { id: AY_1, name: "2026-27", isCurrent: true },
     ];
@@ -180,7 +190,7 @@ async function main() {
       events: [],
     }];
 
-    (db as any).$queryRaw = async (strings: TemplateStringsArray) => {
+    (rootDb as any).$queryRaw = async (strings: TemplateStringsArray) => {
       const sql = strings.join(" ");
       if (sql.includes('FROM "Institution" pi')) {
         return [{
@@ -196,7 +206,7 @@ async function main() {
 
     (db.platformUser as any).findMany = async () => [{ id: "platform-admin-1" }];
     (db.institutionMembership as any).findFirst = async () => ({ id: "m1" });
-    (db as any).$queryRawUnsafe = async (sql: string, ...params: any[]) => {
+    (rootDb as any).$queryRawUnsafe = async (sql: string, ...params: any[]) => {
       if (sql.includes("FROM students")) {
         return studentsStore.filter((s) => s.institutionId === params[0]);
       }
@@ -210,8 +220,8 @@ async function main() {
     };
 
     // Keep audit logging inside the in-memory test boundary.
-    (db as any).$executeRaw = async () => 1;
-    (db as any).$executeRawUnsafe = async () => 1;
+    (rootDb as any).$executeRaw = async () => 1;
+    (rootDb as any).$executeRawUnsafe = async () => 1;
 
     (db.studentImportJob as any).create = async ({ data }: any) => {
       const row = {
@@ -251,7 +261,7 @@ async function main() {
     (db.studentImportJob as any).findMany = async ({ where }: any) =>
       jobsStore.filter((j) => j.institutionId === where.institutionId);
 
-    (db as any).$transaction = async (fn: any) => {
+    (rootDb as any).$transaction = async (fn: any) => {
       const txStudents: any[] = [];
       const txEnrollments: any[] = [];
       const txStaged: any[] = [];
@@ -306,7 +316,12 @@ async function main() {
             return data;
           },
         },
-        $queryRawUnsafe: async (_sql: string, ..._params: any[]) => {
+        $queryRawUnsafe: async (sql: string, ...params: any[]) => {
+          if (sql.includes("FROM student_import_jobs")) {
+            if (failJobLock) throw new Error("Synthetic lock failure");
+            const job = jobsStore.find((j) => j.id === params[0] && j.institutionId === params[1]);
+            return job ? [job] : [];
+          }
           return [];
         },
       };
@@ -479,7 +494,6 @@ async function main() {
       const mapped = applyColumnMapping(parsed.rows, parsed.suggestedMapping);
       const xi = mapped.filter((row) => row.sourceSheet === "Fee Class XI");
       const xii = mapped.filter((row) => row.sourceSheet === "Fee Class XII");
-      const sheet12 = mapped.filter((row) => row.sourceSheet === "Sheet12");
 
       assert.strictEqual(parsed.worksheetCount, 12);
       assert.strictEqual(parsed.worksheetNames.length, 12);
@@ -493,9 +507,104 @@ async function main() {
       assert.strictEqual(parsed.worksheetSummaries.find((item) => item.name === "Expenses")?.purpose, "EXPENSES");
       assert.strictEqual(parsed.worksheetSummaries.find((item) => item.name === "SMS Log")?.purpose, "SMS_LOG");
       assert.strictEqual(parsed.worksheetSummaries.find((item) => item.name === "Zoho Payments")?.purpose, "PAYMENTS");
-      assert.strictEqual(parsed.worksheetSummaries.find((item) => item.name === "Sheet12")?.purpose, "STUDENT_ROSTER");
-      assert.ok(sheet12.length >= 70, `Expected Sheet12 reference names, got ${sheet12.length}`);
-      console.log(`      ACTUAL WORKBOOK: XI=${xi.length} XII=${xii.length} Sheet12=${sheet12.length} total=${mapped.length}`);
+      assert.strictEqual(parsed.worksheetSummaries.find((item) => item.name === "Sheet12")?.purpose, "OTHER");
+      console.log(`      ACTUAL WORKBOOK: XI=${xi.length} XII=${xii.length} total=${mapped.length}`);
+    });
+
+    await check("3D. Missing birth date and gender remain unknown in staged records", async () => {
+      resetMocks();
+      const start = await (await executePost(await makeReq("http://localhost/api/admin/students/import/execute", "POST", {
+        action: "start", fileName: "students.csv", totalRows: 1,
+      }))).json();
+      const response = await executePost(await makeReq("http://localhost/api/admin/students/import/execute", "POST", {
+        action: "batch",
+        jobId: start.data.id,
+        rows: [{ rowNumber: 2, fullName: "SingleName", rollNumber: "R-NEW", admissionNumber: "A-NEW" }],
+      }));
+      assert.equal(response.status, 200);
+      assert.equal(stagedRecordsStore.length, 1);
+      assert.equal(stagedRecordsStore[0].dateOfBirth, null);
+      assert.equal(stagedRecordsStore[0].gender, null);
+    });
+
+    await check("3E. Fee-bearing rows are reconciled and blocked until the approved workflow exists", async () => {
+      resetMocks();
+      const parsed = await parseImportFileBuffer("fees.csv", "text/csv", Buffer.from(
+        "Student Name,Admission Number,Academic Fee,Fee Paid,Balance\nExample,A-NEW,1000,400,599\n"
+      ));
+      const mapped = applyColumnMapping(parsed.rows, parsed.suggestedMapping);
+      const validation = await validateStudentImportRows(INST_A, mapped);
+      assert.equal(validation.results[0].status, "ERROR");
+      assert.equal(validation.results[0].feeReconciliation?.calculatedBalance, "600.00");
+      assert.match(validation.results[0].errors.join(" "), /does not match/);
+      assert.match(validation.results[0].errors.join(" "), /cannot be staged/);
+    });
+
+    await check("3F. Unsupported class and separate SATS values are not silently discarded", async () => {
+      resetMocks();
+      const validation = await validateStudentImportRows(INST_A, [{
+        rowNumber: 2, fullName: "Example", rollNumber: "R-NEW", admissionNumber: "A-NEW",
+        className: "Class 11", satsNumber: "S-NEW",
+      }]);
+      assert.equal(validation.results[0].status, "ERROR");
+      assert.match(validation.results[0].errors.join(" "), /Class cannot yet be assigned/);
+      assert.match(validation.results[0].errors.join(" "), /SATS number cannot yet be saved/);
+    });
+
+    await check("3G. Normalized name and phone flag possible duplicates without crossing tenants", async () => {
+      resetMocks();
+      studentsStore.push(
+        { id: "same-tenant", institutionId: INST_A, fullName: "Example Student", phone: "98765 43210", rollNumber: "R-OLD", admissionNumber: "A-OLD", status: "ACTIVE" },
+        { id: "other-tenant", institutionId: "22222222-2222-4222-8222-222222222222", fullName: "Other Student", phone: "9876543211", rollNumber: "R-OTHER", admissionNumber: "A-OTHER", status: "ACTIVE" },
+      );
+      const validation = await validateStudentImportRows(INST_A, [
+        { rowNumber: 2, fullName: " example   STUDENT ", phone: "98765-43210", rollNumber: "R-NEW", admissionNumber: "A-NEW" },
+        { rowNumber: 3, fullName: "Other Student", phone: "9876543211", rollNumber: "R-3", admissionNumber: "A-3" },
+        { rowNumber: 4, fullName: "New Person", phone: "9876543212", rollNumber: "R-4", admissionNumber: "A-4" },
+        { rowNumber: 5, fullName: "NEW  PERSON", phone: "98765 43212", rollNumber: "R-5", admissionNumber: "A-5" },
+      ]);
+      assert.equal(validation.results[0].status, "ERROR");
+      assert.match(validation.results[0].errors.join(" "), /same normalized name and phone/);
+      assert.equal(validation.results[1].status, "VALID");
+      assert.equal(validation.results[2].status, "VALID");
+      assert.equal(validation.results[3].status, "DUPLICATE_IN_FILE");
+    });
+
+    await check("3H. Import job lock failures abort staging", async () => {
+      resetMocks();
+      const job = await db.studentImportJob.create({
+        data: { institutionId: INST_A, actorUserId: ADMIN_ID, fileName: "students.csv", fileType: "CSV", totalRows: 1 },
+      });
+      failJobLock = true;
+      await assert.rejects(processStudentImportBatch({
+        institutionId: INST_A, jobId: job.id,
+        rows: [{ rowNumber: 2, fullName: "Example", rollNumber: "R-NEW", admissionNumber: "A-NEW" }],
+      }), /Synthetic lock failure/);
+      assert.equal(stagedRecordsStore.length, 0);
+    });
+
+    await check("3I. Different workbook layouts retain class and reconcile synthetic fees", async () => {
+      resetMocks();
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+        ["Name", "Admission No", "Roll No", "Class", "Academic Fee", "Fee Paid", "Balance"],
+        ["First Student", "FIRST-1", "FIRST-R1", "1st PUC", "1000", "0", "1000"],
+        ["Second Student", "FIRST-2", "FIRST-R2", "1st PUC", "2000", "500", "1500"],
+      ]), "Year A");
+      XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+        [],
+        ["Student Name", "Admission Number", "Register Number", "Standard", "Total Fee", "Amount Paid", "Outstanding Balance"],
+        ["Third Student", "SECOND-1", "SECOND-R1", "2nd PUC", "3000", "3000", "0"],
+        ["Fourth Student", "SECOND-2", "SECOND-R2", "2nd PUC", "4000", "1000", "2999"],
+      ]), "Year B");
+      const buffer = Buffer.from(XLSX.write(workbook, { bookType: "xlsx", type: "buffer" }));
+      const parsed = await parseImportFileBuffer("students.xlsx", "", buffer);
+      const rows = applyColumnMapping(parsed.rows, parsed.suggestedMapping);
+      const validation = await validateStudentImportRows(INST_A, rows);
+      assert.deepEqual(rows.map((row) => row.className), ["1st PUC", "1st PUC", "2nd PUC", "2nd PUC"]);
+      assert.deepEqual(validation.results.map((row) => row.feeReconciliation?.calculatedBalance), ["1000.00", "1500.00", "0.00", "3000.00"]);
+      assert.ok(validation.results.every((row) => row.status === "ERROR"));
+      assert.match(validation.results[3].errors.join(" "), /does not match/);
     });
 
     await check("4. 1,050-row chunked import completes cleanly across 75-row batches", async () => {
@@ -969,11 +1078,11 @@ async function main() {
   } finally {
     (db.user as any).findUnique = orig.userFindUnique;
     (db.user as any).findMany = orig.userFindMany;
-    (db as any).$queryRaw = orig.queryRaw;
-    (db as any).$queryRawUnsafe = orig.queryRawUnsafe;
-    (db as any).$executeRaw = orig.executeRaw;
-    (db as any).$executeRawUnsafe = orig.executeRawUnsafe;
-    (db as any).$transaction = orig.transaction;
+    (rootDb as any).$queryRaw = orig.queryRaw;
+    (rootDb as any).$queryRawUnsafe = orig.queryRawUnsafe;
+    (rootDb as any).$executeRaw = orig.executeRaw;
+    (rootDb as any).$executeRawUnsafe = orig.executeRawUnsafe;
+    (rootDb as any).$transaction = orig.transaction;
     (db.institutionSubscription as any).findFirst = orig.subFindFirst;
     (db.institutionSubscription as any).findMany = orig.subFindMany;
     (db.platformUser as any).findMany = orig.platformUserFindMany;
@@ -987,6 +1096,7 @@ async function main() {
       (db as any).studentImportRecord.groupBy = orig.recGroupBy;
     }
     (db.student as any).findMany = orig.studentFindMany;
+    (db.student as any).count = orig.studentCount;
     (db.academicYear as any).findMany = orig.academicYearFindMany;
     (db.course as any).findMany = orig.courseFindMany;
     (db.department as any).findMany = orig.departmentFindMany;

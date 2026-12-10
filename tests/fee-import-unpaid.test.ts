@@ -40,7 +40,7 @@ async function buildWorkbookBuffer(): Promise<Buffer> {
   return Buffer.from(out as ArrayBuffer);
 }
 
-test("Fee import: UNPAID invoice creates no zero payment/receipt; zero academic quarantined", async () => {
+test("Fee import: unpaid and paid plans stay read-only until approved workflow exists", async () => {
   const pg = new PGlite();
   for (const stmt of extractSqlStatements()) {
     try {
@@ -84,33 +84,23 @@ test("Fee import: UNPAID invoice creates no zero payment/receipt; zero academic 
     assert.equal(plan.create, 1, "only the UNPAID candidate is creatable");
     assert.equal(plan.reject, 1, "zero academic fee row quarantined");
 
-    const res = await runSheet(db, { institutionId: instA, actorUserId: crypto.randomUUID(), config, plan });
-    assert.equal(res.created, 1, "one invoice created");
-    assert.equal(res.paymentIds.length, 0, "no payment for UNPAID invoice");
-    assert.equal(res.receiptIds.length, 0, "no receipt for UNPAID invoice");
-
-    const inv = await db.feeInvoice.findFirst({ where: { institutionId: instA, studentId: students.find((s) => s.admissionNumber === "ADM-1")!.id } });
-    assert.ok(inv, "invoice exists");
-    assert.equal(inv!.totalAmount, 65000, "total = academic fee");
-    assert.equal(inv!.paidAmount, 0, "paid = 0");
-    assert.equal(inv!.outstandingAmount, 65000, "outstanding = total");
-    assert.equal(inv!.status, "UNPAID", "status UNPAID");
+    await assert.rejects(runSheet(db, { institutionId: instA, actorUserId: crypto.randomUUID(), config, plan }), /disabled/i);
+    assert.equal(await db.feeInvoice.count({ where: { institutionId: instA } }), 0);
 
     assert.equal(await db.feePayment.count({ where: { institutionId: instA } }), 0, "no zero-value payments");
     assert.equal(await db.feeReceipt.count({ where: { institutionId: instA } }), 0, "no zero-value receipts");
     assert.equal(await db.student.count({ where: { institutionId: instA } }), 2, "no student created");
 
-    // Idempotent retry: no duplicate invoice/payment/receipt
+    // Retrying cannot create an invoice/payment/receipt.
     const existing2 = await loadExistingKeyIndex(db, instA);
     const { plan: plan2 } = previewSheet(workbook, config, existing2, students, instA);
-    assert.equal(plan2.create, 0, "retry creates nothing");
-    assert.equal(plan2.skip, 1, "retry skips existing invoice");
-    await runSheet(db, { institutionId: instA, actorUserId: crypto.randomUUID(), config, plan: plan2 });
-    assert.equal(await db.feeInvoice.count({ where: { institutionId: instA } }), 1, "still one invoice");
+    assert.equal(plan2.create, 1);
+    await assert.rejects(runSheet(db, { institutionId: instA, actorUserId: crypto.randomUUID(), config, plan: plan2 }), /disabled/i);
+    assert.equal(await db.feeInvoice.count({ where: { institutionId: instA } }), 0, "still no invoices");
     assert.equal(await db.feePayment.count({ where: { institutionId: instA } }), 0, "still no payments");
     assert.equal(await db.feeReceipt.count({ where: { institutionId: instA } }), 0, "still no receipts");
 
-    // --- INVOICE_ONLY mode: aggregate paid on invoice, no fabricated payment/receipt ---
+    // INVOICE_ONLY also cannot record an unreviewed historical balance.
     const instB = crypto.randomUUID();
     await db.institution.create({ data: { id: instB, name: "InvOnly", slug: "inv-only", code: "IVO", type: "SCHOOL", status: "ACTIVE" } });
     const stuB = await db.student.create({ data: { institutionId: instB, rollNumber: "R-1", admissionNumber: "ADM-1", firstName: "P", lastName: "One", fullName: "P One" } });
@@ -122,14 +112,9 @@ test("Fee import: UNPAID invoice creates no zero payment/receipt; zero academic 
     const existingB = await loadExistingKeyIndex(db, instB);
     const studentsB = await db.student.findMany({ where: { institutionId: instB }, select: { id: true, admissionNumber: true, rollNumber: true, studentUniqueId: true } });
     const { plan: planB } = previewSheet(workbook2, config, existingB, studentsB, instB);
-    const resB = await runSheet(db, { institutionId: instB, actorUserId: crypto.randomUUID(), config, plan: planB, mode: "INVOICE_ONLY" });
-    assert.equal(resB.created, 1, "invoice created in invoice-only mode");
-    assert.equal(resB.paymentIds.length, 0, "no payment in invoice-only mode");
-    assert.equal(resB.receiptIds.length, 0, "no receipt in invoice-only mode");
+    await assert.rejects(runSheet(db, { institutionId: instB, actorUserId: crypto.randomUUID(), config, plan: planB, mode: "INVOICE_ONLY" }), /disabled/i);
     const invB = await db.feeInvoice.findFirst({ where: { institutionId: instB, studentId: stuB.id } });
-    assert.equal(invB!.paidAmount, 400, "aggregate paid recorded on invoice");
-    assert.equal(invB!.outstandingAmount, 600, "outstanding recomputed");
-    assert.equal(invB!.status, "PARTIAL", "partial status from aggregate");
+    assert.equal(invB, null);
     assert.equal(await db.feePayment.count({ where: { institutionId: instB } }), 0, "no payments fabricated");
     assert.equal(await db.feeReceipt.count({ where: { institutionId: instB } }), 0, "no receipts fabricated");
   } finally {

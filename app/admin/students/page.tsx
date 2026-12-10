@@ -1011,7 +1011,7 @@ export default function StudentsPage() {
                 onClick={() => setDirectoryView("active")}
                 className={`px-3 py-1 font-medium rounded-md transition-all cursor-pointer ${
                   directoryView === "active"
-                    ? "bg-white text-slate-900 shadow-sm"
+                    ? "bg-emerald-600 text-white shadow-sm"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >

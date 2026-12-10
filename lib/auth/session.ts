@@ -7,6 +7,7 @@ import { BILLING_SESSION_COOKIE_NAME, isBillingPortalPath } from "./billing-sess
 import db from "@/lib/db";
 import { resolveSuperAdminSupportSession } from "@/lib/auth/support-access";
 import { isInstitutionOperational } from "@/lib/services/institution-lifecycle";
+import { isSessionActiveAndValid } from "@/lib/security/session-registry";
 
 export { UnauthorizedError, ForbiddenError };
 
@@ -179,6 +180,15 @@ export async function requireAuth(req?: NextRequest): Promise<SessionUser> {
     const currentSig = computePasswordSignature(userRecord.passwordHash || "");
     if (session.passwordSig !== currentSig) {
       throw new UnauthorizedError("Session has been invalidated due to a password reset or change. Please log in with your current credentials.");
+    }
+
+    const sessionValidity = await isSessionActiveAndValid({
+      userId: session.userId,
+      jti: session.jti ?? null,
+      iat: session.iat ?? null,
+    });
+    if (!sessionValidity.valid) {
+      throw new UnauthorizedError("This session has been revoked by an administrator. Please log in again.");
     }
   }
 

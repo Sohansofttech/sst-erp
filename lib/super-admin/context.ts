@@ -7,11 +7,14 @@ import { createClient } from "@/lib/supabase/server";
 import { getSuperAdminDb } from "@/lib/super-admin/prisma";
 import { wrapWithMapping } from "@/lib/prisma";
 import type { RolePrismaClient } from "@/lib/db/role-pools";
+import { isSessionActiveAndValid } from "@/lib/security/session-registry";
 
 export interface TrustedSuperAdminPrincipal {
   userId: string | null;
   email: string | null;
   passwordSig?: string | null;
+  jti?: string | null;
+  iat?: number | null;
   source: "jwt" | "supabase";
 }
 
@@ -43,6 +46,8 @@ async function resolveTrustedSuperAdminPrincipal(): Promise<TrustedSuperAdminPri
       userId: session.userId,
       email: session.email || null,
       passwordSig: session.passwordSig,
+      jti: session.jti ?? null,
+      iat: session.iat ?? null,
       source: "jwt",
     };
   }
@@ -165,6 +170,15 @@ export async function withSuperAdminContext<T>(
         const currentSig = computePasswordSignature(dbUser.passwordHash || "");
         if (!principal.passwordSig || principal.passwordSig !== currentSig) {
           throw new ForbiddenError("Super Admin session signature is invalid or revoked.");
+        }
+
+        const sessionCheck = await isSessionActiveAndValid({
+          userId: dbUser.id,
+          jti: principal.jti ?? null,
+          iat: principal.iat ?? null,
+        });
+        if (!sessionCheck.valid) {
+          throw new ForbiddenError("Super Admin session has been revoked.");
         }
 
         const platformUser = await resolveVerifiedPlatformUser(rawTx, {

@@ -3,8 +3,15 @@ import { Prisma } from "@prisma/client";
 import {
   FREE_TRIAL_DURATION_DAYS,
   FREE_TRIAL_PLAN_CODE,
-  getFreeTrialEnd,
+  TRIAL_PLAN_CODE,
+  getTrialEnd,
+  isTrialPlanCode,
 } from "@/lib/billing/subscription-period";
+import {
+  inferPlanCategory,
+  normalizePlanDisplayName,
+  normalizeSubscriptionLifecycleStatus,
+} from "@/lib/billing/plan-catalog";
 import {
   calculateSubscriptionRemainingDays,
   isSubscriptionCurrentlyEffective,
@@ -15,7 +22,7 @@ import { planCompatibilityWhere } from "@/lib/institution-type-config";
 
 const prisma = db;
 
-export { FREE_TRIAL_PLAN_CODE };
+export { FREE_TRIAL_PLAN_CODE, TRIAL_PLAN_CODE };
 export const TRIAL_DURATION_DAYS = FREE_TRIAL_DURATION_DAYS;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -29,6 +36,7 @@ export interface InstitutionTrialStatus {
   hasSubscription: boolean;
   subscriptionId?: string;
   isTrial: boolean;
+  planCategory?: "STANDARD" | "PREMIUM" | "TRIAL";
   status: "TRIALING" | "ACTIVE" | "PAST_DUE" | "EXPIRED" | "CANCELED" | "SUSPENDED" | "NONE";
   statusLabel: string;
   planName: string;
@@ -45,16 +53,18 @@ export interface InstitutionTrialStatus {
 }
 
 /**
- * Ensures the canonical Free Trial plan exists in the database.
+ * Ensures the canonical Trial plan exists in the database (supporting legacy FREE_TRIAL records).
  * Price: ₹0, Duration: 14 days, BillingCycle: CUSTOM.
  */
-export async function getOrCreateFreeTrialPlan(
+export async function getOrCreateTrialPlan(
   dbClient: Prisma.TransactionClient | typeof prisma = prisma
 ) {
   const existing = await dbClient.subscriptionPlan.findFirst({
     where: {
       OR: [
+        { code: TRIAL_PLAN_CODE },
         { code: FREE_TRIAL_PLAN_CODE },
+        { name: "Trial" },
         { name: "Free Trial" },
       ],
     },
@@ -64,12 +74,12 @@ export async function getOrCreateFreeTrialPlan(
     return existing;
   }
 
-  // Create canonical Free Trial plan
+  // Create canonical Trial plan
   return await dbClient.subscriptionPlan.create({
     data: {
-      code: FREE_TRIAL_PLAN_CODE,
-      name: "Free Trial",
-      description: "14-Day Full-Access Complimentary Institutional Trial",
+      code: TRIAL_PLAN_CODE,
+      name: "Trial",
+      description: "14-Day Full-Access Institutional Trial Plan",
       billingCycle: "CUSTOM",
       customCycleDays: TRIAL_DURATION_DAYS,
       price: new Prisma.Decimal(0),
@@ -78,6 +88,8 @@ export async function getOrCreateFreeTrialPlan(
     },
   });
 }
+
+export const getOrCreateFreeTrialPlan = getOrCreateTrialPlan;
 
 /**
  * Assigns an automatic 14-day free trial to an institution.
@@ -116,7 +128,12 @@ export async function assignInstitutionTrial(
       institutionId,
       plan: {
         is: {
-          OR: [{ code: FREE_TRIAL_PLAN_CODE }, { name: "Free Trial" }],
+          OR: [
+            { code: TRIAL_PLAN_CODE },
+            { code: FREE_TRIAL_PLAN_CODE },
+            { name: "Trial" },
+            { name: "Free Trial" },
+          ],
         },
       },
     },
@@ -127,16 +144,16 @@ export async function assignInstitutionTrial(
     return {
       created: false,
       subscription: previousTrial,
-      message: "Institution already has a free trial record.",
+      message: "Institution already has a trial record.",
     };
   }
 
-  // 2. Resolve or create Free Trial Plan
-  const trialPlan = await getOrCreateFreeTrialPlan(dbClient);
+  // 2. Resolve or create Trial Plan
+  const trialPlan = await getOrCreateTrialPlan(dbClient);
 
   // 3. Compute Dates (Start Date = Institution creation date, Expiry Date = Start Date + 14 days)
   const trialStartDate = new Date(startsAt);
-  const trialEndDate = getFreeTrialEnd(trialStartDate);
+  const trialEndDate = getTrialEnd(trialStartDate, TRIAL_DURATION_DAYS);
   const now = new Date();
   const initialStatus = trialEndDate <= now ? "EXPIRED" : "TRIALING";
 
@@ -251,7 +268,7 @@ export async function getInstitutionSubscriptionStatus(
   const isTimeExpired = Boolean(sub.endsAt && sub.endsAt.getTime() <= now.getTime());
   const isExpiredTrial =
     sub.status === "TRIALING" ||
-    (sub.status === "ACTIVE" && sub.plan.code === FREE_TRIAL_PLAN_CODE);
+    (sub.status === "ACTIVE" && isTrialPlanCode(sub.plan.code));
   if (isTimeExpired && isExpiredTrial) {
     try {
       sub = await prisma.institutionSubscription.update({
@@ -281,7 +298,7 @@ export async function getInstitutionSubscriptionStatus(
     }
   }
 
-  const isTrial = sub.plan.code === FREE_TRIAL_PLAN_CODE || sub.status === "TRIALING";
+  const isTrial = isTrialPlanCode(sub.plan.code) || sub.status === "TRIALING";
   const isExpired = sub.status === "EXPIRED" || isTimeExpired;
 
   const remainingDays =
@@ -291,31 +308,35 @@ export async function getInstitutionSubscriptionStatus(
 
   const canAccessErp = !isExpired && isSubscriptionCurrentlyEffective(sub, now);
 
-  let statusLabel =
+  let statusLabel: string =
     sub.startsAt.getTime() > now.getTime() &&
     (sub.status === "TRIALING" || sub.status === "ACTIVE")
       ? "Scheduled"
-      : "Active";
+      : normalizeSubscriptionLifecycleStatus(sub.status);
   if (sub.status === "TRIALING" && statusLabel !== "Scheduled") {
-    statusLabel = "Free Trial";
+    statusLabel = "Active";
   } else if (sub.status === "EXPIRED") {
-    statusLabel = "Trial Expired";
+    statusLabel = "Expired";
   } else if (sub.status === "PAST_DUE") {
     statusLabel = "Past Due";
   } else if (sub.status === "SUSPENDED") {
     statusLabel = "Suspended";
   } else if (sub.status === "CANCELED") {
-    statusLabel = "Canceled";
+    statusLabel = "Cancelled";
   }
+
+  const displayPlanName = normalizePlanDisplayName(sub.plan.name, sub.plan.code);
+  const planCategory = inferPlanCategory({ code: sub.plan.code, name: sub.plan.name, price: Number(sub.plan.price) });
 
   return {
     hasSubscription: true,
     subscriptionId: sub.id,
     isTrial,
+    planCategory,
     status: sub.status,
     statusLabel,
-    planName: sub.plan.name,
-    planCode: sub.plan.code,
+    planName: displayPlanName,
+    planCode: isTrialPlanCode(sub.plan.code) ? TRIAL_PLAN_CODE : sub.plan.code,
     planPrice: Number(sub.plan.price),
     currency: sub.plan.currency,
     startsAt: sub.startsAt.toISOString(),
@@ -346,7 +367,7 @@ export async function getAvailableSubscriptionPlans(institutionId?: string) {
     where: {
       isActive: true,
       archivedAt: null,
-      code: { not: FREE_TRIAL_PLAN_CODE },
+      code: { notIn: [TRIAL_PLAN_CODE, FREE_TRIAL_PLAN_CODE] },
       ...(compatibility ?? {}),
     },
     orderBy: {

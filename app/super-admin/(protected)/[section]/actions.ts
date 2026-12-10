@@ -8,7 +8,9 @@ import { prisma } from "@/lib/super-admin/prisma";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import {
   FREE_TRIAL_PLAN_CODE,
-  getFreeTrialEnd,
+  TRIAL_PLAN_CODE,
+  getTrialEnd,
+  isTrialPlanCode,
 } from "@/lib/billing/subscription-period";
 import { getInitialSubscriptionStatus, optionalPlanLimit } from "@/lib/billing/subscription-plan";
 import { manageInstitutionSubscription } from "@/app/subscriptions/actions";
@@ -116,7 +118,7 @@ export async function createInstitutionSubscription(formData: FormData) {
     if (!isPlanCompatible(plan.institutionTypes, targetInstitution?.type)) {
       throw new Error(`The selected plan is not available for ${describeInstitutionType(targetInstitution?.type)} institutions.`);
     }
-    if (plan.code === FREE_TRIAL_PLAN_CODE) {
+    if (isTrialPlanCode(plan.code)) {
       const activeSubscription = await tx.institutionSubscription.findFirst({
         where: {
           institutionId: input.data.institutionId,
@@ -131,12 +133,12 @@ export async function createInstitutionSubscription(formData: FormData) {
       const previousTrial = await tx.institutionSubscription.findFirst({
         where: {
           institutionId: input.data.institutionId,
-          plan: { is: { code: FREE_TRIAL_PLAN_CODE } },
+          plan: { is: { code: { in: [TRIAL_PLAN_CODE, FREE_TRIAL_PLAN_CODE] } } },
         },
         select: { id: true },
       });
       if (previousTrial) {
-        throw new Error("The institution already has a free trial record.");
+        throw new Error("The institution already has a trial record.");
       }
     }
     const status = getInitialSubscriptionStatus(Number(plan.price));
@@ -145,8 +147,8 @@ export async function createInstitutionSubscription(formData: FormData) {
       select: { id: true },
     });
     if (pending) throw new Error("This institution already has a pending subscription.");
-    const subscriptionEnd = plan.code === FREE_TRIAL_PLAN_CODE
-      ? getFreeTrialEnd(startsAt)
+    const subscriptionEnd = isTrialPlanCode(plan.code)
+      ? getTrialEnd(startsAt)
       : endsAt;
     if (status === "ACTIVE") {
       const overlap = await tx.institutionSubscription.findFirst({
@@ -398,8 +400,8 @@ export async function renewSubscription(formData: FormData) {
     select: { institutionId: true, status: true, plan: { select: { code: true } } },
   });
   if (!current) throw new Error("This subscription cannot be renewed because it no longer exists.");
-  if (current.plan.code === FREE_TRIAL_PLAN_CODE || current.status === "TRIALING") {
-    throw new Error("Free trial subscriptions cannot be renewed or extended. Assign a paid plan instead.");
+  if (isTrialPlanCode(current.plan.code) || current.status === "TRIALING") {
+    throw new Error("Trial subscriptions cannot be renewed or extended. Convert to a Standard or Premium plan instead.");
   }
   const result = await manageInstitutionSubscription({ institutionId: current.institutionId, subscriptionId: id.data, action: "renew" });
   if (!result.success) throw new Error(result.message);

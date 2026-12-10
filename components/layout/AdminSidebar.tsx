@@ -113,6 +113,18 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
     cleanFeePath === "/admin/fees" && feeTabParam === "collection" && feeViewParam === "counter";
   const isDeptFinanceHeaderActive =
     cleanFeePath === "/admin/fees" && feeTabParam === "" && feeViewParam !== "counter";
+  const isHostelHeaderActive = cleanFeePath === "/admin/hostel" && feeTabParam === "";
+  const isHostelSubItemActive = (href: string) => {
+    const [itemPath, itemQuery] = href.split("?");
+    if (itemQuery) {
+      const params = new URLSearchParams(itemQuery);
+      const tab = (params.get("tab") || "").toLowerCase();
+      const type = (params.get("type") || "").toLowerCase();
+      if (tab) return cleanFeePath === itemPath && feeTabParam === tab;
+      if (type) return cleanFeePath === itemPath && reportTypeParam === type;
+    }
+    return cleanFeePath === itemPath;
+  };
   const { profile, activeAcademicYear, isAcademicYearsLoading, institutionKind } = useInstitution();
   const isRoleResolved = Boolean(userRole && userRole.trim().length > 0);
   const isAccountant = isRoleResolved && (userRole || "").toUpperCase() === "ACCOUNTANT";
@@ -373,7 +385,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                     onClick={onClose}
                     className={cn(
                       "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
-                      pathname.startsWith("/admin/hostel")
+                      isHostelHeaderActive
                         ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
                         : "text-white hover:bg-white/10 hover:text-white"
                     )}
@@ -397,7 +409,12 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                           key={sub.href}
                           href={sub.href}
                           onClick={onClose}
-                          className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11px] text-[#E2E8F0] hover:bg-white/10 hover:text-white transition-colors"
+                          className={cn(
+                            "flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11px] transition-colors",
+                            isHostelSubItemActive(sub.href)
+                              ? "bg-[var(--admin-active-nav,#F5A000)] text-white font-semibold shadow-xs"
+                              : "text-[#E2E8F0] hover:bg-white/10 hover:text-white"
+                          )}
                         >
                           <sub.icon className="w-3.5 h-3.5 text-white shrink-0" />
                           <span>{sub.label}</span>
@@ -420,7 +437,12 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                           key={sub.href}
                           href={sub.href}
                           onClick={onClose}
-                          className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11px] text-[#E2E8F0] hover:bg-white/10 hover:text-white transition-colors"
+                          className={cn(
+                            "flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11px] transition-colors",
+                            isHostelSubItemActive(sub.href)
+                              ? "bg-[var(--admin-active-nav,#F5A000)] text-white font-semibold shadow-xs"
+                              : "text-[#E2E8F0] hover:bg-white/10 hover:text-white"
+                          )}
                         >
                           <sub.icon className="w-3.5 h-3.5 text-white shrink-0" />
                           <span>{sub.label}</span>
@@ -443,7 +465,12 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                           key={sub.href}
                           href={sub.href}
                           onClick={onClose}
-                          className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11px] text-[#E2E8F0] hover:bg-white/10 hover:text-white transition-colors"
+                          className={cn(
+                            "flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11px] transition-colors",
+                            isHostelSubItemActive(sub.href)
+                              ? "bg-[var(--admin-active-nav,#F5A000)] text-white font-semibold shadow-xs"
+                              : "text-[#E2E8F0] hover:bg-white/10 hover:text-white"
+                          )}
                         >
                           <sub.icon className="w-3.5 h-3.5 text-white shrink-0" />
                           <span>{sub.label}</span>
@@ -464,7 +491,12 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                           key={sub.href}
                           href={sub.href}
                           onClick={onClose}
-                          className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11px] text-[#E2E8F0] hover:bg-white/10 hover:text-white transition-colors"
+                          className={cn(
+                            "flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11px] transition-colors",
+                            isHostelSubItemActive(sub.href)
+                              ? "bg-[var(--admin-active-nav,#F5A000)] text-white font-semibold shadow-xs"
+                              : "text-[#E2E8F0] hover:bg-white/10 hover:text-white"
+                          )}
                         >
                           <sub.icon className="w-3.5 h-3.5 text-white shrink-0" />
                           <span>{sub.label}</span>
@@ -769,7 +801,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                 onClick={onClose}
                 className={cn(
                   "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
-                  pathname.startsWith("/admin/hostel")
+                  isHostelHeaderActive
                     ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
                     : "text-white hover:bg-white/10 hover:text-white"
                 )}
@@ -793,7 +825,12 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                       key={sub.href}
                       href={sub.href}
                       onClick={onClose}
-                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11px] text-[#E2E8F0] hover:bg-white/10 hover:text-white transition-colors"
+                      className={cn(
+                        "flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11px] transition-colors",
+                        isHostelSubItemActive(sub.href)
+                          ? "bg-[var(--admin-active-nav,#F5A000)] text-white font-semibold shadow-xs"
+                          : "text-[#E2E8F0] hover:bg-white/10 hover:text-white"
+                      )}
                     >
                       <sub.icon className="w-3.5 h-3.5 text-white shrink-0" />
                       <span>{sub.label}</span>
@@ -816,7 +853,12 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                       key={sub.href}
                       href={sub.href}
                       onClick={onClose}
-                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11px] text-[#E2E8F0] hover:bg-white/10 hover:text-white transition-colors"
+                      className={cn(
+                        "flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11px] transition-colors",
+                        isHostelSubItemActive(sub.href)
+                          ? "bg-[var(--admin-active-nav,#F5A000)] text-white font-semibold shadow-xs"
+                          : "text-[#E2E8F0] hover:bg-white/10 hover:text-white"
+                      )}
                     >
                       <sub.icon className="w-3.5 h-3.5 text-white shrink-0" />
                       <span>{sub.label}</span>
@@ -839,7 +881,12 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                       key={sub.href}
                       href={sub.href}
                       onClick={onClose}
-                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11px] text-[#E2E8F0] hover:bg-white/10 hover:text-white transition-colors"
+                      className={cn(
+                        "flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11px] transition-colors",
+                        isHostelSubItemActive(sub.href)
+                          ? "bg-[var(--admin-active-nav,#F5A000)] text-white font-semibold shadow-xs"
+                          : "text-[#E2E8F0] hover:bg-white/10 hover:text-white"
+                      )}
                     >
                       <sub.icon className="w-3.5 h-3.5 text-white shrink-0" />
                       <span>{sub.label}</span>
@@ -860,7 +907,12 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                       key={sub.href}
                       href={sub.href}
                       onClick={onClose}
-                      className="flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11px] text-[#E2E8F0] hover:bg-white/10 hover:text-white transition-colors"
+                      className={cn(
+                        "flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11px] transition-colors",
+                        isHostelSubItemActive(sub.href)
+                          ? "bg-[var(--admin-active-nav,#F5A000)] text-white font-semibold shadow-xs"
+                          : "text-[#E2E8F0] hover:bg-white/10 hover:text-white"
+                      )}
                     >
                       <sub.icon className="w-3.5 h-3.5 text-white shrink-0" />
                       <span>{sub.label}</span>

@@ -3,10 +3,10 @@ import { Prisma } from "@prisma/client";
 import db from "@/lib/db";
 import { BillingIntegrationError, getRazorpayProvider } from "@/lib/billing/razorpay";
 import {
-  FREE_TRIAL_PLAN_CODE,
-  getFreeTrialEnd,
+  getTrialEnd,
   getSubscriptionEnd,
   InvalidBillingCycleError,
+  isTrialPlanCode,
 } from "@/lib/billing/subscription-period";
 import type { SubscriptionPlanCycle } from "@/lib/billing/subscription-period";
 export { getSubscriptionEnd } from "@/lib/billing/subscription-period";
@@ -32,9 +32,10 @@ export async function applySubscriptionPurchase(
     throw new BillingIntegrationError("The subscription plan no longer exists.", 409, "PLAN_NOT_FOUND");
   }
   const cycle = input.cycle ?? plan;
+  const isTrial = isTrialPlanCode(plan.code);
   const calculateEnd = (start: Date) =>
-    plan.code === FREE_TRIAL_PLAN_CODE
-      ? getFreeTrialEnd(start)
+    isTrial
+      ? getTrialEnd(start, plan.customCycleDays ?? undefined)
       : getSubscriptionEnd(start, cycle);
 
   let appliedPeriod: {
@@ -44,8 +45,8 @@ export async function applySubscriptionPurchase(
     eventAction: string;
   } | null = null;
   if (input.renewalSubscriptionId) {
-    if (plan.code === FREE_TRIAL_PLAN_CODE) {
-      throw new BillingIntegrationError("The free trial plan cannot be renewed.", 409, "FREE_TRIAL_NOT_RENEWABLE");
+    if (isTrial) {
+      throw new BillingIntegrationError("The trial plan cannot be renewed.", 409, "FREE_TRIAL_NOT_RENEWABLE");
     }
     const existing = await tx.institutionSubscription.findFirst({
       where: {

@@ -69,5 +69,6 @@ export * from "./parse";
 export * from "./validate";
 export * from "./keys";
 export * from "./errors";
+export * from "./reconcile";
 export * from "./config";
 export * from "./apply";

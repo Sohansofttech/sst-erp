@@ -8,6 +8,7 @@ export default function SuperAdminMfaSetupPage() {
   const router = useRouter();
   const [setupData, setSetupData] = useState<{
     otpauthUri: string;
+    qrCodeDataUrl?: string;
     secretBase32: string;
     backupCodes: string[];
   } | null>(null);
@@ -85,16 +86,30 @@ export default function SuperAdminMfaSetupPage() {
 
         {setupData ? (
           <div className="mt-6 space-y-6">
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                1. Authenticator Secret Key
+                1. Scan QR Code or Enter Secret Key
               </span>
-              <p className="font-mono text-sm font-extrabold text-slate-900 select-all break-all">
-                {setupData.secretBase32}
-              </p>
-              <p className="text-[11px] text-slate-500">
-                Add an account manually in your authenticator app using this base32 secret.
-              </p>
+              {setupData.qrCodeDataUrl ? (
+                <div className="flex flex-col items-center justify-center rounded-xl bg-white p-3 border border-slate-200">
+                  <img
+                    src={setupData.qrCodeDataUrl}
+                    alt="Scan this QR code with your authenticator app"
+                    className="w-44 h-44 object-contain"
+                  />
+                  <span className="text-[11px] text-slate-500 mt-1.5">
+                    Scan with Google Authenticator, Authy, or 1Password
+                  </span>
+                </div>
+              ) : null}
+              <div>
+                <p className="font-mono text-sm font-extrabold text-slate-900 select-all break-all">
+                  {setupData.secretBase32}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Manual entry fallback: use this base32 secret key if you cannot scan the QR code.
+                </p>
+              </div>
             </div>
 
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
