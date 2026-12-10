@@ -1015,6 +1015,22 @@ export default function StudentProfilePage() {
 
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-semibold text-[#1E293B]">Phone Number</label>
+                      <span className="text-[10px] text-[#64748B]">
+                        Current: {current.proposedPhone || "—"}
+                      </span>
+                    </div>
+                    <input
+                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      type="tel"
+                      placeholder="+91 9876543210"
+                      value={correctionForm.proposedPhone || ""}
+                      onChange={(e) => updateCorrectionField("proposedPhone", e.target.value)}
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
                       <label className="text-xs font-semibold text-[#1E293B]">Emergency Phone</label>
                       <span className="text-[10px] text-[#64748B]">
                         Current: {current.proposedEmergencyPhone || "—"}

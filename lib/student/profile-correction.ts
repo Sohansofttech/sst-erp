@@ -12,6 +12,7 @@ export interface ProfileCorrectionFieldDef {
 export type ProfileCorrectionFieldKey =
   | "proposedBloodGroup"
   | "proposedEmail"
+  | "proposedPhone"
   | "proposedEmergencyPhone"
   | "proposedAddressLine"
   | "proposedFatherName"
@@ -28,6 +29,7 @@ export type ProfileCorrectionFieldKey =
 export const PROFILE_CORRECTION_FIELDS: readonly ProfileCorrectionFieldDef[] = [
   { key: "proposedBloodGroup", label: "Blood Group", section: "PERSONAL", kind: "bloodGroup" },
   { key: "proposedEmail", label: "Email Address", section: "PERSONAL", kind: "email" },
+  { key: "proposedPhone", label: "Phone Number", section: "PERSONAL", kind: "phone" },
   { key: "proposedEmergencyPhone", label: "Emergency Phone", section: "PERSONAL", kind: "phone" },
   { key: "proposedAddressLine", label: "Residential Address", section: "PERSONAL", kind: "text" },
   { key: "proposedFatherName", label: "Father's Name", section: "FATHER", kind: "text" },
@@ -206,10 +208,11 @@ export interface StudentProfileSnapshotSource {
   bloodGroup?: string | null;
   institutionalEmail?: string | null;
   email?: string | null;
+  phone?: string | null;
   emergencyPhone?: string | null;
   emergencyContact?: string | null;
   addressLine?: string | null;
-  user?: { email?: string | null } | null;
+  user?: { email?: string | null; phone?: string | null } | null;
   guardianLinks?: Array<{
     relationship?: string | null;
     guardianAccount?: {
@@ -235,6 +238,7 @@ export function buildStudentCurrentValues(
   return {
     proposedBloodGroup: student.bloodGroup || "",
     proposedEmail: student.institutionalEmail || student.email || student.user?.email || "",
+    proposedPhone: student.phone || student.user?.phone || "",
     proposedEmergencyPhone: student.emergencyPhone || student.emergencyContact || "",
     proposedAddressLine: student.addressLine || "",
     proposedFatherName: father?.guardianAccount?.fullName || "",
@@ -529,6 +533,15 @@ export async function applyProfileCorrectionInTransaction(
   if (typeof normalizedRaw.proposedBloodGroup === "string" && normalizedRaw.proposedBloodGroup.trim()) {
     const bg = normalizeBloodGroup(normalizedRaw.proposedBloodGroup);
     if (bg) studentUpdate.bloodGroup = bg;
+  }
+
+  if (typeof normalizedRaw.proposedPhone === "string" && normalizedRaw.proposedPhone.trim()) {
+    const nextPhone = normalizedRaw.proposedPhone.trim();
+    studentUpdate.phone = nextPhone;
+    await tx.user.update({
+      where: { id: requestUserId },
+      data: { phone: nextPhone },
+    });
   }
 
   if (typeof normalizedRaw.proposedEmergencyPhone === "string" && normalizedRaw.proposedEmergencyPhone.trim()) {

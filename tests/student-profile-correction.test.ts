@@ -10,10 +10,11 @@ import {
   validateAndNormalizeProfileCorrection,
 } from "../lib/student/profile-correction";
 
-test("validates all 14 supported correction fields individually and together", () => {
+test("validates all 15 supported correction fields individually and together", () => {
   const fullPayload = {
     proposedBloodGroup: "ab+",
     proposedEmail: "Student.Updated@Example.COM",
+    proposedPhone: "+91 9876543211",
     proposedEmergencyPhone: "+91 9876543210",
     proposedAddressLine: "25 Innovation Park, Electronic City",
     proposedFatherName: "Ramesh Dega",
@@ -34,7 +35,7 @@ test("validates all 14 supported correction fields individually and together", (
   if (fullResult.ok) {
     assert.equal(fullResult.data.proposedValues.proposedBloodGroup, "AB+");
     assert.equal(fullResult.data.proposedValues.proposedEmail, "student.updated@example.com");
-    assert.equal(Object.keys(fullResult.data.proposedValues).length, 14);
+    assert.equal(Object.keys(fullResult.data.proposedValues).length, 15);
   }
 
   for (const field of PROFILE_CORRECTION_FIELDS) {
