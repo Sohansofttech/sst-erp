@@ -1,26 +1,33 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireActiveSubscription, handleAdminApiError } from "@/lib/security/admin-auth";
+import { requireActiveSubscription } from "@/lib/security/admin-auth";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import { requireWriteReq } from "@/lib/security/support-access";
-import { parseWorkbookBuffer, loadWorkbook, detectColumnMapping, applyColumnMapping, normalizeImportCellValue } from "@/lib/services/fee-import/parse";
-import { validateRows, buildStudentMatchIndex, buildPlan, emptyExistingKeyIndex, type StudentMatchIndex } from "@/lib/services/fee-import/validate";
+import { loadWorkbook, detectColumnMapping, applyColumnMapping, parseSheet } from "@/lib/services/fee-import/parse";
+import { validateRows, buildStudentMatchIndex, buildPlan, emptyExistingKeyIndex } from "@/lib/services/fee-import/validate";
 import { applyFeeImport } from "@/lib/services/fee-import/apply";
-import { getSheetConfigs, getSheetConfig, PR101_SHEET_CONFIGS } from "@/lib/services/fee-import/config";
-import { parseImportFileBuffer } from "@/lib/services/student-import.service";
+import { getSheetConfigs } from "@/lib/services/fee-import/config";
+import {
+  executeReceiptImport,
+  loadReceiptCandidateFeeStats,
+  planReceiptWorkbook,
+  type ReceiptImportExecuteResult,
+} from "@/lib/services/fee-import/receipt-import";
 import db from "@/lib/db";
-import { PrismaClient } from "@prisma/client";
 
 export async function POST(req: NextRequest) {
+  let phase = "authorization";
   try {
-    const { institutionId, userId } = await requireActiveSubscription(req, {
+    const { institutionId, userId, actorDisplayName } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.FEES_IMPORT,
     });
     await requireWriteReq(req, institutionId);
+    phase = "request parsing";
     const actorUserId = userId || "system";
 
     const contentType = req.headers.get("content-type") || "";
     let fileBuffer: Buffer;
     let fileName: string;
+    let receiptOffset: number | undefined;
 
     if (contentType.includes("multipart/form-data")) {
       const formData = await req.formData();
@@ -32,6 +39,8 @@ export async function POST(req: NextRequest) {
         );
       }
       fileName = file.name || "upload.xlsx";
+      const offsetValue = Number(formData.get("receiptOffset"));
+      receiptOffset = Number.isInteger(offsetValue) && offsetValue >= 0 ? offsetValue : undefined;
       const arrayBuf = await file.arrayBuffer();
       fileBuffer = Buffer.from(arrayBuf);
     } else {
@@ -43,43 +52,68 @@ export async function POST(req: NextRequest) {
 
     // Parse workbook and build plans for each sheet
     const workbook = await loadWorkbook(fileBuffer);
+    phase = "preflight lookups and planning";
     const configs = getSheetConfigs();
 
-    // Fetch existing students for matching
-    const existingStudents = await db.student.findMany({
-      where: { institutionId },
-      select: {
-        id: true,
-        admissionNumber: true,
-        rollNumber: true,
-        studentUniqueId: true,
-        fullName: true,
-        phone: true,
-      },
-    });
+    // Fetch existing students, academic years, and invoice/receipt keys for matching & idempotency
+    const [existingStudents, academicYears, existingInvoices, existingReceipts, existingPayments] =
+      await Promise.all([
+        db.student.findMany({
+          where: { institutionId },
+          select: {
+            id: true,
+            admissionNumber: true,
+            rollNumber: true,
+            studentUniqueId: true,
+            fullName: true,
+            firstName: true,
+            lastName: true,
+            phone: true,
+            status: true,
+            createdAt: true,
+            currentDivisionId: true,
+            currentDivision: { select: { name: true } },
+            currentClass: { select: { name: true, code: true } },
+            currentSectionRel: { select: { name: true } },
+            currentCourse: { select: { name: true, code: true } },
+            currentAcademicYear: { select: { name: true } },
+          },
+        }),
+        db.academicYear.findMany({
+          where: { institutionId },
+          select: { id: true, name: true, isCurrent: true },
+        }),
+        db.feeInvoice.findMany({
+          where: { institutionId },
+          select: { invoiceNumber: true },
+        }),
+        db.feeReceipt.findMany({
+          where: { institutionId },
+          select: { receiptNumber: true },
+        }),
+        db.feePayment.findMany({
+          where: { institutionId },
+          select: { transactionRef: true },
+        }),
+      ]);
+
+    const candidateFeeStats = await loadReceiptCandidateFeeStats(db, institutionId);
+    const studentsWithFeeStats = existingStudents.map((student) => ({
+      ...student,
+      feeInvoiceCount: candidateFeeStats.get(student.id)?.invoiceCount ?? 0,
+      feePaymentCount: candidateFeeStats.get(student.id)?.paymentCount ?? 0,
+      totalPaid: candidateFeeStats.get(student.id)?.totalPaid ?? 0,
+    }));
 
     const studentIndex = buildStudentMatchIndex(existingStudents);
     const existingKeys = emptyExistingKeyIndex();
 
-    // Get existing invoice/receipt keys for idempotency
-    const [existingInvoices, existingReceipts, existingPayments] = await Promise.all([
-      db.feeInvoice.findMany({
-        where: { institutionId },
-        select: { invoiceNumber: true },
-      }),
-      db.feeReceipt.findMany({
-        where: { institutionId },
-        select: { receiptNumber: true },
-      }),
-      db.feePayment.findMany({
-        where: { institutionId },
-        select: { transactionRef: true },
-      }),
-    ]);
-
     for (const inv of existingInvoices) existingKeys.invoiceNumbers.add(inv.invoiceNumber.toLowerCase());
     for (const rec of existingReceipts) existingKeys.receiptNumbers.add(rec.receiptNumber.toLowerCase());
     for (const pay of existingPayments) existingKeys.transactionRefs.add((pay.transactionRef || "").toLowerCase());
+
+    const currentAcademicYearName =
+      academicYears.find((a) => a.isCurrent)?.name || academicYears[0]?.name || null;
 
     const allResults: Array<{
       sheetName: string;
@@ -93,16 +127,52 @@ export async function POST(req: NextRequest) {
       receiptIds: string[];
     }> = [];
 
-    // Process each configured sheet
+    // 1. Process RECEIPT sheets via the dedicated payment import path (reuses recordFeePayment)
+    const receiptPlans = planReceiptWorkbook(
+      workbook,
+      studentsWithFeeStats,
+      existingKeys.receiptNumbers,
+      currentAcademicYearName
+    );
+    let receiptImport: ReceiptImportExecuteResult | undefined;
+    if (receiptPlans.length > 0) {
+      phase = "receipt batch execution";
+      receiptImport = await executeReceiptImport(db, {
+        institutionId,
+        actorUserId,
+        actorDisplayName: actorDisplayName ?? null,
+        plans: receiptPlans,
+        academicYears,
+        students: studentsWithFeeStats,
+        offset: receiptOffset,
+        onPhase: (nextPhase) => { phase = `receipt ${nextPhase}`; },
+      });
+      allResults.push({
+        sheetName: receiptPlans.map((p) => p.sheetName).join(", "),
+        target: "RECEIPT",
+        created: receiptImport.importedCount,
+        skipped:
+          receiptImport.skippedAlreadyImported +
+          receiptImport.voidedSkipped +
+          receiptImport.blankSkipped +
+          receiptImport.duplicateInFileCount,
+        rejected: receiptImport.unmatchedCount + receiptImport.invalidRows,
+        studentIds: [],
+        invoiceIds: receiptImport.invoiceIds,
+        paymentIds: receiptImport.paymentIds,
+        receiptIds: receiptImport.receiptIds,
+      });
+    }
+
+    // 2. Process remaining configured non-receipt sheets (STUDENT_FEE, EXPENSE)
     for (const config of configs) {
-      if (config.target === "IGNORED") continue;
+      if (receiptOffset !== undefined) break;
+      if (config.target === "IGNORED" || config.target === "RECEIPT") continue;
 
       const sheet = workbook.getWorksheet(config.sheetName);
       if (!sheet) continue;
 
-      const parsed = await import("@/lib/services/fee-import/parse").then((m) =>
-        m.parseSheet(workbook, config)
-      );
+      const parsed = parseSheet(workbook, config);
       const mapping = detectColumnMapping(parsed.headers);
       const mapped = applyColumnMapping(parsed.rows, mapping);
       const validated = validateRows(config, mapped);
@@ -115,7 +185,7 @@ export async function POST(req: NextRequest) {
         config,
         plan,
         academicContext: {
-          academicYearId: null, // Will be determined from config or student data
+          academicYearId: null,
           divisionId: null,
           courseId: null,
           classId: null,
@@ -150,9 +220,15 @@ export async function POST(req: NextRequest) {
         fileName,
         sheets: allResults,
         totals,
+        ...(receiptImport ? { receiptImport } : {}),
       },
     });
   } catch (error) {
-    return handleAdminApiError(error);
+    const info = error as { message?: unknown; code?: unknown; status?: unknown; statusCode?: unknown };
+    const reason = typeof info?.message === "string" ? info.message : String(error || "Unknown error");
+    console.error(`Receipt import execute failed during ${phase}:`, error);
+    const requestedStatus = Number(info?.statusCode ?? info?.status ?? 500);
+    const status = Number.isInteger(requestedStatus) && requestedStatus >= 400 && requestedStatus <= 599 ? requestedStatus : 500;
+    return NextResponse.json({ success: false, error: `Receipt import failed during ${phase}${info?.code ? ` (${String(info.code)})` : ""}: ${reason}` }, { status });
   }
 }
