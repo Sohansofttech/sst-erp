@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   applyProfileCorrectionInTransaction,
   buildStudentCurrentValues,
+  getLockedOneTimeCorrectionFields,
   parseProfileCorrectionSummary,
   PROFILE_CORRECTION_FIELDS,
   validateAndNormalizeProfileCorrection,
@@ -581,4 +582,58 @@ test("fetches guardianLink.findMany at most once per transaction and combines st
   assert.equal(guardianFindManyCount, 1);
   assert.equal(studentUserUpdateCount, 1);
   assert.equal(gaFindUniqueCount, 0);
+});
+
+test("locks student and parent (father/mother) phone and email independently after one APPROVED correction, leaving guardian unlocked", () => {
+  const noneApproved = getLockedOneTimeCorrectionFields([
+    {
+      status: "PENDING",
+      requestedDataJson: JSON.stringify({
+        proposedPhone: "+91 9876543210",
+        proposedEmail: "pending@example.com",
+        proposedFatherPhone: "+91 9876543212",
+        proposedMotherEmail: "pending.mom@example.com",
+      }),
+    },
+    {
+      status: "REJECTED",
+      requestedDataJson: JSON.stringify({
+        proposedPhone: "+91 9876543211",
+        proposedEmail: "rejected@example.com",
+        proposedFatherEmail: "rejected.dad@example.com",
+        proposedMotherPhone: "+91 9876543213",
+      }),
+    },
+  ]);
+  assert.deepEqual(noneApproved, {
+    proposedPhone: false,
+    proposedEmail: false,
+    proposedFatherPhone: false,
+    proposedFatherEmail: false,
+    proposedMotherPhone: false,
+    proposedMotherEmail: false,
+  });
+
+  const partialApproved = getLockedOneTimeCorrectionFields([
+    {
+      status: "APPROVED",
+      requestedDataJson: JSON.stringify({
+        proposedPhone: "+91 7842259582",
+        proposedFatherPhone: "+91 9000011111",
+        proposedMotherEmail: "mom@example.com",
+        proposedGuardianPhone: "+91 9000022222",
+        proposedGuardianEmail: "guardian@example.com",
+      }),
+    },
+  ]);
+  assert.deepEqual(partialApproved, {
+    proposedPhone: true,
+    proposedEmail: false,
+    proposedFatherPhone: true,
+    proposedFatherEmail: false,
+    proposedMotherPhone: false,
+    proposedMotherEmail: true,
+  });
+  assert.equal((partialApproved as Record<string, boolean>).proposedGuardianPhone, undefined);
+  assert.equal((partialApproved as Record<string, boolean>).proposedGuardianEmail, undefined);
 });
