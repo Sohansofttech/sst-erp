@@ -5,23 +5,34 @@ import path from "node:path";
 import {
   applyProfileCorrectionInTransaction,
   buildStudentCurrentValues,
+  getLockedOneTimeCorrectionFields,
   parseProfileCorrectionSummary,
   PROFILE_CORRECTION_FIELDS,
   validateAndNormalizeProfileCorrection,
 } from "../lib/student/profile-correction";
 
-test("validates all 14 supported correction fields individually and together", () => {
+test("validates all supported correction fields individually and together", () => {
   const fullPayload = {
     proposedBloodGroup: "ab+",
     proposedEmail: "Student.Updated@Example.COM",
+    proposedPhone: "+91 9876543211",
     proposedEmergencyPhone: "+91 9876543210",
     proposedAddressLine: "25 Innovation Park, Electronic City",
+    proposedCity: "Bengaluru",
+    proposedState: "Karnataka",
+    proposedPincode: "560100",
+    proposedCategory: "OBC",
+    proposedDepartment: "Computer Science",
     proposedFatherName: "Ramesh Dega",
     proposedFatherPhone: "9876501234",
     proposedFatherEmail: "father@example.com",
+    proposedFatherOccupation: "Engineer",
+    proposedFatherAddress: "Father address",
     proposedMotherName: "Lakshmi Dega",
     proposedMotherPhone: "9876505678",
     proposedMotherEmail: "mother@example.com",
+    proposedMotherOccupation: "Teacher",
+    proposedMotherAddress: "Mother address",
     proposedGuardianName: "Suresh Rao",
     proposedGuardianRelationship: "Uncle",
     proposedGuardianPhone: "9876509999",
@@ -34,7 +45,7 @@ test("validates all 14 supported correction fields individually and together", (
   if (fullResult.ok) {
     assert.equal(fullResult.data.proposedValues.proposedBloodGroup, "AB+");
     assert.equal(fullResult.data.proposedValues.proposedEmail, "student.updated@example.com");
-    assert.equal(Object.keys(fullResult.data.proposedValues).length, 14);
+    assert.equal(Object.keys(fullResult.data.proposedValues).length, 24);
   }
 
   for (const field of PROFILE_CORRECTION_FIELDS) {
@@ -93,6 +104,7 @@ test("rejects empty correction requests, invalid fields, and mass-assignment key
   const massAssignmentAttempt = validateAndNormalizeProfileCorrection({
     proposedBloodGroup: "O+",
     rollNumber: "HACKED001",
+    studentUniqueId: "HACKED-ID",
     reason: "Attempted mass assignment",
   });
   assert.equal(massAssignmentAttempt.ok, false);
@@ -104,12 +116,19 @@ test("builds current values snapshot and parses summary for comparison", () => {
     institutionalEmail: "parthiv@sst.edu",
     emergencyPhone: "+91 9000000001",
     addressLine: "Old Address",
+    city: "Bengaluru",
+    state: "Karnataka",
+    postalCode: "560100",
+    category: "General",
+    currentDepartment: { name: "Computer Science" },
     guardianLinks: [
       {
         relationship: "FATHER",
         guardianAccount: {
           fullName: "Old Father",
           phone: "9111111111",
+          occupation: "Engineer",
+          address: "Old father address",
           user: { email: "oldfather@sst.edu" },
         },
       },
@@ -204,6 +223,9 @@ test("applies student and guardian updates atomically in transaction and updates
         return { id: "ga-new", ...args.data };
       },
     },
+    department: {
+      findMany: async () => [{ id: "dept-computer-science" }],
+    },
   };
 
   const result = await applyProfileCorrectionInTransaction(mockTx, {
@@ -214,9 +236,18 @@ test("applies student and guardian updates atomically in transaction and updates
       proposedEmail: "newstudent@sst.edu",
       proposedEmergencyPhone: "+91 9888888888",
       proposedAddressLine: "New Address Line",
+      proposedCity: "Mysuru",
+      proposedState: "Karnataka",
+      proposedPincode: "570001",
+      proposedCategory: "OBC",
+      proposedDepartment: "Computer Science",
       proposedFatherName: "Updated Father",
+      proposedFatherOccupation: "Doctor",
+      proposedFatherAddress: "New father address",
       proposedMotherName: "New Mother",
       proposedMotherPhone: "+91 9777777777",
+      proposedMotherOccupation: "Teacher",
+      proposedMotherAddress: "New mother address",
       proposedGuardianName: "Local Guardian",
       proposedGuardianRelationship: "Uncle",
     }),
@@ -229,14 +260,29 @@ test("applies student and guardian updates atomically in transaction and updates
   assert.equal(studentUpdateCall.args.data.emergencyPhone, "+91 9888888888");
   assert.equal(studentUpdateCall.args.data.emergencyContact, "+91 9888888888");
   assert.equal(studentUpdateCall.args.data.addressLine, "New Address Line");
+  assert.equal(studentUpdateCall.args.data.city, "Mysuru");
+  assert.equal(studentUpdateCall.args.data.state, "Karnataka");
+  assert.equal(studentUpdateCall.args.data.pincode, "570001");
+  assert.equal(studentUpdateCall.args.data.postalCode, "570001");
+  assert.equal(studentUpdateCall.args.data.category, "OBC");
+  assert.equal(
+    studentUpdateCall.args.data.currentDepartment.connect.id_institutionId.id,
+    "dept-computer-science",
+  );
   assert.equal(studentUpdateCall.args.data.email, "newstudent@sst.edu");
 
   const fatherAccountUpdate = calls.find((c) => c.op === "guardianAccount.update");
   assert.ok(fatherAccountUpdate);
   assert.equal(fatherAccountUpdate.args.data.fullName, "Updated Father");
+  assert.equal(fatherAccountUpdate.args.data.occupation, "Doctor");
+  assert.equal(fatherAccountUpdate.args.data.address, "New father address");
 
   const createdAccounts = calls.filter((c) => c.op === "guardianAccount.create");
   assert.equal(createdAccounts.length, 2); // Mother + Guardian created & linked
+  const motherAccountCreate = createdAccounts.find((c) => c.args.data.relationship === "MOTHER");
+  assert.ok(motherAccountCreate);
+  assert.equal(motherAccountCreate.args.data.occupation, "Teacher");
+  assert.equal(motherAccountCreate.args.data.address, "New mother address");
 });
 
 test("rejects cross-institution email conflict inside transaction so transaction rolls back", async () => {
@@ -295,4 +341,118 @@ test("admin approval workflow uses atomic transaction and does not mutate studen
   assert.match(serviceSrc, /db\.\$transaction\(async \(tx\)/);
   assert.match(serviceSrc, /status === "APPROVED" && reqRow\.requestType === "PROFILE_CORRECTION"/);
   assert.match(serviceSrc, /applyProfileCorrectionInTransaction\(tx,/);
+  assert.match(serviceSrc, /existingReq\.status !== "PENDING"/);
+});
+
+test("primary phone and emergency phone corrections update distinct fields without overwriting each other", async () => {
+  const makeMockTx = () => {
+    const ops: Array<{ op: string; data: any }> = [];
+    const tx: any = {
+      student: {
+        findFirst: async () => ({ id: "stu-1", institutionId: "inst-1", userId: "user-1" }),
+        update: async ({ data }: any) => {
+          ops.push({ op: "student.update", data });
+          return { id: "stu-1", ...data };
+        },
+      },
+      user: {
+        update: async ({ data }: any) => {
+          ops.push({ op: "user.update", data });
+          return { id: "user-1", ...data };
+        },
+      },
+    };
+    return { tx, ops };
+  };
+
+  // Primary phone only
+  const primary = makeMockTx();
+  await applyProfileCorrectionInTransaction(primary.tx, {
+    institutionId: "inst-1",
+    requestUserId: "user-1",
+    requestedDataJson: JSON.stringify({ proposedPhone: "+91 7842259582" }),
+  });
+  const primaryStu = primary.ops.find((o) => o.op === "student.update")?.data;
+  const primaryUsr = primary.ops.find((o) => o.op === "user.update")?.data;
+  assert.equal(primaryStu.phone, "+91 7842259582");
+  assert.equal(primaryStu.emergencyPhone, undefined);
+  assert.equal(primaryStu.emergencyContact, undefined);
+  assert.equal(primaryUsr.phone, "+91 7842259582");
+
+  // Emergency phone only
+  const emergency = makeMockTx();
+  await applyProfileCorrectionInTransaction(emergency.tx, {
+    institutionId: "inst-1",
+    requestUserId: "user-1",
+    requestedDataJson: JSON.stringify({ proposedEmergencyPhone: "+91 9000000009" }),
+  });
+  const emergStu = emergency.ops.find((o) => o.op === "student.update")?.data;
+  assert.equal(emergStu.emergencyPhone, "+91 9000000009");
+  assert.equal(emergStu.emergencyContact, "+91 9000000009");
+  assert.equal(emergStu.phone, undefined);
+  assert.equal(emergency.ops.find((o) => o.op === "user.update"), undefined);
+});
+
+test("Modal keeps cursor focus stable across parent rerenders and restores focus on close", () => {
+  const modalPath = path.join(process.cwd(), "components/shared/Modal.tsx");
+  const modalSrc = fs.readFileSync(modalPath, "utf8");
+
+  assert.match(modalSrc, /onCloseRef = useRef\(onClose\)/);
+  assert.match(modalSrc, /\}, \[isOpen\]\);/);
+  assert.match(modalSrc, /!modalRef\.current\.contains\(document\.activeElement\)/);
+  assert.match(modalSrc, /previousFocusRef\.current\.focus\(\)/);
+});
+
+test("locks student and parent (father/mother) phone and email independently after one APPROVED correction, leaving guardian unlocked", () => {
+  const noneApproved = getLockedOneTimeCorrectionFields([
+    {
+      status: "PENDING",
+      requestedDataJson: JSON.stringify({
+        proposedPhone: "+91 9876543210",
+        proposedEmail: "pending@example.com",
+        proposedFatherPhone: "+91 9876543212",
+        proposedMotherEmail: "pending.mom@example.com",
+      }),
+    },
+    {
+      status: "REJECTED",
+      requestedDataJson: JSON.stringify({
+        proposedPhone: "+91 9876543211",
+        proposedEmail: "rejected@example.com",
+        proposedFatherEmail: "rejected.dad@example.com",
+        proposedMotherPhone: "+91 9876543213",
+      }),
+    },
+  ]);
+  assert.deepEqual(noneApproved, {
+    proposedPhone: false,
+    proposedEmail: false,
+    proposedFatherPhone: false,
+    proposedFatherEmail: false,
+    proposedMotherPhone: false,
+    proposedMotherEmail: false,
+  });
+
+  const partialApproved = getLockedOneTimeCorrectionFields([
+    {
+      status: "APPROVED",
+      requestedDataJson: JSON.stringify({
+        proposedPhone: "+91 7842259582",
+        proposedFatherPhone: "+91 9000011111",
+        proposedMotherEmail: "mom@example.com",
+        proposedGuardianPhone: "+91 9000022222",
+        proposedGuardianEmail: "guardian@example.com",
+      }),
+    },
+  ]);
+  assert.deepEqual(partialApproved, {
+    proposedPhone: true,
+    proposedEmail: false,
+    proposedFatherPhone: true,
+    proposedFatherEmail: false,
+    proposedMotherPhone: false,
+    proposedMotherEmail: true,
+  });
+  assert.equal((partialApproved as Record<string, boolean>).proposedGuardianPhone, undefined);
+  assert.equal((partialApproved as Record<string, boolean>).proposedGuardianEmail, undefined);
 });
