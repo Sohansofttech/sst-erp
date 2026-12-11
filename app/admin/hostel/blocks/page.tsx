@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import { verifyAdminPageAccess } from "@/lib/security/admin-page-guard";
-import { getHostelBlocks, getHostelBlockOccupancy } from "@/lib/services/institution-admin.service";
+import { getHostelBlocks, getHostelBlockOccupancy, getStaff } from "@/lib/services/institution-admin.service";
 import BuildingsContent from "./BuildingsContent";
 
 async function getBuildingsData() {
@@ -13,9 +13,10 @@ async function getBuildingsData() {
     throw new Error("Institution not found");
   }
 
-  const [rawBlocks, blockOccupancy] = await Promise.all([
+  const [rawBlocks, blockOccupancy, staff] = await Promise.all([
     getHostelBlocks(institutionId),
     getHostelBlockOccupancy(institutionId),
+    getStaff(institutionId),
   ]);
 
   const blocks = rawBlocks.map((b) => ({
@@ -32,17 +33,24 @@ async function getBuildingsData() {
     institutionName: auth.institutionName || auth.branding?.displayName || "",
   };
 
-  return { auth: contentAuth, blocks, blockOccupancy };
+  const wardens = staff
+    .filter((member) => member.role === "HOSTEL_WARDEN" && member.isActive && member.status === "ACTIVE")
+    .map((member) => ({ id: member.id, fullName: member.fullName || "Hostel Warden", email: member.email }));
+
+  return { auth: contentAuth, blocks, blockOccupancy, wardens };
 }
 
-export default async function BuildingsPage() {
-  const data = await getBuildingsData();
-
+export default function BuildingsPage() {
   return (
     <Suspense fallback={<BuildingsSkeleton />}>
-      <BuildingsContent {...data} />
+      <Buildings />
     </Suspense>
   );
+}
+
+async function Buildings() {
+  const data = await getBuildingsData();
+  return <BuildingsContent {...data} />;
 }
 
 function BuildingsSkeleton() {

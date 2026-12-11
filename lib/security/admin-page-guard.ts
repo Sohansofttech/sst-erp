@@ -4,7 +4,7 @@ import { connection } from "next/server";
 import db from "@/lib/db";
 import { prisma as platformDb } from "@/lib/super-admin/prisma";
 import { getPortalAccessIssue } from "@/lib/super-admin/portal-access-message";
-import { ForbiddenError, getSession } from "@/lib/auth/session";
+import { ForbiddenError, requireAuth, UnauthorizedError } from "@/lib/auth/session";
 import { computePasswordSignature } from "@/lib/auth/jwt";
 import {
   PERMISSIONS,
@@ -125,12 +125,18 @@ export async function verifyAdminPageAccess(): Promise<VerifiedAdminPageAuth | n
 
   let session;
   try {
-    session = await getSession();
+    session = await requireAuth();
   } catch (error) {
-    if (error instanceof ForbiddenError) redirect("/admin/login?error=institution_inactive");
+    if (error instanceof ForbiddenError) {
+      if (error.message.includes("Password change required")) {
+        redirect("/admin/login?error=password_change_required");
+      }
+      redirect("/admin/login?error=institution_inactive");
+    }
+    if (error instanceof UnauthorizedError) redirect(`/admin/login?from=${encodeURIComponent(pathname)}`);
     throw error;
   }
-  if (!session || !session.userId) {
+  if (!session.userId) {
     redirect(`/admin/login?from=${encodeURIComponent(pathname)}`);
   }
 

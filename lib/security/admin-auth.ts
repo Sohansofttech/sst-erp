@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSession, requireRole, UnauthorizedError, ForbiddenError } from "@/lib/auth/session";
+import { getSession, requireAuth, requireRole, UnauthorizedError, ForbiddenError } from "@/lib/auth/session";
 import { computePasswordSignature } from "@/lib/auth/jwt";
 import { assertInstitutionAdminMembership } from "@/lib/security/institution-admin";
 import db from "@/lib/db";
@@ -59,6 +59,11 @@ export async function resolveAdminContext(
   if (!session) {
     throw new UnauthorizedError("Authentication required. Please log in to access Institution Admin.");
   }
+
+  // Admin API handlers use this resolver directly rather than requireRole. Run
+  // the shared live-session checks here so revocation and forced password
+  // changes cannot be bypassed on /api/admin routes.
+  await requireAuth(req);
 
   const roleUpper = (session.role || "").toUpperCase();
   if (!isAdminPortalRole(roleUpper)) {

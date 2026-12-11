@@ -23,8 +23,14 @@ import {
   Activity,
 } from "lucide-react";
 import { TabParamSync } from "@/components/shared/TabParamSync";
+import { DepartmentStaffPanel } from "@/components/admin/DepartmentStaffPanel";
+import { isFullAdminRole } from "@/lib/security/rbac";
 
 const HOSTEL_TABS = ["overview", "blocks", "allocations", "attendance", "inout", "leave", "maintenance", "team"] as const;
+
+export function getVisibleHostelTabs(role: string): Array<typeof HOSTEL_TABS[number]> {
+  return isFullAdminRole(role) ? [...HOSTEL_TABS] : HOSTEL_TABS.filter((tab) => tab !== "team");
+}
 
 interface HostelDashboardContentProps {
   auth: {
@@ -79,15 +85,19 @@ export default function HostelDashboardContent({
   totalAllocations,
 }: HostelDashboardContentProps) {
   const [activeTab, setActiveTab] = React.useState<typeof HOSTEL_TABS[number]>("overview");
+  const visibleTabs = React.useMemo(
+    () => getVisibleHostelTabs(auth.role),
+    [auth.role]
+  );
 
   React.useEffect(() => {
     if (typeof window !== "undefined") {
       const tab = new URLSearchParams(window.location.search).get("tab");
-      if (tab && HOSTEL_TABS.includes(tab as typeof HOSTEL_TABS[number])) {
+      if (tab && visibleTabs.includes(tab as typeof HOSTEL_TABS[number])) {
         setActiveTab(tab as typeof HOSTEL_TABS[number]);
       }
     }
-  }, []);
+  }, [visibleTabs]);
 
   const getStatusColor = (rate: number) => {
     if (rate >= 90) return "bg-red-100 text-red-800";
@@ -123,7 +133,7 @@ export default function HostelDashboardContent({
 
   return (
     <div className="min-h-screen bg-[#EEF1F5] text-[#202936] font-sans p-4 md:p-6 lg:p-8">
-      <TabParamSync allowedTabs={HOSTEL_TABS} onTabChange={(tab) => setActiveTab(tab as any)} />
+      <TabParamSync allowedTabs={visibleTabs} onTabChange={(tab) => setActiveTab(tab as any)} />
 
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
@@ -180,7 +190,7 @@ export default function HostelDashboardContent({
 
       {/* Tab Navigation */}
       <div className="inline-flex flex-wrap items-center gap-1.5 rounded-xl bg-[#F1F5F9] p-1.5 border border-[#E2E8F0] mb-6">
-        {HOSTEL_TABS.map((tab) => (
+        {visibleTabs.map((tab) => (
           <button
             key={tab}
             onClick={() => setActiveTab(tab)}
@@ -527,10 +537,7 @@ export default function HostelDashboardContent({
                 </Link>
               )}
               {activeTab === "team" && (
-                <Link href="/admin/hostel?tab=team" className="btn btn-primary">
-                  <Building className="w-4 h-4 mr-2" />
-                  Go to Department Team
-                </Link>
+                <DepartmentStaffPanel departmentRole="HOSTEL_WARDEN" departmentLabel="Hostel Warden" />
               )}
             </div>
           </CardContent>

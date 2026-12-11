@@ -819,6 +819,11 @@ model AdmissionApplication {
   guardianEmail        String?
   status               String                     @default("SUBMITTED")
   documentStatus       String                     @default("PENDING")
+  documentsJson        String?                    @db.Text
+  guardianOccupation   String?                    @db.Text
+  remarks              String?                    @db.Text
+  reviewedByUserId     String?                    @db.Uuid
+  reviewedAt           DateTime?
   convertedStudentId   String?                    @unique @db.Uuid
   createdAt            DateTime                   @default(now())
   updatedAt            DateTime                   @updatedAt

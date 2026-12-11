@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { NextRequest } from "next/server";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
@@ -13,7 +14,6 @@ const PG_PORT = 55447;
 function extractSqlStatements(): string[] {
   const schemaPath = path.join(REPO_ROOT, "prisma", "schema.prisma");
   const prismaCli = path.join(REPO_ROOT, "node_modules", "prisma", "build", "index.js");
-  const { execFileSync } = require("node:child_process") as typeof import("node:child_process");
   const rawSql = execFileSync(
     process.execPath,
     [prismaCli, "migrate", "diff", "--from-empty", "--to-schema", schemaPath, "--script"],
@@ -273,7 +273,7 @@ test("Admissions Dashboard queries, AuditLogs UNION, and Educational Division li
     });
     await pg.query(
       `INSERT INTO "AuditLog" ("id", "institutionId", "userId", "action", "entity", "entityId", "createdAt")
-       VALUES ($1::uuid, $2::uuid, $3::uuid, 'PLATFORM_AUDIT_TEST', 'InstitutionDivision', $4, NOW())`,
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'PLATFORM_AUDIT_TEST', 'InstitutionDivision', $4, NOW())`,
       [crypto.randomUUID(), instA, adminAId, div1.id]
     );
     const logs = await getAuditLogs(instA, 20);
@@ -290,8 +290,8 @@ test("Admissions Dashboard queries, AuditLogs UNION, and Educational Division li
     // Seed an ENROLLED admission application linked to a converted student to exercise getAdmissions
     const convStudentId = crypto.randomUUID();
     await pg.query(
-      `INSERT INTO "Student" ("id", "institutionId", "rollNumber", "admissionNumber", "firstName", "lastName", "fullName", "currentAcademicYearId", "currentCourseId", "status", "updatedAt")
-       VALUES ($1::uuid, $2::uuid, 'REG-01', 'ADM-REG-01', 'Asha', 'Rao', 'Asha Rao', $3::uuid, $4::uuid, 'ACTIVE', NOW())`,
+      `INSERT INTO "students" ("id", "institutionId", "rollNumber", "admissionNumber", "firstName", "lastName", "fullName", "currentAcademicYearId", "currentCourseId", "status", "updatedAt")
+         VALUES ($1::uuid, $2::uuid, 'REG-01', 'ADM-REG-01', 'Asha', 'Rao', 'Asha Rao', $3::uuid, $4::uuid, 'ACTIVE', NOW())`,
       [convStudentId, instA, ayA, course.id]
     );
     await db.enrollment.create({

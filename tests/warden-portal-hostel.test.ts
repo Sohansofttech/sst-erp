@@ -11,6 +11,22 @@ let schemaProfile: SchemaProfile = "legacy";
 const capturedSqlCalls: Array<{ sql: string; values: unknown[] }> = [];
 const capturedLeaveInclude: unknown[] = [];
 const sentNotifications: unknown[] = [];
+let wardenLookupArgs: any = null;
+let wardenEligible = true;
+let hostelBlockState: any = {
+  id: "block-1",
+  institutionId: INST_ALPHA,
+  name: "North Wing",
+  type: "BOYS",
+  address: "12 Campus Road",
+  phone: "555-0100",
+  wardenUserId: null,
+};
+let hostelRoomsForDeletion: Array<{ id: string; blockId: string; roomNumber: string }> = [];
+let hostelBedsForDeletion: Array<{ id: string; roomId: string; bedNumber: string; status: string }> | null = null;
+let hostelAllocationsForDeletion: Array<{ id: string; status: string; roomId: string; bedId: string }> = [];
+let maintenanceTicketsForDeletion: Array<{ id: string; status: string }> = [];
+let deletedHostelBlockIds: string[] = [];
 
 const authState: {
   institutionId: string;
@@ -83,11 +99,21 @@ const dbStub: any = {
       hostelLeaveRequest: { update: async (args: any) => ({ id: args.where.id, ...args.data }) },
     }),
   platformSetting: { findUnique: async () => null },
+  user: {
+    findFirst: async (args: any) => {
+      wardenLookupArgs = args;
+      return wardenEligible
+        ? { id: args.where.id, institutionId: args.where.institutionId, role: "HOSTEL_WARDEN", status: "ACTIVE", isActive: true }
+        : null;
+    },
+  },
   hostelBed: {
-    findMany: async () => [
-      { id: "bed-1", status: "VACANT", roomId: "r-1" },
-      { id: "bed-2", status: "OCCUPIED", roomId: "r-1" },
-    ],
+    findMany: async (args: any) => (hostelBedsForDeletion ?? [
+      { id: "bed-1", status: "VACANT", roomId: "r-1", bedNumber: "Bed 1" },
+      { id: "bed-2", status: "OCCUPIED", roomId: "r-1", bedNumber: "Bed 2" },
+    ]).filter((bed) => !args.where?.roomId?.in || args.where.roomId.in.includes(bed.roomId)),
+    findFirst: async () => null,
+    update: async (args: any) => ({ id: args.where.id, ...args.data }),
   },
   hostelLeaveRequest: {
     findFirst: async (args: any) => {
@@ -109,9 +135,33 @@ const dbStub: any = {
   },
   hostelMaintenanceTicket: {
     create: async (args: any) => ({ id: "ticket-1", ...args.data }),
+    findMany: async () => maintenanceTicketsForDeletion,
   },
-  hostelBlock: { findFirst: async () => ({ id: "block-1" }) },
-  hostelRoom: { findFirst: async () => ({ id: "room-1" }) },
+  hostelAllocation: { findMany: async () => hostelAllocationsForDeletion },
+  hostelBlock: {
+    findFirst: async (args: any) =>
+      args.where.institutionId === hostelBlockState.institutionId && args.where.id === hostelBlockState.id
+        ? { ...hostelBlockState }
+        : null,
+    create: async (args: any) => ({ id: "block-created", ...args.data }),
+    delete: async (args: any) => {
+      deletedHostelBlockIds.push(args.where.id);
+      return { id: args.where.id };
+    },
+    update: async (args: any) => {
+      for (const [key, value] of Object.entries(args.data)) {
+        if (value !== undefined) hostelBlockState[key] = value;
+      }
+      return { ...hostelBlockState };
+    },
+  },
+  hostelRoom: {
+    findFirst: async () => ({ id: "room-1", blockId: "block-1", roomNumber: "101" }),
+    findMany: async (args: any) => hostelRoomsForDeletion.filter((room) =>
+      !args.where?.blockId || room.blockId === args.where.blockId
+    ),
+    delete: async (args: any) => ({ id: args.where.id }),
+  },
   auditLog: { create: async () => ({}) },
 };
 
@@ -120,6 +170,7 @@ let serviceMod: any;
 let bedsRoute: any;
 let leaveRequestsRoute: any;
 let maintenanceRoute: any;
+let hostelBlocksRoute: any;
 
 const originalLoad = Reflect.get(Module, "_load");
 
@@ -187,6 +238,7 @@ before(async () => {
   bedsRoute = await import("../app/api/admin/hostel/beds/route");
   leaveRequestsRoute = await import("../app/api/admin/hostel/leave-requests/route");
   maintenanceRoute = await import("../app/api/admin/hostel/maintenance/route");
+  hostelBlocksRoute = await import("../app/api/admin/hostel/blocks/[id]/route");
 });
 
 after(() => {
@@ -228,6 +280,161 @@ test("detectHostelSchemaCapabilities handles legacy, camelCase, and snake_case D
   serviceMod.resetHostelSchemaCapabilitiesForTests();
   const snakeCaps = await serviceMod.detectHostelSchemaCapabilities(dbStub);
   assert.equal(snakeCaps.hostelAllocationExtended, true);
+});
+
+test("hostel block Warden assignments are limited to active Warden accounts in the same institution", async () => {
+  schemaProfile = "camel";
+  serviceMod.resetHostelSchemaCapabilitiesForTests();
+  wardenEligible = true;
+  const created = await serviceMod.createHostelBlock(INST_ALPHA, {
+    name: "North Wing",
+    type: "BOYS",
+    wardenUserId: "warden-1",
+    actorUserId: "admin-1",
+  });
+  assert.equal(created.wardenUserId, "warden-1");
+  assert.deepEqual(wardenLookupArgs.where, {
+    id: "warden-1",
+    institutionId: INST_ALPHA,
+    role: "HOSTEL_WARDEN",
+    status: "ACTIVE",
+    isActive: true,
+  });
+
+  wardenEligible = false;
+  await assert.rejects(
+    () => serviceMod.createHostelBlock(INST_ALPHA, {
+      name: "South Wing",
+      type: "GIRLS",
+      wardenUserId: "other-institution-user",
+    }),
+    /active HOSTEL_WARDEN staff in this institution/
+  );
+  wardenEligible = true;
+});
+
+test("hostel block partial updates preserve omitted fields and allow explicit clears", async () => {
+  schemaProfile = "camel";
+  serviceMod.resetHostelSchemaCapabilitiesForTests();
+  authState.permissions = [PERMISSIONS.HOSTEL_READ, PERMISSIONS.HOSTEL_WRITE];
+  hostelBlockState = {
+    id: "block-1", institutionId: INST_ALPHA, name: "North Wing", type: "BOYS",
+    address: "12 Campus Road", phone: "555-0100", wardenUserId: null,
+  };
+
+  await serviceMod.updateHostelBlock(INST_ALPHA, "block-1", { name: "Renamed Wing" });
+  assert.equal(hostelBlockState.name, "Renamed Wing");
+  assert.equal(hostelBlockState.address, "12 Campus Road");
+  assert.equal(hostelBlockState.phone, "555-0100");
+
+  await serviceMod.updateHostelBlock(INST_ALPHA, "block-1", { type: "GIRLS" });
+  assert.equal(hostelBlockState.type, "GIRLS");
+  assert.equal(hostelBlockState.address, "12 Campus Road");
+  assert.equal(hostelBlockState.phone, "555-0100");
+
+  await serviceMod.updateHostelBlock(INST_ALPHA, "block-1", { wardenUserId: "warden-2" });
+  assert.equal(hostelBlockState.wardenUserId, "warden-2");
+  assert.equal(hostelBlockState.address, "12 Campus Road");
+  assert.equal(hostelBlockState.phone, "555-0100");
+
+  const put = async (body: unknown) => hostelBlocksRoute.PUT(
+    new NextRequest("http://localhost/api/admin/hostel/blocks/block-1", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+    { params: Promise.resolve({ id: "block-1" }) },
+  );
+
+  const addressResponse = await put({ address: "New Campus Road" });
+  assert.equal(addressResponse.status, 200);
+  assert.equal(hostelBlockState.address, "New Campus Road");
+  assert.equal(hostelBlockState.phone, "555-0100");
+
+  const phoneResponse = await put({ phone: "555-0199" });
+  assert.equal(phoneResponse.status, 200);
+  assert.equal(hostelBlockState.phone, "555-0199");
+  assert.equal(hostelBlockState.address, "New Campus Road");
+
+  await put({ address: "" });
+  assert.equal(hostelBlockState.address, null, "explicit empty address retains clear-to-null behavior");
+  await put({ phone: null });
+  assert.equal(hostelBlockState.phone, null, "explicit null phone retains clear-to-null behavior");
+
+  const invalidResponse = await put({ address: 42 });
+  assert.equal(invalidResponse.status, 400);
+
+  authState.permissions = [PERMISSIONS.HOSTEL_READ];
+  const unauthorizedResponse = await put({ name: "Unauthorized update" });
+  assert.equal(unauthorizedResponse.status, 403);
+  authState.permissions = [PERMISSIONS.HOSTEL_READ, PERMISSIONS.HOSTEL_WRITE];
+});
+
+test("hostel block deletion protects every non-vacant or allocated room state and allows unused deletion", async () => {
+  schemaProfile = "camel";
+  serviceMod.resetHostelSchemaCapabilitiesForTests();
+  hostelBlockState = {
+    id: "block-1", institutionId: INST_ALPHA, name: "North Wing", type: "BOYS",
+    address: null, phone: null, wardenUserId: null,
+  };
+  hostelRoomsForDeletion = [{ id: "room-1", blockId: "block-1", roomNumber: "101" }];
+  hostelBedsForDeletion = [{ id: "bed-1", roomId: "room-1", bedNumber: "Bed 1", status: "OCCUPIED" }];
+  hostelAllocationsForDeletion = [];
+  maintenanceTicketsForDeletion = [];
+  deletedHostelBlockIds = [];
+
+  await assert.rejects(
+    () => serviceMod.deleteHostelBlock(INST_ALPHA, "block-1"),
+    /bed Bed 1 is OCCUPIED/
+  );
+  hostelBedsForDeletion[0].status = "RESERVED";
+  await assert.rejects(
+    () => serviceMod.deleteHostelBlock(INST_ALPHA, "block-1"),
+    /bed Bed 1 is RESERVED/
+  );
+  hostelBedsForDeletion[0].status = "MAINTENANCE";
+  await assert.rejects(
+    () => serviceMod.deleteHostelBlock(INST_ALPHA, "block-1"),
+    /bed Bed 1 is MAINTENANCE/
+  );
+
+  // Protect active allocation state even when the bed flag is inconsistent.
+  hostelBedsForDeletion[0].status = "VACANT";
+  hostelAllocationsForDeletion = [{ id: "allocation-1", status: "ACTIVE", roomId: "room-1", bedId: "bed-1" }];
+  await assert.rejects(
+    () => serviceMod.deleteHostelBlock(INST_ALPHA, "block-1"),
+    /allocation records are linked/
+  );
+
+  // Historical rows are also retained because schema cascade rules may remove them.
+  hostelAllocationsForDeletion = [{ id: "allocation-2", status: "VACATED", roomId: "room-1", bedId: "bed-1" }];
+  await assert.rejects(
+    () => serviceMod.deleteHostelBlock(INST_ALPHA, "block-1"),
+    /allocation records are linked/
+  );
+  hostelAllocationsForDeletion = [];
+  maintenanceTicketsForDeletion = [{ id: "ticket-1", status: "OPEN" }];
+  await assert.rejects(
+    () => serviceMod.deleteHostelBlock(INST_ALPHA, "block-1"),
+    /open maintenance tickets/
+  );
+  maintenanceTicketsForDeletion = [];
+
+  // The authenticated tenant cannot delete a block owned by another institution.
+  hostelBlockState.institutionId = "22222222-2222-4222-8222-222222222222";
+  await assert.rejects(
+    () => serviceMod.deleteHostelBlock(INST_ALPHA, "block-1"),
+    /not found or access denied/
+  );
+  assert.deepEqual(deletedHostelBlockIds, []);
+
+  hostelBlockState.institutionId = INST_ALPHA;
+  hostelRoomsForDeletion = [];
+  hostelBedsForDeletion = [];
+  const deleted = await serviceMod.deleteHostelBlock(INST_ALPHA, "block-1");
+  assert.equal(deleted.success, true);
+  assert.deepEqual(deletedHostelBlockIds, ["block-1"]);
+  hostelBedsForDeletion = null;
 });
 
 test("legacy schema fallbacks use parameterized SQL and avoid runtime crashes", async () => {

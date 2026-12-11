@@ -434,16 +434,6 @@ export async function updateDivision(
     const updated = await tx.institutionDivision.update({
       where: { id: divisionId },
       data: updateData,
-      include: {
-        _count: {
-          select: {
-            classes: true,
-            students: true,
-            enrollments: true,
-            feeInvoices: true,
-          },
-        },
-      },
     });
 
     return updated;
@@ -462,30 +452,27 @@ export async function deleteDivision(
   divisionId: string,
   options: { forceArchive?: boolean } = {}
 ) {
-  const existing = await db.institutionDivision.findFirst({
-    where: { id: divisionId, institutionId },
-    include: {
-      _count: {
-        select: {
-          students: true,
-          enrollments: true,
-          feeInvoices: true,
-          classes: true,
-          departments: true,
-          courses: true,
-          staffAssignments: true,
-          memberships: true,
-          enrollmentHistories: true,
-        },
-      },
-    },
-  });
+  const existing = await db.institutionDivision.findFirst({ where: { id: divisionId, institutionId } });
 
   if (!existing) {
     throw new ForbiddenError("Division not found in this institution.");
   }
 
-  const counts = existing._count;
+  // Query child tables directly instead of Prisma relation _count joins.
+  // Several legacy tables store institutionId as TEXT while divisions use UUID,
+  // so the generated composite join fails with uuid = text on PostgreSQL.
+  const [students, enrollments, feeInvoices, classes, departments, courses, staffAssignments, memberships, enrollmentHistories] = await Promise.all([
+    db.student.count({ where: { currentDivisionId: divisionId, institutionId } }),
+    db.enrollment.count({ where: { divisionId, institutionId } }),
+    db.feeInvoice.count({ where: { divisionId, institutionId } }),
+    db.class.count({ where: { divisionId, institutionId } }),
+    db.department.count({ where: { divisionId, institutionId } }),
+    db.course.count({ where: { divisionId, institutionId } }),
+    db.staffDivisionAssignment.count({ where: { divisionId, institutionId } }),
+    db.divisionMembership.count({ where: { divisionId, institutionId } }),
+    db.studentEnrollmentHistory.count({ where: { divisionId, institutionId } }),
+  ]);
+  const counts = { students, enrollments, feeInvoices, classes, departments, courses, staffAssignments, memberships, enrollmentHistories };
   const totalRecords =
     counts.students +
     counts.enrollments +

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 
@@ -12,7 +13,6 @@ const PG_PORT = 55481;
 function extractSqlStatements(): string[] {
   const schemaPath = path.join(REPO_ROOT, "prisma", "schema.prisma");
   const prismaCli = path.join(REPO_ROOT, "node_modules", "prisma", "build", "index.js");
-  const { execFileSync } = require("node:child_process") as typeof import("node:child_process");
   const rawSql = execFileSync(
     process.execPath,
     [prismaCli, "migrate", "diff", "--from-empty", "--to-schema", schemaPath, "--script"],
@@ -130,7 +130,7 @@ test("School vs College admission academic scope (form + API)", async () => {
         courseId: schoolCourse.id,
         academicYearId: ayCollege.id,
       } as any),
-      /does not belong to this institution/
+      /academic references for this institution/i
     );
 
     // Cross-institution department reference is rejected for the college.
@@ -144,7 +144,7 @@ test("School vs College admission academic scope (form + API)", async () => {
         academicYearId: ayCollege.id,
         departmentId: otherDept.id,
       } as any),
-      /does not belong to this institution/
+      /academic references for this institution/i
     );
 
     // Update path also enforces scope.

@@ -75,6 +75,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       message: "Hostel block created successfully.",
+      block,
       data: block,
     });
   } catch (error) {

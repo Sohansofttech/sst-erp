@@ -119,7 +119,7 @@ export function evaluateSessionRevocation(
 
 async function readUserSessionStore(userId: string, useSuperAdminPool = false): Promise<UserSessionStore> {
   const client = useSuperAdminPool ? superAdminDb : db;
-  const findUnique = (client as unknown as { platformSetting?: { findUnique?: Function } })?.platformSetting?.findUnique;
+  const findUnique = (client as unknown as { platformSetting?: { findUnique?: (...args: unknown[]) => Promise<unknown> } })?.platformSetting?.findUnique;
   if (typeof findUnique !== "function") {
     return { sessions: [], revokedBefore: null };
   }

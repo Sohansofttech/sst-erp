@@ -43,14 +43,17 @@ async function getDashboardData() {
   };
 }
 
-export default async function HostelPage() {
-  const dashboardData = await getDashboardData();
-
+export default function HostelPage() {
   return (
     <Suspense fallback={<DashboardSkeleton />}>
-      <HostelDashboardContent {...dashboardData} />
+      <HostelDashboard />
     </Suspense>
   );
+}
+
+async function HostelDashboard() {
+  const dashboardData = await getDashboardData();
+  return <HostelDashboardContent {...dashboardData} />;
 }
 
 function DashboardSkeleton() {

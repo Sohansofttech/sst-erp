@@ -640,6 +640,7 @@ export async function createAdmissionApplication(
     phone: string;
     courseId: string;
     academicYearId: string;
+    departmentId?: string;
     gender?: any;
     dob?: Date | string;
     addressLine?: string;
@@ -655,8 +656,26 @@ export async function createAdmissionApplication(
     documents?: any[];
   }
 ) {
-  const count = await db.admissionApplication.count({ where: { institutionId } });
-  const appNumber = `APP-${new Date().getFullYear()}-${String(count + 1).padStart(4, "0")}`;
+  const [institution, course, academicYear] = await Promise.all([
+    db.institution.findUnique({ where: { id: institutionId }, select: { id: true, type: true } }),
+    db.course.findFirst({ where: { id: data.courseId, institutionId }, select: { id: true } }),
+    db.academicYear.findFirst({ where: { id: data.academicYearId, institutionId }, select: { id: true } }),
+  ]);
+  if (!institution || !course || !academicYear) {
+    throw new Error("Unable to validate academic references for this institution.");
+  }
+  if (institution.type === "SCHOOL" && data.departmentId) {
+    throw new Error("schools do not use departments for admission applications.");
+  }
+  if (
+    data.departmentId &&
+    !await db.department.findFirst({
+      where: { id: data.departmentId, institutionId },
+      select: { id: true },
+    })
+  ) {
+    throw new Error("Unable to validate academic references for this institution.");
+  }
 
   const fullName =
     data.applicantName ||
@@ -668,61 +687,71 @@ export async function createAdmissionApplication(
   const dobVal = data.dob ? new Date(data.dob) : new Date("2005-01-01");
   const rawGender = data.gender ? String(data.gender).toUpperCase() : "MALE";
   const genderVal = rawGender === "FEMALE" ? "FEMALE" : rawGender === "OTHER" ? "OTHER" : "MALE";
+  const email = data.email.toLowerCase().trim();
+  const docsJson = data.documents === undefined ? null : JSON.stringify(data.documents);
+  const allSubmitted = Array.isArray(data.documents) && data.documents.length > 0 && data.documents.every((d: any) => d.isSubmitted);
+  const anySubmitted = Array.isArray(data.documents) && data.documents.some((d: any) => d.isSubmitted);
+  const documentStatus = allSubmitted ? "SUBMITTED" : anySubmitted ? "PARTIALLY_SUBMITTED" : "PENDING";
 
-  const created = await db.admissionApplication.create({
-    data: {
-      institutionId,
-      applicationNumber: appNumber,
-      firstName,
-      lastName,
-      fullName,
-      email: data.email.toLowerCase().trim(),
-      phone: data.phone.trim(),
-      courseId: data.courseId,
-      academicYearId: data.academicYearId,
-      dob: dobVal,
-      gender: genderVal as any,
-      addressLine: data.addressLine || null,
-      city: data.city || null,
-      state: data.state || null,
-      postalCode: data.postalCode || null,
-      guardianName: data.guardianName || null,
-      guardianRelationship: data.guardianRelationship || data.guardianRelation || null,
-      guardianPhone: data.guardianPhone || null,
-      guardianEmail: data.guardianEmail || null,
-      status: "SUBMITTED",
-      documentStatus: "PENDING",
-    },
-    include: {
-      course: true,
-      academicYear: true,
-    },
+  // Serialize application number allocation per institution. This also keeps
+  // the duplicate check and insert in one transaction under concurrent submits.
+  const created = await db.$transaction(async (tx) => {
+    await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM institutions WHERE id = ${institutionId} FOR UPDATE
+    `;
+    const duplicates = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM admission_applications
+      WHERE "institutionId" = ${institutionId}
+        AND "academicYearId" = ${data.academicYearId}
+        AND lower(btrim(email)) = ${email}
+        AND status NOT IN ('REJECTED', 'CANCELLED')
+      LIMIT 1
+    `;
+    if (duplicates.length > 0) {
+      const error: any = new Error("An admission application for this email already exists in this academic year.");
+      error.statusCode = 409;
+      throw error;
+    }
+
+    const applicationYear = new Date().getFullYear();
+    const applicationPrefix = `APP-${applicationYear}-`;
+    const [sequenceRow] = await tx.$queryRaw<Array<{ maxSequence: string }>>`
+      SELECT COALESCE(MAX(substring("applicationNumber" FROM ${`^APP-${applicationYear}-([0-9]+)$`})::NUMERIC), 0)::TEXT AS "maxSequence"
+      FROM admission_applications
+      WHERE "institutionId" = ${institutionId}
+        AND "applicationNumber" ~ ${`^APP-${applicationYear}-[0-9]+$`}
+    `;
+    const nextSequence = BigInt(sequenceRow?.maxSequence || "0") + BigInt(1);
+    const appNumber = `${applicationPrefix}${nextSequence.toString().padStart(4, "0")}`;
+    return tx.admissionApplication.create({
+      data: {
+        institutionId,
+        applicationNumber: appNumber,
+        firstName,
+        lastName,
+        fullName,
+        email,
+        phone: data.phone.trim(),
+        courseId: data.courseId,
+        academicYearId: data.academicYearId,
+        dob: dobVal,
+        gender: genderVal as any,
+        addressLine: data.addressLine || null,
+        city: data.city || null,
+        state: data.state || null,
+        postalCode: data.postalCode || null,
+        guardianName: data.guardianName || null,
+        guardianRelationship: data.guardianRelationship || data.guardianRelation || null,
+        guardianPhone: data.guardianPhone || null,
+        guardianEmail: data.guardianEmail || null,
+        guardianOccupation: data.guardianOccupation?.trim() || null,
+        documentsJson: docsJson,
+        status: "SUBMITTED",
+        documentStatus,
+      },
+      include: { course: true, academicYear: true },
+    });
   });
-
-  if (data.documents !== undefined || data.guardianOccupation !== undefined) {
-    try {
-      const docsJson = data.documents ? JSON.stringify(data.documents) : null;
-      const allSubmitted = Array.isArray(data.documents) && data.documents.length > 0 && data.documents.every((d: any) => d.isSubmitted);
-      const anySubmitted = Array.isArray(data.documents) && data.documents.some((d: any) => d.isSubmitted);
-      const docStatus = allSubmitted ? "SUBMITTED" : anySubmitted ? "PARTIALLY_SUBMITTED" : "PENDING";
-
-      if (docsJson) {
-        try {
-          await db.$executeRaw`
-            UPDATE admission_applications SET "documentsJson" = ${docsJson}, "documentStatus" = ${docStatus} WHERE id = ${created.id}
-          `;
-        } catch {}
-      }
-      if (data.guardianOccupation) {
-        const occ = data.guardianOccupation.trim() || null;
-        try {
-          await db.$executeRaw`
-            UPDATE admission_applications SET "guardianOccupation" = ${occ} WHERE id = ${created.id}
-          `;
-        } catch {}
-      }
-    } catch {}
-  }
 
   return {
     ...created,
@@ -1173,6 +1202,7 @@ export async function updateAdmissionApplication(
     guardianOccupation?: string;
     courseId?: string;
     academicYearId?: string;
+    departmentId?: string | null;
     status?: string;
     documentStatus?: string;
     documents?: any[];
@@ -1198,6 +1228,24 @@ export async function updateAdmissionApplication(
       throw err;
     }
     normalizedEmail = trimmed;
+  }
+
+  // 2b. Validate departmentId for school/college scoping
+  const institution = await db.institution.findUnique({ where: { id: institutionId }, select: { type: true } });
+  if (!institution) {
+    throw new Error("Institution not found.");
+  }
+  if (institution.type === "SCHOOL" && data.departmentId !== undefined && data.departmentId !== null) {
+    throw new Error("schools do not use departments for admission applications.");
+  }
+  if (
+    data.departmentId &&
+    !await db.department.findFirst({
+      where: { id: data.departmentId, institutionId },
+      select: { id: true },
+    })
+  ) {
+    throw new Error("Unable to validate academic references for this institution.");
   }
 
   // 3. Compute name fields if partial names provided
@@ -1244,6 +1292,7 @@ export async function updateAdmissionApplication(
       ...(data.guardianEmail !== undefined ? { guardianEmail: data.guardianEmail.trim().toLowerCase() || null } : {}),
       ...(data.courseId ? { courseId: data.courseId } : {}),
       ...(data.academicYearId ? { academicYearId: data.academicYearId } : {}),
+      ...(data.departmentId !== undefined ? { departmentId: data.departmentId } : {}),
       ...(data.status ? { status: data.status as any } : {}),
       ...(data.documentStatus ? { documentStatus: data.documentStatus as any } : {}),
     },
@@ -6984,7 +7033,7 @@ export async function getHostelAllocations(institutionId: string, divisionId?: s
 
 async function acquireAllocationLock(
   tx: any,
-  namespace: "hostel_alloc" | "transport_alloc",
+  namespace: "hostel_alloc" | "transport_alloc" | "hostel_block" | "hostel_legacy",
   institutionId: string,
   ...parts: string[]
 ): Promise<void> {
@@ -7029,6 +7078,7 @@ export async function createHostelAllocation(
   try {
     const allocation = await db.$transaction(
       async (tx) => {
+        await acquireAllocationLock(tx, "hostel_legacy", institutionId);
         await acquireAllocationLock(tx, "hostel_alloc", institutionId, data.hostelName, data.roomNumber);
 
         const existingStudent = await tx.$queryRaw<any[]>`
@@ -7877,6 +7927,55 @@ export async function getHostelBlocks(institutionId: string) {
   }
 }
 
+async function assertEligibleHostelWarden(
+  tx: any,
+  institutionId: string,
+  userId: string
+): Promise<void> {
+  // Department Team provisions HOSTEL_WARDEN accounts in users; the legacy
+  // Staff row is not consistently created for non-teaching department roles.
+  const staff = await tx.user.findFirst({
+    where: { id: userId, institutionId, role: "HOSTEL_WARDEN", status: "ACTIVE", isActive: true },
+    select: { id: true, institutionId: true, role: true, status: true, isActive: true },
+  });
+  if (
+    !staff ||
+    staff.institutionId !== institutionId ||
+    !staff.isActive ||
+    staff.status !== "ACTIVE" ||
+    staff.role?.toUpperCase() !== "HOSTEL_WARDEN"
+  ) {
+    const error: any = new Error("Selected Warden must be active HOSTEL_WARDEN staff in this institution.");
+    error.statusCode = 400;
+    throw error;
+  }
+}
+
+async function recordHostelWardenAudit(
+  tx: any,
+  input: {
+    institutionId: string;
+    actorUserId?: string;
+    blockId: string;
+    action: "HOSTEL_WARDEN_ASSIGNED" | "HOSTEL_WARDEN_REMOVED";
+    oldWardenUserId?: string | null;
+    newWardenUserId?: string | null;
+  }
+): Promise<void> {
+  await tx.auditLog.create({
+    data: {
+      institutionId: input.institutionId,
+      userId: isUuid(input.actorUserId) ? input.actorUserId : null,
+      actorUserId: isUuid(input.actorUserId) ? input.actorUserId : null,
+      action: input.action,
+      entityType: "HOSTEL_BLOCK",
+      entityId: input.blockId,
+      oldValuesJson: input.oldWardenUserId ? JSON.stringify({ wardenUserId: input.oldWardenUserId }) : null,
+      newValuesJson: input.newWardenUserId ? JSON.stringify({ wardenUserId: input.newWardenUserId }) : null,
+    },
+  });
+}
+
 export async function createHostelBlock(
   institutionId: string,
   data: {
@@ -7899,25 +7998,40 @@ export async function createHostelBlock(
   if (!data.name?.trim() || !data.type) {
     throw new Error("Block name and type are required.");
   }
-  const block = await db.hostelBlock.create({
-    data: {
+  return db.$transaction(async (tx) => {
+    if (data.wardenUserId) {
+      await assertEligibleHostelWarden(tx, institutionId, data.wardenUserId);
+    }
+    const block = await tx.hostelBlock.create({
+      data: {
+        institutionId,
+        name: data.name.trim(),
+        type: data.type,
+        wardenUserId: data.wardenUserId || null,
+        address: data.address?.trim() || null,
+        phone: data.phone?.trim() || null,
+      },
+      include: { warden: { select: { id: true, fullName: true, email: true, phone: true } } },
+    });
+    await recordAuditLog(tx, {
       institutionId,
-      name: data.name.trim(),
-      type: data.type,
-      wardenUserId: data.wardenUserId || null,
-      address: data.address?.trim() || null,
-      phone: data.phone?.trim() || null,
-    },
+      userId: data.actorUserId || "admin",
+      action: "HOSTEL_BLOCK_CREATED",
+      entityType: "HOSTEL_BLOCK",
+      entityId: block.id,
+      newValuesJson: JSON.stringify({ blockName: block.name, wardenUserId: block.wardenUserId }),
+    });
+    if (data.wardenUserId) {
+      await recordHostelWardenAudit(tx, {
+        institutionId,
+        actorUserId: data.actorUserId,
+        blockId: block.id,
+        action: "HOSTEL_WARDEN_ASSIGNED",
+        newWardenUserId: data.wardenUserId,
+      });
+    }
+    return block;
   });
-  await recordAuditLog(db, {
-    institutionId,
-    userId: data.actorUserId || "admin",
-    action: "HOSTEL_BLOCK_CREATED",
-    entityType: "HOSTEL_BLOCK",
-    entityId: block.id,
-    newValuesJson: JSON.stringify(block),
-  });
-  return block;
 }
 
 export async function updateHostelBlock(
@@ -7939,25 +8053,111 @@ export async function updateHostelBlock(
     );
   }
   
-  const block = await db.hostelBlock.update({
-    where: { id: blockId, institutionId },
-    data: {
-      name: data.name?.trim(),
-      type: data.type,
-      wardenUserId: data.wardenUserId,
-      address: data.address?.trim() || null,
-      phone: data.phone?.trim() || null,
-    },
+  return db.$transaction(async (tx) => {
+    await acquireAllocationLock(tx, "hostel_legacy", institutionId);
+    await acquireAllocationLock(tx, "hostel_block", institutionId, blockId);
+    const existing = await tx.hostelBlock.findFirst({ where: { id: blockId, institutionId } });
+    if (!existing) throw new Error("Hostel block not found or access denied.");
+    if (data.wardenUserId) {
+      await assertEligibleHostelWarden(tx, institutionId, data.wardenUserId);
+    }
+    const block = await tx.hostelBlock.update({
+      where: { id: blockId, institutionId },
+      data: {
+        name: data.name?.trim(),
+        type: data.type,
+        ...(data.wardenUserId !== undefined ? { wardenUserId: data.wardenUserId } : {}),
+        ...(data.address !== undefined ? { address: data.address?.trim() || null } : {}),
+        ...(data.phone !== undefined ? { phone: data.phone?.trim() || null } : {}),
+      },
+      include: { warden: { select: { id: true, fullName: true, email: true, phone: true } } },
+    });
+    await recordAuditLog(tx, {
+      institutionId,
+      userId: data.actorUserId || "admin",
+      action: "HOSTEL_BLOCK_UPDATED",
+      entityType: "HOSTEL_BLOCK",
+      entityId: block.id,
+      newValuesJson: JSON.stringify(data),
+    });
+    if (data.wardenUserId !== undefined && data.wardenUserId !== existing.wardenUserId) {
+      await recordHostelWardenAudit(tx, {
+        institutionId,
+        actorUserId: data.actorUserId,
+        blockId: block.id,
+        action: data.wardenUserId ? "HOSTEL_WARDEN_ASSIGNED" : "HOSTEL_WARDEN_REMOVED",
+        oldWardenUserId: existing.wardenUserId,
+        newWardenUserId: data.wardenUserId,
+      });
+    }
+    return block;
   });
-  await recordAuditLog(db, {
-    institutionId,
-    userId: data.actorUserId || "admin",
-    action: "HOSTEL_BLOCK_UPDATED",
-    entityType: "HOSTEL_BLOCK",
-    entityId: block.id,
-    newValuesJson: JSON.stringify(data),
-  });
-  return block;
+}
+
+async function assertHostelRoomsUnused(
+  tx: any,
+  institutionId: string,
+  blockId: string,
+  blockName: string,
+  rooms: Array<{ id: string; roomNumber: string }>,
+  caps: HostelSchemaCapabilities,
+  containerLabel: "block" | "room",
+): Promise<void> {
+  const roomIds = rooms.map((room) => room.id);
+  const beds = roomIds.length
+    ? await tx.hostelBed.findMany({
+        where: { roomId: { in: roomIds } },
+        select: { id: true, roomId: true, bedNumber: true, status: true },
+      })
+    : [];
+  const usedBed = beds.find((bed: any) => bed.status !== "VACANT");
+  if (usedBed) {
+    throw new Error(`Cannot delete ${containerLabel} while bed ${usedBed.bedNumber} is ${usedBed.status}.`);
+  }
+
+  if (caps.hostelAllocationExtended && roomIds.length) {
+    const allocations = await tx.hostelAllocation.findMany({
+      where: {
+        OR: [
+          { roomId: { in: roomIds } },
+          { bed: { roomId: { in: roomIds } } },
+        ],
+      },
+      select: { id: true, status: true, roomId: true, bedId: true },
+    });
+    if (allocations.length) {
+      throw new Error(`Cannot delete ${containerLabel} while hostel allocation records are linked to its rooms or beds.`);
+    }
+  } else if (!caps.hostelAllocationExtended) {
+    for (const room of rooms) {
+      const allocations = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "hostel_allocations"
+        WHERE "institutionId" = ${institutionId}
+          AND "hostelName" = ${blockName}
+          AND "roomNumber" = ${room.roomNumber}
+        LIMIT 1
+      `;
+      if (allocations.length) {
+        throw new Error(`Cannot delete ${containerLabel} while hostel allocation records are linked to its rooms.`);
+      }
+    }
+  }
+
+  if (caps.hostelMaintenanceTables) {
+    const linkedMaintenance = await tx.hostelMaintenanceTicket.findMany({
+      where: {
+        status: { in: ["OPEN", "ASSIGNED", "IN_PROGRESS"] },
+        OR: [
+          { blockId },
+          ...(roomIds.length ? [{ roomId: { in: roomIds } }, { bedId: { in: beds.map((bed: any) => bed.id) } }] : []),
+        ],
+      },
+      select: { id: true, status: true },
+    });
+    if (linkedMaintenance.length) {
+      throw new Error(`Cannot delete ${containerLabel} while open maintenance tickets are linked to it.`);
+    }
+  }
 }
 
 export async function deleteHostelBlock(institutionId: string, blockId: string, actorUserId?: string) {
@@ -7968,30 +8168,41 @@ export async function deleteHostelBlock(institutionId: string, blockId: string, 
     );
   }
   
-  const block = await db.hostelBlock.findFirst({ where: { id: blockId, institutionId } });
-  if (!block) {
-    throw new Error("Hostel block not found or access denied.");
-  }
-  // Check if block has rooms with active allocations
-  const roomsWithAllocations = await db.hostelRoom.count({
-    where: {
-      blockId,
-      beds: { some: { status: "OCCUPIED" } },
-    },
+  return db.$transaction(async (tx) => {
+    // Match the locks used by legacy allocation creation and room creation.
+    await acquireAllocationLock(tx, "hostel_legacy", institutionId);
+    await acquireAllocationLock(tx, "hostel_block", institutionId, blockId);
+    const block = await tx.hostelBlock.findFirst({ where: { id: blockId, institutionId } });
+    if (!block) throw new Error("Hostel block not found or access denied.");
+    const rooms = await tx.hostelRoom.findMany({
+      where: { blockId, institutionId },
+      select: { id: true, roomNumber: true },
+    });
+    const orderedRooms = [...rooms].sort((a, b) => a.id.localeCompare(b.id));
+    for (const room of orderedRooms) {
+      await acquireAllocationLock(tx, "hostel_alloc", institutionId, "room-id", room.id);
+    }
+    await assertHostelRoomsUnused(tx, institutionId, blockId, block.name, rooms, caps, "block");
+    await tx.hostelBlock.delete({ where: { id: blockId, institutionId } });
+    if (block.wardenUserId) {
+      await recordHostelWardenAudit(tx, {
+        institutionId,
+        actorUserId,
+        blockId,
+        action: "HOSTEL_WARDEN_REMOVED",
+        oldWardenUserId: block.wardenUserId,
+      });
+    }
+    await recordAuditLog(tx, {
+      institutionId,
+      userId: actorUserId || "admin",
+      action: "HOSTEL_BLOCK_DELETED",
+      entityType: "HOSTEL_BLOCK",
+      entityId: blockId,
+      newValuesJson: JSON.stringify({ name: block.name }),
+    });
+    return { success: true };
   });
-  if (roomsWithAllocations > 0) {
-    throw new Error("Cannot delete block with occupied beds. Vacate all beds first.");
-  }
-  await db.hostelBlock.delete({ where: { id: blockId, institutionId } });
-  await recordAuditLog(db, {
-    institutionId,
-    userId: actorUserId || "admin",
-    action: "HOSTEL_BLOCK_DELETED",
-    entityType: "HOSTEL_BLOCK",
-    entityId: blockId,
-    newValuesJson: JSON.stringify({ name: block.name }),
-  });
-  return { success: true };
 }
 
 export async function createHostelRoom(
@@ -8015,19 +8226,15 @@ export async function createHostelRoom(
   if (!data.blockId || !data.roomNumber?.trim() || !data.capacity || data.capacity <= 0) {
     throw new Error("Block ID, room number, and positive capacity are required.");
   }
-  // Verify block belongs to institution
-  const block = await db.hostelBlock.findFirst({ where: { id: data.blockId, institutionId } });
-  if (!block) {
-    throw new Error("Hostel block not found in this institution.");
-  }
-  // Check duplicate room number in block
-  const existing = await db.hostelRoom.findFirst({
-    where: { blockId: data.blockId, roomNumber: data.roomNumber.trim() },
-  });
-  if (existing) {
-    throw new Error(`Room ${data.roomNumber} already exists in this block.`);
-  }
   const room = await db.$transaction(async (tx) => {
+    await acquireAllocationLock(tx, "hostel_legacy", institutionId);
+    await acquireAllocationLock(tx, "hostel_block", institutionId, data.blockId);
+    const block = await tx.hostelBlock.findFirst({ where: { id: data.blockId, institutionId } });
+    if (!block) throw new Error("Hostel block not found in this institution.");
+    const existing = await tx.hostelRoom.findFirst({
+      where: { blockId: data.blockId, roomNumber: data.roomNumber.trim() },
+    });
+    if (existing) throw new Error(`Room ${data.roomNumber} already exists in this block.`);
     const createdRoom = await tx.hostelRoom.create({
       data: {
         institutionId,
@@ -8077,56 +8284,50 @@ export async function updateHostelRoom(
     );
   }
   
-  const room = await db.hostelRoom.findFirst({ where: { id: roomId, institutionId } });
-  if (!room) {
-    throw new Error("Hostel room not found or access denied.");
-  }
-  if (data.roomNumber && data.roomNumber !== room.roomNumber) {
-    const existing = await db.hostelRoom.findFirst({
-      where: { blockId: room.blockId, roomNumber: data.roomNumber.trim() },
-    });
-    if (existing) {
-      throw new Error(`Room ${data.roomNumber} already exists in this block.`);
-    }
-  }
-  // Handle capacity changes
-  if (data.capacity && data.capacity !== room.capacity) {
-    if (data.capacity < room.capacity) {
-      // Reducing capacity - check if beds to be removed are occupied
-      const occupiedCount = await db.hostelBed.count({
-        where: { roomId, status: "OCCUPIED" },
+  const updated = await db.$transaction(async (tx) => {
+    const initial = await tx.hostelRoom.findFirst({ where: { id: roomId, institutionId } });
+    if (!initial) throw new Error("Hostel room not found or access denied.");
+    await acquireAllocationLock(tx, "hostel_legacy", institutionId);
+    await acquireAllocationLock(tx, "hostel_block", institutionId, initial.blockId);
+    await acquireAllocationLock(tx, "hostel_alloc", institutionId, "room-id", roomId);
+    const room = await tx.hostelRoom.findFirst({ where: { id: roomId, institutionId } });
+    if (!room) throw new Error("Hostel room not found or access denied.");
+    if (data.roomNumber && data.roomNumber !== room.roomNumber) {
+      const existing = await tx.hostelRoom.findFirst({
+        where: { blockId: room.blockId, roomNumber: data.roomNumber.trim(), id: { not: roomId } },
       });
-      if (occupiedCount > data.capacity) {
-        throw new Error(`Cannot reduce capacity below occupied beds (${occupiedCount}).`);
+      if (existing) throw new Error(`Room ${data.roomNumber} already exists in this block.`);
+    }
+    if (data.capacity && data.capacity !== room.capacity) {
+      if (data.capacity < room.capacity) {
+        const bedsToRemove = await tx.hostelBed.findMany({
+          where: { roomId, status: "VACANT" },
+          orderBy: { bedNumber: "desc" },
+          take: room.capacity - data.capacity,
+        });
+        if (bedsToRemove.length < room.capacity - data.capacity) {
+          throw new Error("Cannot reduce capacity while non-vacant or allocated beds remain.");
+        }
+        await tx.hostelBed.deleteMany({ where: { id: { in: bedsToRemove.map((bed: any) => bed.id) } } });
+      } else {
+        const newBeds = Array.from({ length: data.capacity - room.capacity }, (_, i) => ({
+          institutionId,
+          roomId,
+          bedNumber: `Bed ${room.capacity + i + 1}`,
+          status: "VACANT" as const,
+        }));
+        await tx.hostelBed.createMany({ data: newBeds });
       }
-      // Delete excess vacant beds (highest bed numbers first)
-      const bedsToRemove = await db.hostelBed.findMany({
-        where: { roomId, status: "VACANT" },
-        orderBy: { bedNumber: "desc" },
-        take: room.capacity - data.capacity,
-      });
-      await db.hostelBed.deleteMany({
-        where: { id: { in: bedsToRemove.map((b) => b.id) } },
-      });
-    } else {
-      // Increasing capacity - add new beds
-      const newBeds = Array.from({ length: data.capacity - room.capacity }, (_, i) => ({
-        institutionId,
-        roomId,
-        bedNumber: `Bed ${room.capacity + i + 1}`,
-        status: "VACANT" as const,
-      }));
-      await db.hostelBed.createMany({ data: newBeds });
     }
-  }
-  const updated = await db.hostelRoom.update({
-    where: { id: roomId },
-    data: {
-      roomNumber: data.roomNumber?.trim(),
-      capacity: data.capacity,
-      floor: data.floor,
-      notes: data.notes?.trim() || null,
-    },
+    return tx.hostelRoom.update({
+      where: { id: roomId, institutionId },
+      data: {
+        roomNumber: data.roomNumber?.trim(),
+        capacity: data.capacity,
+        floor: data.floor,
+        notes: data.notes?.trim() || null,
+      },
+    });
   });
   await recordAuditLog(db, {
     institutionId,
@@ -8147,17 +8348,20 @@ export async function deleteHostelRoom(institutionId: string, roomId: string, ac
     );
   }
   
-  const room = await db.hostelRoom.findFirst({ where: { id: roomId, institutionId } });
-  if (!room) {
-    throw new Error("Hostel room not found or access denied.");
-  }
-  const occupiedCount = await db.hostelBed.count({
-    where: { roomId, status: "OCCUPIED" },
+  const room = await db.$transaction(async (tx) => {
+    const initial = await tx.hostelRoom.findFirst({ where: { id: roomId, institutionId } });
+    if (!initial) throw new Error("Hostel room not found or access denied.");
+    await acquireAllocationLock(tx, "hostel_legacy", institutionId);
+    await acquireAllocationLock(tx, "hostel_block", institutionId, initial.blockId);
+    await acquireAllocationLock(tx, "hostel_alloc", institutionId, "room-id", roomId);
+    const current = await tx.hostelRoom.findFirst({ where: { id: roomId, institutionId } });
+    if (!current) throw new Error("Hostel room not found or access denied.");
+    const block = await tx.hostelBlock.findFirst({ where: { id: current.blockId, institutionId } });
+    if (!block) throw new Error("Hostel room not found or access denied.");
+    await assertHostelRoomsUnused(tx, institutionId, block.id, block.name, [current], caps, "room");
+    await tx.hostelRoom.delete({ where: { id: roomId, institutionId } });
+    return current;
   });
-  if (occupiedCount > 0) {
-    throw new Error("Cannot delete room with occupied beds. Vacate all beds first.");
-  }
-  await db.hostelRoom.delete({ where: { id: roomId, institutionId } });
   await recordAuditLog(db, {
     institutionId,
     userId: actorUserId || "admin",
@@ -8203,9 +8407,21 @@ export async function updateBedStatus(
     );
   }
   
-  const bed = await db.hostelBed.update({
-    where: { id: bedId, institutionId },
-    data: { status },
+  const bed = await db.$transaction(async (tx) => {
+    const initial = await tx.hostelBed.findFirst({
+      where: { id: bedId, institutionId },
+      include: { room: true },
+    });
+    if (!initial) throw new Error("Bed not found in this institution.");
+    await acquireAllocationLock(tx, "hostel_legacy", institutionId);
+    await acquireAllocationLock(tx, "hostel_block", institutionId, initial.room.blockId);
+    await acquireAllocationLock(tx, "hostel_alloc", institutionId, "room-id", initial.roomId);
+    const current = await tx.hostelBed.findFirst({ where: { id: bedId, institutionId }, select: { id: true } });
+    if (!current) throw new Error("Bed not found in this institution.");
+    return tx.hostelBed.update({
+      where: { id: bedId, institutionId },
+      data: { status },
+    });
   });
   await recordAuditLog(db, {
     institutionId,
@@ -8260,7 +8476,7 @@ export async function createHostelAllocationV2(
     throw new Error("Student already has an active hostel allocation. Transfer or vacate first.");
   }
   const allocation = await db.$transaction(async (tx) => {
-    await acquireAllocationLock(tx, "hostel_alloc", institutionId, bed.room.block.name, bed.room.roomNumber);
+    await acquireAllocationLock(tx, "hostel_alloc", institutionId, "room-id", bed.roomId);
     // Double-check bed status after lock
     const currentBed = await tx.hostelBed.findUnique({ where: { id: data.bedId } });
     if (!currentBed || currentBed.status !== "VACANT") {
@@ -8320,6 +8536,7 @@ export async function vacateHostelBedV2(
     throw new Error("Hostel allocation not found or access denied.");
   }
   await db.$transaction(async (tx) => {
+    await acquireAllocationLock(tx, "hostel_alloc", institutionId, "room-id", allocation.bed.roomId);
     await tx.hostelAllocation.update({
       where: { id: allocationId },
       data: { status: "VACATED", vacatedDate: new Date() },
@@ -8399,12 +8616,9 @@ export async function transferHostelAllocationV2(
   const oldBed = allocation.bed;
   const updated = await db.$transaction(async (tx) => {
     // Acquire locks for both rooms in deterministic order
-    const roomLocks = [
-      { block: oldBed.room.block.name, room: oldBed.room.roomNumber },
-      { block: newBed.room.block.name, room: newBed.room.roomNumber },
-    ].sort((a, b) => `${a.block}:${a.room}`.localeCompare(`${b.block}:${b.room}`));
-    for (const rl of roomLocks) {
-      await acquireAllocationLock(tx, "hostel_alloc", institutionId, rl.block, rl.room);
+    const roomIds = [oldBed.roomId, newBed.roomId].sort();
+    for (const roomId of roomIds) {
+      await acquireAllocationLock(tx, "hostel_alloc", institutionId, "room-id", roomId);
     }
     // Verify statuses after lock
     const currentOldBed = await tx.hostelBed.findUnique({ where: { id: oldBed.id } });

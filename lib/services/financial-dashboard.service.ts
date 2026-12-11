@@ -46,6 +46,13 @@ export interface OverallFinancialSummary {
   };
 }
 
+export function calculateCashOutflow(expenses: Array<{ amount: unknown; paymentStatus: string }>): number {
+  return expenses.reduce(
+    (sum, expense) => sum + (expense.paymentStatus === "PAID" ? Number(expense.amount) : 0),
+    0
+  );
+}
+
 function classifyStudentPuc(
   className: string | null,
   admissionNumber: string | null,
@@ -254,11 +261,13 @@ export async function getFinancialDashboardSummary(institutionId: string): Promi
 
   // Overall metrics
   const totalInflow = combinedCollected;
-  const totalOutflow = totalExpenseAmount;
+  // Cash outflow reflects money actually paid. Pending and approved-unpaid
+  // amounts remain visible in the expense summary but have not left cash.
+  const totalOutflow = calculateCashOutflow(expenses);
   const netPosition = totalInflow - totalOutflow;
 
   const feeCollectionRate = combinedFeeDemand > 0 ? (combinedCollected / combinedFeeDemand) * 100 : 0;
-  const expenseRatio = totalInflow > 0 ? (totalOutflow / totalInflow) * 100 : 0;
+  const expenseRatio = totalInflow > 0 ? (totalExpenseAmount / totalInflow) * 100 : 0;
   const outstandingRatio = combinedFeeDemand > 0 ? (combinedOutstanding / combinedFeeDemand) * 100 : 0;
   const overdueRatio = combinedFeeDemand > 0 ? (combinedOverdue / combinedFeeDemand) * 100 : 0;
 

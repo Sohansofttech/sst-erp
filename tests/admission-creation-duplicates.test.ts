@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import crypto from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
@@ -11,7 +12,6 @@ const PG_PORT = 55483;
 function extractSqlStatements(): string[] {
   const schemaPath = path.join(REPO_ROOT, "prisma", "schema.prisma");
   const prismaCli = path.join(REPO_ROOT, "node_modules", "prisma", "build", "index.js");
-  const { execFileSync } = require("node:child_process") as typeof import("node:child_process");
   const rawSql = execFileSync(
     process.execPath,
     [prismaCli, "migrate", "diff", "--from-empty", "--to-schema", schemaPath, "--script"],
@@ -94,6 +94,20 @@ test("Bug 2: admission creation, visibility, duplicate prevention", async () => 
     const reapplied = await svc.createAdmissionApplication(inst, { ...base, email: "rejected@example.com" });
     assert.ok(reapplied.id, "reapply after rejection allowed");
 
+    const cancelled = await svc.createAdmissionApplication(inst, { ...base, email: "cancelled@example.com" });
+    await svc.updateAdmissionStatus(inst, cancelled.id, "CANCELLED" as any);
+    const cancelledReapplication = await svc.createAdmissionApplication(inst, { ...base, email: "cancelled@example.com" });
+    assert.ok(cancelledReapplication.id, "reapply after cancellation allowed");
+
+    for (const status of ["UNDER_REVIEW", "APPROVED", "WAITLISTED", "ENROLLED"]) {
+      const reserved = await svc.createAdmissionApplication(inst, { ...base, email: `${status.toLowerCase()}@example.com` });
+      await db.admissionApplication.update({ where: { id: reserved.id }, data: { status } });
+      await assert.rejects(
+        () => svc.createAdmissionApplication(inst, { ...base, email: `${status.toLowerCase()}@example.com` }),
+        /already exists/
+      );
+    }
+
     // 6. Concurrent duplicate submissions: exactly one succeeds.
     const results = await Promise.allSettled([
       svc.createAdmissionApplication(inst, { ...base, email: "concurrent@example.com" }),
@@ -101,6 +115,29 @@ test("Bug 2: admission creation, visibility, duplicate prevention", async () => 
     ]);
     const okCount = results.filter((r) => r.status === "fulfilled").length;
     assert.equal(okCount, 1, "only one concurrent duplicate wins");
+
+    // Different concurrent submissions must receive different numbers while
+    // sharing the institution-level allocation lock.
+    const concurrentNumbers = await Promise.all([
+      svc.createAdmissionApplication(inst, { ...base, email: "number-a@example.com" }),
+      svc.createAdmissionApplication(inst, { ...base, email: "number-b@example.com" }),
+    ]);
+    assert.equal(new Set(concurrentNumbers.map((app: any) => app.applicationNumber)).size, 2);
+
+    // Removing an older application leaves a gap; the next allocation must
+    // still advance past the highest number instead of reusing count + 1.
+    await db.admissionApplication.delete({ where: { id: otherYear.id } });
+    const afterGap = await svc.createAdmissionApplication(inst, { ...base, email: "after-gap@example.com" });
+    const remainingNumbers = await db.admissionApplication.findMany({
+      where: { institutionId: inst },
+      select: { applicationNumber: true },
+    });
+    const generatedSequences = remainingNumbers
+      .map((app: any) => new RegExp(`^APP-${new Date().getFullYear()}-(\\d+)$`).exec(app.applicationNumber)?.[1])
+      .filter(Boolean)
+      .map(Number);
+    assert.equal(Number(afterGap.applicationNumber.split("-").at(-1)), Math.max(...generatedSequences));
+    assert.equal(new Set(remainingNumbers.map((app: any) => app.applicationNumber)).size, remainingNumbers.length);
 
     // 12. No premature student creation.
     const students = await db.student.count({ where: { institutionId: inst } });
@@ -126,6 +163,7 @@ test("Bug 2: admission creation, visibility, duplicate prevention", async () => 
     );
     const schoolOk = await svc.createAdmissionApplication(school, { applicantName: "S", email: "s2@x.com", phone: "222", courseId: courseS.id, academicYearId: ayS.id } as any);
     assert.ok(schoolOk.id, "school admission without department works");
+    assert.equal(schoolOk.applicationNumber, `APP-${new Date().getFullYear()}-0001`, "application numbering is independent per institution");
 
     // Fail-safe: if the institution type cannot be resolved, reject (never assume COLLEGE).
     const unknownInst = crypto.randomUUID();

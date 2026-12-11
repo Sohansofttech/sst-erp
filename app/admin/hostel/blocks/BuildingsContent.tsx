@@ -45,11 +45,14 @@ interface BuildingsContentProps {
     type: string;
     description?: string;
     isActive?: boolean;
+    wardenUserId?: string | null;
+    warden?: { id: string; fullName: string | null; email: string | null } | null;
     createdAt: Date | string;
     _count?: {
       rooms: number;
     };
   }>;
+  wardens: Array<{ id: string; fullName: string; email: string }>;
   blockOccupancy: Array<{
     id: string;
     name: string;
@@ -81,7 +84,7 @@ interface Room {
   }>;
 }
 
-export default function BuildingsContent({ auth, blocks: initialBlocks, blockOccupancy: initialOccupancy }: BuildingsContentProps) {
+export default function BuildingsContent({ auth, blocks: initialBlocks, blockOccupancy: initialOccupancy, wardens }: BuildingsContentProps) {
   const [blocks, setBlocks] = useState(initialBlocks);
   const [blockOccupancy, setBlockOccupancy] = useState(initialOccupancy);
   const [rooms, setRooms] = useState<Record<string, Room[]>>({});
@@ -91,7 +94,7 @@ export default function BuildingsContent({ auth, blocks: initialBlocks, blockOcc
   const [isLoading, setIsLoading] = useState(false);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [editingBlock, setEditingBlock] = useState<typeof blocks[0] | null>(null);
-  const [formData, setFormData] = useState({ name: "", type: "BOYS", description: "", isActive: true });
+  const [formData, setFormData] = useState({ name: "", type: "BOYS", description: "", isActive: true, wardenUserId: "" });
 
   const debouncedSearch = useDebounce(searchQuery, 300);
 
@@ -119,13 +122,13 @@ export default function BuildingsContent({ auth, blocks: initialBlocks, blockOcc
 
   const handleCreateBlock = async () => {
     setEditingBlock(null);
-    setFormData({ name: "", type: "BOYS", description: "", isActive: true });
+    setFormData({ name: "", type: "BOYS", description: "", isActive: true, wardenUserId: "" });
     setIsDialogOpen(true);
   };
 
   const handleEditBlock = (block: typeof blocks[0]) => {
     setEditingBlock(block);
-    setFormData({ name: block.name, type: block.type, description: block.description || "", isActive: block.isActive ?? true });
+    setFormData({ name: block.name, type: block.type, description: block.description || "", isActive: block.isActive ?? true, wardenUserId: block.wardenUserId || "" });
     setIsDialogOpen(true);
   };
 
@@ -146,11 +149,14 @@ export default function BuildingsContent({ auth, blocks: initialBlocks, blockOcc
       if (response.ok) {
         const data = await response.json();
         if (editingBlock) {
-          setBlocks(prev => prev.map(b => b.id === editingBlock.id ? data.block : b));
+          setBlocks(prev => prev.map(b => b.id === editingBlock.id ? { ...b, ...data.block } : b));
         } else {
           setBlocks(prev => [...prev, data.block]);
         }
         setIsDialogOpen(false);
+      } else {
+        const data = await response.json().catch(() => ({}));
+        alert(data.error || "Unable to save hostel block.");
       }
     } catch (error) {
       console.error("Failed to save block:", error);
@@ -307,6 +313,9 @@ export default function BuildingsContent({ auth, blocks: initialBlocks, blockOcc
                           {block.description && (
                             <p className="text-xs text-[#64748B] truncate">{block.description}</p>
                           )}
+                          <p className="text-xs text-[#64748B] mt-1">
+                            Warden: <span className="font-medium text-[#334155]">{block.warden?.fullName || "Not assigned"}</span>
+                          </p>
                           <div className="flex items-center gap-3 mt-2 text-xs">
                             <span className="text-[#94A3B8]">{block._count?.rooms || 0} rooms</span>
                             {occupancy && (
@@ -493,6 +502,23 @@ export default function BuildingsContent({ auth, blocks: initialBlocks, blockOcc
                   onChange={(e) => setFormData(prev => ({ ...prev, description: e.target.value }))}
                   placeholder="Optional description"
                 />
+              </div>
+              <div className="grid gap-2">
+                <Label htmlFor="wardenUserId">Assigned Warden</Label>
+                <select
+                  id="wardenUserId"
+                  value={formData.wardenUserId}
+                  onChange={(e) => setFormData(prev => ({ ...prev, wardenUserId: e.target.value }))}
+                  className="h-10 rounded-md border border-input bg-background px-3 text-sm"
+                >
+                  <option value="">No Warden assigned</option>
+                  {wardens.map((warden) => (
+                    <option key={warden.id} value={warden.id}>{warden.fullName} ({warden.email})</option>
+                  ))}
+                </select>
+                {wardens.length === 0 && (
+                  <p className="text-xs text-muted-foreground">Create an active Hostel Warden in Department Team before assigning one.</p>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <input
