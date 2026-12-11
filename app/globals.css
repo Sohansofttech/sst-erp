@@ -419,10 +419,35 @@ button:not([data-slot="button"]):not([data-button-style="preserve"]):not([role="
 
 /* Use an explicit opt-in: :only-child ignores text nodes and can collapse labeled controls. */
 button:not([data-slot="button"]):not([data-button-style="preserve"]):not([role="switch"]):not([role="option"]):not([class~="absolute"]):not(.sc-switch):not(.sa-backdrop):not(.sc-mobile-backdrop):not(.sa-button-primary):not(.sc-button-primary)[data-icon-only="true"] {
+  align-items: center;
+  justify-content: center;
   width: 2.5rem;
   height: 2.5rem;
-  padding: 0;
+  padding: 0 !important;
   border-radius: 9999px !important;
+}
+
+.sst-btn-glass {
+  border-radius: 9999px !important;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  background-color: color-mix(in srgb, var(--card) 78%, transparent) !important;
+  background-image: linear-gradient(180deg, rgb(255 255 255 / 46%), rgb(255 255 255 / 10%)) !important;
+  background-clip: padding-box;
+  box-shadow: 0 4px 12px rgb(15 23 42 / 10%), inset 0 1px 0 rgb(255 255 255 / 42%) !important;
+  backdrop-filter: blur(8px) saturate(125%) !important;
+  -webkit-backdrop-filter: blur(8px) saturate(125%) !important;
+  transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease, color 180ms ease, transform 180ms ease !important;
+}
+
+.sst-btn-glass:hover:not(:disabled) {
+  box-shadow: 0 7px 16px rgb(15 23 42 / 15%), inset 0 1px 0 rgb(255 255 255 / 54%) !important;
+  filter: brightness(1.025) !important;
+}
+
+.dark .sst-btn-glass {
+  border-color: rgb(255 255 255 / 20%);
+  background-color: rgb(30 41 59 / 78%) !important;
+  background-image: linear-gradient(180deg, rgb(255 255 255 / 14%), rgb(255 255 255 / 3%)) !important;
 }
 
 /* Glass pill navigation rows for portal sidebars. */
@@ -478,4 +503,31 @@ button:not([data-slot="button"]):not([data-button-style="preserve"]):not([role="
     transition-duration: .01ms !important;
   }
 }
+}
+
+/* Student Portal Accessibility Preferences */
+html[data-sst-font-size="small"] {
+  font-size: 14px;
+}
+
+html[data-sst-font-size="large"] {
+  font-size: 18px;
+}
+
+html[data-sst-high-contrast="true"] {
+  filter: contrast(1.12);
+}
+
+html[data-sst-high-contrast="true"] :focus-visible {
+  outline: 3px solid #F5A000 !important;
+  outline-offset: 2px;
+}
+
+html[data-sst-reduced-motion="true"] *,
+html[data-sst-reduced-motion="true"] *::before,
+html[data-sst-reduced-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
 }

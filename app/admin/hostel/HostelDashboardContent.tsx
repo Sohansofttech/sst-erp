@@ -2,6 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -13,18 +14,22 @@ import {
   Clock,
   CalendarCheck,
   TrendingUp,
-  AlertTriangle,
-  Home,
   Building,
   DoorOpen,
-  LogOut,
   ArrowRight,
   ChevronRight,
   Activity,
 } from "lucide-react";
-import { TabParamSync } from "@/components/shared/TabParamSync";
+import { WardenAssignmentPanel } from "@/components/admin/WardenAssignmentPanel";
 
 const HOSTEL_TABS = ["overview", "blocks", "allocations", "attendance", "inout", "leave", "maintenance", "team"] as const;
+
+export function getHostelTabsForRole(role: string): readonly (typeof HOSTEL_TABS[number])[] {
+  const normalizedRole = role.trim().toUpperCase();
+  return ["ADMIN", "INSTITUTION_ADMIN"].includes(normalizedRole)
+    ? HOSTEL_TABS
+    : HOSTEL_TABS.filter((tab) => tab !== "team");
+}
 
 interface HostelDashboardContentProps {
   auth: {
@@ -78,16 +83,19 @@ export default function HostelDashboardContent({
   recentActivity,
   totalAllocations,
 }: HostelDashboardContentProps) {
-  const [activeTab, setActiveTab] = React.useState<typeof HOSTEL_TABS[number]>("overview");
-
-  React.useEffect(() => {
-    if (typeof window !== "undefined") {
-      const tab = new URLSearchParams(window.location.search).get("tab");
-      if (tab && HOSTEL_TABS.includes(tab as typeof HOSTEL_TABS[number])) {
-        setActiveTab(tab as typeof HOSTEL_TABS[number]);
-      }
-    }
-  }, []);
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const canManageHostelTeam = ["ADMIN", "INSTITUTION_ADMIN"].includes(auth.role.trim().toUpperCase());
+  const visibleTabs = React.useMemo(() => getHostelTabsForRole(auth.role), [auth.role]);
+  const queryTab = searchParams?.get("tab") || "";
+  const requestedTab: typeof HOSTEL_TABS[number] = visibleTabs.some((tab) => tab === queryTab)
+    ? queryTab as typeof HOSTEL_TABS[number]
+    : "overview";
+  const activeTab = requestedTab;
+  const selectTab = (tab: string) => {
+    if (!visibleTabs.some((visibleTab) => visibleTab === tab)) return;
+    router.replace(tab === "overview" ? "/admin/hostel" : `/admin/hostel?tab=${tab}`, { scroll: false });
+  };
 
   const getStatusColor = (rate: number) => {
     if (rate >= 90) return "bg-red-100 text-red-800";
@@ -123,8 +131,6 @@ export default function HostelDashboardContent({
 
   return (
     <div className="min-h-screen bg-[#EEF1F5] text-[#202936] font-sans p-4 md:p-6 lg:p-8">
-      <TabParamSync allowedTabs={HOSTEL_TABS} onTabChange={(tab) => setActiveTab(tab as any)} />
-
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
         <div>
@@ -162,7 +168,7 @@ export default function HostelDashboardContent({
             variant="primary"
             size="sm"
             leftIcon={<Bed className="w-4 h-4" />}
-            onClick={() => setActiveTab("overview")}
+            onClick={() => selectTab("overview")}
           >
             Allocate Bed
           </Button>
@@ -180,10 +186,10 @@ export default function HostelDashboardContent({
 
       {/* Tab Navigation */}
       <div className="inline-flex flex-wrap items-center gap-1.5 rounded-xl bg-[#F1F5F9] p-1.5 border border-[#E2E8F0] mb-6">
-        {HOSTEL_TABS.map((tab) => (
+        {visibleTabs.map((tab) => (
           <button
             key={tab}
-            onClick={() => setActiveTab(tab)}
+            onClick={() => selectTab(tab)}
             className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition-all cursor-pointer ${
               activeTab === tab
                 ? "bg-[#123B5A] text-white shadow-xs"
@@ -478,8 +484,10 @@ export default function HostelDashboardContent({
         </>
       )}
 
+      {activeTab === "team" && canManageHostelTeam && <WardenAssignmentPanel />}
+
       {/* Placeholder for other tabs - they will be implemented as separate pages */}
-      {activeTab !== "overview" && (
+      {activeTab !== "overview" && activeTab !== "team" && (
         <Card className="border-[#E2E8F0]">
           <CardContent className="p-12 text-center">
             <Building2 className="w-16 h-16 mx-auto mb-4 text-[#CBD5E1]" />
@@ -524,12 +532,6 @@ export default function HostelDashboardContent({
                 <Link href="/admin/hostel?tab=maintenance" className="btn btn-primary">
                   <Wrench className="w-4 h-4 mr-2" />
                   Go to Maintenance
-                </Link>
-              )}
-              {activeTab === "team" && (
-                <Link href="/admin/hostel?tab=team" className="btn btn-primary">
-                  <Building className="w-4 h-4 mr-2" />
-                  Go to Department Team
                 </Link>
               )}
             </div>

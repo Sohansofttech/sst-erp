@@ -1,18 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
+import { ADMIN_PORTAL_ROLES, FULL_ADMIN_ROLES } from "@/lib/security/rbac";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { DEFAULT_INSTITUTION_THEME } from "@/lib/theme-utils";
 import { InstitutionProfile, InstitutionType } from "@/types/institution";
 import { applyDatabaseAuthority, normalizeInstitutionType } from "@/lib/institution-type-config";
 import db from "@/lib/db";
-import { setBoundedMap } from "@/lib/cache/bounded-cache";
+import {
+  getCachedAdminSettingsProfile,
+  setCachedAdminSettingsProfile,
+} from "@/lib/cache/settings-cache";
 import {
   resolveInstitutionBranding,
   saveInstitutionBranding,
+  validateBrandingLogoUrl,
 } from "@/lib/services/institution-branding.service";
-
-const globalSettingsRegistry = new Map<string, InstitutionProfile>();
-const MAX_SETTINGS_REGISTRY = 500;
 
 /** Fields that always come from the database; the in-memory cache and request body can never override them. */
 const DATABASE_AUTHORITATIVE_KEYS = [
@@ -73,7 +75,9 @@ function createDefaultInstitutionProfile(id: string, name: string, code: string 
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId, institutionName } = await resolveAdminContext(req);
+    const { institutionId, institutionName } = await resolveAdminContext(req, {
+      allowedRoles: [...ADMIN_PORTAL_ROLES],
+    });
     await requireReadReq(req, institutionId);
     const branding = await resolveInstitutionBranding(institutionId, institutionName);
 
@@ -99,20 +103,23 @@ export async function GET(req: NextRequest) {
           country: inst.country || "India",
           website: inst.website || "",
         };
-        const cached = globalSettingsRegistry.get(institutionId);
+        const cached = getCachedAdminSettingsProfile(institutionId);
         const merged = applyDatabaseAuthority(profile, cached, DATABASE_AUTHORITATIVE_KEYS);
         merged.name = branding.displayName;
         merged.logoUrl = branding.logoUrl || "";
         merged.themeConfig = branding.themeConfig;
         merged.primaryColor = branding.primaryColor;
         merged.accentColor = branding.secondaryColor;
-        setBoundedMap(globalSettingsRegistry, institutionId, merged, MAX_SETTINGS_REGISTRY);
+        setCachedAdminSettingsProfile(institutionId, merged);
 
-        return NextResponse.json({
-          success: true,
-          institutionId,
-          data: merged,
-        });
+        return NextResponse.json(
+          {
+            success: true,
+            institutionId,
+            data: merged,
+          },
+          { headers: { "Cache-Control": "no-store, max-age=0" } }
+        );
       }
     } catch {
       // DB fallback
@@ -146,26 +153,29 @@ export async function GET(req: NextRequest) {
           website: row.website || "",
         };
 
-        const cached = globalSettingsRegistry.get(institutionId);
+        const cached = getCachedAdminSettingsProfile(institutionId);
         const merged = applyDatabaseAuthority(mappedProfile, cached, DATABASE_AUTHORITATIVE_KEYS);
         merged.name = branding.displayName;
         merged.logoUrl = branding.logoUrl || "";
         merged.themeConfig = branding.themeConfig;
         merged.primaryColor = branding.primaryColor;
         merged.accentColor = branding.secondaryColor;
-        setBoundedMap(globalSettingsRegistry, institutionId, merged, MAX_SETTINGS_REGISTRY);
+        setCachedAdminSettingsProfile(institutionId, merged);
 
-        return NextResponse.json({
-          success: true,
-          institutionId,
-          data: merged,
-        });
+        return NextResponse.json(
+          {
+            success: true,
+            institutionId,
+            data: merged,
+          },
+          { headers: { "Cache-Control": "no-store, max-age=0" } }
+        );
       }
     } catch (err) {
       console.warn("Platform institution lookup error in settings GET:", err);
     }
 
-    const cached = globalSettingsRegistry.get(institutionId) || createDefaultInstitutionProfile(
+    const cached = getCachedAdminSettingsProfile(institutionId) || createDefaultInstitutionProfile(
       institutionId,
       institutionName || "Educational Institution"
     );
@@ -174,13 +184,16 @@ export async function GET(req: NextRequest) {
     cached.themeConfig = branding.themeConfig;
     cached.primaryColor = branding.primaryColor;
     cached.accentColor = branding.secondaryColor;
-    setBoundedMap(globalSettingsRegistry, institutionId, cached, MAX_SETTINGS_REGISTRY);
+    setCachedAdminSettingsProfile(institutionId, cached);
 
-    return NextResponse.json({
-      success: true,
-      institutionId,
-      data: cached,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        institutionId,
+        data: cached,
+      },
+      { headers: { "Cache-Control": "no-store, max-age=0" } }
+    );
   } catch (error) {
     return handleAdminApiError(error);
   }
@@ -188,7 +201,9 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, institutionName } = await resolveAdminContext(req);
+    const { institutionId, institutionName } = await resolveAdminContext(req, {
+      allowedRoles: [...FULL_ADMIN_ROLES],
+    });
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
@@ -213,7 +228,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const current = globalSettingsRegistry.get(institutionId) || createDefaultInstitutionProfile(
+    const current = getCachedAdminSettingsProfile(institutionId) || createDefaultInstitutionProfile(
       institutionId,
       body.name || institutionName || "Educational Institution"
     );
@@ -237,6 +252,7 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
+      validateBrandingLogoUrl(logoUrl);
     }
     const brandingUpdate: { institutionId: string; displayName?: string; logoUrl?: string } = {
       institutionId,
@@ -258,7 +274,7 @@ export async function POST(req: NextRequest) {
       primaryColor: resolvedBranding.primaryColor,
       accentColor: resolvedBranding.secondaryColor,
     };
-    setBoundedMap(globalSettingsRegistry, institutionId, updated, MAX_SETTINGS_REGISTRY);
+    setCachedAdminSettingsProfile(institutionId, updated);
 
     // Update table "institutions"
     try {

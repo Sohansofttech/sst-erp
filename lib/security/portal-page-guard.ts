@@ -36,13 +36,20 @@ export async function resolveServerPortalBranding(params: {
   institutionId?: string | null;
   fallbackName?: string | null;
   avatarUrl?: string | null;
+  permissions?: string[] | null;
   jti?: string;
   iat?: number;
   exp?: number;
 }): Promise<PortalBrandingSnapshot | null> {
   if (!params.institutionId) return null;
   const rawRole = (params.role || "").toUpperCase();
-  if (rawRole !== "STUDENT" && rawRole !== "PARENT" && rawRole !== "GUARDIAN") {
+  if (
+    rawRole !== "STUDENT" &&
+    rawRole !== "PARENT" &&
+    rawRole !== "GUARDIAN" &&
+    rawRole !== "SECURITY_GUARD" &&
+    rawRole !== "SECURITY_SUPERVISOR"
+  ) {
     return null;
   }
 
@@ -51,7 +58,12 @@ export async function resolveServerPortalBranding(params: {
       params.institutionId,
       params.fallbackName
     );
-    const portalRole: PortalRole = rawRole === "STUDENT" ? "STUDENT" : "PARENT";
+    const portalRole: PortalBrandingSnapshot["role"] =
+      rawRole === "STUDENT"
+        ? "STUDENT"
+        : rawRole === "SECURITY_GUARD" || rawRole === "SECURITY_SUPERVISOR"
+          ? rawRole
+          : "PARENT";
     return {
       institutionId: resolved.institutionId,
       fullName: params.fullName,
@@ -70,6 +82,7 @@ export async function resolveServerPortalBranding(params: {
         exp: params.exp,
         institutionId: resolved.institutionId,
         role: rawRole,
+        permissions: params.permissions ?? undefined,
       }),
     };
   } catch (err) {

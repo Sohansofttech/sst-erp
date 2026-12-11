@@ -8,13 +8,17 @@ import { Badge } from "@/components/shared/Badge";
 import { Button } from "@/components/shared/Button";
 import { Modal } from "@/components/shared/Modal";
 import { Table } from "@/components/shared/Table";
-import { Award, Calendar, QrCode, Download, ShieldCheck, CheckCircle2, AlertCircle, ShieldAlert } from "lucide-react";
+import { PortalLoadingSkeleton } from "@/components/shared/PortalLoadingSkeleton";
+import { ReportCardPreviewModal } from "@/components/shared/ReportCardPreviewModal";
+import type { StudentReportCard } from "@/types/teacher";
+import { Award, Calendar, QrCode, Download, ShieldCheck, CheckCircle2, AlertCircle, ShieldAlert, Eye, FileText } from "lucide-react";
 
 export default function ExaminationsPage() {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [isRestricted, setIsRestricted] = useState(false);
   const [isAdmitCardOpen, setIsAdmitCardOpen] = useState(false);
+  const [selectedReportCard, setSelectedReportCard] = useState<StudentReportCard | null>(null);
   const [institutionName, setInstitutionName] = useState<string>("");
 
   useEffect(() => {
@@ -58,7 +62,7 @@ export default function ExaminationsPage() {
   if (loading) {
     return (
       <PortalLayout portalType="STUDENT" pageTitle="Examinations & Results">
-        <div className="py-20 text-center text-sm text-[#64748B]">Loading examination records...</div>
+        <PortalLoadingSkeleton />
       </PortalLayout>
     );
   }
@@ -84,7 +88,7 @@ export default function ExaminationsPage() {
     );
   }
 
-  const { schedules, admitCard, results, cgpa, supplementaryExams } = data || {};
+  const { schedules, admitCard, results, reportCards, cgpa, supplementaryExams } = data || {};
 
   return (
     <PortalLayout portalType="STUDENT" pageTitle="Examinations, Hall Ticket & Results">
@@ -129,6 +133,93 @@ export default function ExaminationsPage() {
       </div>
 
       <div className="space-y-6">
+        {/* Official Published Report Cards */}
+        <Card
+          title="Official Published Report Cards"
+          subtitle="Complete section-compiled report cards with all subjects, Class Teacher remarks, standing tags, and official PDF"
+        >
+          {!reportCards || reportCards.length === 0 ? (
+            <div className="p-5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-xs text-[#64748B] flex items-center gap-2.5">
+              <FileText className="w-4 h-4 text-[#123B5A] shrink-0" />
+              <span>
+                No report cards have been published yet. Your complete report card will appear here once approved by HoD and published.
+              </span>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {reportCards.map((rc: StudentReportCard) => (
+                <div
+                  key={rc.id}
+                  className="p-4 rounded-xl border border-[#E2E8F0] bg-white shadow-xs flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-sm font-bold text-[#123B5A]">{rc.examName}</p>
+                        <p className="text-xs text-[#64748B]">
+                          {rc.className}-{rc.section} · AY {rc.academicYearName}
+                        </p>
+                      </div>
+                      <Badge variant={rc.totals.resultStatus === "PASS" ? "success" : "warning"} size="sm">
+                        {rc.totals.resultStatus}
+                      </Badge>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] p-2.5 text-xs">
+                      <div>
+                        <span className="text-[10px] text-[#64748B] block">Score</span>
+                        <span className="font-bold text-[#123B5A]">
+                          {rc.totals.obtainedMarks}/{rc.totals.maxMarks}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-[#64748B] block">Percentage / Grade</span>
+                        <span className="font-bold text-[#123B5A]">
+                          {rc.totals.percentage}% ({rc.totals.overallGrade})
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-[#64748B] block">SGPA / Rank</span>
+                        <span className="font-bold text-[#123B5A]">
+                          {rc.totals.sgpa.toFixed(2)} {rc.totals.rank ? `(#${rc.totals.rank})` : ""}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-xs text-[#475569] bg-[#FFFBEB] border border-[#FDE68A] rounded-lg p-2.5">
+                      <span className="font-bold text-[#92400E] block text-[11px]">
+                        Class Teacher ({rc.standingTag}):
+                      </span>
+                      <span className="italic">&ldquo;{rc.classTeacherRemark || "Good progress."}&rdquo;</span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E2E8F0]">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => setSelectedReportCard(rc)}
+                      icon={<Eye className="w-3.5 h-3.5" />}
+                      className="bg-[#123B5A] hover:bg-[#1B4D70] text-white"
+                    >
+                      View Report Card
+                    </Button>
+                    <a
+                      href={`/api/student/report-card/pdf?examScheduleId=${encodeURIComponent(rc.examScheduleId)}&download=1`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-[#F5A000] text-[#123B5A] hover:bg-[#E09200]"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download PDF
+                    </a>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+
         {/* Exam Timetable Schedule */}
         <Card title="Official Examination Timetable">
           {schedules?.map((sch: any) => (
@@ -354,6 +445,17 @@ export default function ExaminationsPage() {
           </div>
         </Modal>
       )}
+      <ReportCardPreviewModal
+        open={Boolean(selectedReportCard)}
+        onOpenChange={(open) => !open && setSelectedReportCard(null)}
+        reportCard={selectedReportCard}
+        institutionName={institutionName}
+        pdfUrl={
+          selectedReportCard
+            ? `/api/student/report-card/pdf?examScheduleId=${encodeURIComponent(selectedReportCard.examScheduleId)}&download=1`
+            : null
+        }
+      />
     </PortalLayout>
   );
 }

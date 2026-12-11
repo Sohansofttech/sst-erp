@@ -22,17 +22,22 @@ export const Modal: React.FC<ModalProps> = ({
 }) => {
   const modalRef = useRef<HTMLDivElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     if (isOpen) {
       previousFocusRef.current = document.activeElement as HTMLElement | null;
       document.body.style.overflow = "hidden";
 
-      // Focus first interactive element or modal container
-      setTimeout(() => {
-        if (modalRef.current) {
+      // Focus first interactive element or modal container when modal opens
+      const focusTimer = setTimeout(() => {
+        if (modalRef.current && !modalRef.current.contains(document.activeElement)) {
           const focusable = modalRef.current.querySelectorAll<HTMLElement>(
-            'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+            'input, select, textarea, button, [href], [tabindex]:not([tabindex="-1"])'
           );
           if (focusable.length > 0) {
             focusable[0].focus();
@@ -44,7 +49,7 @@ export const Modal: React.FC<ModalProps> = ({
 
       const handleKeyDown = (e: KeyboardEvent) => {
         if (e.key === "Escape") {
-          onClose();
+          onCloseRef.current();
           return;
         }
 
@@ -69,6 +74,7 @@ export const Modal: React.FC<ModalProps> = ({
 
       window.addEventListener("keydown", handleKeyDown);
       return () => {
+        clearTimeout(focusTimer);
         document.body.style.overflow = "unset";
         window.removeEventListener("keydown", handleKeyDown);
         if (previousFocusRef.current) {
@@ -76,7 +82,7 @@ export const Modal: React.FC<ModalProps> = ({
         }
       };
     }
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -116,11 +122,12 @@ export const Modal: React.FC<ModalProps> = ({
             {subtitle && <p className="text-xs text-[#64748B] mt-0.5">{subtitle}</p>}
           </div>
           <button data-icon-only="true"
+            type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="p-1 rounded-lg text-[#64748B] hover:text-[#1E293B] hover:bg-[#E2E8F0] transition-colors cursor-pointer print:hidden"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#64748B] hover:text-[#1E293B] hover:bg-[#E2E8F0] transition-colors cursor-pointer print:hidden"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 

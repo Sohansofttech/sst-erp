@@ -4,8 +4,6 @@ import { PERMISSIONS } from "@/lib/security/rbac";
 import {
   getHostelBlocks,
   createHostelBlock,
-  updateHostelBlock,
-  deleteHostelBlock,
 } from "@/lib/services/institution-admin.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { parsePaginationParams, buildPaginationMeta, PaginationValidationError } from "@/lib/pagination";
@@ -63,10 +61,16 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (wardenUserId) {
+      return NextResponse.json(
+        { success: false, error: "Assign Wardens through the Institution Admin Warden Team after creating the block." },
+        { status: 400 },
+      );
+    }
+
     const block = await createHostelBlock(institutionId, {
       name: name.trim(),
       type: type as "BOYS" | "GIRLS" | "COED",
-      wardenUserId: wardenUserId || undefined,
       address: address?.trim() || undefined,
       phone: phone?.trim() || undefined,
       actorUserId: userId,

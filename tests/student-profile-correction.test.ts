@@ -224,6 +224,7 @@ test("applies student and guardian updates atomically in transaction and updates
       },
     },
     department: {
+      findFirst: async () => ({ id: "dept-computer-science" }),
       findMany: async () => [{ id: "dept-computer-science" }],
     },
   };
@@ -241,6 +242,7 @@ test("applies student and guardian updates atomically in transaction and updates
       proposedPincode: "570001",
       proposedCategory: "OBC",
       proposedDepartment: "Computer Science",
+      proposedDepartmentId: "dept-computer-science",
       proposedFatherName: "Updated Father",
       proposedFatherOccupation: "Doctor",
       proposedFatherAddress: "New father address",
@@ -331,15 +333,16 @@ test("enforces student-only route guard, session-derived identity, and sanitized
   assert.doesNotMatch(routeSrc, /reviewedByUserId/);
 });
 
-test("admin approval workflow uses atomic transaction and does not mutate student on rejection", () => {
+test("admin approval workflow uses atomic transaction with 15s timeout and does not mutate student on rejection", () => {
   const servicePath = path.join(
     process.cwd(),
     "lib/services/institution-admin.service.ts",
   );
   const serviceSrc = fs.readFileSync(servicePath, "utf8");
 
-  assert.match(serviceSrc, /db\.\$transaction\(async \(tx\)/);
-  assert.match(serviceSrc, /status === "APPROVED" && reqRow\.requestType === "PROFILE_CORRECTION"/);
+  assert.match(serviceSrc, /db\.\$transaction\(\s*async \(tx\)/);
+  assert.match(serviceSrc, /\{\s*maxWait:\s*5000,\s*timeout:\s*15000\s*\}/);
+  assert.match(serviceSrc, /status === "APPROVED" && existingReq\.requestType === "PROFILE_CORRECTION"/);
   assert.match(serviceSrc, /applyProfileCorrectionInTransaction\(tx,/);
   assert.match(serviceSrc, /existingReq\.status !== "PENDING"/);
 });
@@ -401,6 +404,230 @@ test("Modal keeps cursor focus stable across parent rerenders and restores focus
   assert.match(modalSrc, /\}, \[isOpen\]\);/);
   assert.match(modalSrc, /!modalRef\.current\.contains\(document\.activeElement\)/);
   assert.match(modalSrc, /previousFocusRef\.current\.focus\(\)/);
+});
+
+test("reuses existing guardian account in same institution without creating duplicate user or account", async () => {
+  const ops: Array<{ op: string; args: any }> = [];
+  const mockTx: any = {
+    student: {
+      findFirst: async () => ({ id: "stu-1", institutionId: "inst-1", userId: "user-1" }),
+      update: async () => ({}),
+    },
+    user: {
+      findFirst: async ({ where }: any) => {
+        ops.push({ op: "user.findFirst", args: where });
+        if (where?.email?.equals === "guardian@example.com") {
+          return {
+            id: "u-guard-1",
+            institutionId: "inst-1",
+            email: "Guardian@Example.com",
+            fullName: "Ramesh",
+            phone: "7842259583",
+            guardianAccount: {
+              id: "ga-1",
+              institutionId: "inst-1",
+              userId: "u-guard-1",
+              fullName: "Ramesh",
+              phone: "7842259583",
+            },
+          };
+        }
+        return null;
+      },
+      findUnique: async () => null,
+      create: async () => {
+        throw new Error("Should not create duplicate user");
+      },
+    },
+    guardianLink: {
+      findMany: async () => [],
+      upsert: async (args: any) => {
+        ops.push({ op: "guardianLink.upsert", args });
+        return { id: "gl-1" };
+      },
+    },
+    guardianAccount: {
+      findUnique: async () => ({ id: "ga-1", institutionId: "inst-1", userId: "u-guard-1" }),
+      findFirst: async () => null,
+      create: async () => {
+        throw new Error("Should not create duplicate guardianAccount");
+      },
+    },
+  };
+
+  await applyProfileCorrectionInTransaction(mockTx, {
+    institutionId: "inst-1",
+    requestUserId: "user-1",
+    requestedDataJson: JSON.stringify({
+      proposedGuardianName: "Ramesh",
+      proposedGuardianRelationship: "Uncle",
+      proposedGuardianPhone: "7842259583",
+      proposedGuardianEmail: "Guardian@Example.COM",
+    }),
+  });
+
+  const findCall = ops.find((o) => o.op === "user.findFirst");
+  assert.ok(findCall);
+  assert.equal(findCall.args.email.mode, "insensitive");
+  const linkUpsert = ops.find((o) => o.op === "guardianLink.upsert");
+  assert.ok(linkUpsert);
+  assert.equal(linkUpsert.args.create.guardianAccountId, "ga-1");
+  assert.equal(linkUpsert.args.create.relationship, "UNCLE");
+});
+
+test("rejects guardian account belonging to another institution even when user.institutionId is null", async () => {
+  const mockTx: any = {
+    student: {
+      findFirst: async () => ({ id: "stu-1", institutionId: "inst-1", userId: "user-1" }),
+    },
+    user: {
+      findFirst: async () => ({
+        id: "u-other",
+        institutionId: null,
+        email: "parthiv0852@gmail.com",
+        guardianAccount: {
+          id: "ga-other",
+          institutionId: "inst-other",
+          userId: "u-other",
+        },
+      }),
+    },
+    guardianLink: {
+      findMany: async () => [],
+    },
+    guardianAccount: {
+      findUnique: async () => ({
+        id: "ga-other",
+        institutionId: "inst-other",
+        userId: "u-other",
+      }),
+      create: async () => {
+        throw new Error("Should not attempt to create duplicate guardianAccount");
+      },
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      applyProfileCorrectionInTransaction(mockTx, {
+        institutionId: "inst-1",
+        requestUserId: "user-1",
+        requestedDataJson: JSON.stringify({
+          proposedGuardianName: "Ramesh",
+          proposedGuardianRelationship: "Uncle",
+          proposedGuardianPhone: "7842259583",
+          proposedGuardianEmail: "parthiv0852@gmail.com",
+        }),
+      }),
+    (err: any) => err?.statusCode === 409 && /another institution/i.test(err?.message || ""),
+  );
+});
+
+test("maps Prisma P2002 guardianAccount conflict to 409 instead of 500", async () => {
+  const mockTx: any = {
+    student: {
+      findFirst: async () => ({ id: "stu-1", institutionId: "inst-1", userId: "user-1" }),
+    },
+    user: {
+      findFirst: async () => ({
+        id: "u-existing",
+        institutionId: "inst-1",
+        email: "parthiv0852@gmail.com",
+        guardianAccount: null,
+      }),
+    },
+    guardianLink: {
+      findMany: async () => [],
+    },
+    guardianAccount: {
+      findUnique: async () => null,
+      create: async () => {
+        const err: any = new Error("Unique constraint failed on the fields: (`userId`)");
+        err.code = "P2002";
+        throw err;
+      },
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      applyProfileCorrectionInTransaction(mockTx, {
+        institutionId: "inst-1",
+        requestUserId: "user-1",
+        requestedDataJson: JSON.stringify({
+          proposedGuardianName: "Ramesh",
+          proposedGuardianEmail: "parthiv0852@gmail.com",
+        }),
+      }),
+    (err: any) => err?.statusCode === 409 && /already exists/i.test(err?.message || ""),
+  );
+});
+
+test("approval modal resets submitting state on API failure and guards duplicate submissions", () => {
+  const approvalsPagePath = path.join(process.cwd(), "app/admin/approvals/page.tsx");
+  const pageSrc = fs.readFileSync(approvalsPagePath, "utf8");
+
+  assert.match(pageSrc, /if \(!profileCorrectionModal\.request \|\| profileCorrectionModal\.submitting\) return;/);
+  assert.match(pageSrc, /submitting:\s*false,\s*error:\s*result\.error/);
+  assert.match(pageSrc, /disabled=\{profileCorrectionModal\.submitting\}/);
+});
+
+test("fetches guardianLink.findMany at most once per transaction and combines student user updates", async () => {
+  let guardianFindManyCount = 0;
+  let studentUserUpdateCount = 0;
+  let gaFindUniqueCount = 0;
+
+  const mockTx: any = {
+    student: {
+      findFirst: async () => ({ id: "stu-1" }),
+      update: async () => ({}),
+    },
+    user: {
+      findFirst: async () => null,
+      findUnique: async () => null,
+      update: async () => {
+        studentUserUpdateCount += 1;
+        return { id: "user-1" };
+      },
+      create: async (args: any) => ({
+        id: `new-${Math.random()}`,
+        ...args.data,
+        guardianAccount: null,
+      }),
+    },
+    guardianLink: {
+      findMany: async () => {
+        guardianFindManyCount += 1;
+        return [];
+      },
+      upsert: async () => ({ id: "gl-new" }),
+    },
+    guardianAccount: {
+      findUnique: async () => {
+        gaFindUniqueCount += 1;
+        return null;
+      },
+      findFirst: async () => null,
+      create: async (args: any) => ({ id: `ga-${Math.random()}`, ...args.data }),
+    },
+  };
+
+  await applyProfileCorrectionInTransaction(mockTx, {
+    institutionId: "inst-1",
+    requestUserId: "user-1",
+    requestedDataJson: JSON.stringify({
+      proposedPhone: "+91 9876543210",
+      proposedEmail: "updated.student@example.com",
+      proposedFatherName: "Father One",
+      proposedMotherName: "Mother One",
+      proposedGuardianName: "Guardian One",
+      proposedGuardianRelationship: "Uncle",
+    }),
+  });
+
+  assert.equal(guardianFindManyCount, 1);
+  assert.equal(studentUserUpdateCount, 1);
+  assert.equal(gaFindUniqueCount, 0);
 });
 
 test("locks student and parent (father/mother) phone and email independently after one APPROVED correction, leaving guardian unlocked", () => {

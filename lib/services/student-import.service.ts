@@ -4,9 +4,12 @@ import * as XLSX from "xlsx";
 import db from "@/lib/db";
 import { MAX_IMPORT_FILE_BYTES, MAX_IMPORT_ROWS } from "@/lib/constants/student-import";
 import { recordAuditLog } from "./institution-admin.service";
+import { parseImportedFeeAmount, reconcileImportedFee, type FeeReconciliation } from "./fee-import/reconcile";
+import { studentNamePhoneKey } from "./student-import-identity";
 
 export { MAX_IMPORT_FILE_BYTES, MAX_IMPORT_ROWS } from "@/lib/constants/student-import";
 export const IMPORT_BATCH_SIZE = 75;
+const MAX_WORKSHEET_CELLS = 2_000_000;
 
 export const ALLOWED_IMPORT_EXTENSIONS = [".csv", ".xlsx", ".xls"] as const;
 export const BLOCKED_MACRO_EXTENSIONS = [".xlsm", ".xlsb", ".xltm", ".xla", ".xlam"] as const;
@@ -31,6 +34,9 @@ export const IMPORT_TARGET_FIELDS = [
   { key: "city", label: "City", required: false },
   { key: "state", label: "State", required: false },
   { key: "postalCode", label: "Postal Code", required: false },
+  { key: "feeTotal", label: "Total Fee", required: false },
+  { key: "feePaid", label: "Historical Fee Paid", required: false },
+  { key: "feeBalance", label: "Supplied Fee Balance", required: false },
 ] as const;
 
 export type ImportTargetField = (typeof IMPORT_TARGET_FIELDS)[number]["key"];
@@ -78,6 +84,9 @@ export interface MappedStudentRow {
   city?: string;
   state?: string;
   postalCode?: string;
+  feeTotal?: string;
+  feePaid?: string;
+  feeBalance?: string;
   action?: ImportRowAction;
 }
 
@@ -114,6 +123,7 @@ export interface RowValidationResult {
   resolvedDepartmentName?: string | null;
   existingStudent?: ExistingStudentMatch | null;
   recommendedAction?: ImportRowAction;
+  feeReconciliation?: FeeReconciliation;
 }
 
 export interface ImportErrorEntry {
@@ -128,11 +138,11 @@ const HEADER_ALIASES: Record<ImportTargetField, string[]> = {
   rollNumber: ["rollnumber", "roll_number", "rollno", "roll_no", "roll", "registernumber", "register_no", "register", "registerno", "universityrollno"],
   admissionNumber: ["admissionnumber", "admission_number", "admissionno", "admission_no", "admno", "admission", "studentadmissionnumber", "student_admission_no", "admissionsatsnumber"],
   email: ["email", "emailaddress", "email_address", "studentemail"],
-  phone: ["phone", "phonenumber", "phone_number", "mobile", "mobileno", "contact"],
+  phone: ["phone", "phonenumber", "phone_number", "mobile", "mobileno", "mobilenumber", "contact"],
   gender: ["gender", "sex"],
-  dateOfBirth: ["dateofbirth", "date_of_birth", "dob", "birthdate", "registereddatofbirth"],
+  dateOfBirth: ["dateofbirth", "date_of_birth", "dob", "birthdate", "registereddatofbirth", "registereddateofbirth"],
   academicYear: ["academicyear", "academic_year", "academicyearid", "ay", "year"],
-  courseCode: ["coursecode", "course_code", "course", "program", "courseid", "enrolledcoursecode"],
+  courseCode: ["coursecode", "course_code", "course", "program", "courseid", "enrolledcoursecode", "stream"],
   department: ["department", "departmentcode", "department_code", "dept", "deptcode", "departmentname", "department_name"],
   semester: ["semester", "sem", "currentsemester"],
   section: ["section", "sec", "currentsection"],
@@ -143,6 +153,9 @@ const HEADER_ALIASES: Record<ImportTargetField, string[]> = {
   postalCode: ["postalcode", "postal_code", "pincode", "zip"],
   satsNumber: ["satsnumber", "sats_no", "satsno", "sats", "satsid", "satssnumber", "admissionsatsnumber"],
   className: ["class", "standard", "grade", "pucc", "puc", "1stpuc", "2ndpuc", "classname", "courseclass"],
+  feeTotal: ["academicfee", "totalfee", "totalfees", "totalamount", "feeamount", "invoiceamount"],
+  feePaid: ["feepaid", "paidamount", "amountpaid", "totalpaid", "feescollected"],
+  feeBalance: ["balance", "balancedue", "outstanding", "outstandingbalance", "outstandingfee"],
 };
 
 function normalizeHeader(h: string): string {
@@ -330,7 +343,7 @@ export async function parseImportFileBuffer(
   const classifyWorksheet = (name: string): WorksheetSummary["purpose"] => {
     const n = normalizeHeader(name);
     if ((n.includes("fee") && n.includes("class")) || n.includes("classxi") || n.includes("classxii")) return "STUDENT_ROSTER";
-    if (n.includes("student") || n.includes("roster") || n === "sheet12") return "STUDENT_ROSTER";
+    if (n.includes("student") || n.includes("roster")) return "STUDENT_ROSTER";
     if (n.includes("receipt") || n.includes("receipts")) return "RECEIPTS";
     if (n.includes("expense")) return "EXPENSES";
     if (n === "total" || n.includes("summary") || n.includes("consolidated")) return "SUMMARY";
@@ -345,9 +358,22 @@ export async function parseImportFileBuffer(
   for (const worksheetName of workbook.SheetNames) {
     const worksheet = workbook.Sheets[worksheetName];
     if (!worksheet) continue;
+    const sheetRange = worksheet["!ref"] ? XLSX.utils.decode_range(worksheet["!ref"]) : null;
+    if (sheetRange) {
+      if ((sheetRange.e.r + 1) * (sheetRange.e.c + 1) > MAX_WORKSHEET_CELLS) {
+        throw createImportValidationError(
+          `Worksheet '${worksheetName}' exceeds the supported range of ${MAX_WORKSHEET_CELLS.toLocaleString()} cells.`
+        );
+      }
+      sheetRange.s.r = 0;
+      sheetRange.s.c = 0;
+    }
     const matrix = XLSX.utils.sheet_to_json<(string | number | boolean | Date | null)[]>(
       worksheet,
-      { header: 1, defval: "", raw: false, blankrows: false }
+      { header: 1, defval: "", raw: false, blankrows: true, ...(sheetRange ? { range: sheetRange } : {}) }
+    );
+    const sourceRowHasValues = matrix.map((values) =>
+      values.some((value) => normalizeImportCellValue(value).length > 0)
     );
     for (const merge of worksheet["!merges"] || []) {
       const top = matrix[merge.s.r]?.[merge.s.c];
@@ -374,61 +400,16 @@ export async function parseImportFileBuffer(
     let purpose = classifyWorksheet(worksheetName);
     if (purpose === "OTHER") {
       let fallbackHeaderScore = 0;
-      for (let r = 0; r < Math.min(matrix.length, 50); r++) {
+      let examinedRows = 0;
+      for (let r = 0; r < matrix.length && examinedRows < 50; r++) {
+        if (!sourceRowHasValues[r]) continue;
+        examinedRows++;
         const normalized = matrix[r].map((value) => normalizeHeader(String(value ?? "")));
         if (normalized.some((h) => h.includes("studentname") || h === "name" || h === "fullname")) fallbackHeaderScore += 4;
         if (normalized.some((h) => h.includes("admission") || h.includes("sats"))) fallbackHeaderScore += 3;
         if (normalized.some((h) => h.includes("roll") || h.includes("register"))) fallbackHeaderScore += 2;
       }
       if (fallbackHeaderScore >= 5) purpose = "STUDENT_ROSTER";
-    }
-    if (purpose === "STUDENT_ROSTER" && normalizeHeader(worksheetName) === "sheet12") {
-      const sheet12Header = matrix[0]?.map((value) => normalizeHeader(String(value ?? ""))) || [];
-      const isSheet12NameList = sheet12Header.filter((header) => header === "name").length >= 2;
-      if (!isSheet12NameList) {
-        let nonStudentCount = 0;
-        for (const values of matrix) {
-          if (values.some((value) => normalizeImportCellValue(value).length > 0)) nonStudentCount++;
-        }
-        worksheetSummaries.push({
-          name: worksheetName,
-          purpose: "OTHER",
-          totalRows: nonStudentCount,
-          studentRecords: 0,
-          nonStudentRecords: nonStudentCount,
-          reason: "Sheet12 did not contain a recognized repeated name-column layout.",
-        });
-        continue;
-      }
-      let sheet12StudentCount = 0;
-      for (let r = 1; r < matrix.length; r++) {
-        const values = matrix[r];
-        for (const nameColumn of [1, 4, 7]) {
-          const fullName = normalizeImportCellValue(values[nameColumn]);
-          if (!fullName) continue;
-          const obj: Record<string, string> = {
-            "Student Name": fullName,
-            "Class": "II PUC",
-            __sourceSheet: "Sheet12",
-            __sourceRow: String(r + 1),
-            __rowNumber: String(sequentialRowNumber++),
-          };
-          rows.push(obj);
-          sheet12StudentCount++;
-          if (rows.length > MAX_IMPORT_ROWS) {
-            throw createImportValidationError(`Workbook exceeds maximum supported limit of ${MAX_IMPORT_ROWS.toLocaleString()} rows.`);
-          }
-        }
-      }
-      worksheetSummaries.push({
-        name: worksheetName,
-        purpose,
-        totalRows: Math.max(0, matrix.length - 1),
-        studentRecords: sheet12StudentCount,
-        nonStudentRecords: Math.max(0, matrix.length - 1 - sheet12StudentCount),
-        reason: `${sheet12StudentCount} names found in three reference columns; missing identifiers use provisional values.`,
-      });
-      continue;
     }
     if (purpose !== "STUDENT_ROSTER") {
       let nonStudentCount = 0;
@@ -462,7 +443,10 @@ export async function parseImportFileBuffer(
     let headers: string[] = [];
     let bestScore = -1;
     const headerAliases = Object.values(HEADER_ALIASES).flat().map(normalizeHeader);
-    for (let r = 0; r < Math.min(matrix.length, 50); r++) {
+    let examinedRows = 0;
+    for (let r = 0; r < matrix.length && examinedRows < 50; r++) {
+      if (!sourceRowHasValues[r]) continue;
+      examinedRows++;
       const candidate = matrix[r].map((v) => String(v ?? "").trim());
       const normalized = candidate.map(normalizeHeader);
       let score = 0;
@@ -502,6 +486,7 @@ export async function parseImportFileBuffer(
     let studentRecordCount = 0;
     let nonStudentRecordCount = 0;
     for (let r = headerRowIndex + 1; r < matrix.length; r++) {
+      if (!sourceRowHasValues[r]) continue;
       const obj: Record<string, string> = {};
       let hasValue = false;
       const values = matrix[r];
@@ -603,6 +588,9 @@ export function normalizeMappedImportRows(rows: Record<string, unknown>[]): Mapp
       postalCode: clean("postalCode") || undefined,
       satsNumber: clean("satsNumber") || undefined,
       className: clean("className") || undefined,
+      feeTotal: clean("feeTotal") || undefined,
+      feePaid: clean("feePaid") || undefined,
+      feeBalance: clean("feeBalance") || undefined,
     };
   });
 }
@@ -630,15 +618,8 @@ export function applyColumnMapping(
     };
     const fullName = get("fullName");
     const satsNumber = get("satsNumber");
-    let rollNumber = get("rollNumber");
-    let admissionNumber = get("admissionNumber");
-    if (!admissionNumber && satsNumber) admissionNumber = satsNumber;
-    if (!rollNumber) rollNumber = satsNumber || admissionNumber;
-    if (!rollNumber && !admissionNumber && fullName) {
-      const cryptoHash = crypto.createHash("sha256").update(fullName.trim().toLowerCase()).digest("hex").slice(0, 12).toUpperCase();
-      rollNumber = `TEMP-R-${cryptoHash}`;
-      admissionNumber = `TEMP-A-${cryptoHash}`;
-    }
+    const rollNumber = get("rollNumber");
+    const admissionNumber = get("admissionNumber");
     const internalRowNumber = Number(raw.__rowNumber);
     return {
       rowNumber: Number.isInteger(internalRowNumber) && internalRowNumber >= 2 ? internalRowNumber : idx + 2,
@@ -663,6 +644,9 @@ export function applyColumnMapping(
       postalCode: get("postalCode") || undefined,
       satsNumber: get("satsNumber") || undefined,
       className: get("className") || undefined,
+      feeTotal: get("feeTotal") || undefined,
+      feePaid: get("feePaid") || undefined,
+      feeBalance: get("feeBalance") || undefined,
     };
   });
 }
@@ -770,7 +754,7 @@ export async function validateStudentImportRows(
   );
 
   const studentBatchOrFilters: any[] = [];
-  if (mappedRows.length <= 500) {
+  if (mappedRows.length <= 500 && !mappedRows.some((row) => studentNamePhoneKey(row.fullName, row.phone))) {
     if (candidateRolls.length > 0) studentBatchOrFilters.push({ rollNumber: { in: candidateRolls } });
     if (candidateAdmissions.length > 0) studentBatchOrFilters.push({ admissionNumber: { in: candidateAdmissions } });
     if (candidateEmailVariants.length > 0) studentBatchOrFilters.push({ email: { in: candidateEmailVariants } });
@@ -839,6 +823,7 @@ export async function validateStudentImportRows(
   const existingByRoll = new Map<string, (typeof existingStudents)[number]>();
   const existingByAdm = new Map<string, (typeof existingStudents)[number]>();
   const existingByEmail = new Map<string, (typeof existingStudents)[number]>();
+  const existingByNamePhone = new Map<string, Set<string>>();
   for (const s of existingStudents) {
     const rn = (s.rollNumber || "").trim().toLowerCase();
     const an = (s.admissionNumber || "").trim().toLowerCase();
@@ -846,6 +831,12 @@ export async function validateStudentImportRows(
     if (rn) existingByRoll.set(rn, s);
     if (an) existingByAdm.set(an, s);
     if (em) existingByEmail.set(em, s);
+    const identity = studentNamePhoneKey(s.fullName || `${s.firstName || ""} ${s.lastName || ""}`, s.phone);
+    if (identity) {
+      const ids = existingByNamePhone.get(identity) || new Set<string>();
+      ids.add(s.id);
+      existingByNamePhone.set(identity, ids);
+    }
   }
 
   const userByEmail = new Map<string, { id: string; email: string; institutionId: string | null; role: string | null }>();
@@ -890,6 +881,7 @@ export async function validateStudentImportRows(
   const seenRolls = new Set<string>();
   const seenAdms = new Set<string>();
   const seenEmails = new Set<string>();
+  const seenNamePhones = new Set<string>();
 
   let valid = 0;
   let duplicatesInFile = 0;
@@ -898,9 +890,26 @@ export async function validateStudentImportRows(
 
   const results: RowValidationResult[] = mappedRows.map((row) => {
     const errors: string[] = [];
+    const hasFeeValues = Boolean(row.feeTotal || row.feePaid || row.feeBalance);
+    const feeReconciliation = hasFeeValues ? reconcileImportedFee({
+      totalAmount: parseImportedFeeAmount(row.feeTotal || ""),
+      suppliedHistoricalPaid: parseImportedFeeAmount(row.feePaid || ""),
+      suppliedBalance: parseImportedFeeAmount(row.feeBalance || ""),
+    }) : undefined;
+    if (feeReconciliation) {
+      errors.push(...feeReconciliation.issues);
+      errors.push("Fee import is not available yet; these amounts cannot be staged or approved safely.");
+    }
+    if (row.className) {
+      errors.push("Class cannot yet be assigned by this spreadsheet import; review this record manually.");
+    }
+    if (row.satsNumber && row.satsNumber !== row.admissionNumber) {
+      errors.push("A separate SATS number cannot yet be saved by this spreadsheet import; review this record manually.");
+    }
     const rollNorm = row.rollNumber.trim().toLowerCase();
     const admNorm = row.admissionNumber.trim().toLowerCase();
     const emailNorm = (row.email || "").trim().toLowerCase();
+    const namePhone = studentNamePhoneKey(row.fullName, row.phone);
 
     if (!row.fullName.trim()) errors.push("Full Name is required.");
     if (!rollNorm) errors.push("Roll Number is required.");
@@ -993,6 +1002,10 @@ export async function validateStudentImportRows(
       errors.push("Roll Number and Admission Number match two different existing students in this institution.");
     }
     const matchedStudent = rollMatch || admMatch || null;
+    const possibleMatches = namePhone ? existingByNamePhone.get(namePhone) : undefined;
+    if (possibleMatches && [...possibleMatches].some((id) => id !== matchedStudent?.id)) {
+      errors.push("A student with the same normalized name and phone already exists; review the identity before importing.");
+    }
 
     if (emailNorm) {
       const emailOwnerStudent = existingByEmail.get(emailNorm);
@@ -1012,10 +1025,11 @@ export async function validateStudentImportRows(
     } else if (
       (rollNorm && seenRolls.has(rollNorm)) ||
       (admNorm && seenAdms.has(admNorm)) ||
-      (emailNorm && seenEmails.has(emailNorm))
+      (emailNorm && seenEmails.has(emailNorm)) ||
+      (namePhone && seenNamePhones.has(namePhone))
     ) {
       status = "DUPLICATE_IN_FILE";
-      errors.push("Duplicate Roll Number, Admission Number, or Email within uploaded file.");
+      errors.push("Duplicate Roll Number, Admission Number, Email, or normalized name and phone within uploaded file.");
       duplicatesInFile++;
       recommendedAction = "SKIP";
     } else if (matchedStudent) {
@@ -1066,6 +1080,7 @@ export async function validateStudentImportRows(
     if (rollNorm) seenRolls.add(rollNorm);
     if (admNorm) seenAdms.add(admNorm);
     if (emailNorm) seenEmails.add(emailNorm);
+    if (namePhone) seenNamePhones.add(namePhone);
 
     return {
       rowNumber: row.rowNumber,
@@ -1080,6 +1095,7 @@ export async function validateStudentImportRows(
       resolvedDepartmentName,
       existingStudent,
       recommendedAction,
+      feeReconciliation,
     };
   });
 
@@ -1176,25 +1192,24 @@ export async function processStudentImportBatch(params: {
     async (tx) => {
       // Acquire row-level lock on the job inside the same transaction so concurrent batches
       // serialize safely and cannot overwrite each other's errorReportJson or counters.
-      let lockedJob: any = null;
-      try {
-        const lockedRows: any[] = await tx.$queryRawUnsafe(
-          `SELECT id, status, "processedRows", "errorReportJson", "completedAt"
-           FROM student_import_jobs
-           WHERE id = $1::uuid AND "institutionId" = $2::uuid
-           FOR UPDATE`,
-          jobId,
-          institutionId
-        );
-        if (Array.isArray(lockedRows) && lockedRows.length > 0) {
-          lockedJob = lockedRows[0];
-        }
-      } catch {
-        // Fallback for unit-test mocks that do not mock student_import_jobs SQL
+      const lockedRows = await tx.$queryRawUnsafe<Array<{
+        status: string;
+        errorReportJson: string | null;
+        completedAt: Date | null;
+      }>>(
+        `SELECT id, status, "processedRows", "errorReportJson", "completedAt"
+         FROM student_import_jobs
+         WHERE id = $1::uuid AND "institutionId" = $2::uuid
+         FOR UPDATE`,
+        jobId,
+        institutionId
+      );
+      const lockedJob = lockedRows[0];
+      if (!lockedJob) {
+        throw createImportValidationError("Import job not found for this institution.");
       }
 
       if (
-        lockedJob &&
         (lockedJob.status === "COMPLETED" ||
           lockedJob.status === "PARTIAL" ||
           lockedJob.status === "FAILED" ||
@@ -1416,7 +1431,7 @@ export async function processStudentImportBatch(params: {
           continue;
         }
 
-        const safeDob = r.dateOfBirth ? new Date(r.dateOfBirth) : new Date("2004-01-01");
+        const safeDob = r.dateOfBirth ? new Date(r.dateOfBirth) : null;
 
         const createStagedPayload = {
           id: crypto.randomUUID(),
@@ -1431,7 +1446,7 @@ export async function processStudentImportBatch(params: {
           admissionNumber: r.admissionNumber.trim(),
           email: r.email ? r.email.trim().toLowerCase() : null,
           phone: r.phone ? r.phone.trim() : null,
-          gender: genderStr,
+          gender: r.gender ? genderStr : null,
           dateOfBirth: safeDob,
           academicYearId: item.resolvedAcademicYearId || null,
           academicYearName: item.resolvedAcademicYearName || null,

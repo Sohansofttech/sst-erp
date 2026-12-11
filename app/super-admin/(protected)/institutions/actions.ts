@@ -8,7 +8,8 @@ import { prisma } from "@/lib/super-admin/prisma";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import { provisionInstitutionAdmin, syncInstitutionToAppDb } from "@/lib/services/institution-provisioning.service";
 import { createInitialInstitutionSubscription } from "@/lib/billing/initial-subscription";
-import { assignInstitutionTrial, FREE_TRIAL_PLAN_CODE } from "@/lib/services/subscription.service";
+import { assignInstitutionTrial } from "@/lib/services/subscription.service";
+import { isTrialPlanCode } from "@/lib/billing/subscription-period";
 import {
   createDivision,
   updateDivision,
@@ -136,7 +137,7 @@ export async function createInstitution(_previous: InstitutionFormState, formDat
         }
 
         let subscriptionAssignment: { planId: string; status: string };
-        if (selectedPlan.code === FREE_TRIAL_PLAN_CODE) {
+        if (isTrialPlanCode(selectedPlan.code)) {
           const trialAssignment = await assignInstitutionTrial(tx, {
             institutionId: institution.id,
             createdById: auditUserId,
@@ -268,9 +269,9 @@ export async function createInstitution(_previous: InstitutionFormState, formDat
   } catch {}
   const planNotice =
     newSubscriptionStatus === "TRIALING"
-      ? "The 14-day free trial is active."
+      ? "The 14-day Trial plan is active."
       : newSubscriptionStatus === "ACTIVE"
-        ? "The selected free plan is active."
+        ? "The selected plan is active."
         : "The selected paid plan remains pending verified payment.";
   const portalUrl = getInstitutionPortalUrl({
     id: createdInstitutionId || "",

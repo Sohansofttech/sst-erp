@@ -318,7 +318,7 @@ export function DepartmentStaffPanel({ departmentRole, departmentLabel }: Depart
                       </Button>
                       <Button
                         size="sm"
-                        variant="outline"
+                        variant={member.isActive ? "danger" : "outline"}
                         onClick={() => handleToggleActive(member)}
                         leftIcon={member.isActive ? <XCircle className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
                       >

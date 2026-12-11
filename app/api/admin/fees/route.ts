@@ -22,7 +22,7 @@ import {
   processFeeRefund,
 } from "@/lib/services/institution-admin.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
-import { parseOfflineCollectionRequest } from "@/lib/services/fee-collection.service";
+import { parseOfflineCollectionRequest, getFeeInvoiceSummary } from "@/lib/services/fee-collection.service";
 
 
 export async function GET(req: NextRequest) {
@@ -38,14 +38,6 @@ export async function GET(req: NextRequest) {
     let invoices = await getFeeInvoices(institutionId, studentId, divisionId);
 
     const now = new Date();
-    // Summary metrics across all institution invoices
-    const totalBilled = invoices.reduce((acc, inv) => acc + inv.totalAmount, 0);
-    const totalCollected = invoices.reduce((acc, inv) => acc + inv.paidAmount, 0);
-    const totalOutstanding = invoices.reduce((acc, inv) => acc + inv.outstandingAmount, 0);
-    const totalOverdue = invoices.reduce((acc, inv) => {
-      const isOverdue = inv.outstandingAmount > 0 && new Date(inv.dueDate) < now;
-      return isOverdue ? acc + inv.outstandingAmount : acc;
-    }, 0);
 
     // Apply status filtering if specified
     if (statusFilter && statusFilter !== "ALL") {
@@ -57,11 +49,12 @@ export async function GET(req: NextRequest) {
     }
 
     const dateParam = req.nextUrl.searchParams.get("date") || undefined;
-    const [structures, refunds, dailyCollection, upiConfig] = await Promise.all([
+    const [structures, refunds, dailyCollection, upiConfig, invoiceSummary] = await Promise.all([
       getFeeStructures(institutionId),
       getFeeRefunds(institutionId),
       getDailyFeeCollectionSummary(institutionId, dateParam, divisionId),
       PaymentGatewayService.getInstitutionUpiConfig(institutionId),
+      getFeeInvoiceSummary(institutionId, studentId, divisionId, now),
     ]);
 
     return NextResponse.json({
@@ -73,13 +66,8 @@ export async function GET(req: NextRequest) {
         dailyCollection,
         upiConfig,
         summary: {
-          totalInvoices: invoices.length,
-          totalBilled,
-          totalCollected,
-          totalOutstanding,
-          totalOverdue,
+          ...invoiceSummary,
           totalRefunded: refunds.reduce((acc: number, r: any) => acc + Number(r.amount || 0), 0),
-          collectionRate: totalBilled > 0 ? Number(((totalCollected / totalBilled) * 100).toFixed(1)) : 0,
         },
       },
     });
@@ -90,7 +78,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId, permissions, userRole } = await requireActiveSubscription(req, {
+    const { institutionId, userId, actorDisplayName, permissions, userRole } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.FEES_WRITE,
     });
     await requireWriteReq(req, institutionId);
@@ -281,6 +269,7 @@ export async function POST(req: NextRequest) {
         paymentMethod: request.paymentMethod,
         transactionRef: request.transactionRef,
         actorUserId: userId,
+        actorDisplayName: actorDisplayName ?? undefined,
         remarks: request.remarks || undefined,
         confirmed: body.confirmed !== undefined ? Boolean(body.confirmed) : true,
         idempotencyKey: request.idempotencyKey,

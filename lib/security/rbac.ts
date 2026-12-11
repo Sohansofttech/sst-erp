@@ -27,6 +27,7 @@ export const PERMISSIONS = {
   ADMISSIONS_APPROVE: "admissions:approve",
   FEES_READ: "fees:read",
   FEES_WRITE: "fees:write",
+  FEES_IMPORT: "fees:import",
   FEES_CONCESSION: "fees:concession",
   FEES_REFUND: "fees:refund",
   REPORTS_FINANCE: "reports:finance",
@@ -63,6 +64,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
   ACCOUNTANT: [
     PERMISSIONS.FEES_READ,
     PERMISSIONS.FEES_WRITE,
+    PERMISSIONS.FEES_IMPORT,
     PERMISSIONS.FEES_CONCESSION,
     PERMISSIONS.FEES_REFUND,
     PERMISSIONS.REPORTS_FINANCE,
@@ -246,6 +248,13 @@ export function canAccessAdminPage(
   permissions: string[] = [],
   pathname = ""
 ): boolean {
+  const roleUpper = (role || "").toUpperCase();
+  if (roleUpper === "HOSTEL_WARDEN") {
+    if (pathname === "/admin/login") return true;
+    const isHostelRoute =
+      pathname === "/admin/hostel" || pathname.startsWith("/admin/hostel/");
+    return isHostelRoute && hasPermission(permissions, PERMISSIONS.HOSTEL_READ, roleUpper);
+  }
   if (isFullAdminRole(role) || permissions.includes(PERMISSIONS.ADMIN_ALL)) {
     return true;
   }

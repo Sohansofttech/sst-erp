@@ -51,6 +51,9 @@ function InfoRow({ label, value }: { label: string; value?: React.ReactNode }) {
 export default function StudentProfilePage() {
   const [student, setStudent] = useState<any>(null);
   const [requests, setRequests] = useState<any[]>([]);
+  const [departments, setDepartments] = useState<
+    Array<{ id: string; name: string; code?: string | null }>
+  >([]);
   const [lockedFields, setLockedFields] = useState<{
     proposedPhone: boolean;
     proposedEmail: boolean;
@@ -111,6 +114,7 @@ export default function StudentProfilePage() {
       if (profileRes.success) setStudent(profileRes.data);
       if (requestsRes.success) {
         setRequests(requestsRes.data);
+        setDepartments(Array.isArray(requestsRes.departments) ? requestsRes.departments : []);
         if (requestsRes.lockedFields) {
           setLockedFields({
             proposedPhone: Boolean(requestsRes.lockedFields.proposedPhone),
@@ -1099,13 +1103,19 @@ export default function StudentProfilePage() {
                         Current: {currentProfileValues.proposedDepartment || "—"}
                       </span>
                     </div>
-                    <input
+                    <select
                       className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
-                      type="text"
-                      placeholder="Department name"
                       value={correctionForm.proposedDepartment || ""}
                       onChange={(e) => updateCorrectionField("proposedDepartment", e.target.value)}
-                    />
+                    >
+                      <option value="">No change</option>
+                      {departments.map((department) => (
+                        <option key={department.id} value={department.id}>
+                          {department.name}
+                          {department.code ? ` (${department.code})` : ""}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   <div className="space-y-1">

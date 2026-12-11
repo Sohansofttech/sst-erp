@@ -8,10 +8,16 @@ import {
   AUTH_COOKIE_NAME,
 } from "@/lib/auth/jwt";
 import {
-  validatePasswordStrength,
   checkPwnedPassword,
   hashPassword,
 } from "@/lib/auth/password-security";
+import {
+  getSecurityPasswordPolicy,
+  recordPasswordHistoryHash,
+  validatePasswordWithPolicy,
+} from "@/lib/security/password-policy";
+import { registerSecuritySession } from "@/lib/security/session-registry";
+import { getClientIp } from "@/lib/security/client-ip";
 import { SessionUser } from "@/types";
 import { getSecureCookieOptions } from "@/lib/auth/cookies";
 import { isInstitutionOperational } from "@/lib/services/institution-lifecycle";
@@ -161,9 +167,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (newPassword.length < 8) {
+    const passwordPolicy = await getSecurityPasswordPolicy();
+    if (newPassword.length < passwordPolicy.minLength) {
       return NextResponse.json(
-        { success: false, error: "Password must be at least 8 characters long." },
+        { success: false, error: `Password must be at least ${passwordPolicy.minLength} characters long.` },
         { status: 400 }
       );
     }
@@ -255,7 +262,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const strengthResult = validatePasswordStrength(newPassword, {
+    const strengthResult = validatePasswordWithPolicy(newPassword, passwordPolicy, {
       email: user.email,
       fullName: user.fullName || user.name || undefined,
     });
@@ -399,6 +406,13 @@ export async function POST(req: NextRequest) {
     }
 
     // Generate active session so user is immediately logged in upon setting password
+    await recordPasswordHistoryHash(
+      user.id,
+      null,
+      newHash,
+      passwordPolicy.preventPasswordReuseCount
+    );
+    const sessionId = crypto.randomUUID();
     const sessionPayload: SessionUser = {
       userId: user.id,
       email: user.email,
@@ -410,9 +424,22 @@ export async function POST(req: NextRequest) {
       permissions,
       mustChangePassword: false,
       passwordSig: updatedSig,
+      jti: sessionId,
     };
 
     const sessionToken = await signToken(sessionPayload);
+    await registerSecuritySession({
+      sessionId,
+      userId: user.id,
+      email: user.email,
+      fullName: user.fullName || user.name || "Member",
+      role: userRoleUpper || "STUDENT",
+      institutionId: user.institutionId || null,
+      institutionName: institutionName || "Campus Administration",
+      ipAddress: getClientIp(req),
+      userAgent: req.headers.get("user-agent"),
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    });
     const response = NextResponse.json({
       success: true,
       message: "Password configured successfully! Welcome to SST-ERP.",

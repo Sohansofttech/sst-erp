@@ -147,11 +147,13 @@ export default function ApprovalsPage() {
     request: any | null;
     remarks: string;
     submitting: boolean;
+    error?: string | null;
   }>({
     isOpen: false,
     request: null,
     remarks: "",
     submitting: false,
+    error: null,
   });
   const [decisionModal, setDecisionModal] = useState<{
     isOpen: boolean;
@@ -292,37 +294,68 @@ export default function ApprovalsPage() {
 
 
   // Handle approval decision
-  const handleDecision = async (id: string, status: "APPROVED" | "REJECTED", remarks?: string) => {
+  const handleDecision = async (
+    id: string,
+    status: "APPROVED" | "REJECTED",
+    remarks?: string,
+    options?: { suppressAlert?: boolean },
+  ): Promise<{ ok: boolean; error?: string }> => {
     try {
       const res = await fetch("/api/admin/approvals", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, status, adminRemarks: remarks }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
         setDecisionModal({ isOpen: false, id: "", status: "APPROVED", remarks: "" });
-        setProfileCorrectionModal({ isOpen: false, request: null, remarks: "", submitting: false });
+        setProfileCorrectionModal({
+          isOpen: false,
+          request: null,
+          remarks: "",
+          submitting: false,
+          error: null,
+        });
         fetchRequests();
-      } else {
-        alert(data.error || "Decision processing failed.");
+        return { ok: true };
       }
+      const errorMsg = data?.error || "Decision processing failed.";
+      if (!options?.suppressAlert) {
+        alert(errorMsg);
+      }
+      return { ok: false, error: errorMsg };
     } catch (err: any) {
-      alert(err.message);
+      const errorMsg = err?.message || "Decision processing failed.";
+      if (!options?.suppressAlert) {
+        alert(errorMsg);
+      }
+      return { ok: false, error: errorMsg };
     }
   };
 
   const handleProfileCorrectionDecision = async (status: "APPROVED" | "REJECTED") => {
-    if (!profileCorrectionModal.request) return;
-    setProfileCorrectionModal((prev) => ({ ...prev, submitting: true }));
+    if (!profileCorrectionModal.request || profileCorrectionModal.submitting) return;
+    setProfileCorrectionModal((prev) => ({ ...prev, submitting: true, error: null }));
     try {
-      await handleDecision(
+      const result = await handleDecision(
         profileCorrectionModal.request.id,
         status,
         profileCorrectionModal.remarks.trim() || undefined,
+        { suppressAlert: true },
       );
-    } finally {
-      setProfileCorrectionModal((prev) => ({ ...prev, submitting: false }));
+      if (!result.ok) {
+        setProfileCorrectionModal((prev) => ({
+          ...prev,
+          submitting: false,
+          error: result.error || "Decision processing failed.",
+        }));
+      }
+    } catch (err: any) {
+      setProfileCorrectionModal((prev) => ({
+        ...prev,
+        submitting: false,
+        error: err?.message || "Decision processing failed.",
+      }));
     }
   };
 
@@ -689,6 +722,7 @@ export default function ApprovalsPage() {
                                   request: req,
                                   remarks: req.adminRemarks || "",
                                   submitting: false,
+                                  error: null,
                                 })
                               }
                             >
@@ -1350,6 +1384,14 @@ export default function ApprovalsPage() {
                       placeholder="Enter verification notes or rejection reason..."
                     />
                   </div>
+                  {profileCorrectionModal.error && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+                    >
+                      {profileCorrectionModal.error}
+                    </div>
+                  )}
                   <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                     <Button
                       variant="outline"
@@ -1360,6 +1402,7 @@ export default function ApprovalsPage() {
                           request: null,
                           remarks: "",
                           submitting: false,
+                          error: null,
                         })
                       }
                     >
@@ -1367,6 +1410,7 @@ export default function ApprovalsPage() {
                     </Button>
                     <Button
                       variant="destructive"
+                      disabled={profileCorrectionModal.submitting}
                       isLoading={profileCorrectionModal.submitting}
                       onClick={() => handleProfileCorrectionDecision("REJECTED")}
                     >
@@ -1374,6 +1418,7 @@ export default function ApprovalsPage() {
                     </Button>
                     <Button
                       variant="primary"
+                      disabled={profileCorrectionModal.submitting}
                       isLoading={profileCorrectionModal.submitting}
                       onClick={() => handleProfileCorrectionDecision("APPROVED")}
                     >

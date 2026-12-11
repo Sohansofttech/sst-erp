@@ -1,3 +1,5 @@
+import { SuperAdminSectionSkeleton } from "@/components/super-admin/dashboard-skeletons";
+
 export default function LoadingSupport() {
-  return <div className="sa-card sa-module-panel" role="status">Loading support tickets...</div>;
+  return <SuperAdminSectionSkeleton title="Loading Support Management" />;
 }

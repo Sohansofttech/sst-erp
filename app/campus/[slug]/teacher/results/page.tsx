@@ -6,20 +6,24 @@ import { TeacherResultsClient } from "./results-client"
 
 async function TeacherResultsPageContent({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string }>
+  searchParams: Promise<{ entryId?: string }>
 }) {
   await connection()
-  const { slug } = await params
+  const [{ slug }, sp] = await Promise.all([params, searchParams])
   const initialData = await getResultsPageData(slug).catch(() => null)
 
-  return <TeacherResultsClient initialData={initialData} />
+  return <TeacherResultsClient initialData={initialData} initialEntryId={sp?.entryId} />
 }
 
 export default function TeacherResultsPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string }>
+  searchParams: Promise<{ entryId?: string }>
 }) {
   return (
     <Suspense
@@ -30,7 +34,7 @@ export default function TeacherResultsPage({
         />
       }
     >
-      <TeacherResultsPageContent params={params} />
+      <TeacherResultsPageContent params={params} searchParams={searchParams} />
     </Suspense>
   )
 }

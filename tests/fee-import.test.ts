@@ -47,7 +47,7 @@ async function buildWorkbookBuffer(): Promise<Buffer> {
   return Buffer.from(out as ArrayBuffer);
 }
 
-test("Fee import: preview, apply, idempotency, quarantine, isolation, no gateway", async () => {
+test("Fee import: preview, quarantine, isolation, and disabled legacy apply", async () => {
   const pg = new PGlite();
   const stmts = extractSqlStatements();
   for (const stmt of stmts) {
@@ -106,31 +106,18 @@ test("Fee import: preview, apply, idempotency, quarantine, isolation, no gateway
     assert.equal(plan.reject, 2, "one no-student + one duplicate-in-file");
     assert.equal(plan.skip, 0, "nothing imported yet");
 
-    // 2) Apply
-    const result = await runSheet(db, { institutionId: instA, actorUserId: crypto.randomUUID(), config, plan });
-    assert.equal(result.created, 2, "two rows created");
-    assert.equal(result.receiptIds.length, 2, "two receipts");
+    // The old applier cannot represent reviewed opening balances safely.
+    await assert.rejects(runSheet(db, { institutionId: instA, actorUserId: crypto.randomUUID(), config, plan }), /disabled/i);
+    assert.equal(await db.feeInvoice.count({ where: { institutionId: instA } }), 0);
+    assert.equal(await db.feePayment.count({ where: { institutionId: instA } }), 0);
+    assert.equal(await db.feeReceipt.count({ where: { institutionId: instA } }), 0);
 
-    const payments = await db.feePayment.findMany({ where: { institutionId: instA } });
-    assert.equal(payments.length, 2, "two payments");
-    for (const p of payments) {
-      assert.equal(p.status, "SUCCESS", "historical payment is SUCCESS");
-      assert.equal(p.backendVerified, true, "backend verified");
-      assert.equal(p.gatewaySignature, "HISTORICAL_IMPORT", "marked historical, never gateway");
-      assert.ok(p.transactionRef.startsWith(`IMPFEE-${instA}-`), "deterministic synthetic transactionRef");
-    }
-
-    // 3) Idempotent re-preview + re-apply
+    // Repeated previews do not write or change the plan.
     const existing2 = await loadExistingKeyIndex(db, instA);
     const { plan: plan2 } = previewSheet(workbook, config, existing2, students, instA);
-    assert.equal(plan2.create, 0, "no new creates on retry");
-    assert.equal(plan2.skip, 2, "two idempotent skips");
-    const result2 = await runSheet(db, { institutionId: instA, actorUserId: crypto.randomUUID(), config, plan: plan2 });
-    assert.equal(result2.created, 0, "retry created nothing");
-    assert.equal(result2.skipped, 2, "retry skipped both");
-
-    const finalPayments = await db.feePayment.findMany({ where: { institutionId: instA } });
-    assert.equal(finalPayments.length, 2, "no duplicate payments after retry");
+    assert.equal(plan2.create, 2);
+    await assert.rejects(runSheet(db, { institutionId: instA, actorUserId: crypto.randomUUID(), config, plan: plan2 }), /disabled/i);
+    assert.equal(await db.feePayment.count({ where: { institutionId: instA } }), 0);
 
     // 4) Institution isolation: ADM-9 belongs to instB
     const ghost = await db.student.findFirst({ where: { institutionId: instB, admissionNumber: "ADM-9" } });
@@ -152,9 +139,9 @@ test("Fee import: preview, apply, idempotency, quarantine, isolation, no gateway
     // 6) Expense target is unsupported (no Expense model)
     assert.equal(getSheetConfig("Expenses")!.target, "EXPENSE", "expenses mapped to unsupported target");
 
-    // 7) Audit trail written
+    // No import audit is recorded when the disabled applier rejects the plan.
     const audits = await db.auditLog.findMany({ where: { institutionId: instA, action: "FEE_HISTORICAL_IMPORT" } });
-    assert.ok(audits.length >= 1, "audit entry recorded");
+    assert.equal(audits.length, 0);
   } finally {
     await pgServer.stop();
     await pg.close();

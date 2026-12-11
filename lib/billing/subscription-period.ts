@@ -1,13 +1,26 @@
+import {
+  DEFAULT_TRIAL_DURATION_DAYS,
+  LEGACY_FREE_TRIAL_PLAN_CODE,
+  TRIAL_PLAN_CODE,
+  isTrialPlanCode,
+} from "@/lib/billing/plan-catalog";
+
 export type SubscriptionPlanCycle = {
   billingCycle: "MONTHLY" | "QUARTERLY" | "YEARLY" | "CUSTOM";
   customCycleDays: number | null;
 };
 
-export const FREE_TRIAL_PLAN_CODE = "FREE_TRIAL";
-export const FREE_TRIAL_DURATION_DAYS = 14;
+export const FREE_TRIAL_PLAN_CODE = LEGACY_FREE_TRIAL_PLAN_CODE;
+export const FREE_TRIAL_DURATION_DAYS = DEFAULT_TRIAL_DURATION_DAYS;
+export { TRIAL_PLAN_CODE, LEGACY_FREE_TRIAL_PLAN_CODE, isTrialPlanCode };
+
+export function getTrialEnd(start: Date, durationDays: number = DEFAULT_TRIAL_DURATION_DAYS): Date {
+  const validDays = Number.isInteger(durationDays) && durationDays > 0 ? durationDays : DEFAULT_TRIAL_DURATION_DAYS;
+  return new Date(start.getTime() + validDays * 24 * 60 * 60 * 1000);
+}
 
 export function getFreeTrialEnd(start: Date): Date {
-  return new Date(start.getTime() + FREE_TRIAL_DURATION_DAYS * 24 * 60 * 60 * 1000);
+  return getTrialEnd(start, FREE_TRIAL_DURATION_DAYS);
 }
 
 export class InvalidBillingCycleError extends Error {

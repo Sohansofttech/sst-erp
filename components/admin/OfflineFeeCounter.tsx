@@ -376,6 +376,12 @@ export function OfflineFeeCounter({
         submissionKeyRef.current = globalThis.crypto.randomUUID();
       }
       const idempotencyKey = submissionKeyRef.current;
+      const isConfirmed =
+        paymentMode === "CASH"
+          ? cashConfirmed
+          : paymentMode === "CARD"
+            ? posConfirmed
+            : upiVerified;
       const res = await fetch("/api/admin/fees/collection", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -386,12 +392,13 @@ export function OfflineFeeCounter({
           paymentMethod: apiMethod,
           methodDetails,
           remarks: paymentMode === "CASH" ? cashRemarks.trim() || undefined : undefined,
+          confirmed: isConfirmed,
           idempotencyKey,
         }),
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        setErrorMsg(json.error || "Failed to record fee payment.");
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setErrorMsg(json?.error || "Failed to record fee payment.");
         return;
       }
 

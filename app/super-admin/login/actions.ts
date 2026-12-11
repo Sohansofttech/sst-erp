@@ -17,6 +17,7 @@ import {
   MFA_CHALLENGE_COOKIE,
 } from "@/lib/security/totp-mfa";
 import { getClientIp } from "@/lib/security/client-ip";
+import { recordSecurityAuthEvent } from "@/lib/security/security-centre.service";
 
 export type LoginState = { error: string | null };
 
@@ -31,9 +32,22 @@ export async function signIn(_previousState: LoginState, formData: FormData): Pr
 
   const headersList = await headers();
   const clientIp = getClientIp(headersList);
+  const userAgent = headersList.get("user-agent");
 
   const rateLimit = await checkLoginRateLimit({ ip: clientIp, identifier: parsed.data.email });
   if (!rateLimit.allowed) {
+    if (rateLimit.reason !== "DATABASE_UNAVAILABLE") {
+      await recordSecurityAuthEvent({
+        action: "AUTH_LOGIN_LOCKED",
+        success: false,
+        email: parsed.data.email,
+        role: "SUPER_ADMIN",
+        ipAddress: clientIp,
+        userAgent,
+        portal: "SUPER_ADMIN",
+        reason: rateLimit.reason === "IP" ? "IP_RATE_LIMIT_LOCKOUT" : "ACCOUNT_LOCKOUT",
+      });
+    }
     return {
       error: rateLimit.reason === "DATABASE_UNAVAILABLE"
         ? "Authentication service temporarily unavailable. Rate limit check failed."
@@ -45,6 +59,16 @@ export async function signIn(_previousState: LoginState, formData: FormData): Pr
   const { data, error } = await supabase.auth.signInWithPassword(parsed.data);
   if (error || !data.user) {
     await recordFailedLogin({ ip: clientIp, identifier: parsed.data.email });
+    await recordSecurityAuthEvent({
+      action: "AUTH_LOGIN_FAILED",
+      success: false,
+      email: parsed.data.email,
+      role: "SUPER_ADMIN",
+      ipAddress: clientIp,
+      userAgent,
+      portal: "SUPER_ADMIN",
+      reason: "INVALID_CREDENTIALS",
+    });
     return { error: "Email or password is incorrect." };
   }
 
@@ -53,6 +77,16 @@ export async function signIn(_previousState: LoginState, formData: FormData): Pr
   try {
     if (!(await hasSuperAdminRole(data.user.id))) {
       await supabase.auth.signOut({ scope: "local" });
+      await recordSecurityAuthEvent({
+        action: "AUTH_LOGIN_FAILED",
+        success: false,
+        userId: data.user.id,
+        email: parsed.data.email,
+        ipAddress: clientIp,
+        userAgent,
+        portal: "SUPER_ADMIN",
+        reason: "NON_SUPER_ADMIN_DENIED",
+      });
       return { error: "This account does not have active Super Admin access." };
     }
   } catch {
@@ -61,7 +95,23 @@ export async function signIn(_previousState: LoginState, formData: FormData): Pr
   }
 
   try {
-    await prisma.platformAuditLog.create({ data: { userId: data.user.id, action: "SUPER_ADMIN_LOGIN", entity: "User", entityId: data.user.id, result: "SUCCESS", requestId: crypto.randomUUID() } });
+    await prisma.platformAuditLog.create({
+      data: {
+        userId: data.user.id,
+        action: "SUPER_ADMIN_LOGIN",
+        entity: "User",
+        entityId: data.user.id,
+        result: "SUCCESS",
+        requestId: crypto.randomUUID(),
+        metadata: {
+          email: parsed.data.email,
+          role: "SUPER_ADMIN",
+          ipAddress: clientIp,
+          userAgent,
+          portal: "SUPER_ADMIN",
+        },
+      },
+    });
   } catch {
     await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
     return { error: "Sign-in could not be recorded. Try again after database access is restored." };

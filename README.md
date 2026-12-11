@@ -46,6 +46,21 @@ are displayed separately but not imported: the export lacks invoice due dates an
 backend payment verification. Submission is atomic; if the response is interrupted,
 review and re-upload the PDF. Existing and staged identifiers are checked again.
 
+For spreadsheet imports, preview row numbers refer to the original worksheet rows,
+including when blank rows or merged cells are present. Each worksheet's used range,
+measured from cell A1, is limited to 2,000,000 cells. Spreadsheet student imports do
+not currently submit fee data for approval or automatically create fee assignments;
+rows containing fee values are blocked with reconciliation diagnostics. Missing
+spreadsheet admission and roll numbers must be supplied rather than invented.
+Rows containing a class or a separate SATS number also require manual review; the
+spreadsheet approval workflow does not yet save those fields.
+Spreadsheet validation flags matching normalized student names and phone numbers
+within the institution as possible duplicates. Approval rechecks this evidence
+under a transaction-scoped lock; it does not automatically merge records.
+The legacy fee-import apply service is disabled because it fabricated historical
+payment/receipt records and defaulted missing dates. The draft opening-balance schema
+is not an enabled import workflow; it requires review and an approved migration.
+
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 
 This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.

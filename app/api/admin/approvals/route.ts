@@ -49,7 +49,12 @@ export async function PUT(req: NextRequest) {
       message: `Approval request marked as ${status}.`,
       data: updated,
     });
-  } catch (error) {
+  } catch (error: any) {
+    console.error("[PUT /api/admin/approvals] Failed to process approval decision:", {
+      name: error?.name,
+      code: error?.code,
+      statusCode: error?.statusCode || error?.status,
+    });
     return handleAdminApiError(error);
   }
 }

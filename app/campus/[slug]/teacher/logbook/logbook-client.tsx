@@ -92,7 +92,7 @@ const logEntrySchema = z.object({
     .min(5, "Describe topic covered (min 5 chars)."),
   teachingMethod: z.enum([
     "Lecture",
-    "Lab Demo",
+    "Lab Demonstration",
     "Interactive",
     "Activity",
     "Assessment",
@@ -714,7 +714,7 @@ export function TeacherLogBookClient({
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="Lecture">Lecture</SelectItem>
-                    <SelectItem value="Lab Demo">Lab Demo</SelectItem>
+                    <SelectItem value="Lab Demonstration">Lab Demonstration</SelectItem>
                     <SelectItem value="Interactive">Interactive</SelectItem>
                     <SelectItem value="Activity">Activity</SelectItem>
                     <SelectItem value="Assessment">Assessment</SelectItem>

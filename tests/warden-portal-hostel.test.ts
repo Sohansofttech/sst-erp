@@ -3,6 +3,7 @@ import Module from "node:module";
 import { NextRequest } from "next/server";
 import { after, before, test } from "node:test";
 import { PERMISSIONS } from "../lib/security/rbac";
+import { Suspense } from "react";
 
 const INST_ALPHA = "11111111-1111-4111-8111-111111111111";
 
@@ -204,6 +205,34 @@ test("HOSTEL_WARDEN RBAC authorizes hostel pages and denies fees/settings/report
   assert.equal(isAdminPageAuthorized("/admin/settings", "HOSTEL_WARDEN", perms), false);
   assert.equal(isAdminPageAuthorized("/admin", "HOSTEL_WARDEN", perms), false);
   assert.equal(isAdminPageAuthorized("/admin/hostel", "ACCOUNTANT", [PERMISSIONS.FEES_READ]), false);
+  const overlappingPermissions = [
+    ...perms,
+    PERMISSIONS.FEES_READ,
+    PERMISSIONS.EXPENSE_READ,
+    PERMISSIONS.REPORTS_FINANCE,
+    PERMISSIONS.ADMIN_ALL,
+  ];
+  assert.equal(isAdminPageAuthorized("/admin/expenses", "HOSTEL_WARDEN", overlappingPermissions), false);
+  assert.equal(isAdminPageAuthorized("/admin/fees", "HOSTEL_WARDEN", overlappingPermissions), false);
+  assert.equal(isAdminPageAuthorized("/admin/settings", "HOSTEL_WARDEN", overlappingPermissions), false);
+  assert.equal(isAdminPageAuthorized("/admin/hostel", "HOSTEL_WARDEN", overlappingPermissions), true);
+  assert.equal(isAdminPageAuthorized("/admin/hostel-archive", "HOSTEL_WARDEN", overlappingPermissions), false);
+});
+
+test("hostel dashboard returns its instant shell before request-time auth and data resolve", async () => {
+  const { default: HostelPage } = await import("../app/admin/hostel/page");
+  const shell = HostelPage();
+  assert.equal(shell instanceof Promise, false);
+  assert.equal(shell.type, Suspense);
+  assert.equal(typeof shell.props.fallback, "object");
+  assert.equal(shell.props.children.type.name, "HostelDashboardData");
+});
+
+test("Warden hostel tabs exclude the Institution Admin team assignment section", async () => {
+  const { getHostelTabsForRole } = await import("../app/admin/hostel/HostelDashboardContent");
+  assert.equal(getHostelTabsForRole("HOSTEL_WARDEN").includes("team"), false);
+  assert.equal(getHostelTabsForRole("INSTITUTION_ADMIN").includes("team"), true);
+  assert.equal(getHostelTabsForRole("ACCOUNTANT").includes("team"), false);
 });
 
 test("detectHostelSchemaCapabilities handles legacy, camelCase, and snake_case DB schemas", async () => {

@@ -129,11 +129,16 @@ export type ResultsInitialData = Awaited<ReturnType<typeof getResultsPageData>>
 
 export function TeacherResultsClient({
   initialData = null,
+  initialEntryId,
 }: {
   initialData?: ResultsInitialData | null
+  initialEntryId?: string
 }) {
   const { slug, role } = useTeacherRole()
-  const initialFirstEntry = initialData?.entries?.[0]
+  const initialFirstEntry =
+    (initialEntryId
+      ? initialData?.entries?.find((e) => e.id === initialEntryId)
+      : null) ?? initialData?.entries?.[0]
   const [entries, setEntries] = React.useState<ResultEntry[]>(
     initialData?.entries ?? []
   )
@@ -424,14 +429,32 @@ export function TeacherResultsClient({
     <div className="space-y-6">
       <PageHeader
         title="Final Results & Moderation Tracker"
-        subtitle="Enter final theory & practical examination marks, track moderation status, and publish approved registers."
+        subtitle="Enter subject-wise theory & practical marks, track moderation status, and feed into section-level report card compilation."
         action={
-          <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
-            <Link href={role === "hod" ? `/campus/${slug}/teacher/hod` : `/campus/${slug}/teacher`} prefetch={false}>
-              <ClipboardList className="size-4 mr-1.5" />
-              Back to Dashboard
-            </Link>
-          </Button>
+          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+            {role === "class_teacher" && (
+              <Button asChild className="w-full sm:w-auto rounded-xl bg-[#F5A000] font-bold text-[#123B5A] hover:bg-[#E09200]">
+                <Link href={`/campus/${slug}/teacher/class-teacher/results`} prefetch={false}>
+                  <ShieldCheck className="size-4 mr-1.5" />
+                  Section Results & Report Cards
+                </Link>
+              </Button>
+            )}
+            {role === "hod" && (
+              <Button asChild className="w-full sm:w-auto rounded-xl bg-[#F5A000] font-bold text-[#123B5A] hover:bg-[#E09200]">
+                <Link href={`/campus/${slug}/teacher/hod/result-approvals`} prefetch={false}>
+                  <ShieldCheck className="size-4 mr-1.5" />
+                  Section Result Approvals
+                </Link>
+              </Button>
+            )}
+            <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
+              <Link href={role === "hod" ? `/campus/${slug}/teacher/hod` : role === "class_teacher" ? `/campus/${slug}/teacher/class-teacher` : `/campus/${slug}/teacher`} prefetch={false}>
+                <ClipboardList className="size-4 mr-1.5" />
+                Back to Dashboard
+              </Link>
+            </Button>
+          </div>
         }
       />
 

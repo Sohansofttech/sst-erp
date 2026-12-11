@@ -249,7 +249,11 @@ export async function GET(req: NextRequest) {
     const portalRole = (session.role || "").toUpperCase();
     const verifiedInstitutionId = userRecord?.institutionId || targetInstitutionId;
     if (
-      (portalRole === "STUDENT" || portalRole === "PARENT" || portalRole === "GUARDIAN") &&
+      (portalRole === "STUDENT" ||
+        portalRole === "PARENT" ||
+        portalRole === "GUARDIAN" ||
+        portalRole === "SECURITY_GUARD" ||
+        portalRole === "SECURITY_SUPERVISOR") &&
       verifiedInstitutionId
     ) {
       portalBranding = await resolveInstitutionBranding(

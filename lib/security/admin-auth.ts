@@ -15,10 +15,28 @@ export interface ResolvedAdminContext {
   institutionId: string;
   institutionName?: string;
   userId?: string;
+  actorDisplayName?: string | null;
   userRole: string;
   assignedRoles?: string[];
   permissions?: string[];
   isDevFallback: boolean;
+}
+
+const UUID_LIKE_NAME_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function sanitizeServerDisplayName(
+  ...candidates: Array<string | null | undefined>
+): string | null {
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string") continue;
+    const trimmed = candidate.trim();
+    if (!trimmed) continue;
+    if (trimmed.toLowerCase() === "admin") continue;
+    if (UUID_LIKE_NAME_RE.test(trimmed)) continue;
+    return trimmed.slice(0, 120);
+  }
+  return null;
 }
 
 export interface AdminContextOptions {
@@ -69,6 +87,7 @@ export async function resolveAdminContext(
       institutionId: supportInstitution.id,
       institutionName: supportInstitution.name,
       userId: session.userId,
+      actorDisplayName: sanitizeServerDisplayName(session.fullName, session.name),
       userRole: "ADMIN",
       assignedRoles: ["INSTITUTION_ADMIN"],
       permissions: ["ADMIN_ALL"],
@@ -87,6 +106,8 @@ export async function resolveAdminContext(
     select: {
       id: true,
       email: true,
+      fullName: true,
+      name: true,
       isActive: true,
       status: true,
       passwordHash: true,
@@ -228,6 +249,11 @@ export async function resolveAdminContext(
     institutionId,
     institutionName: session.institutionName,
     userId: session.userId,
+    actorDisplayName: sanitizeServerDisplayName(
+      dbUser.fullName,
+      dbUser.name,
+      session.fullName
+    ),
     userRole: liveRoleUpper,
     assignedRoles,
     permissions,

@@ -40,6 +40,11 @@ export function isAdminPageAuthorized(
 
   const roleUpper = (role || "").toUpperCase();
   if (!isAdminPortalRole(roleUpper)) return false;
+  if (roleUpper === "HOSTEL_WARDEN") {
+    const isHostelRoute =
+      cleanPath === "/admin/hostel" || cleanPath.startsWith("/admin/hostel/");
+    return isHostelRoute && hasPermission(permissions, PERMISSIONS.HOSTEL_READ, roleUpper);
+  }
   if (isFullAdminRole(roleUpper) || hasPermission(permissions, PERMISSIONS.ADMIN_ALL, roleUpper)) {
     return true;
   }

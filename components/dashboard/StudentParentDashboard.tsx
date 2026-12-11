@@ -1093,7 +1093,7 @@ export function StudentParentDashboard() {
               </Card>
 
               {/* Quick Services */}
-              <Card title="Quick Services" subtitle="Frequent academic actions">
+              <Card title="Quick Services" subtitle="Frequent academic actions" className="border-white/70 bg-white/70 backdrop-blur-md shadow-sm">
                 <div className="grid grid-cols-2 gap-2.5">
                   <Link
                     href={isParent ? "/parent/attendance" : "/student/attendance"}

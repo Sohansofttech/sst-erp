@@ -38,11 +38,12 @@ export async function GET(req: NextRequest) {
     const receiptNumber = readText(params.get("receiptNumber"), 64);
     const download = params.get("download") === "1";
     const print = params.get("print") === "1";
+    const htmlPreview = params.get("html") === "1";
     const page = readInt(params.get("page"), 1);
     const pageSize = readInt(params.get("pageSize"), 20);
 
     // PDF download / print-ready HTML path — shared institution-scoped renderer.
-    if ((download || print) && receiptNumber) {
+    if ((download || print || htmlPreview) && receiptNumber) {
       const model = await loadReceiptPdfModel({ institutionId, receiptNumber });
       if (!model) {
         return NextResponse.json(
@@ -51,14 +52,18 @@ export async function GET(req: NextRequest) {
         );
       }
 
-      if (print) {
-        return new NextResponse(renderFeeReceiptHtml(model, { autoPrint: true }), {
-          status: 200,
-          headers: {
-            "Content-Type": "text/html; charset=utf-8",
-            "Cache-Control": "no-store",
-          },
-        });
+      if (print || htmlPreview) {
+        return new NextResponse(
+          renderFeeReceiptHtml(model, { autoPrint: print }),
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "text/html; charset=utf-8",
+              "Cache-Control": "private, no-store",
+              "X-Content-Type-Options": "nosniff",
+            },
+          }
+        );
       }
 
       const pdfBuffer = await renderFeeReceiptPdf(model);

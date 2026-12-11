@@ -1,5 +1,5 @@
-import { BrandLoadingScreen } from "@/components/shared/BrandLoadingScreen";
+import { SuperAdminSectionSkeleton } from "@/components/super-admin/dashboard-skeletons";
 
 export default function Loading() {
-  return <BrandLoadingScreen compact message="LOADING SUPER ADMIN..." />;
+  return <SuperAdminSectionSkeleton title="Loading Super Admin module" />;
 }

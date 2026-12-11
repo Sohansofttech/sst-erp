@@ -91,6 +91,12 @@ export const ASSIGNABLE_PERMISSION_DEFINITIONS: AssignablePermissionDefinition[]
     categoryId: "cat-finance",
   },
   {
+    code: PERMISSIONS.FEES_IMPORT,
+    name: "Import Fees & Receipts",
+    description: "Import fee structures, payments, and receipts from external workbooks",
+    categoryId: "cat-finance",
+  },
+  {
     code: PERMISSIONS.FEES_CONCESSION,
     name: "Approve Fee Concessions",
     description: "Grant scholarships, waivers, and institutional fee discounts",

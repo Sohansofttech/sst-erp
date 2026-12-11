@@ -14,6 +14,7 @@ import {
 } from "@/lib/theme-utils";
 import { AdminHeader } from "./AdminHeader";
 import { AdminSidebar } from "./AdminSidebar";
+import { WardenPortalSidebar } from "./WardenPortalSidebar";
 import { MustChangePasswordBanner } from "@/components/shared/MustChangePasswordBanner";
 import type { VerifiedAdminPageAuth } from "@/lib/security/admin-page-guard";
 import {
@@ -23,6 +24,7 @@ import {
   isDepartmentalRole,
 } from "@/lib/security/rbac";
 import { isAdminPathAllowed, isGatedAdminPath } from "@/lib/institution-type-config";
+import { resolveAdminGateViewState } from "@/lib/admin/admin-layout-state";
 
 const AdminRoleContext = React.createContext<string | undefined>(undefined);
 const AdminPermissionsContext = React.createContext<string[]>([]);
@@ -44,17 +46,33 @@ const AdminLayoutInner: React.FC<{
   supportAccess?: VerifiedAdminPageAuth["supportAccess"];
   children: React.ReactNode;
 }> = ({ sidebarOpen, setSidebarOpen, userRole, userPermissions, initialUser, supportAccess, children }) => {
-  const { theme, institutionKind, isProfileLoading } = useInstitution();
+  const {
+    theme,
+    institutionKind,
+    isProfileLoading,
+    profileStatus,
+    profileError,
+    refreshProfile,
+  } = useInstitution();
   const activeTheme = theme || DEFAULT_INSTITUTION_THEME;
   const pathname = usePathname();
   const router = useRouter();
+  const isHostelWarden = (userRole || "").trim().toUpperCase() === "HOSTEL_WARDEN";
   // Modules that do not apply to this institution type are blocked by URL as well as hidden in navigation.
   const gatedPath = isGatedAdminPath(pathname);
   const pathAllowed = isAdminPathAllowed(institutionKind, pathname);
+  const gateViewState = resolveAdminGateViewState({
+    gatedPath,
+    isProfileLoading,
+    profileStatus,
+    profileError,
+    institutionKind,
+    pathAllowed,
+  });
 
   useEffect(() => {
-    if (gatedPath && institutionKind !== null && !pathAllowed) router.replace("/admin");
-  }, [gatedPath, institutionKind, pathAllowed, router]);
+    if (gateViewState === "module_not_allowed") router.replace("/admin");
+  }, [gateViewState, router]);
 
   return (
     <div
@@ -84,12 +102,22 @@ const AdminLayoutInner: React.FC<{
     >
       {/* Responsive Fixed/Sticky Left Sidebar with Independent Scrolling */}
       <Suspense fallback={<aside className="w-64 bg-[#123B5A] shrink-0 h-screen hidden lg:block" />}>
-        <AdminSidebar
-          isOpen={sidebarOpen}
-          onClose={() => setSidebarOpen(false)}
-          userRole={userRole}
-          userPermissions={userPermissions}
-        />
+        {isHostelWarden ? (
+          <WardenPortalSidebar
+            key="HOSTEL_WARDEN"
+            isOpen={sidebarOpen}
+            onClose={() => setSidebarOpen(false)}
+            user={initialUser}
+          />
+        ) : (
+          <AdminSidebar
+            key={userRole || "institution-admin"}
+            isOpen={sidebarOpen}
+            onClose={() => setSidebarOpen(false)}
+            userRole={userRole}
+            userPermissions={userPermissions}
+          />
+        )}
       </Suspense>
 
       {/* Main Content Area with Fixed Header and Independent Main Scrolling */}
@@ -122,18 +150,42 @@ const AdminLayoutInner: React.FC<{
           style={{ backgroundColor: activeTheme.workspaceBackground }}
         >
           <div className="max-w-7xl w-full mx-auto">
-            {isProfileLoading && gatedPath ? (
+            {gateViewState === "loading" ? (
               <div className="p-6 text-sm text-[#64748B] flex items-center gap-2" role="status">
                 <div className="w-5 h-5 border-2 border-[#123B5A] border-t-transparent rounded-full animate-spin" />
                 Loading institution settings...
               </div>
-            ) : gatedPath && institutionKind === null ? (
+            ) : gateViewState === "auth_required" ? (
+              <div className="p-6 text-sm text-[#DC2626]" role="alert">
+                <p className="font-semibold mb-2">Authentication required</p>
+                <p>{profileError || "Your session has expired. Please log in again to access this module."}</p>
+              </div>
+            ) : gateViewState === "forbidden" ? (
+              <div className="p-6 text-sm text-[#DC2626]" role="alert">
+                <p className="font-semibold mb-2">Access restricted</p>
+                <p>{profileError || "You do not have permission to access institution settings for this module."}</p>
+              </div>
+            ) : gateViewState === "api_error" ? (
+              <div className="p-6 text-sm text-[#DC2626] space-y-3" role="alert">
+                <div>
+                  <p className="font-semibold mb-1">Unable to load institution settings</p>
+                  <p>{profileError || "An unexpected error occurred while loading institution settings."}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void refreshProfile(true)}
+                  className="sst-btn-glass rounded-full border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-[#123B5A] hover:bg-slate-50 cursor-pointer"
+                >
+                  Retry
+                </button>
+              </div>
+            ) : gateViewState === "missing_institution_type" ? (
               <div className="p-6 text-sm text-[#DC2626]" role="alert">
                 <p className="font-semibold mb-2">Institution type not configured</p>
                 <p>This institution does not have a type set in the database. Please contact your Super Admin to configure the institution type (College, School, or Academy) in the Super Admin dashboard.</p>
                 <p className="mt-2 text-xs text-[#64748B]">Module access cannot be determined until the institution type is set.</p>
               </div>
-            ) : gatedPath && !pathAllowed ? (
+            ) : gateViewState === "module_not_allowed" ? (
               <div className="p-6 text-sm text-[#64748B]" role="status">
                 This module is not available for your institution type. Redirecting...
               </div>
@@ -164,11 +216,16 @@ export const AdminLayout: React.FC<{
   const router = useRouter();
   const isLoginPage = pathname === "/admin/login";
   const initialSessionIdentity = initialAuth?.sessionIdentity;
+  const hasInitialAuth = Boolean(initialAuth);
+  // The server layout has already resolved the live database role and permissions.
+  // Do not let a client session refresh replace that identity in the portal frame.
+  const authenticatedRole = initialAuth?.role ?? userRole;
+  const authenticatedPermissions = initialAuth?.permissions ?? userPermissions;
   const isRouteAuthorized =
-    !userRole ||
-    (isAdminPortalRole(userRole) &&
-      (!isDepartmentalRole(userRole) ||
-        canAccessAdminPage(userRole, userPermissions, pathname)));
+    !authenticatedRole ||
+    (isAdminPortalRole(authenticatedRole) &&
+      (!isDepartmentalRole(authenticatedRole) ||
+        canAccessAdminPage(authenticatedRole, authenticatedPermissions, pathname)));
 
   useEffect(() => {
     pathnameRef.current = pathname;
@@ -202,21 +259,23 @@ export const AdminLayout: React.FC<{
         }
 
         const session = json.data.session;
-        const role = (session.role || "").toUpperCase();
-        const perms: string[] = Array.isArray(json.data.session.permissions)
+        const role = (initialAuth?.role || session.role || "").toUpperCase();
+        const perms: string[] = initialAuth?.permissions || (Array.isArray(json.data.session.permissions)
           ? json.data.session.permissions
-          : [];
+          : []);
         const nextSessionIdentity = getClientSessionIdentityFromResponse(json);
         if (!hasObservedSessionRef.current || nextSessionIdentity !== sessionIdentityRef.current) {
           sessionIdentityRef.current = nextSessionIdentity;
           hasObservedSessionRef.current = true;
         }
-        setUserRole(role);
-        setUserPermissions((previous) =>
-          previous.length === perms.length && previous.every((permission, index) => permission === perms[index])
-            ? previous
-            : perms
-        );
+        if (!hasInitialAuth) {
+          setUserRole(role);
+          setUserPermissions((previous) =>
+            previous.length === perms.length && previous.every((permission, index) => permission === perms[index])
+              ? previous
+              : perms
+          );
+        }
 
         if (role === "STUDENT" || role === "PARENT") {
           router.replace("/dashboard");
@@ -263,20 +322,20 @@ export const AdminLayout: React.FC<{
       window.removeEventListener("focus", refreshVisibleSession);
       document.removeEventListener("visibilitychange", refreshVisibleSession);
     };
-  }, [initialSessionIdentity, isLoginPage, router]);
+  }, [hasInitialAuth, initialAuth?.permissions, initialAuth?.role, initialSessionIdentity, isLoginPage, router]);
 
   useEffect(() => {
     if (
       isLoginPage ||
       !sessionVerified ||
-      !isDepartmentalRole(userRole) ||
-      canAccessAdminPage(userRole, userPermissions, pathname)
+      !isDepartmentalRole(authenticatedRole) ||
+      canAccessAdminPage(authenticatedRole, authenticatedPermissions, pathname)
     ) {
       return;
     }
 
-    router.replace(getRoleLandingRoute(userRole));
-  }, [isLoginPage, pathname, router, sessionVerified, userPermissions, userRole]);
+    router.replace(getRoleLandingRoute(authenticatedRole));
+  }, [authenticatedPermissions, authenticatedRole, isLoginPage, pathname, router, sessionVerified]);
 
   if (isLoginPage) {
     return (
@@ -299,8 +358,8 @@ export const AdminLayout: React.FC<{
   }
 
   return (
-    <AdminRoleContext.Provider value={userRole}>
-      <AdminPermissionsContext.Provider value={userPermissions}>
+    <AdminRoleContext.Provider value={authenticatedRole}>
+      <AdminPermissionsContext.Provider value={authenticatedPermissions}>
       <InstitutionProvider
         key={initialAuth?.sessionIdentity || "anonymous"}
         initialProfile={
@@ -322,8 +381,8 @@ export const AdminLayout: React.FC<{
           <AdminLayoutInner
             sidebarOpen={sidebarOpen}
             setSidebarOpen={setSidebarOpen}
-            userRole={userRole}
-            userPermissions={userPermissions}
+            userRole={authenticatedRole}
+            userPermissions={authenticatedPermissions}
             initialUser={initialAuth ? { fullName: initialAuth.fullName, email: initialAuth.email, role: initialAuth.role } : null}
             supportAccess={initialAuth?.supportAccess}
           >

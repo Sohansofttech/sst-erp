@@ -21,6 +21,7 @@ import {
   Receipt,
   Layers,
   Printer,
+  Download,
   ListChecks,
 } from "lucide-react";
 import { useInstitution } from "@/lib/store";
@@ -89,6 +90,7 @@ export default function FeesFinancePage() {
   const [structureError, setStructureError] = useState<string | null>(null);
   const [selectedReceipt, setSelectedReceipt] = useState<any | null>(null);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
+  const receiptIframeRef = useRef<HTMLIFrameElement | null>(null);
   const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState<any | null>(null);
@@ -1244,103 +1246,97 @@ export default function FeesFinancePage() {
         </Card>
       )}
 
-      {/* Printable Receipt Modal */}
+      {/* Official Printable Receipt Preview Modal */}
       <Modal
         isOpen={isReceiptModalOpen}
         onClose={() => setIsReceiptModalOpen(false)}
         title="Official Fee Payment Receipt"
+        description={
+          selectedReceipt?.receiptNumber
+            ? `Receipt ${selectedReceipt.receiptNumber} — A4 Portrait Print & PDF Preview`
+            : undefined
+        }
+        maxWidth="4xl"
+        fitViewport
       >
         {selectedReceipt && (
           <div className="space-y-4 text-xs">
-            <div className="p-4 bg-white border border-[#CBD5E1] rounded-lg space-y-3 font-sans">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b pb-3 border-[#E2E8F0]">
-                <div className="min-w-0">
-                  <h4 className="text-sm font-extrabold text-[#123B5A]">SST ERP INSTITUTIONAL CASHIER</h4>
-                  <p className="text-[10px] text-[#64748B]">Official Electronic Fee Payment Acknowledgement</p>
-                </div>
-                <Badge variant="success">PAYMENT SUCCESS</Badge>
+            {selectedReceipt.receiptNumber &&
+            selectedReceipt.receiptNumber !== "Receipt Unavailable" ? (
+              <div className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-2 sm:p-3 overflow-hidden">
+                <iframe
+                  ref={receiptIframeRef}
+                  src={`/api/admin/fees/receipts?html=1&receiptNumber=${encodeURIComponent(
+                    selectedReceipt.receiptNumber
+                  )}`}
+                  title={`Official Fee Receipt ${selectedReceipt.receiptNumber}`}
+                  className="w-full h-[68vh] min-h-[560px] max-h-[820px] rounded-lg bg-white border border-[#E2E8F0]"
+                />
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                <div className="min-w-0">
-                  <p className="text-[#64748B]">Receipt Number:</p>
-                  <p className="font-mono font-bold text-[#1E293B] break-all">{selectedReceipt.receiptNumber}</p>
-                </div>
-                <div className="min-w-0">
-                  <p className="text-[#64748B]">Invoice Reference:</p>
-                  <p className="font-mono font-bold text-[#1E293B] break-all">{selectedReceipt.invoiceNumber}</p>
-                </div>
-                <div className="min-w-0">
-                  <p className="text-[#64748B]">Student Name:</p>
-                  <p className="font-semibold text-[#1E293B] break-words">{selectedReceipt.studentName}</p>
-                </div>
-                <div className="min-w-0">
-                  <p className="text-[#64748B]">USN / Roll Number:</p>
-                  <p className="font-mono font-semibold text-[#1E293B] break-all">{selectedReceipt.studentRoll}</p>
-                </div>
-                <div className="min-w-0">
-                  <p className="text-[#64748B]">Payment Mode:</p>
-                  <p className="font-semibold text-[#1E293B]">{selectedReceipt.paymentMethod}</p>
-                </div>
-                <div className="min-w-0">
-                  <p className="text-[#64748B]">Transaction Reference:</p>
-                  <p className="font-mono text-[11px] text-[#1E293B] break-all">{selectedReceipt.transactionRef}</p>
-                </div>
-                {selectedReceipt.classSection && (
-                  <div className="min-w-0">
-                    <p className="text-[#64748B]">Class &amp; Section:</p>
-                    <p className="font-semibold text-[#1E293B]">{selectedReceipt.classSection}</p>
-                  </div>
-                )}
-                {selectedReceipt.cashierName && (
-                  <div className="min-w-0">
-                    <p className="text-[#64748B]">Collected By:</p>
-                    <p className="font-semibold text-[#1E293B] break-words">{selectedReceipt.cashierName}</p>
-                  </div>
-                )}
+            ) : (
+              <div className="p-4 rounded-lg border border-amber-200 bg-amber-50 text-amber-900">
+                Official receipt record is not available for this payment.
               </div>
+            )}
 
-              {(selectedReceipt.previousPaid !== undefined || selectedReceipt.remainingBalance !== undefined) && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 bg-slate-50 rounded border border-[#E2E8F0] text-[11px]">
-                  <div>
-                    <span className="text-[#64748B]">Previously Paid: </span>
-                    <span className="font-semibold text-[#1E293B]">
-                      ₹{Number(selectedReceipt.previousPaid || 0).toLocaleString("en-IN")}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-[#64748B]">Remaining Balance: </span>
-                    <span className="font-semibold text-[#DC2626]">
-                      ₹{Number(selectedReceipt.remainingBalance || 0).toLocaleString("en-IN")}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              <div className="p-3 bg-[#F8FAFC] rounded border border-[#E2E8F0] flex items-center justify-between">
-                <span className="font-bold text-xs text-[#1E293B]">Total Amount Paid:</span>
-                <span className="font-extrabold text-sm text-[#16A34A]">
-                  ₹{selectedReceipt.amount?.toLocaleString("en-IN")}
-                </span>
+            <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2 pt-1 print:hidden">
+              <div className="text-[11px] text-[#64748B]">
+                {selectedReceipt.studentName} • {selectedReceipt.invoiceNumber} • ₹
+                {Number(selectedReceipt.amount || 0).toLocaleString("en-IN")}
               </div>
-
-              <p className="text-[10px] text-[#94A3B8] text-center italic">
-                Computer-generated payment voucher. Certified by Institution Admin Accounts Desk.
-              </p>
-            </div>
-
-            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
-              <Button variant="outline" className="w-full sm:w-auto" onClick={() => setIsReceiptModalOpen(false)}>
-                Close
-              </Button>
-              <Button
-                variant="primary"
-                className="w-full sm:w-auto"
-                leftIcon={<Printer className="w-4 h-4" />}
-                onClick={() => window.print()}
-              >
-                Print Receipt Slip
-              </Button>
+              <div className="flex flex-col-reverse sm:flex-row gap-2">
+                <Button
+                  variant="outline"
+                  className="w-full sm:w-auto"
+                  onClick={() => setIsReceiptModalOpen(false)}
+                >
+                  Close
+                </Button>
+                {selectedReceipt.receiptNumber &&
+                  selectedReceipt.receiptNumber !== "Receipt Unavailable" && (
+                    <>
+                      <Button
+                        variant="outline"
+                        className="w-full sm:w-auto"
+                        leftIcon={<Download className="w-4 h-4" />}
+                        onClick={() => {
+                          const link = document.createElement("a");
+                          link.href = `/api/admin/fees/receipts?download=1&receiptNumber=${encodeURIComponent(
+                            selectedReceipt.receiptNumber
+                          )}`;
+                          link.download = `receipt-${selectedReceipt.receiptNumber}.pdf`;
+                          document.body.appendChild(link);
+                          link.click();
+                          link.remove();
+                        }}
+                      >
+                        Download PDF
+                      </Button>
+                      <Button
+                        variant="primary"
+                        className="w-full sm:w-auto"
+                        leftIcon={<Printer className="w-4 h-4" />}
+                        onClick={() => {
+                          const frameWin = receiptIframeRef.current?.contentWindow;
+                          if (frameWin) {
+                            frameWin.focus();
+                            frameWin.print();
+                          } else {
+                            window.open(
+                              `/api/admin/fees/receipts?print=1&receiptNumber=${encodeURIComponent(
+                                selectedReceipt.receiptNumber
+                              )}`,
+                              "_blank",
+                              "noopener,noreferrer"
+                            );
+                          }
+                        }}
+                      >
+                        Print Official Receipt
+                      </Button>
+                    </>
+                  )}
+              </div>
             </div>
           </div>
         )}

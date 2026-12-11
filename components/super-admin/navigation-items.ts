@@ -13,6 +13,7 @@ export const superAdminNavigation = [
   { label: "Support Management", href: "/super-admin/support", section: "support", description: "Coordinate support requests and service issues from institutions." },
   { label: "Support Access", href: "/super-admin/support-access", section: "support-access", description: "Review time-limited, ticket-linked support access requests." },
   { label: "Global Notifications", href: "/super-admin/notifications", section: "notifications", description: "Manage platform announcements and institution targeting." },
+  { label: "Security Control Centre", href: "/super-admin/security", section: null, description: "Manage 2FA, active sessions, suspicious alerts, password policies, and institution-wise security monitoring." },
   { label: "Platform Audit Logs", href: "/super-admin/audit-logs", section: "audit-logs", description: "Review a traceable record of important platform events and actions." },
   { label: "Safe Deletion", href: "/super-admin/deletion", section: "deletion", description: "Review institution archive and deletion requests safely." },
   { label: "Global Settings", href: "/super-admin/settings", section: "settings", description: "Configure platform-wide settings and operational preferences." },

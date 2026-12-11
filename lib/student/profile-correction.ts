@@ -243,9 +243,9 @@ export interface StudentProfileSnapshotSource {
       fullName?: string | null;
       phone?: string | null;
       relationship?: string | null;
-      user?: { email?: string | null } | null;
       occupation?: string | null;
       address?: string | null;
+      user?: { email?: string | null } | null;
     } | null;
   }>;
 }
@@ -405,6 +405,78 @@ export function getLockedOneTimeCorrectionFields(
   return locked;
 }
 
+function createConflictError(message: string): Error & { statusCode: number } {
+  const err = new Error(message) as Error & { statusCode: number };
+  err.statusCode = 409;
+  return err;
+}
+
+function isPrismaUniqueConstraintError(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === "object" &&
+      (err as { code?: unknown }).code === "P2002",
+  );
+}
+
+async function findUserByEmailInsensitive(
+  tx: Prisma.TransactionClient,
+  email: string,
+) {
+  const normalized = email.trim().toLowerCase();
+  const userClient = tx.user as unknown as {
+    findFirst?: (args: unknown) => Promise<any>;
+    findUnique: (args: unknown) => Promise<any>;
+  };
+
+  if (typeof userClient.findFirst === "function") {
+    return userClient.findFirst({
+      where: { email: { equals: normalized, mode: "insensitive" } },
+      include: { guardianAccount: true },
+    });
+  }
+
+  return userClient.findUnique({
+    where: { email: normalized },
+    include: { guardianAccount: true },
+  });
+}
+
+async function findGuardianAccountByUserId(
+  tx: Prisma.TransactionClient,
+  userId: string,
+) {
+  const gaClient = tx.guardianAccount as unknown as {
+    findUnique?: (args: unknown) => Promise<any>;
+    findFirst: (args: unknown) => Promise<any>;
+  };
+
+  if (typeof gaClient.findUnique === "function") {
+    return gaClient.findUnique({
+      where: { userId },
+    });
+  }
+
+  return gaClient.findFirst({
+    where: { userId },
+  });
+}
+
+type ExistingGuardianLinkWithAccount = {
+  id: string;
+  relationship: string | null;
+  guardianAccount: {
+    id: string;
+    institutionId: string;
+    userId: string;
+    fullName: string;
+    phone: string;
+    occupation: string | null;
+    address: string | null;
+    user: { email: string | null } | null;
+  } | null;
+};
+
 async function upsertGuardianForStudentInTx(
   tx: Prisma.TransactionClient,
   params: {
@@ -417,6 +489,7 @@ async function upsertGuardianForStudentInTx(
     occupation?: string;
     address?: string;
     customRelationshipLabel?: string;
+    existingLinks?: ExistingGuardianLinkWithAccount[];
   },
 ) {
   const {
@@ -425,24 +498,43 @@ async function upsertGuardianForStudentInTx(
     targetRelationship,
     fullName,
     phone,
-    email,
     occupation,
     address,
     customRelationshipLabel,
   } = params;
+  const email = typeof params.email === "string" && params.email.trim()
+    ? params.email.trim().toLowerCase()
+    : undefined;
 
   if (!fullName && !phone && !email && !occupation && !address && !customRelationshipLabel) {
     return;
   }
 
-  const existingLinks = await tx.guardianLink.findMany({
-    where: { studentId, institutionId },
-    include: {
-      guardianAccount: {
-        include: { user: true },
+  const existingLinks =
+    params.existingLinks ??
+    (await tx.guardianLink.findMany({
+      where: { studentId, institutionId },
+      select: {
+        id: true,
+        relationship: true,
+        guardianAccount: {
+          select: {
+            id: true,
+            institutionId: true,
+            userId: true,
+            fullName: true,
+            phone: true,
+            occupation: true,
+            address: true,
+            user: {
+              select: {
+                email: true,
+              },
+            },
+          },
+        },
       },
-    },
-  });
+    }));
 
   const matchingLink =
     targetRelationship === "GUARDIAN"
@@ -463,21 +555,26 @@ async function upsertGuardianForStudentInTx(
     const nextName = fullName || ga.fullName;
     const nextPhone = phone || ga.phone;
 
-    if (email && email !== ga.user?.email) {
-      const emailOwner = await tx.user.findUnique({ where: { email } });
+    if (email && email !== String(ga.user?.email || "").trim().toLowerCase()) {
+      const emailOwner = await findUserByEmailInsensitive(tx, email);
       if (emailOwner && emailOwner.id !== ga.userId) {
-        const err = new Error(`Email "${email}" is already assigned to another account.`);
-        (err as { statusCode?: number }).statusCode = 409;
+        throw createConflictError(`Email "${email}" is already assigned to another account.`);
+      }
+      try {
+        await tx.user.update({
+          where: { id: ga.userId },
+          data: {
+            email,
+            fullName: nextName,
+            phone: nextPhone || null,
+          },
+        });
+      } catch (err) {
+        if (isPrismaUniqueConstraintError(err)) {
+          throw createConflictError(`Email "${email}" is already assigned to another account.`);
+        }
         throw err;
       }
-      await tx.user.update({
-        where: { id: ga.userId },
-        data: {
-          email,
-          fullName: nextName,
-          phone: nextPhone || null,
-        },
-      });
     } else if (fullName || phone) {
       await tx.user.update({
         where: { id: ga.userId },
@@ -510,21 +607,22 @@ async function upsertGuardianForStudentInTx(
 
   // No existing link for this relationship: find or create User + GuardianAccount + GuardianLink
   let guardianUser = email
-    ? await tx.user.findUnique({
-        where: { email },
-        include: { guardianAccount: true },
-      })
+    ? await findUserByEmailInsensitive(tx, email)
     : null;
 
   if (guardianUser && guardianUser.institutionId && guardianUser.institutionId !== institutionId) {
-    const conflictErr = new Error(
+    throw createConflictError(
       `Cannot link guardian: Account with email "${email}" belongs to another institution.`,
     );
-    (conflictErr as { statusCode?: number }).statusCode = 409;
-    throw conflictErr;
   }
 
   let guardianAccount = guardianUser?.guardianAccount ?? null;
+
+  if (guardianAccount && guardianAccount.institutionId && guardianAccount.institutionId !== institutionId) {
+    throw createConflictError(
+      "Cannot link guardian: Guardian account belongs to another institution.",
+    );
+  }
 
   if (!guardianUser && phone && fullName) {
     const existingGa = await tx.guardianAccount.findFirst({
@@ -541,45 +639,70 @@ async function upsertGuardianForStudentInTx(
     }
   }
 
+  let createdNewUser = false;
   if (!guardianUser) {
     const safeTag = targetRelationship.toLowerCase();
     const fallbackEmail =
       email ||
       `${safeTag}_${institutionId.slice(0, 8)}_${studentId.slice(0, 8)}_${Date.now().toString(36)}@guardian.internal`;
 
-    guardianUser = await tx.user.create({
-      data: {
-        institutionId,
-        email: fallbackEmail,
-        fullName: fullName || effectiveRelationLabel,
-        phone: phone || null,
-        role: "PARENT",
-        status: "INACTIVE",
-        isActive: false,
-        passwordHash: null,
-      },
-      include: { guardianAccount: true },
-    });
+    try {
+      guardianUser = await tx.user.create({
+        data: {
+          institutionId,
+          email: fallbackEmail,
+          fullName: fullName || effectiveRelationLabel,
+          phone: phone || null,
+          role: "PARENT",
+          status: "INACTIVE",
+          isActive: false,
+          passwordHash: null,
+        },
+        include: { guardianAccount: true },
+      });
+      createdNewUser = true;
+    } catch (err) {
+      if (isPrismaUniqueConstraintError(err)) {
+        throw createConflictError(
+          email
+            ? `Cannot link guardian: Account with email "${email}" already exists.`
+            : "Cannot create guardian account due to a duplicate account conflict.",
+        );
+      }
+      throw err;
+    }
+  }
+
+  if (!guardianAccount && !createdNewUser) {
+    guardianAccount = await findGuardianAccountByUserId(tx, guardianUser.id);
+    if (guardianAccount && guardianAccount.institutionId && guardianAccount.institutionId !== institutionId) {
+      throw createConflictError(
+        "Cannot link guardian: Guardian account belongs to another institution.",
+      );
+    }
   }
 
   if (!guardianAccount) {
-    guardianAccount = await tx.guardianAccount.findFirst({
-      where: { userId: guardianUser.id, institutionId },
-    });
-  }
-
-  if (!guardianAccount) {
-    guardianAccount = await tx.guardianAccount.create({
-      data: {
-        institutionId,
-        userId: guardianUser.id,
-        fullName: fullName || guardianUser.fullName || effectiveRelationLabel,
-        phone: phone || guardianUser.phone || "",
-        relationship: effectiveRelationLabel,
-        ...(occupation ? { occupation } : {}),
-        ...(address ? { address } : {}),
-      },
-    });
+    try {
+      guardianAccount = await tx.guardianAccount.create({
+        data: {
+          institutionId,
+          userId: guardianUser.id,
+          fullName: fullName || guardianUser.fullName || effectiveRelationLabel,
+          phone: phone || guardianUser.phone || "",
+          relationship: effectiveRelationLabel,
+          ...(occupation ? { occupation } : {}),
+          ...(address ? { address } : {}),
+        },
+      });
+    } catch (err) {
+      if (isPrismaUniqueConstraintError(err)) {
+        throw createConflictError(
+          "Cannot create guardian account: A guardian account already exists for this user.",
+        );
+      }
+      throw err;
+    }
   }
 
   await tx.guardianLink.upsert({
@@ -625,6 +748,7 @@ export async function applyProfileCorrectionInTransaction(
 
   const student = await tx.student.findFirst({
     where: { userId: requestUserId, institutionId },
+    select: { id: true },
   });
 
   if (!student) {
@@ -632,6 +756,7 @@ export async function applyProfileCorrectionInTransaction(
   }
 
   const studentUpdate: Prisma.StudentUpdateInput = {};
+  const userUpdate: Prisma.UserUpdateInput = {};
 
   if (typeof normalizedRaw.proposedBloodGroup === "string" && normalizedRaw.proposedBloodGroup.trim()) {
     const bg = normalizeBloodGroup(normalizedRaw.proposedBloodGroup);
@@ -641,10 +766,7 @@ export async function applyProfileCorrectionInTransaction(
   if (typeof normalizedRaw.proposedPhone === "string" && normalizedRaw.proposedPhone.trim()) {
     const nextPhone = normalizedRaw.proposedPhone.trim();
     studentUpdate.phone = nextPhone;
-    await tx.user.update({
-      where: { id: requestUserId },
-      data: { phone: nextPhone },
-    });
+    userUpdate.phone = nextPhone;
   }
 
   if (typeof normalizedRaw.proposedEmergencyPhone === "string" && normalizedRaw.proposedEmergencyPhone.trim()) {
@@ -661,7 +783,21 @@ export async function applyProfileCorrectionInTransaction(
     studentUpdate.category = normalizedRaw.proposedCategory.trim();
   }
 
-  if (typeof normalizedRaw.proposedDepartment === "string" && normalizedRaw.proposedDepartment.trim()) {
+  let departmentId: string | undefined;
+  if (typeof normalizedRaw.proposedDepartmentId === "string" && normalizedRaw.proposedDepartmentId.trim()) {
+    const department = await tx.department.findFirst({
+      where: {
+        id: normalizedRaw.proposedDepartmentId.trim(),
+        institutionId,
+        status: "ACTIVE",
+      },
+      select: { id: true },
+    });
+    if (!department) {
+      throw new Error("Requested department does not exist in this institution.");
+    }
+    departmentId = department.id;
+  } else if (typeof normalizedRaw.proposedDepartment === "string" && normalizedRaw.proposedDepartment.trim()) {
     const departments = await tx.department.findMany({
       where: {
         institutionId,
@@ -678,10 +814,13 @@ export async function applyProfileCorrectionInTransaction(
           : "Requested department name is ambiguous. Please contact your Institution Admin.",
       );
     }
+    departmentId = departments[0].id;
+  }
+  if (departmentId) {
     studentUpdate.currentDepartment = {
       connect: {
         id_institutionId: {
-          id: departments[0].id,
+          id: departmentId,
           institutionId,
         },
       },
@@ -705,18 +844,27 @@ export async function applyProfileCorrectionInTransaction(
     if (!isValidEmail(nextEmail)) {
       throw new Error("Invalid student email address.");
     }
-    const existingOwner = await tx.user.findUnique({ where: { email: nextEmail } });
+    const existingOwner = await findUserByEmailInsensitive(tx, nextEmail);
     if (existingOwner && existingOwner.id !== requestUserId) {
-      const err = new Error(`Email "${nextEmail}" is already in use by another account.`);
-      (err as { statusCode?: number }).statusCode = 409;
-      throw err;
+      throw createConflictError(`Email "${nextEmail}" is already in use by another account.`);
     }
-    await tx.user.update({
-      where: { id: requestUserId },
-      data: { email: nextEmail },
-    });
+    userUpdate.email = nextEmail;
     studentUpdate.email = nextEmail;
     studentUpdate.institutionalEmail = nextEmail;
+  }
+
+  if (Object.keys(userUpdate).length > 0) {
+    try {
+      await tx.user.update({
+        where: { id: requestUserId },
+        data: userUpdate,
+      });
+    } catch (err) {
+      if (isPrismaUniqueConstraintError(err)) {
+        throw createConflictError("Email is already in use by another account.");
+      }
+      throw err;
+    }
   }
 
   if (Object.keys(studentUpdate).length > 0) {
@@ -726,32 +874,21 @@ export async function applyProfileCorrectionInTransaction(
     });
   }
 
-  await upsertGuardianForStudentInTx(tx, {
-    institutionId,
-    studentId: student.id,
-    targetRelationship: "FATHER",
+  const fatherInput = {
     fullName: typeof normalizedRaw.proposedFatherName === "string" ? normalizedRaw.proposedFatherName.trim() : undefined,
     phone: typeof normalizedRaw.proposedFatherPhone === "string" ? normalizedRaw.proposedFatherPhone.trim() : undefined,
     email: typeof normalizedRaw.proposedFatherEmail === "string" ? normalizedRaw.proposedFatherEmail.trim().toLowerCase() : undefined,
     occupation: typeof normalizedRaw.proposedFatherOccupation === "string" ? normalizedRaw.proposedFatherOccupation.trim() : undefined,
     address: typeof normalizedRaw.proposedFatherAddress === "string" ? normalizedRaw.proposedFatherAddress.trim() : undefined,
-  });
-
-  await upsertGuardianForStudentInTx(tx, {
-    institutionId,
-    studentId: student.id,
-    targetRelationship: "MOTHER",
+  };
+  const motherInput = {
     fullName: typeof normalizedRaw.proposedMotherName === "string" ? normalizedRaw.proposedMotherName.trim() : undefined,
     phone: typeof normalizedRaw.proposedMotherPhone === "string" ? normalizedRaw.proposedMotherPhone.trim() : undefined,
     email: typeof normalizedRaw.proposedMotherEmail === "string" ? normalizedRaw.proposedMotherEmail.trim().toLowerCase() : undefined,
     occupation: typeof normalizedRaw.proposedMotherOccupation === "string" ? normalizedRaw.proposedMotherOccupation.trim() : undefined,
     address: typeof normalizedRaw.proposedMotherAddress === "string" ? normalizedRaw.proposedMotherAddress.trim() : undefined,
-  });
-
-  await upsertGuardianForStudentInTx(tx, {
-    institutionId,
-    studentId: student.id,
-    targetRelationship: "GUARDIAN",
+  };
+  const guardianInput = {
     fullName: typeof normalizedRaw.proposedGuardianName === "string" ? normalizedRaw.proposedGuardianName.trim() : undefined,
     phone: typeof normalizedRaw.proposedGuardianPhone === "string" ? normalizedRaw.proposedGuardianPhone.trim() : undefined,
     email: typeof normalizedRaw.proposedGuardianEmail === "string" ? normalizedRaw.proposedGuardianEmail.trim().toLowerCase() : undefined,
@@ -759,6 +896,67 @@ export async function applyProfileCorrectionInTransaction(
       typeof normalizedRaw.proposedGuardianRelationship === "string"
         ? normalizedRaw.proposedGuardianRelationship.trim()
         : undefined,
+  };
+
+  const hasGuardianUpdates =
+    Boolean(fatherInput.fullName || fatherInput.phone || fatherInput.email || fatherInput.occupation || fatherInput.address) ||
+    Boolean(motherInput.fullName || motherInput.phone || motherInput.email || motherInput.occupation || motherInput.address) ||
+    Boolean(
+      guardianInput.fullName ||
+        guardianInput.phone ||
+        guardianInput.email ||
+        guardianInput.customRelationshipLabel,
+    );
+
+  // Fetch existing guardian links once per transaction instead of once per parent/guardian section.
+  const existingLinks = hasGuardianUpdates
+    ? await tx.guardianLink.findMany({
+        where: { studentId: student.id, institutionId },
+        select: {
+          id: true,
+          relationship: true,
+          guardianAccount: {
+            select: {
+              id: true,
+              institutionId: true,
+              userId: true,
+              fullName: true,
+              phone: true,
+              occupation: true,
+              address: true,
+              user: {
+                select: {
+                  email: true,
+                },
+              },
+            },
+          },
+        },
+      })
+    : undefined;
+
+  await upsertGuardianForStudentInTx(tx, {
+    institutionId,
+    studentId: student.id,
+    targetRelationship: "FATHER",
+    ...fatherInput,
+    existingLinks,
+  });
+
+  await upsertGuardianForStudentInTx(tx, {
+    institutionId,
+    studentId: student.id,
+    targetRelationship: "MOTHER",
+    ...motherInput,
+    existingLinks,
+  });
+
+  await upsertGuardianForStudentInTx(tx, {
+    institutionId,
+    studentId: student.id,
+    targetRelationship: "GUARDIAN",
+    ...guardianInput,
+    existingLinks,
   });
 
   return { studentId: student.id, updatedFields: Object.keys(studentUpdate) };

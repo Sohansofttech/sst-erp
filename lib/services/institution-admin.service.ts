@@ -21,6 +21,7 @@ import {
 } from "@/lib/fees/schema-capabilities";
 import { issueReceiptForPayment } from "./fee-receipt.service";
 import { assertUserRegistrationCapacity } from "@/lib/billing/user-capacity";
+import { buildFeeInvoiceScopeWhere } from "@/lib/services/fee-collection.service";
 import {
   applyProfileCorrectionInTransaction,
   parseProfileCorrectionSummary,
@@ -5720,18 +5721,7 @@ export async function getIssuedCertificates(institutionId: string) {
 export async function getFeeInvoices(institutionId: string, studentId?: string, divisionId?: string) {
   try {
     const invoices = await db.feeInvoice.findMany({
-      where: {
-        institutionId,
-        ...(studentId ? { studentId } : {}),
-        ...(divisionId
-          ? {
-              OR: [
-                { divisionId },
-                { divisionId: null, student: { currentDivisionId: divisionId } },
-              ],
-            }
-          : {}),
-      },
+      where: buildFeeInvoiceScopeWhere(institutionId, studentId, divisionId),
       // Explicit legacy-safe select. Using `include`/no-select would make Prisma
       // request the Stage-1 columns (fee_invoices.academicYearId,
       // fee_payments.paymentDate, fee_receipts.amountInWords, …) and fail with
@@ -5875,6 +5865,67 @@ export async function createFeeInvoice(
   return invoice;
 }
 
+const FEE_ACTOR_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function sanitizeFeeActorDisplayName(
+  ...candidates: Array<string | null | undefined>
+): string | null {
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string") continue;
+    const trimmed = candidate.trim();
+    if (!trimmed) continue;
+    if (trimmed.toLowerCase() === "admin") continue;
+    if (FEE_ACTOR_UUID_RE.test(trimmed)) continue;
+    return trimmed.slice(0, 120);
+  }
+  return null;
+}
+
+async function resolveFeeActorDisplayName(
+  client: any,
+  institutionId: string,
+  actorUserId?: string | null,
+  fallbackDisplayName?: string | null
+): Promise<string | null> {
+  if (actorUserId) {
+    try {
+      let userRow: { fullName?: string | null; name?: string | null } | null = null;
+      if (typeof client?.user?.findFirst === "function") {
+        userRow = await client.user.findFirst({
+          where: {
+            id: actorUserId,
+            OR: [{ institutionId }, { role: "SUPER_ADMIN" }],
+          },
+          select: { name: true, fullName: true },
+        });
+      } else if (typeof client?.user?.findUnique === "function") {
+        userRow = await client.user.findUnique({
+          where: { id: actorUserId },
+          select: { name: true, fullName: true },
+        });
+      }
+      const fromUser = sanitizeFeeActorDisplayName(userRow?.fullName, userRow?.name);
+      if (fromUser) return fromUser;
+
+      if (typeof client?.staff?.findFirst === "function") {
+        const staffRow = await client.staff.findFirst({
+          where: { userId: actorUserId, institutionId },
+          select: { fullName: true, firstName: true, lastName: true },
+        });
+        const fromStaff = sanitizeFeeActorDisplayName(
+          staffRow?.fullName,
+          [staffRow?.firstName, staffRow?.lastName].filter(Boolean).join(" ")
+        );
+        if (fromStaff) return fromStaff;
+      }
+    } catch {
+      // Fall back safely to authenticated server context if staff/user lookup is mocked
+    }
+  }
+  return sanitizeFeeActorDisplayName(fallbackDisplayName);
+}
+
 export async function recordFeePayment(
   institutionId: string,
   data: {
@@ -5884,6 +5935,7 @@ export async function recordFeePayment(
     paymentMethod: string;
     transactionRef: string;
     actorUserId?: string;
+    actorDisplayName?: string;
     remarks?: string;
     terminalId?: string;
     cardNetwork?: string;
@@ -5935,18 +5987,55 @@ export async function recordFeePayment(
         throw new Error(`Invoice ${invoice.invoiceNumber || data.invoiceId} is not eligible for collection.`);
       }
 
+      if (data.idempotencyKey) {
+        const idempotentTx = await tx.feePayment.findFirst({
+          where: {
+            institutionId,
+            invoiceId: invoice.id,
+            gatewayOrderId: data.idempotencyKey,
+          },
+          select: LEGACY_FEE_PAYMENT_SELECT,
+        });
+        if (
+          idempotentTx &&
+          idempotentTx.gatewayOrderId === data.idempotencyKey &&
+          idempotentTx.invoiceId === invoice.id
+        ) {
+          const existingReceipt = await tx.feeReceipt.findUnique({
+            where: { feePaymentId: idempotentTx.id },
+            select: LEGACY_FEE_RECEIPT_SELECT,
+          });
+          const collectorName = await resolveFeeActorDisplayName(
+            tx,
+            institutionId,
+            data.actorUserId,
+            data.actorDisplayName
+          );
+          return {
+            payment: idempotentTx,
+            receipt: existingReceipt,
+            status: idempotentTx.status,
+            studentId: invoice.studentId,
+            invoiceTitle: invoice.title,
+            invoiceNumber: invoice.invoiceNumber,
+            previousPaid: invoice.paidAmount,
+            remainingBalance: invoice.outstandingAmount,
+            collectorName,
+            alreadyProcessed: true,
+          };
+        }
+      }
+
       if (invoice.status === "PAID" || invoice.outstandingAmount <= 0) {
         throw new Error(`Invoice ${invoice.invoiceNumber || data.invoiceId} is already fully settled.`);
       }
 
-      const collector =
-        data.actorUserId && typeof (tx as any).user?.findUnique === "function"
-          ? await (tx as any).user.findUnique({
-              where: { id: data.actorUserId },
-              select: { name: true, fullName: true },
-            })
-          : null;
-      const collectorName = collector?.fullName || collector?.name || null;
+      const collectorName = await resolveFeeActorDisplayName(
+        tx,
+        institutionId,
+        data.actorUserId,
+        data.actorDisplayName
+      );
 
       const validated = validateOfflinePaymentInput({
         paymentMethod: data.paymentMethod,
@@ -5954,6 +6043,7 @@ export async function recordFeePayment(
         outstandingAmount: invoice.outstandingAmount,
         transactionRef: data.transactionRef,
         confirmed: data.confirmed,
+        idempotencyKey: data.idempotencyKey,
         remarks: data.remarks,
         terminalId: data.terminalId,
         cardNetwork: data.cardNetwork,
@@ -6038,7 +6128,8 @@ export async function recordFeePayment(
         if (typeof (tx as any).$executeRaw === "function") {
           await recordAuditLog(tx, {
             institutionId,
-            userId: data.actorUserId || "admin",
+            userId: data.actorUserId || null,
+            actorUserId: data.actorUserId || null,
             action: "OFFLINE_FEE_PAYMENT_PENDING",
             entityType: "FEE_PAYMENT",
             entityId: payment.id,
@@ -6052,6 +6143,7 @@ export async function recordFeePayment(
               remarks: data.remarks || null,
               methodDetails: data.methodDetails || null,
               cashierUserId: data.actorUserId || null,
+              generatedByName: collectorName,
             }),
           });
         }
@@ -6079,10 +6171,15 @@ export async function recordFeePayment(
         generatedByName: collectorName,
       });
 
-      const previousPaid = invoice.paidAmount;
-      const newPaid = Math.min(invoice.totalAmount, previousPaid + data.amount);
-      const newOutstanding = Math.max(0, invoice.totalAmount - newPaid);
-      const newStatus = newOutstanding === 0 ? "PAID" : "PARTIAL";
+      const totalPaise = Math.round(Number(invoice.totalAmount) * 100);
+      const previousPaidPaise = Math.round(Number(invoice.paidAmount) * 100);
+      const paymentPaise = Math.round(Number(data.amount) * 100);
+      const newPaidPaise = Math.min(totalPaise, previousPaidPaise + paymentPaise);
+      const newOutstandingPaise = Math.max(0, totalPaise - newPaidPaise);
+      const previousPaid = previousPaidPaise / 100;
+      const newPaid = newPaidPaise / 100;
+      const newOutstanding = newOutstandingPaise / 100;
+      const newStatus = newOutstandingPaise === 0 ? "PAID" : "PARTIAL";
 
       await tx.feeInvoice.update({
         where: { id: data.invoiceId },
@@ -6097,7 +6194,8 @@ export async function recordFeePayment(
       if (typeof (tx as any).$executeRaw === "function") {
         await recordAuditLog(tx, {
           institutionId,
-          userId: data.actorUserId || "admin",
+          userId: data.actorUserId || null,
+          actorUserId: data.actorUserId || null,
           action: "OFFLINE_FEE_PAYMENT_CONFIRMED",
           entityType: "FEE_PAYMENT",
           entityId: payment.id,
@@ -6117,6 +6215,7 @@ export async function recordFeePayment(
             cardNetwork: data.cardNetwork || null,
             authCode: data.authCode || null,
             cashierUserId: data.actorUserId || null,
+            generatedByName: collectorName,
           }),
         });
       }
@@ -6135,13 +6234,17 @@ export async function recordFeePayment(
       };
     }).then(async (result) => {
       if (!result.alreadyProcessed && result.status === "SUCCESS" && result.receipt) {
-        await notifyStudentAndParents({
-          institutionId,
-          studentIds: [result.studentId],
-          title: `Fee Payment Confirmed: ${result.receipt.receiptNumber}`,
-          message: `Payment of ₹${Number(data.amount).toLocaleString("en-IN")} for ${result.invoiceTitle} (${data.paymentMethod}) has been recorded. Receipt ${result.receipt.receiptNumber} generated.`,
-          category: "FEE",
-        });
+        try {
+          await notifyStudentAndParents({
+            institutionId,
+            studentIds: [result.studentId],
+            title: `Fee Payment Confirmed: ${result.receipt.receiptNumber}`,
+            message: `Payment of ₹${Number(data.amount).toLocaleString("en-IN")} for ${result.invoiceTitle} (${data.paymentMethod}) has been recorded. Receipt ${result.receipt.receiptNumber} generated.`,
+            category: "FEE",
+          });
+        } catch (notifyErr) {
+          console.warn("[recordFeePayment] Notification dispatch warning:", notifyErr);
+        }
       }
       return {
         payment: result.payment,
@@ -6170,6 +6273,7 @@ export async function verifyOfflineFeePayment(
   data: {
     paymentId: string;
     actorUserId?: string;
+    actorDisplayName?: string;
     verificationReference: string;
     remarks?: string;
     verifiedAt?: string | Date;
@@ -6282,6 +6386,13 @@ export async function verifyOfflineFeePayment(
       );
     }
 
+    const verifierName = await resolveFeeActorDisplayName(
+      tx,
+      institutionId,
+      data.actorUserId,
+      data.actorDisplayName
+    );
+
     const verifiedAt = data.verifiedAt ? new Date(data.verifiedAt) : new Date();
     const updatedPayment = await tx.feePayment.update({
       where: { id: payment.id },
@@ -6293,6 +6404,8 @@ export async function verifyOfflineFeePayment(
           ? {
               paymentDate: verifiedAt,
               paymentSource: "OFFLINE_VERIFIED",
+              ...(data.actorUserId ? { collectedByUserId: data.actorUserId } : {}),
+              ...(verifierName ? { collectedByName: verifierName } : {}),
               remarks: data.remarks || undefined,
             }
           : {}),
@@ -6300,10 +6413,15 @@ export async function verifyOfflineFeePayment(
       select: LEGACY_FEE_PAYMENT_SELECT,
     });
 
-    const previousPaid = invoice.paidAmount;
-    const newPaid = Math.min(invoice.totalAmount, previousPaid + amount);
-    const newOutstanding = Math.max(0, invoice.totalAmount - newPaid);
-    const newStatus = newOutstanding === 0 ? "PAID" : "PARTIAL";
+    const totalPaise = Math.round(Number(invoice.totalAmount) * 100);
+    const previousPaidPaise = Math.round(Number(invoice.paidAmount) * 100);
+    const paymentPaise = Math.round(Number(amount) * 100);
+    const newPaidPaise = Math.min(totalPaise, previousPaidPaise + paymentPaise);
+    const newOutstandingPaise = Math.max(0, totalPaise - newPaidPaise);
+    const previousPaid = previousPaidPaise / 100;
+    const newPaid = newPaidPaise / 100;
+    const newOutstanding = newOutstandingPaise / 100;
+    const newStatus = newOutstandingPaise === 0 ? "PAID" : "PARTIAL";
 
     await tx.feeInvoice.update({
       where: { id: invoice.id },
@@ -6322,13 +6440,14 @@ export async function verifyOfflineFeePayment(
       amountPaid: amount,
       paymentMode: updatedPayment.paymentMethod,
       issuedAt: verifiedAt,
-      generatedByName: "Offline Verification",
+      generatedByName: verifierName,
     });
 
     if (typeof (tx as any).$executeRaw === "function") {
       await recordAuditLog(tx, {
         institutionId,
-        userId: data.actorUserId || "admin",
+        userId: data.actorUserId || null,
+        actorUserId: data.actorUserId || null,
         action: "OFFLINE_FEE_PAYMENT_CONFIRMED",
         entityType: "FEE_PAYMENT",
         entityId: payment.id,
@@ -6345,6 +6464,7 @@ export async function verifyOfflineFeePayment(
           verificationReference,
           remarks: data.remarks || null,
           verifiedByUserId: data.actorUserId || null,
+          generatedByName: verifierName,
         }),
       });
     }
@@ -7724,7 +7844,7 @@ export async function getHostelBlocks(institutionId: string) {
     const blocks = await db.hostelBlock.findMany({
       where: { institutionId },
       include: {
-        warden: { select: { id: true, fullName: true, email: true, phone: true } },
+        warden: { select: { id: true, institutionId: true, fullName: true, email: true, phone: true } },
         rooms: {
           include: {
             beds: {
@@ -7741,6 +7861,15 @@ export async function getHostelBlocks(institutionId: string) {
     });
     return blocks.map((block) => ({
       ...block,
+      // The legacy FK is not composite; never expose a user from another tenant if bad data exists.
+      warden: block.warden?.institutionId === institutionId
+        ? {
+            id: block.warden.id,
+            fullName: block.warden.fullName,
+            email: block.warden.email,
+            phone: block.warden.phone,
+          }
+        : null,
       rooms: block.rooms.map((room) => ({
         ...room,
         occupiedBeds: room.beds.filter((b) => b.status === "OCCUPIED").length,
@@ -10242,48 +10371,54 @@ export async function processApprovalRequest(
     );
   }
 
-  const updatedReq = await db.$transaction(async (tx) => {
-    const claim = await tx.approvalRequest.updateMany({
-      where: { id: requestId, institutionId, status: "PENDING" },
-      data: {
-        status,
-        adminRemarks,
-        reviewedByUserId: reviewerUserId,
-        reviewedAt: new Date(),
-      },
-    });
-    if (claim.count === 0) {
-      throw new Error(
-        `Cannot decide request ${requestId}: status is already processed.`
-      );
-    }
-
-    const reqRow = await tx.approvalRequest.findFirst({
-      where: { id: requestId, institutionId },
-    });
-
-    if (reqRow && reqRow.requestType === "RESOURCE_BOOKING") {
-      try {
-        const payload = JSON.parse(reqRow.requestedDataJson || "{}");
-        if (payload.bookingId) {
-          await tx.resourceBooking.updateMany({
-            where: { id: payload.bookingId, institutionId },
-            data: { status },
-          });
-        }
-      } catch {}
-    }
-
-    if (reqRow && status === "APPROVED" && reqRow.requestType === "PROFILE_CORRECTION") {
-      await applyProfileCorrectionInTransaction(tx, {
-        institutionId,
-        requestUserId: reqRow.userId,
-        requestedDataJson: reqRow.requestedDataJson,
+  const reviewedAt = new Date();
+  const updatedReq = await db.$transaction(
+    async (tx) => {
+      const claim = await tx.approvalRequest.updateMany({
+        where: { id: requestId, institutionId, status: "PENDING" },
+        data: {
+          status,
+          adminRemarks,
+          reviewedByUserId: reviewerUserId,
+          reviewedAt,
+        },
       });
-    }
+      if (claim.count === 0) {
+        throw new Error(
+          `Cannot decide request ${requestId}: status is already processed.`
+        );
+      }
 
-    return reqRow;
-  });
+      if (existingReq.requestType === "RESOURCE_BOOKING") {
+        try {
+          const payload = JSON.parse(existingReq.requestedDataJson || "{}");
+          if (payload.bookingId) {
+            await tx.resourceBooking.updateMany({
+              where: { id: payload.bookingId, institutionId },
+              data: { status },
+            });
+          }
+        } catch {}
+      }
+
+      if (status === "APPROVED" && existingReq.requestType === "PROFILE_CORRECTION") {
+        await applyProfileCorrectionInTransaction(tx, {
+          institutionId,
+          requestUserId: existingReq.userId,
+          requestedDataJson: existingReq.requestedDataJson,
+        });
+      }
+
+      return {
+        ...existingReq,
+        status,
+        adminRemarks: adminRemarks ?? existingReq.adminRemarks,
+        reviewedByUserId: reviewerUserId ?? existingReq.reviewedByUserId,
+        reviewedAt,
+      };
+    },
+    { maxWait: 5000, timeout: 15000 }
+  );
 
   if (updatedReq?.userId) {
     try {

@@ -508,12 +508,15 @@ export interface ResultEntry {
   institutionId: string
   academicYearId: string
   teacherId: string
+  examScheduleId?: string
   examName: string
+  semester?: number
   classId: string
   className: string
   sectionId: string
   section: string
   subjectId: string
+  subjectCode?: string
   subjectName: string
   maxTheoryMarks: number
   maxPracticalMarks: number
@@ -613,6 +616,7 @@ export interface LogBookEntry {
   teachingMethod:
     | "Lecture"
     | "Lab Demo"
+    | "Lab Demonstration"
     | "Interactive"
     | "Activity"
     | "Assessment"
@@ -854,4 +858,176 @@ export interface TeacherDashboardData {
   announcements: Announcement[]
   notifications: NotificationItem[]
 }
+
+// ---------------------------------------------------------------------------
+// 16. Section-Level Result Compilation, HoD Approval & Report Cards
+// ---------------------------------------------------------------------------
+export type SectionResultStatus =
+  | "draft"
+  | "submitted"
+  | "returned"
+  | "approved"
+  | "published"
+  | "locked"
+
+export interface SectionSubjectStatus {
+  subjectId: string
+  subjectCode: string
+  subjectName: string
+  credits: number
+  teacherName: string
+  resultEntryId: string
+  maxTheoryMarks: number
+  maxPracticalMarks: number
+  maxTotalMarks: number
+  enteredCount: number
+  totalStudents: number
+  entryStatus: ApprovalStatus
+  publicationStatus: "draft" | "published" | "locked"
+  averageMarks: number | null
+  passRate: number | null
+  highestMarks: number | null
+}
+
+export interface SectionStudentSubjectMark {
+  subjectId: string
+  subjectCode: string
+  subjectName: string
+  credits: number
+  theoryMarks: number | null
+  practicalMarks: number | null
+  maxTheoryMarks: number
+  maxPracticalMarks: number
+  totalMarks: number | null
+  maxMarks: number
+  percentage: number | null
+  grade: string
+  gradePoint: number
+  isAbsent: boolean
+  isPassed: boolean
+  remarks?: string
+}
+
+export interface SectionStudentCompiledRow {
+  studentId: string
+  rollNo: string
+  admissionNo: string
+  fullName: string
+  attendancePercent: number | null
+  attendancePresentDays?: number
+  attendanceTotalDays?: number
+  subjectMarks: SectionStudentSubjectMark[]
+  obtainedTotal: number
+  maxTotal: number
+  overallPercentage: number
+  overallGrade: string
+  sgpa: number
+  resultStatus: "PASS" | "NEEDS_REVIEW" | "FAIL" | "INCOMPLETE"
+  rank: number | null
+  standingTag: StandingTag
+  classTeacherRemark: string
+}
+
+export interface SectionResultAuditEntry {
+  id: string
+  timestamp: string
+  actorId: string
+  actorName: string
+  actorRole: string
+  action: string
+  previousStatus?: string
+  newStatus: string
+  note?: string
+}
+
+export interface SectionExamOption {
+  examScheduleId: string
+  examName: string
+  examType: string
+  semester: number
+  startDate: string
+  endDate: string
+  isSchedulePublished: boolean
+}
+
+export interface SectionResultCompilation {
+  key: string
+  institutionId: string
+  academicYearId: string
+  academicYearName: string
+  examScheduleId: string
+  examName: string
+  examType: string
+  semester: number
+  classId: string
+  className: string
+  sectionId: string
+  section: string
+  status: SectionResultStatus
+  overallNote?: string
+  hodRemarks?: string
+  submittedAt?: string
+  submittedBy?: string
+  submittedByUserId?: string
+  reviewedAt?: string
+  reviewedBy?: string
+  publishedAt?: string
+  publishedBy?: string
+  lockedAt?: string
+  subjects: SectionSubjectStatus[]
+  students: SectionStudentCompiledRow[]
+  summary: {
+    totalStudents: number
+    evaluatedStudents: number
+    passedStudents: number
+    failedStudents: number
+    incompleteStudents: number
+    passRate: number
+    classAveragePercent: number
+    subjectsReadyCount: number
+    totalSubjectsCount: number
+  }
+  auditLog: SectionResultAuditEntry[]
+}
+
+export interface StudentReportCard {
+  id: string
+  examScheduleId: string
+  examName: string
+  examType: string
+  academicYearName: string
+  className: string
+  section: string
+  semester: number
+  status: "published" | "locked"
+  publishedAt: string
+  student: {
+    id: string
+    fullName: string
+    rollNumber: string
+    admissionNumber: string
+  }
+  attendance: {
+    presentDays: number
+    totalDays: number
+    percentage: number | null
+  }
+  subjects: SectionStudentSubjectMark[]
+  totals: {
+    obtainedMarks: number
+    maxMarks: number
+    percentage: number
+    overallGrade: string
+    sgpa: number
+    resultStatus: "PASS" | "NEEDS_REVIEW" | "FAIL" | "INCOMPLETE"
+    rank: number | null
+    sectionSize: number
+  }
+  standingTag: StandingTag
+  classTeacherRemark: string
+  classTeacherName: string
+  hodName: string
+  hodRemarks?: string
+}
+
 

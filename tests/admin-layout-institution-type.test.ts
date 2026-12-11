@@ -1,0 +1,140 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { resolveAdminGateViewState } from "../lib/admin/admin-layout-state";
+import { isAdminPathAllowed, isGatedAdminPath } from "../lib/institution-type-config";
+import { canAccessAdminPage, isAdminPortalRole, PERMISSIONS } from "../lib/security/rbac";
+
+test("renders loading state while institution profile is loading on a gated path", () => {
+  const state = resolveAdminGateViewState({
+    gatedPath: true,
+    isProfileLoading: true,
+    profileStatus: "loading",
+    profileError: null,
+    institutionKind: null,
+    pathAllowed: false,
+  });
+  assert.equal(state, "loading");
+});
+
+test("distinguishes 401 authentication failure from missing institution type", () => {
+  const state = resolveAdminGateViewState({
+    gatedPath: true,
+    isProfileLoading: false,
+    profileStatus: "unauthenticated",
+    profileError: "Your session has expired or is not authenticated. Please log in again.",
+    institutionKind: null,
+    pathAllowed: false,
+  });
+  assert.equal(state, "auth_required");
+});
+
+test("distinguishes 403 forbidden / temporary password enforcement from missing institution type", () => {
+  const state = resolveAdminGateViewState({
+    gatedPath: true,
+    isProfileLoading: false,
+    profileStatus: "forbidden",
+    profileError:
+      "Password change required: You must change your temporary password before accessing admin features.",
+    institutionKind: null,
+    pathAllowed: false,
+  });
+  assert.equal(state, "forbidden");
+});
+
+test("distinguishes 500 or network API failure from missing institution type", () => {
+  const state = resolveAdminGateViewState({
+    gatedPath: true,
+    isProfileLoading: false,
+    profileStatus: "error",
+    profileError: "Failed to load institution settings from server.",
+    institutionKind: null,
+    pathAllowed: false,
+  });
+  assert.equal(state, "api_error");
+});
+
+test("shows missing_institution_type only when profile loaded cleanly without a type", () => {
+  const state = resolveAdminGateViewState({
+    gatedPath: true,
+    isProfileLoading: false,
+    profileStatus: "ready",
+    profileError: null,
+    institutionKind: null,
+    pathAllowed: false,
+  });
+  assert.equal(state, "missing_institution_type");
+});
+
+test("allows Hostel Warden on /admin/hostel when institution type is COLLEGE", () => {
+  const gatedPath = isGatedAdminPath("/admin/hostel");
+  const pathAllowed = isAdminPathAllowed("COLLEGE", "/admin/hostel");
+  assert.equal(gatedPath, true);
+  assert.equal(pathAllowed, true);
+  assert.equal(isAdminPortalRole("HOSTEL_WARDEN"), true);
+  assert.equal(canAccessAdminPage("HOSTEL_WARDEN", [PERMISSIONS.HOSTEL_READ], "/admin/hostel"), true);
+
+  const state = resolveAdminGateViewState({
+    gatedPath,
+    isProfileLoading: false,
+    profileStatus: "ready",
+    profileError: null,
+    institutionKind: "COLLEGE",
+    pathAllowed,
+  });
+  assert.equal(state, "render_children");
+});
+
+test("blocks /admin/hostel for ACADEMY institution type", () => {
+  const gatedPath = isGatedAdminPath("/admin/hostel");
+  const pathAllowed = isAdminPathAllowed("ACADEMY", "/admin/hostel");
+  assert.equal(gatedPath, true);
+  assert.equal(pathAllowed, false);
+
+  const state = resolveAdminGateViewState({
+    gatedPath,
+    isProfileLoading: false,
+    profileStatus: "ready",
+    profileError: null,
+    institutionKind: "ACADEMY",
+    pathAllowed,
+  });
+  assert.equal(state, "module_not_allowed");
+});
+
+test("non-gated admin routes render children without waiting on gated institution type", () => {
+  const state = resolveAdminGateViewState({
+    gatedPath: false,
+    isProfileLoading: false,
+    profileStatus: "ready",
+    profileError: null,
+    institutionKind: null,
+    pathAllowed: true,
+  });
+  assert.equal(state, "render_children");
+});
+
+test("store.tsx fetches institution profile on both /admin and /admin/* and tracks profileStatus", () => {
+  const storePath = path.join(process.cwd(), "lib/store.tsx");
+  const storeSrc = fs.readFileSync(storePath, "utf8");
+  assert.match(storeSrc, /pathname === "\/admin" \|\| pathname\.startsWith\("\/admin\/"\)/);
+  assert.match(storeSrc, /res\.status === 403/);
+  assert.match(storeSrc, /setProfileStatus\("forbidden"\)/);
+  assert.match(storeSrc, /setProfileStatus\("unauthenticated"\)/);
+  assert.match(storeSrc, /setProfileStatus\("error"\)/);
+  assert.match(storeSrc, /setProfileStatus\("ready"\)/);
+});
+
+test("GET /api/admin/settings allows departmental roles while POST stays full-admin only", () => {
+  const settingsRoutePath = path.join(process.cwd(), "app/api/admin/settings/route.ts");
+  const settingsSrc = fs.readFileSync(settingsRoutePath, "utf8");
+  const getSection = settingsSrc.slice(
+    settingsSrc.indexOf("export async function GET"),
+    settingsSrc.indexOf("export async function POST"),
+  );
+  const postSection = settingsSrc.slice(settingsSrc.indexOf("export async function POST"));
+
+  assert.match(getSection, /allowedRoles:\s*\[\.\.\.ADMIN_PORTAL_ROLES\]/);
+  assert.doesNotMatch(postSection, /allowedRoles/);
+});

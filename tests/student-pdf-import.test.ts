@@ -3,7 +3,9 @@ import { test } from "node:test";
 import PDFDocument from "pdfkit";
 import { parseStudentPdf, type PdfStudentRow } from "../lib/student-pdf-import";
 import { classifyPdfStudents, getPdfStudentImportSchemaIssue, importPdfStudents } from "../lib/services/student-pdf-import.service";
-import db from "../lib/db";
+import { getRootPrismaClient } from "../lib/db";
+
+process.env.DATABASE_URL = "postgresql://test:test@127.0.0.1:1/test";
 
 async function fixture(): Promise<Uint8Array> {
   const doc = new PDFDocument({ size: "A4", margin: 0 });
@@ -166,6 +168,7 @@ function row(name: string, rollNumber = "", admissionNumber = ""): PdfStudentRow
 }
 
 test("blocks imports when demographic constraints would reject or invent data", async () => {
+  const db = getRootPrismaClient();
   const descriptor = Object.getOwnPropertyDescriptor(db, "$queryRaw");
   let columns = [
     { column_name: "dateOfBirth", is_nullable: "YES", column_default: null },
@@ -218,6 +221,7 @@ test("generates stable provisional identifiers and flags ambiguous names, identi
 });
 
 test("stages only valid tenant-scoped students and skips repeated submissions", async () => {
+  const db = getRootPrismaClient();
   const staged: Array<{ institutionId: string; fullName: string; rollNumber: string; admissionNumber: string; dateOfBirth: Date | null; gender: string | null }> = [];
   const jobs: Array<{ institutionId: string; fileType: string; successCount: number }> = [];
   const transactionDescriptor = Object.getOwnPropertyDescriptor(db, "$transaction");

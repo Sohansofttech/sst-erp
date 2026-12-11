@@ -19,6 +19,7 @@ export interface OfflinePaymentValidationInput {
   outstandingAmount: number;
   transactionRef?: string | null;
   confirmed?: boolean;
+  idempotencyKey?: string | null;
   remarks?: string | null;
   terminalId?: string | null;
   cardNetwork?: string | null;
@@ -111,23 +112,28 @@ export function validateOfflinePaymentInput(input: OfflinePaymentValidationInput
   transactionRef: string;
 } {
   const amount = Number(input.amount);
-  if (!Number.isFinite(amount) || amount <= 0) {
+  const amountPaise = Math.round(amount * 100);
+  if (!Number.isFinite(amount) || amountPaise <= 0) {
     throw new Error("Payment amount must be greater than zero.");
   }
 
   const outstanding = Number(input.outstandingAmount);
-  if (!Number.isFinite(outstanding) || outstanding <= 0) {
+  const outstandingPaise = Math.round(outstanding * 100);
+  if (!Number.isFinite(outstanding) || outstandingPaise <= 0) {
     throw new Error("This invoice has no remaining outstanding balance.");
   }
 
-  if (amount > outstanding + 0.001) {
+  if (amountPaise > outstandingPaise) {
     throw new Error(
       `Payment amount (₹${amount}) exceeds outstanding balance (₹${outstanding}).`
     );
   }
 
+  const isAutoCashIdempotencyRef = Boolean(
+    input.idempotencyKey && input.transactionRef === `CASH-${input.idempotencyKey}`
+  );
   if (
-    containsSensitiveCardData(input.transactionRef) ||
+    (!isAutoCashIdempotencyRef && containsSensitiveCardData(input.transactionRef)) ||
     containsSensitiveCardData(input.remarks) ||
     containsSensitiveCardData(input.terminalId) ||
     containsSensitiveCardData(input.authCode)
