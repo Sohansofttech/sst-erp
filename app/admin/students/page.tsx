@@ -846,16 +846,16 @@ export default function StudentsPage() {
       {/* Search, Filter & Sort Controls */}
       <Card>
         <CardContent className="p-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
             {/* Search Input */}
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 absolute left-3 top-3 text-[#64748B]" />
+            <div className="relative flex-1 min-w-[240px]">
+              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#64748B]" />
               <input
                 type="text"
                 placeholder="Search by student name, Student ID, Admission No, Roll No, or email..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-9 pr-4 py-2 text-xs rounded-lg border border-[#E2E8F0] focus:border-[#F5A000] focus:outline-none"
+                className="sst-btn-glass w-full pl-9 pr-4 py-2 text-xs rounded-full border border-[#E2E8F0] focus:border-[#F5A000] focus:outline-none"
               />
             </div>
 
@@ -864,7 +864,7 @@ export default function StudentsPage() {
               <select
                 value={ayFilter}
                 onChange={(e) => setAyFilter(e.target.value)}
-                className="px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[150px] truncate"
+                className="sst-btn-glass px-3.5 py-2 text-xs font-medium rounded-full border border-[#E2E8F0] text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[165px] truncate cursor-pointer"
               >
                 <option value="ALL">All Academic Years</option>
                 {ayOptions.length === 0 && <option disabled>No academic years found</option>}
@@ -878,7 +878,7 @@ export default function StudentsPage() {
               <select
                 value={deptFilter}
                 onChange={(e) => setDeptFilter(e.target.value)}
-                className="px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[150px] truncate"
+                className="sst-btn-glass px-3.5 py-2 text-xs font-medium rounded-full border border-[#E2E8F0] text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[165px] truncate cursor-pointer"
               >
                 <option value="ALL">All Departments</option>
                 {deptOptions.length === 0 && <option disabled>No departments found</option>}
@@ -892,7 +892,7 @@ export default function StudentsPage() {
               <select
                 value={courseFilter}
                 onChange={(e) => setCourseFilter(e.target.value)}
-                className="px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[150px] truncate"
+                className="sst-btn-glass px-3.5 py-2 text-xs font-medium rounded-full border border-[#E2E8F0] text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[165px] truncate cursor-pointer"
               >
                 <option value="ALL">All Courses</option>
                 {availableCourses.length === 0 && <option disabled>No courses found</option>}
@@ -906,7 +906,7 @@ export default function StudentsPage() {
               <select
                 value={classFilter}
                 onChange={(e) => setClassFilter(e.target.value)}
-                className="px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[150px] truncate"
+                className="sst-btn-glass px-3.5 py-2 text-xs font-medium rounded-full border border-[#E2E8F0] text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[165px] truncate cursor-pointer"
               >
                 <option value="ALL">All Classes</option>
                 {availableClasses.length === 0 && <option disabled>No classes found</option>}
@@ -920,7 +920,7 @@ export default function StudentsPage() {
               <select
                 value={sectionFilter}
                 onChange={(e) => setSectionFilter(e.target.value)}
-                className="px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[150px] truncate"
+                className="sst-btn-glass px-3.5 py-2 text-xs font-medium rounded-full border border-[#E2E8F0] text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[165px] truncate cursor-pointer"
               >
                 <option value="ALL">All Sections</option>
                 {availableSections.length === 0 && <option disabled>No sections found</option>}
@@ -934,7 +934,7 @@ export default function StudentsPage() {
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none"
+                className="sst-btn-glass px-3.5 py-2 text-xs font-medium rounded-full border border-[#E2E8F0] text-[#1E293B] focus:border-[#F5A000] focus:outline-none cursor-pointer"
               >
                 <option value="ALL">All Statuses</option>
                 <option value="Active">Active</option>
@@ -943,12 +943,12 @@ export default function StudentsPage() {
                 <option value="Alumni">Alumni</option>
               </select>
 
-              <div className="flex items-center gap-1 border-l border-[#E2E8F0] pl-2">
-                <ArrowUpDown className="w-3.5 h-3.5 text-[#64748B]" />
+              <div className="flex items-center gap-1.5 border-l border-[#E2E8F0] pl-2">
+                <ArrowUpDown className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
                 <select
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as "name" | "roll" | "date")}
-                  className="px-2.5 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none"
+                  className="sst-btn-glass px-3.5 py-2 text-xs font-medium rounded-full border border-[#E2E8F0] text-[#1E293B] focus:border-[#F5A000] focus:outline-none cursor-pointer"
                 >
                   <option value="name">Sort: Name (A-Z)</option>
                   <option value="roll">Sort: Roll No</option>
@@ -1151,50 +1151,55 @@ export default function StudentsPage() {
 
                       {/* Actions */}
                       <TableCell className="text-right whitespace-nowrap">
-                        <div className="flex items-center justify-end gap-1 whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-2 whitespace-nowrap">
                           <button data-icon-only="true"
+                            type="button"
                             onClick={() => handleOpenCredentialModal(stu)}
-                            className="p-1.5 rounded text-[#64748B] hover:text-[#123B5A] hover:bg-[#EFF6FF] transition-colors cursor-pointer"
+                            className="inline-flex shrink-0 items-center justify-center text-[#64748B] hover:text-[#123B5A] hover:bg-[#EFF6FF] transition-colors cursor-pointer"
                             title="Manage Portal Credentials & Access"
                           >
                             <KeyRound className="w-4 h-4 text-[#F5A000]" />
                           </button>
 
                           <button data-icon-only="true"
+                            type="button"
                             onClick={() => {
                               setEmailStudent(stu);
                               setIsEmailModalOpen(true);
                             }}
-                            className="p-1.5 rounded text-[#64748B] hover:text-[#123B5A] hover:bg-[#EFF6FF] transition-colors cursor-pointer"
+                            className="inline-flex shrink-0 items-center justify-center text-[#64748B] hover:text-[#123B5A] hover:bg-[#EFF6FF] transition-colors cursor-pointer"
                             title="Send Direct Email / Onboarding Invitation"
                           >
                             <Mail className="w-4 h-4 text-[#123B5A]" />
                           </button>
 
                           <button data-icon-only="true"
+                            type="button"
                             onClick={() => handleOpenProfile(stu)}
-                            className="p-1.5 rounded text-[#64748B] hover:text-[#F5A000] hover:bg-[#EFF6FF] transition-colors cursor-pointer"
+                            className="inline-flex shrink-0 items-center justify-center text-[#64748B] hover:text-[#F5A000] hover:bg-[#EFF6FF] transition-colors cursor-pointer"
                             title="View Full Profile"
                           >
                             <Eye className="w-4 h-4" />
                           </button>
 
                           <button data-icon-only="true"
+                            type="button"
                             onClick={() => handleOpenEditModal(stu)}
-                            className="p-1.5 rounded text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9] transition-colors cursor-pointer"
+                            className="inline-flex shrink-0 items-center justify-center text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9] transition-colors cursor-pointer"
                             title="Edit Student"
                           >
                             <Edit2 className="w-4 h-4" />
                           </button>
 
-                          <button
+                          <button data-icon-only="true"
+                            type="button"
                             onClick={() => {
                               const actionLabel = stu.status === "Active" ? "Deactivate" : "Activate";
                               if (confirm(`${actionLabel} student ${stu.fullName} (${stu.studentId})? Academic records will be safely preserved.`)) {
                                 deactivateStudent(stu.id);
                               }
                             }}
-                            className={`p-1.5 rounded transition-colors cursor-pointer ${
+                            className={`inline-flex shrink-0 items-center justify-center transition-colors cursor-pointer ${
                               stu.status === "Active"
                                 ? "text-[#DC2626] hover:bg-[#FEE2E2]"
                                 : "text-[#16A34A] hover:bg-[#DCFCE7]"
@@ -1206,6 +1211,7 @@ export default function StudentsPage() {
 
                           {stu.status !== "Archived" ? (
                             <button data-icon-only="true"
+                              type="button"
                               onClick={async () => {
                                 if (
                                   confirm(
@@ -1218,13 +1224,14 @@ export default function StudentsPage() {
                                   }
                                 }
                               }}
-                              className="p-1.5 text-[#64748B] hover:text-[#DC2626] hover:bg-[#FEE2E2] rounded transition-colors cursor-pointer"
+                              className="inline-flex shrink-0 items-center justify-center text-[#64748B] hover:text-[#DC2626] hover:bg-[#FEE2E2] transition-colors cursor-pointer"
                               title="Archive Student (Preserve Academic History)"
                             >
                               <Archive className="w-4 h-4" />
                             </button>
                           ) : (
                             <button data-icon-only="true"
+                              type="button"
                               onClick={async () => {
                                 if (
                                   confirm(
