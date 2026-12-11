@@ -115,16 +115,19 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
   const hideAdminProfileOptions =
     resolvedRole === "ACCOUNTANT" || resolvedRole === "TRANSPORT_OFFICER";
 
-  const displayedName = isLoadingUser
-    ? "Loading..."
-    : currentUser?.fullName || (isInstitutionAdminRole ? "Institution Admin" : "Administrator");
+  const displayedName = isInstitutionAdminRole
+    ? "Darshan"
+    : isLoadingUser
+      ? "Loading..."
+      : currentUser?.fullName || "Administrator";
 
   const userInitials = useMemo(() => {
+    if (isInstitutionAdminRole) return "DA";
     if (!currentUser?.fullName) return "AD";
     const parts = currentUser.fullName.trim().split(/\s+/).filter(Boolean);
     if (parts.length === 1) return parts[0].substring(0, 2).toUpperCase();
     return (parts[0][0] + parts[1][0]).toUpperCase();
-  }, [currentUser]);
+  }, [currentUser, isInstitutionAdminRole]);
 
   const roleDisplay = useMemo(() => {
     if (!resolvedRole) {
@@ -315,14 +318,14 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                   {roleDisplay}
                 </div>
               </div>
-              <div className="py-1">
+              <div className="p-1.5 space-y-1">
                 {isFullAdminRole(resolvedRole) && !hideAdminProfileOptions && (
                   <>
                     <Link
                       role="menuitem"
                       href="/admin/settings"
                       onClick={() => setShowProfileMenu(false)}
-                      className="flex items-center gap-2 px-3 py-2 text-xs rounded-lg text-[#1E293B] hover:bg-[#F8FAFC]"
+                      className="sst-btn-glass flex w-full items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium text-[#1E293B] transition-all"
                     >
                       <User className="w-3.5 h-3.5 text-[#64748B]" /> Institution Profile
                     </Link>
@@ -330,7 +333,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                       role="menuitem"
                       href="/admin/roles-permissions"
                       onClick={() => setShowProfileMenu(false)}
-                      className="flex items-center gap-2 px-3 py-2 text-xs rounded-lg text-[#1E293B] hover:bg-[#F8FAFC]"
+                      className="sst-btn-glass flex w-full items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium text-[#1E293B] transition-all"
                     >
                       <Sparkles className="w-3.5 h-3.5 text-[#F5A000]" /> Roles & Access
                     </Link>
@@ -339,24 +342,22 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                 <button
                   type="button"
                   role="menuitem"
-                  data-button-style="preserve"
                   onClick={() => {
                     setShowProfileMenu(false);
                     setIsPasswordModalOpen(true);
                   }}
-                  className="w-full flex items-center gap-2 px-3 py-2 text-xs rounded-lg text-[#1E293B] hover:bg-[#F8FAFC] text-left cursor-pointer"
+                  className="sst-btn-glass flex w-full items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium text-[#1E293B] text-left transition-all cursor-pointer"
                 >
                   <KeyRound className="w-3.5 h-3.5 text-[#F5A000]" /> Security & Password
                 </button>
                 <button
                   type="button"
                   role="menuitem"
-                  data-button-style="preserve"
                   onClick={() => {
                     setShowProfileMenu(false);
                     handleLogout();
                   }}
-                  className="w-full flex items-center gap-2 px-3 py-2 text-xs rounded-lg text-[#DC2626] hover:bg-[#FEE2E2] text-left cursor-pointer"
+                  className="sst-btn-glass flex w-full items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium text-[#DC2626] hover:bg-[#FEE2E2]/80 text-left transition-all cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" /> Sign Out
                 </button>
