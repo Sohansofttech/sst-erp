@@ -1,8 +1,9 @@
-import type { MappedFeeRow, ParsedSheet, SheetImportConfig, ValidatedFeeRow, PlannedFeeRow, ImportPlan } from "./types";
+import type { MappedFeeRow, ParsedSheet, ReceiptImportSummary, SheetImportConfig, ValidatedFeeRow, PlannedFeeRow, ImportPlan } from "./types";
 import { parseSheet, applyColumnMapping, parseWorkbookBuffer, loadWorkbook, detectColumnMapping, normalizeImportCellValue } from "./parse";
 import { validateRows, buildStudentMatchIndex, buildPlan, emptyExistingKeyIndex, type StudentMatchIndex } from "./validate";
 import { reconcileImportedFee, parseImportedFeeAmount } from "./reconcile";
 import { getSheetConfigs, getSheetConfig, PR101_SHEET_CONFIGS } from "./config";
+import { combineReceiptSummaries, planReceiptWorkbook, type ReceiptMatchStudent } from "./receipt-import";
 import ExcelJS from "exceljs";
 
 export interface FeeImportPreviewSheet {
@@ -67,6 +68,7 @@ export interface FeeImportPreview {
     };
   };
   warnings: string[];
+  receiptImport?: ReceiptImportSummary;
 }
 
 function classifyPuc(sheetName: string, row: MappedFeeRow): "1st PUC" | "2nd PUC" | "Unknown" {
@@ -254,8 +256,12 @@ export async function generateFeeImportPreview(
   institutionId: string,
   fileBuffer: Buffer,
   fileName: string,
-  existingStudents: Array<{ id: string; admissionNumber?: string | null; rollNumber?: string | null; studentUniqueId?: string | null; fullName?: string | null; phone?: string | null }> = [],
-  customConfigs?: SheetImportConfig[]
+  existingStudents: Array<ReceiptMatchStudent & { admissionNumber?: string | null; rollNumber?: string | null; studentUniqueId?: string | null; phone?: string | null }> = [],
+  customConfigs?: SheetImportConfig[],
+  options?: {
+    existingReceiptNumbers?: Set<string>;
+    currentAcademicYearName?: string | null;
+  }
 ): Promise<FeeImportPreview> {
   const workbook = await loadWorkbook(fileBuffer);
   const configs = customConfigs || getSheetConfigs();
@@ -280,6 +286,7 @@ export async function generateFeeImportPreview(
     if (config.target === "IGNORED") continue;
 
     if (config.target === "STUDENT_FEE") {
+      if (!workbook.getWorksheet(config.sheetName)) continue;
       const preview = await buildPreviewForSheet(workbook, config.sheetName, config, institutionId, existingStudents);
       if (preview) {
         sheetPreviews.push(preview);
@@ -302,16 +309,8 @@ export async function generateFeeImportPreview(
           warnings.push(`${preview.sheetName}: ${zeroFeeRows.length} row(s) have zero or missing academic fee - will be quarantined for admin review`);
         }
       }
-    } else if (config.target === "RECEIPT") {
-      const receiptPreview = await buildReceiptPreview(workbook, config.sheetName, config, institutionId);
-      if (receiptPreview) {
-        if (receiptPreview.puc === "1st PUC") {
-          receipts1stPuc = { count: receiptPreview.count, amount: receiptPreview.amount };
-        } else {
-          receipts2ndPuc = { count: receiptPreview.count, amount: receiptPreview.amount };
-        }
-      }
     } else if (config.target === "EXPENSE") {
+      if (!workbook.getWorksheet(config.sheetName)) continue;
       const expensePreview = await buildExpensePreview(workbook, config.sheetName, config);
       if (expensePreview) {
         expensesCount = expensePreview.count;
@@ -320,10 +319,34 @@ export async function generateFeeImportPreview(
     }
   }
 
-  // Check for sheets not in config
+  const receiptPlans = planReceiptWorkbook(
+    workbook,
+    existingStudents,
+    options?.existingReceiptNumbers ?? new Set<string>(),
+    options?.currentAcademicYearName ?? null
+  );
+  const receiptImport = receiptPlans.length > 0 ? combineReceiptSummaries(receiptPlans) : undefined;
+  for (const plan of receiptPlans) {
+    const lowerName = plan.sheetName.toLowerCase();
+    if (lowerName.includes("2nd") || lowerName.includes("xii")) {
+      receipts2ndPuc = {
+        count: receipts2ndPuc.count + plan.summary.validPayments,
+        amount: Math.round((receipts2ndPuc.amount + plan.summary.totalAmount) * 100) / 100,
+      };
+    } else {
+      receipts1stPuc = {
+        count: receipts1stPuc.count + plan.summary.validPayments,
+        amount: Math.round((receipts1stPuc.amount + plan.summary.totalAmount) * 100) / 100,
+      };
+    }
+  }
+
+  // Check for sheets not in config or dynamic receipt detection
   const configuredSheets = new Set(configs.map((c) => c.sheetName.toLowerCase()));
+  const receiptSheetNames = new Set(receiptPlans.map((p) => p.sheetName.toLowerCase()));
   for (const sheet of workbook.worksheets) {
-    if (!configuredSheets.has(sheet.name.toLowerCase())) {
+    const lower = sheet.name.toLowerCase();
+    if (!configuredSheets.has(lower) && !receiptSheetNames.has(lower)) {
       warnings.push(`Worksheet "${sheet.name}" not recognized in import configuration - will be ignored`);
     }
   }
@@ -334,16 +357,16 @@ export async function generateFeeImportPreview(
     generatedAt: new Date().toISOString(),
     sheets: sheetPreviews,
     summary: {
-      totalSheets: sheetPreviews.length,
-      processedSheets: sheetPreviews.filter((s) => s.target !== "IGNORED").length,
+      totalSheets: sheetPreviews.length + receiptPlans.length,
+      processedSheets: sheetPreviews.filter((s) => s.target !== "IGNORED").length + receiptPlans.length,
       totalStudents,
       totalFeeDemand,
       totalHistoricalPaid,
       totalOutstanding,
       byPuc,
       receipts: {
-        totalReceipts: receipts1stPuc.count + receipts2ndPuc.count,
-        totalReceiptAmount: receipts1stPuc.amount + receipts2ndPuc.amount,
+        totalReceipts: receiptImport ? receiptImport.validPayments : receipts1stPuc.count + receipts2ndPuc.count,
+        totalReceiptAmount: receiptImport ? receiptImport.totalAmount : receipts1stPuc.amount + receipts2ndPuc.amount,
         byPuc: {
           "1st PUC": receipts1stPuc,
           "2nd PUC": receipts2ndPuc,
@@ -355,6 +378,7 @@ export async function generateFeeImportPreview(
       },
     },
     warnings,
+    ...(receiptImport ? { receiptImport } : {}),
   };
 }
 

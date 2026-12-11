@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import type { Prisma } from "@prisma/client";
 import db from "@/lib/db";
 import { sendAnnouncementNotification, sendPasswordSetupInvitation, sendRoleCredentialInvitation, getAppBaseUrl, getRolePortalLoginUrl } from "./email.service";
 import { sendNotification, notifyStudentAndParents, notifyAdmissionApplicant, notifyTransportAssignment, notifySubjectAllocation } from "./notification.service";
@@ -169,7 +170,8 @@ export async function recordAuditLog(
     entityId?: string | null;
     oldValuesJson?: string | null;
     newValuesJson?: string | null;
-  }
+  },
+  options: { actorAlreadyValidated?: boolean } = {}
 ) {
   try {
     const id = crypto.randomUUID();
@@ -177,7 +179,7 @@ export async function recordAuditLog(
     let effectiveUserId = data.userId && isValidUuid(data.userId) ? data.userId : null;
 
     // Verify foreign keys concurrently to prevent constraint violations that abort transactions
-    if (client.user && (effectiveActorUserId || effectiveUserId)) {
+    if (!options.actorAlreadyValidated && client.user && (effectiveActorUserId || effectiveUserId)) {
       try {
         const [actorExists, userExists] = await Promise.all([
           effectiveActorUserId
@@ -5948,17 +5950,24 @@ export async function recordFeePayment(
     referenceDate?: string | Date;
     referenceBank?: string;
     paymentSource?: string;
-  }
+    receiptNumberOverride?: string;
+    pdfUrlOverride?: string | null;
+    collectedByNameOverride?: string | null;
+    particularsJson?: Record<string, unknown>;
+    gatewayOrderIdOverride?: string | null;
+    verifiedAt?: string | Date;
+    suppressNotifications?: boolean;
+  },
+  options?: { tx?: Prisma.TransactionClient; preloadedInvoice?: any; invoiceLocked?: boolean; transactionRefPrevalidated?: boolean; auditActorAlreadyValidated?: boolean }
 ) {
   if (!data.invoiceId) {
     throw new Error("Invoice ID is required to record a fee payment.");
   }
 
-  try {
-    return await db.$transaction(async (tx) => {
+  const runInTx = async (tx: Prisma.TransactionClient) => {
       const caps = await detectFeeSchemaCapabilities(tx);
-      await lockFeeInvoiceForUpdate(tx, data.invoiceId, institutionId);
-      const invoice = await tx.feeInvoice.findFirst({
+      if (!options?.invoiceLocked) await lockFeeInvoiceForUpdate(tx, data.invoiceId, institutionId);
+      const invoice = options?.preloadedInvoice ?? await tx.feeInvoice.findFirst({
         where: { id: data.invoiceId, institutionId },
         // Legacy-safe explicit select (see getFeeInvoices for rationale).
         select: {
@@ -6030,12 +6039,14 @@ export async function recordFeePayment(
         throw new Error(`Invoice ${invoice.invoiceNumber || data.invoiceId} is already fully settled.`);
       }
 
-      const collectorName = await resolveFeeActorDisplayName(
-        tx,
-        institutionId,
-        data.actorUserId,
-        data.actorDisplayName
-      );
+      const collectorName =
+        sanitizeFeeActorDisplayName(data.collectedByNameOverride) ??
+        (await resolveFeeActorDisplayName(
+          tx,
+          institutionId,
+          data.actorUserId,
+          data.actorDisplayName
+        ));
 
       const validated = validateOfflinePaymentInput({
         paymentMethod: data.paymentMethod,
@@ -6054,7 +6065,7 @@ export async function recordFeePayment(
         validated.transactionRef ||
         `${validated.channel || "OFFLINE"}-${Date.now()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
 
-      const existingTx = await tx.feePayment.findFirst({
+      const existingTx = options?.transactionRefPrevalidated ? null : await tx.feePayment.findFirst({
         where: { transactionRef: finalTransactionRef, institutionId },
         select: LEGACY_FEE_PAYMENT_SELECT,
       });
@@ -6085,6 +6096,18 @@ export async function recordFeePayment(
 
       const paymentDate = data.paymentDate ? new Date(data.paymentDate) : new Date();
       const referenceDate = data.referenceDate ? new Date(data.referenceDate) : null;
+      const verifiedAtValue = isPendingVerification
+        ? null
+        : data.verifiedAt
+          ? new Date(data.verifiedAt)
+          : new Date();
+      const mergedParticulars =
+        data.particularsJson || (data.methodDetails && Object.keys(data.methodDetails).length > 0)
+          ? {
+              ...(data.methodDetails || {}),
+              ...(data.particularsJson || {}),
+            }
+          : undefined;
 
       // Only write the Stage-1 columns when the additive migration is applied.
       // On legacy databases these fields do not exist and Prisma would emit
@@ -6095,13 +6118,10 @@ export async function recordFeePayment(
             referenceDate,
             referenceBank: data.referenceBank || data.methodDetails?.bankName || null,
             paymentSource: data.paymentSource || "FEE_ENTRY",
-            collectedByUserId: data.actorUserId || null,
+            collectedByUserId: data.collectedByNameOverride ? null : (data.actorUserId || null),
             collectedByName: collectorName,
             remarks: data.remarks || null,
-            particularsJson:
-              data.methodDetails && Object.keys(data.methodDetails).length > 0
-                ? (data.methodDetails as any)
-                : undefined,
+            particularsJson: mergedParticulars as any,
           }
         : {};
 
@@ -6113,10 +6133,10 @@ export async function recordFeePayment(
           amount: data.amount,
           paymentMethod: validated.normalizedMethod,
           transactionRef: finalTransactionRef,
-          gatewayOrderId: data.idempotencyKey || null,
+          gatewayOrderId: data.idempotencyKey || data.gatewayOrderIdOverride || null,
           status: isPendingVerification ? "PENDING" : "SUCCESS",
           backendVerified: !isPendingVerification,
-          verifiedAt: isPendingVerification ? null : new Date(),
+          verifiedAt: verifiedAtValue,
           ...extendedPaymentFields,
         },
         // Keep the RETURNING clause legacy-safe even when the extended columns
@@ -6169,6 +6189,9 @@ export async function recordFeePayment(
         paymentMode: validated.normalizedMethod,
         issuedAt: paymentDate,
         generatedByName: collectorName,
+        receiptNumberOverride: data.receiptNumberOverride,
+        pdfUrlOverride: data.pdfUrlOverride,
+        paymentKnownNew: true,
       });
 
       const totalPaise = Math.round(Number(invoice.totalAmount) * 100);
@@ -6217,7 +6240,7 @@ export async function recordFeePayment(
             cashierUserId: data.actorUserId || null,
             generatedByName: collectorName,
           }),
-        });
+        }, { actorAlreadyValidated: options?.auditActorAlreadyValidated });
       }
 
       return {
@@ -6232,34 +6255,39 @@ export async function recordFeePayment(
         collectorName,
         alreadyProcessed: false,
       };
-    }).then(async (result) => {
-      if (!result.alreadyProcessed && result.status === "SUCCESS" && result.receipt) {
-        try {
-          await notifyStudentAndParents({
-            institutionId,
-            studentIds: [result.studentId],
-            title: `Fee Payment Confirmed: ${result.receipt.receiptNumber}`,
-            message: `Payment of ₹${Number(data.amount).toLocaleString("en-IN")} for ${result.invoiceTitle} (${data.paymentMethod}) has been recorded. Receipt ${result.receipt.receiptNumber} generated.`,
-            category: "FEE",
-          });
-        } catch (notifyErr) {
-          console.warn("[recordFeePayment] Notification dispatch warning:", notifyErr);
-        }
+  };
+
+  try {
+    const result = options?.tx
+      ? await runInTx(options.tx)
+      : await db.$transaction(runInTx);
+
+    if (!data.suppressNotifications && !result.alreadyProcessed && result.status === "SUCCESS" && result.receipt) {
+      try {
+        await notifyStudentAndParents({
+          institutionId,
+          studentIds: [result.studentId],
+          title: `Fee Payment Confirmed: ${result.receipt.receiptNumber}`,
+          message: `Payment of ₹${Number(data.amount).toLocaleString("en-IN")} for ${result.invoiceTitle} (${data.paymentMethod}) has been recorded. Receipt ${result.receipt.receiptNumber} generated.`,
+          category: "FEE",
+        });
+      } catch (notifyErr) {
+        console.warn("[recordFeePayment] Notification dispatch warning:", notifyErr);
       }
-      return {
-        payment: result.payment,
-        receipt: result.receipt,
-        status: result.status,
-        alreadyProcessed: result.alreadyProcessed,
-        studentId: result.studentId,
-        invoiceTitle: result.invoiceTitle,
-        previousPaid: result.previousPaid,
-        remainingBalance: result.remainingBalance,
-        invoiceNumber: result.invoiceNumber,
-        collectorName: result.collectorName,
-        cashierUserId: data.actorUserId || null,
-      };
-    });
+    }
+    return {
+      payment: result.payment,
+      receipt: result.receipt,
+      status: result.status,
+      alreadyProcessed: result.alreadyProcessed,
+      studentId: result.studentId,
+      invoiceTitle: result.invoiceTitle,
+      previousPaid: result.previousPaid,
+      remainingBalance: result.remainingBalance,
+      invoiceNumber: result.invoiceNumber,
+      collectorName: result.collectorName,
+      cashierUserId: data.actorUserId || null,
+    };
   } catch (err: any) {
     if (err?.code === "P2002") {
       throw new Error(`Duplicate payment transaction reference: ${data.transactionRef} has already been recorded.`);

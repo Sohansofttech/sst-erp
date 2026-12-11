@@ -14,6 +14,14 @@ export type FeeImportTargetField =
   | "paymentMode"
   | "refDate"
   | "referenceNo"
+  | "year"
+  | "program"
+  | "amountInWords"
+  | "gatewaySource"
+  | "createdBy"
+  | "smsSent"
+  | "receiptLink2"
+  | "gatewayPaymentId"
   | "vendorName"
   | "expenseReferenceNumber"
   | "expenseAmount"
@@ -61,10 +69,63 @@ export interface MappedFeeRow {
   paymentMode: string;
   refDate: string;
   referenceNo: string;
+  year?: string;
+  program?: string;
+  amountInWords?: string;
+  gatewaySource?: string;
+  createdBy?: string;
+  smsSent?: string;
+  receiptLink2?: string;
+  gatewayPaymentId?: string;
   vendorName: string;
   expenseReferenceNumber: string;
   expenseAmount: number | null;
   expenseDate: string;
+}
+
+export interface UnmatchedReceiptRow {
+  rowNumber: number;
+  sheetName: string;
+  studentName: string;
+  year: string;
+  program: string;
+  amount: number | null;
+  paymentMode: string;
+  refDate: string;
+  receiptNumber: string;
+  reason: string;
+  candidates?: Array<{
+    studentId: string;
+    rollNumber: string | null;
+    admissionNumber: string | null;
+    createdAt: string | null;
+    status: string;
+    className: string | null;
+    section: string | null;
+    division: string | null;
+    academicYear: string | null;
+    invoiceCount: number;
+    paymentCount: number;
+  }>;
+}
+
+export interface ReceiptImportSummary {
+  totalRows: number;
+  validPayments: number;
+  voidedSkipped: number;
+  blankSkipped: number;
+  invalidRows: number;
+  matchedStudents: number;
+  matchedUniqueStudents: number;
+  resolvedByDuplicateRuleCount: number;
+  unmatchedCount: number;
+  alreadyImportedCount: number;
+  duplicateInFileCount: number;
+  readyToImportCount: number;
+  totalAmount: number;
+  readyAmount: number;
+  uniqueStudentsInFile: number;
+  unmatchedRows: UnmatchedReceiptRow[];
 }
 
 export type RowStatus = "VALID" | "DUPLICATE_IN_FILE" | "ERROR";
