@@ -53,7 +53,7 @@ async function SecurityDashboardContent() {
 
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  const todayStr = today.toISOString().split("T")[0];
+  const todayStr = today.toLocaleDateString("en-CA");
 
   const data: SecurityData = {
     campusLogs: [],
@@ -155,15 +155,15 @@ async function SecurityDashboardContent() {
     ];
   }
   const entriesToday = data.campusLogs.filter(
-    (l) => l.logType === "ENTRY" && l.timestamp.startsWith(todayStr)
+    (l) => l.logType === "ENTRY" && new Date(l.timestamp).toLocaleDateString("en-CA") === todayStr
   ).length;
   const exitsToday = data.campusLogs.filter(
-    (l) => l.logType === "EXIT" && l.timestamp.startsWith(todayStr)
+    (l) => l.logType === "EXIT" && new Date(l.timestamp).toLocaleDateString("en-CA") === todayStr
   ).length;
   const netOccupancy = Math.max(0, entriesToday - exitsToday);
   const recentMovements = data.campusLogs.slice(0, 10);
   const activeVisitors = data.visitors.filter((v) => v.status === "CHECKED_IN").length;
-  const visitorsToday = data.visitors.filter((v) => v.checkInTime.startsWith(todayStr)).length;
+  const visitorsToday = data.visitors.filter((v) => new Date(v.checkInTime).toLocaleDateString("en-CA") === todayStr).length;
   const recentVisitors = data.visitors.slice(0, 10);
 
   return (
@@ -300,9 +300,8 @@ async function SecurityDashboardContent() {
 
             <div className="bg-white rounded-xl shadow-sm border border-[#E5E9EF] mt-4 lg:mt-0">
               <div className="px-6 py-4 border-b border-[#E5E9EF] flex items-center justify-between">
-                <h2 className="text-sm font-bold text-[#1E293B]">Recent Visitor Records</h2>
-                <p className="text-[10px] text-[#F59E0B] font-bold">In-memory / demo data</p>
-              </div>
+              <h2 className="text-sm font-bold text-[#1E293B]">Recent Visitor Records</h2>
+            </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs border-collapse">
                   <thead>
@@ -346,12 +345,6 @@ async function SecurityDashboardContent() {
                     )}
                   </tbody>
                 </table>
-              </div>
-              <div className="px-6 py-3 border-t border-[#E5E9EF]">
-                <p className="text-[10px] text-[#64748B]">
-                  Visitor data is held in process memory for the current session only and is
-                  not permanently stored. Records are lost when the server restarts.
-                </p>
               </div>
             </div>
           </>

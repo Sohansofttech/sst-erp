@@ -54,6 +54,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const pathname = usePathname();
   const router = useRouter();
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => { setMounted(true); }, []);
   const userRole = portalType || "STUDENT";
   const institutionName = propInstitutionName || "Campus Portal";
   const userInfo = {
@@ -110,11 +112,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { label: "Dashboard", href: "/security/dashboard", icon: LayoutDashboard },
     { label: "Visitor Passes", href: "/security/visitors", icon: Users2 },
     { label: "Campus Logs", href: "/security/campus-logs", icon: FileText },
-    { label: "Gate Pass Verification", href: "/security/gate-pass-verification", icon: ShieldCheck },
-    { label: "Incidents", href: "/security/incidents", icon: AlertTriangle },
-    { label: "Duty & Shifts", href: "/security/duty-shifts", icon: Calendar },
     { label: "Security Reports", href: "/security/reports", icon: FileText },
-    { label: "Student In & Out", href: "/security/student-movement", icon: Users2 },
   ];
 
   // Navigation items for Subscription Center (Super Admin)
@@ -261,9 +259,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               (item.href === "/student/dashboard" || item.href === "/parent/dashboard") &&
               (pathname === "/dashboard" || pathname === "/");
             const isActive =
-              pathname === item.href ||
-              isDashboardAlias ||
-              pathname.startsWith(item.href + "/");
+              mounted &&
+              (pathname === item.href ||
+                isDashboardAlias ||
+                Boolean(pathname?.startsWith(item.href + "/")));
 
             return (
               <Link

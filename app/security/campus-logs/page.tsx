@@ -11,16 +11,57 @@ interface Log {
   student?: { id: string; fullName: string; rollNumber?: string | null } | null;
 }
 
+interface VisitorLog {
+  id: string;
+  visitorName: string;
+  phoneNumber: string;
+  purpose: string;
+  hostName: string;
+  checkInTime: string;
+  checkOutTime?: string | null;
+  gateName?: string | null;
+  status: string;
+}
+
 export default function CampusLogsPage() {
   const [logs, setLogs] = useState<Log[]>([]);
+  const [visitors, setVisitors] = useState<VisitorLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const [visitorLoading, setVisitorLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [visitorError, setVisitorError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<"students" | "visitors">("visitors");
   const [page, setPage] = useState(1);
   const [take] = useState(50);
   const [total, setTotal] = useState(0);
   const [gateFilter, setGateFilter] = useState("ALL");
   const [typeFilter, setTypeFilter] = useState("ALL");
   const [dateFilter, setDateFilter] = useState("");
+
+  const fetchVisitors = useCallback(async () => {
+    setVisitorLoading(true);
+    setVisitorError(null);
+    try {
+      const params = new URLSearchParams();
+      params.set("tab", "visitors");
+      params.set("page", "1");
+      params.set("take", "50");
+      const res = await fetch(`/api/security/gate-management?${params.toString()}`, { cache: "no-store" });
+      if (!res.ok) throw new Error("Failed to load visitor movement records.");
+      const json = await res.json();
+      if (!json.success) throw new Error(json.error || "Failed to load visitor movement records.");
+      const rows = Array.isArray(json.data) ? json.data : (json.data?.visitors || []);
+      setVisitors(rows as VisitorLog[]);
+    } catch (e: any) {
+      setVisitorError(e.message || "Failed to load visitor movement records.");
+    } finally {
+      setVisitorLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchVisitors();
+  }, [fetchVisitors]);
 
   const fetchLogs = useCallback(async () => {
     setLoading(true);
@@ -66,6 +107,52 @@ export default function CampusLogsPage() {
           <h1 className="text-xl font-bold text-[#202936]">Campus Gate Logs</h1>
           <p className="text-sm text-[#64748B]">Student entry/exit transit records.</p>
         </div>
+        <div className="flex gap-2">
+          <button onClick={() => setActiveTab("visitors")} className={`text-xs h-9 px-4 rounded-lg border ${activeTab === "visitors" ? "bg-[#123B5A] text-white border-[#123B5A]" : "bg-white text-[#64748B] border-[#E5E9EF]"}`}>Visitor Movement</button>
+        </div>
+        {activeTab === "visitors" ? (
+          <>
+            {visitorError && <div className="bg-[#FEE2E2] border border-[#FECACA] rounded-xl p-4 text-xs text-[#DC2626]">{visitorError}</div>}
+            <p className="text-[11px] text-[#64748B]">Showing up to 50 visitor records. Older records may not appear here.</p>
+            <div className="bg-white rounded-xl shadow-sm border border-[#E5E9EF] overflow-x-auto">
+              <table className="w-full text-xs border-collapse">
+                <thead>
+                  <tr className="text-[#64748B] border-b border-[#E5E9EF]">
+                    <th className="text-left px-6 py-3 font-semibold">Visitor Name</th>
+                    <th className="text-left px-6 py-3 font-semibold">Phone</th>
+                    <th className="text-left px-6 py-3 font-semibold">Purpose</th>
+                    <th className="text-left px-6 py-3 font-semibold">Person Being Visited</th>
+                    <th className="text-left px-6 py-3 font-semibold">Check-in</th>
+                    <th className="text-left px-6 py-3 font-semibold">Check-out</th>
+                    <th className="text-left px-6 py-3 font-semibold">Gate</th>
+                    <th className="text-left px-6 py-3 font-semibold">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visitorLoading ? (
+                    <tr><td colSpan={8} className="text-center py-8 text-xs text-[#64748B]">Loading...</td></tr>
+                  ) : visitors.length === 0 ? (
+                    <tr><td colSpan={8} className="text-center py-8 text-xs text-[#64748B]">No visitor records.</td></tr>
+                  ) : (
+                    visitors.map((v) => (
+                      <tr key={v.id} className="border-b border-[#E5E9EF]">
+                        <td className="px-6 py-3 font-semibold text-[#1E293B]">{v.visitorName}</td>
+                        <td className="px-6 py-3 text-[#1E293B]">{v.phoneNumber}</td>
+                        <td className="px-6 py-3 text-[#1E293B]">{v.purpose}</td>
+                        <td className="px-6 py-3 text-[#1E293B]">{v.hostName}</td>
+                        <td className="px-6 py-3 text-[#1E293B]">{new Date(v.checkInTime).toLocaleString()}</td>
+                        <td className="px-6 py-3 text-[#1E293B]">{v.checkOutTime ? new Date(v.checkOutTime).toLocaleString() : "—"}</td>
+                        <td className="px-6 py-3 text-[#1E293B]">{v.gateName || "Main Gate"}</td>
+                        <td className="px-6 py-3">{v.status}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          <>
         {error && <div className="bg-[#FEE2E2] border border-[#FECACA] rounded-xl p-4 text-xs text-[#DC2626]">{error}</div>}
         <div className="bg-white rounded-xl shadow-sm border border-[#E5E9EF] p-4 flex flex-wrap gap-3">
           <select value={gateFilter} onChange={(e) => setGateFilter(e.target.value)} className="text-xs h-9 px-2.5 rounded-lg border border-[#E5E9EF] bg-[#F8FAFC]">
@@ -120,6 +207,8 @@ export default function CampusLogsPage() {
             <button disabled={page >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))} className="px-3 py-1 border rounded disabled:opacity-50">Next</button>
           </div>
         </div>
+          </>
+        )}
       </div>
     </div>
   );
