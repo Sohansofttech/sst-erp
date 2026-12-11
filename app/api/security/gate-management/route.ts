@@ -87,7 +87,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userRole } = await resolveSecurityContext(req);
+    const { institutionId, userRole, userId } = await resolveSecurityContext(req);
     requireSupervisor(userRole);
 
     const body = await req.json();
@@ -134,7 +134,7 @@ export async function POST(req: NextRequest) {
       hostDepartment: body.hostDepartment || undefined,
       gateName: body.gateName || undefined,
       vehicleNumber: body.vehicleNumber || undefined,
-      issuedBy: `${userRole} (${institutionId})`,
+      issuedByUserId: userId,
     });
 
     return NextResponse.json({
@@ -155,7 +155,7 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId, userRole } = await resolveSecurityContext(req);
+    const { institutionId, userRole, userId } = await resolveSecurityContext(req);
     requireSupervisor(userRole);
 
     const body = await req.json();
@@ -168,7 +168,7 @@ export async function PUT(req: NextRequest) {
       );
     }
 
-    const pass = await checkoutVisitorPass(institutionId, passId, (req as any).user?.userId);
+    const pass = await checkoutVisitorPass(institutionId, passId, userId);
 
     return NextResponse.json({
       success: true,

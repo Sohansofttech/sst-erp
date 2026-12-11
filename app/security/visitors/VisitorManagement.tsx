@@ -77,7 +77,8 @@ export function VisitorManagement({ userRole }: VisitorManagementProps) {
       if (!json.success) {
         throw new Error((json as ApiError).error || "Failed to load visitor records.");
       }
-      setVisitors((json.data?.visitors || []) as VisitorRecord[]);
+      const rows = Array.isArray(json.data) ? json.data : (json.data?.visitors || []);
+      setVisitors(rows as VisitorRecord[]);
     } catch (err: any) {
       setError(err.message || "Failed to load visitor records.");
     } finally {
@@ -181,15 +182,6 @@ export function VisitorManagement({ userRole }: VisitorManagementProps) {
               Register visitors, issue passes, and manage check-in/check-out.
             </p>
           </div>
-        </div>
-
-        {/* In-memory data notice */}
-        <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-xl p-3 mb-4">
-          <p className="text-[10px] text-[#92400E] font-medium flex items-center gap-2">
-            <span>&#9888;</span>
-            Visitor records are held in process memory (temporary/demo data) and are not
-            permanently persisted. Data is lost when the server restarts.
-          </p>
         </div>
 
         {/* Error state */}
