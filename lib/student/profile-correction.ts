@@ -33,7 +33,8 @@ export type ProfileCorrectionFieldKey =
   | "proposedGuardianName"
   | "proposedGuardianRelationship"
   | "proposedGuardianPhone"
-  | "proposedGuardianEmail";
+  | "proposedGuardianEmail"
+  | "proposedGuardianOccupation";
 
 export const PROFILE_CORRECTION_FIELDS: readonly ProfileCorrectionFieldDef[] = [
   { key: "proposedBloodGroup", label: "Blood Group", section: "PERSONAL", kind: "bloodGroup" },
@@ -60,6 +61,7 @@ export const PROFILE_CORRECTION_FIELDS: readonly ProfileCorrectionFieldDef[] = [
   { key: "proposedGuardianRelationship", label: "Guardian Relationship", section: "GUARDIAN", kind: "text" },
   { key: "proposedGuardianPhone", label: "Guardian Phone Number", section: "GUARDIAN", kind: "phone" },
   { key: "proposedGuardianEmail", label: "Guardian Email", section: "GUARDIAN", kind: "email" },
+  { key: "proposedGuardianOccupation", label: "Guardian Occupation", section: "GUARDIAN", kind: "text" },
 ] as const;
 
 export const ALLOWED_BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"] as const;
@@ -286,6 +288,7 @@ export function buildStudentCurrentValues(
     proposedGuardianRelationship: other?.relationship || other?.guardianAccount?.relationship || "",
     proposedGuardianPhone: other?.guardianAccount?.phone || "",
     proposedGuardianEmail: other?.guardianAccount?.user?.email || "",
+    proposedGuardianOccupation: other?.guardianAccount?.occupation || "",
   };
 }
 
@@ -924,6 +927,7 @@ export async function applyProfileCorrectionInTransaction(
     fullName: typeof normalizedRaw.proposedGuardianName === "string" ? normalizedRaw.proposedGuardianName.trim() : undefined,
     phone: typeof normalizedRaw.proposedGuardianPhone === "string" ? normalizedRaw.proposedGuardianPhone.trim() : undefined,
     email: typeof normalizedRaw.proposedGuardianEmail === "string" ? normalizedRaw.proposedGuardianEmail.trim().toLowerCase() : undefined,
+    occupation: typeof normalizedRaw.proposedGuardianOccupation === "string" ? normalizedRaw.proposedGuardianOccupation.trim() : undefined,
     customRelationshipLabel:
       typeof normalizedRaw.proposedGuardianRelationship === "string"
         ? normalizedRaw.proposedGuardianRelationship.trim()
@@ -937,6 +941,7 @@ export async function applyProfileCorrectionInTransaction(
       guardianInput.fullName ||
         guardianInput.phone ||
         guardianInput.email ||
+        guardianInput.occupation ||
         guardianInput.customRelationshipLabel,
     );
 

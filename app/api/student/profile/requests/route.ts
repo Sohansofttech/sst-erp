@@ -151,20 +151,7 @@ export async function GET(req: NextRequest) {
     ]);
 
     const lockedFields = getLockedOneTimeCorrectionFields(approvedRequests);
-    if (student) {
-      const emailChangeAudits = await db.auditLog.findMany({
-        where: {
-          institutionId: session.institutionId,
-          entityType: "STUDENT_PROFILE",
-          entityId: student.id,
-          action: "UPDATE",
-          newValuesJson: { contains: "email" },
-        },
-        select: { newValuesJson: true },
-      });
-      lockedFields.proposedEmail =
-        lockedFields.proposedEmail || hasStudentEmailChangeAudit(emailChangeAudits);
-    }
+    lockedFields.proposedEmail = true;
 
     const sanitized = requests.map((r) => ({
       id: r.id,
@@ -280,6 +267,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { success: false, error: validation.error },
         { status: 400 },
+      );
+    }
+
+    if (validation.data.proposedValues.proposedEmail) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Student email is institution assigned and cannot be changed through a profile correction request.",
+        },
+        { status: 403 },
       );
     }
 

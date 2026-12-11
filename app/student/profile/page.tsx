@@ -63,7 +63,7 @@ export default function StudentProfilePage() {
     proposedMotherEmail: boolean;
   }>({
     proposedPhone: false,
-    proposedEmail: false,
+    proposedEmail: true,
     proposedFatherPhone: false,
     proposedFatherEmail: false,
     proposedMotherPhone: false,
@@ -118,7 +118,7 @@ export default function StudentProfilePage() {
         if (requestsRes.lockedFields) {
           setLockedFields({
             proposedPhone: Boolean(requestsRes.lockedFields.proposedPhone),
-            proposedEmail: Boolean(requestsRes.lockedFields.proposedEmail),
+            proposedEmail: true,
             proposedFatherPhone: Boolean(requestsRes.lockedFields.proposedFatherPhone),
             proposedFatherEmail: Boolean(requestsRes.lockedFields.proposedFatherEmail),
             proposedMotherPhone: Boolean(requestsRes.lockedFields.proposedMotherPhone),
@@ -134,7 +134,7 @@ export default function StudentProfilePage() {
             );
           setLockedFields({
             proposedPhone: hasApprovedKey("proposedPhone"),
-            proposedEmail: hasApprovedKey("proposedEmail"),
+            proposedEmail: true,
             proposedFatherPhone: hasApprovedKey("proposedFatherPhone"),
             proposedFatherEmail: hasApprovedKey("proposedFatherEmail"),
             proposedMotherPhone: hasApprovedKey("proposedMotherPhone"),
@@ -1145,12 +1145,12 @@ export default function StudentProfilePage() {
                           ? "Locked — already changed once"
                           : "student@example.com"
                       }
-                      value={isEmailLocked ? "" : correctionForm.proposedEmail || ""}
+                      value={isEmailLocked ? currentProfileValues.proposedEmail || "" : correctionForm.proposedEmail || ""}
                       onChange={(e) => updateCorrectionField("proposedEmail", e.target.value)}
                     />
                     {isEmailLocked && (
                       <p className="text-[10px] text-amber-700">
-                        Email Address can only be changed once and is locked after approval.
+                        Student email is institution assigned and cannot be changed here.
                       </p>
                     )}
                   </div>
@@ -1569,6 +1569,21 @@ export default function StudentProfilePage() {
                       placeholder="guardian@example.com"
                       value={correctionForm.proposedGuardianEmail || ""}
                       onChange={(e) => updateCorrectionField("proposedGuardianEmail", e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="text-xs font-semibold text-[#1E293B]">Guardian Occupation</label>
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[120px]">
+                        Current: {currentProfileValues.proposedGuardianOccupation || "—"}
+                      </span>
+                    </div>
+                    <input
+                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      type="text"
+                      placeholder="Occupation"
+                      value={correctionForm.proposedGuardianOccupation || ""}
+                      onChange={(e) => updateCorrectionField("proposedGuardianOccupation", e.target.value)}
                     />
                   </div>
                 </div>
