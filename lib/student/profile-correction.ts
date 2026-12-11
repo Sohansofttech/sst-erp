@@ -15,12 +15,21 @@ export type ProfileCorrectionFieldKey =
   | "proposedPhone"
   | "proposedEmergencyPhone"
   | "proposedAddressLine"
+  | "proposedCity"
+  | "proposedState"
+  | "proposedPincode"
+  | "proposedCategory"
+  | "proposedDepartment"
   | "proposedFatherName"
   | "proposedFatherPhone"
   | "proposedFatherEmail"
+  | "proposedFatherOccupation"
+  | "proposedFatherAddress"
   | "proposedMotherName"
   | "proposedMotherPhone"
   | "proposedMotherEmail"
+  | "proposedMotherOccupation"
+  | "proposedMotherAddress"
   | "proposedGuardianName"
   | "proposedGuardianRelationship"
   | "proposedGuardianPhone"
@@ -32,12 +41,21 @@ export const PROFILE_CORRECTION_FIELDS: readonly ProfileCorrectionFieldDef[] = [
   { key: "proposedPhone", label: "Phone Number", section: "PERSONAL", kind: "phone" },
   { key: "proposedEmergencyPhone", label: "Emergency Phone", section: "PERSONAL", kind: "phone" },
   { key: "proposedAddressLine", label: "Residential Address", section: "PERSONAL", kind: "text" },
+  { key: "proposedCity", label: "City / Town", section: "PERSONAL", kind: "text" },
+  { key: "proposedState", label: "State", section: "PERSONAL", kind: "text" },
+  { key: "proposedPincode", label: "Pincode", section: "PERSONAL", kind: "text" },
+  { key: "proposedCategory", label: "Category", section: "PERSONAL", kind: "text" },
+  { key: "proposedDepartment", label: "Department", section: "PERSONAL", kind: "text" },
   { key: "proposedFatherName", label: "Father's Name", section: "FATHER", kind: "text" },
   { key: "proposedFatherPhone", label: "Father's Phone Number", section: "FATHER", kind: "phone" },
   { key: "proposedFatherEmail", label: "Father's Email", section: "FATHER", kind: "email" },
+  { key: "proposedFatherOccupation", label: "Father's Occupation", section: "FATHER", kind: "text" },
+  { key: "proposedFatherAddress", label: "Father's Address", section: "FATHER", kind: "text" },
   { key: "proposedMotherName", label: "Mother's Name", section: "MOTHER", kind: "text" },
   { key: "proposedMotherPhone", label: "Mother's Phone Number", section: "MOTHER", kind: "phone" },
   { key: "proposedMotherEmail", label: "Mother's Email", section: "MOTHER", kind: "email" },
+  { key: "proposedMotherOccupation", label: "Mother's Occupation", section: "MOTHER", kind: "text" },
+  { key: "proposedMotherAddress", label: "Mother's Address", section: "MOTHER", kind: "text" },
   { key: "proposedGuardianName", label: "Guardian Name", section: "GUARDIAN", kind: "text" },
   { key: "proposedGuardianRelationship", label: "Guardian Relationship", section: "GUARDIAN", kind: "text" },
   { key: "proposedGuardianPhone", label: "Guardian Phone Number", section: "GUARDIAN", kind: "phone" },
@@ -212,6 +230,12 @@ export interface StudentProfileSnapshotSource {
   emergencyPhone?: string | null;
   emergencyContact?: string | null;
   addressLine?: string | null;
+  city?: string | null;
+  state?: string | null;
+  pincode?: string | null;
+  postalCode?: string | null;
+  category?: string | null;
+  currentDepartment?: { name?: string | null } | null;
   user?: { email?: string | null; phone?: string | null } | null;
   guardianLinks?: Array<{
     relationship?: string | null;
@@ -219,6 +243,8 @@ export interface StudentProfileSnapshotSource {
       fullName?: string | null;
       phone?: string | null;
       relationship?: string | null;
+      occupation?: string | null;
+      address?: string | null;
       user?: { email?: string | null } | null;
     } | null;
   }>;
@@ -241,12 +267,21 @@ export function buildStudentCurrentValues(
     proposedPhone: student.phone || student.user?.phone || "",
     proposedEmergencyPhone: student.emergencyPhone || student.emergencyContact || "",
     proposedAddressLine: student.addressLine || "",
+    proposedCity: student.city || "",
+    proposedState: student.state || "",
+    proposedPincode: student.pincode || student.postalCode || "",
+    proposedCategory: student.category || "",
+    proposedDepartment: student.currentDepartment?.name || "",
     proposedFatherName: father?.guardianAccount?.fullName || "",
     proposedFatherPhone: father?.guardianAccount?.phone || "",
     proposedFatherEmail: father?.guardianAccount?.user?.email || "",
+    proposedFatherOccupation: father?.guardianAccount?.occupation || "",
+    proposedFatherAddress: father?.guardianAccount?.address || "",
     proposedMotherName: mother?.guardianAccount?.fullName || "",
     proposedMotherPhone: mother?.guardianAccount?.phone || "",
     proposedMotherEmail: mother?.guardianAccount?.user?.email || "",
+    proposedMotherOccupation: mother?.guardianAccount?.occupation || "",
+    proposedMotherAddress: mother?.guardianAccount?.address || "",
     proposedGuardianName: other?.guardianAccount?.fullName || "",
     proposedGuardianRelationship: other?.relationship || other?.guardianAccount?.relationship || "",
     proposedGuardianPhone: other?.guardianAccount?.phone || "",
@@ -436,6 +471,8 @@ type ExistingGuardianLinkWithAccount = {
     userId: string;
     fullName: string;
     phone: string;
+    occupation: string | null;
+    address: string | null;
     user: { email: string | null } | null;
   } | null;
 };
@@ -449,17 +486,27 @@ async function upsertGuardianForStudentInTx(
     fullName?: string;
     phone?: string;
     email?: string;
+    occupation?: string;
+    address?: string;
     customRelationshipLabel?: string;
     existingLinks?: ExistingGuardianLinkWithAccount[];
   },
 ) {
-  const { institutionId, studentId, targetRelationship, fullName, phone, customRelationshipLabel } =
-    params;
+  const {
+    institutionId,
+    studentId,
+    targetRelationship,
+    fullName,
+    phone,
+    occupation,
+    address,
+    customRelationshipLabel,
+  } = params;
   const email = typeof params.email === "string" && params.email.trim()
     ? params.email.trim().toLowerCase()
     : undefined;
 
-  if (!fullName && !phone && !email && !customRelationshipLabel) {
+  if (!fullName && !phone && !email && !occupation && !address && !customRelationshipLabel) {
     return;
   }
 
@@ -477,6 +524,8 @@ async function upsertGuardianForStudentInTx(
             userId: true,
             fullName: true,
             phone: true,
+            occupation: true,
+            address: true,
             user: {
               select: {
                 email: true,
@@ -542,6 +591,8 @@ async function upsertGuardianForStudentInTx(
         fullName: nextName,
         phone: nextPhone,
         relationship: effectiveRelationLabel,
+        ...(occupation ? { occupation } : {}),
+        ...(address ? { address } : {}),
       },
     });
 
@@ -640,6 +691,8 @@ async function upsertGuardianForStudentInTx(
           fullName: fullName || guardianUser.fullName || effectiveRelationLabel,
           phone: phone || guardianUser.phone || "",
           relationship: effectiveRelationLabel,
+          ...(occupation ? { occupation } : {}),
+          ...(address ? { address } : {}),
         },
       });
     } catch (err) {
@@ -726,6 +779,54 @@ export async function applyProfileCorrectionInTransaction(
     studentUpdate.addressLine = normalizedRaw.proposedAddressLine.trim();
   }
 
+  if (typeof normalizedRaw.proposedCategory === "string" && normalizedRaw.proposedCategory.trim()) {
+    studentUpdate.category = normalizedRaw.proposedCategory.trim();
+  }
+
+  let departmentId: string | undefined;
+  if (typeof normalizedRaw.proposedDepartmentId === "string" && normalizedRaw.proposedDepartmentId.trim()) {
+    const department = await tx.department.findFirst({
+      where: {
+        id: normalizedRaw.proposedDepartmentId.trim(),
+        institutionId,
+        status: "ACTIVE",
+      },
+      select: { id: true },
+    });
+    if (!department) {
+      throw new Error("Requested department does not exist in this institution.");
+    }
+    departmentId = department.id;
+  } else if (typeof normalizedRaw.proposedDepartment === "string" && normalizedRaw.proposedDepartment.trim()) {
+    const departments = await tx.department.findMany({
+      where: {
+        institutionId,
+        status: "ACTIVE",
+        name: { equals: normalizedRaw.proposedDepartment.trim(), mode: "insensitive" },
+      },
+      select: { id: true },
+      take: 2,
+    });
+    if (departments.length !== 1) {
+      throw new Error(
+        departments.length === 0
+          ? "Requested department does not exist in this institution."
+          : "Requested department name is ambiguous. Please contact your Institution Admin.",
+      );
+    }
+    departmentId = departments[0].id;
+  }
+  if (departmentId) {
+    studentUpdate.currentDepartment = {
+      connect: {
+        id_institutionId: {
+          id: departmentId,
+          institutionId,
+        },
+      },
+    };
+  }
+
   if (typeof normalizedRaw.proposedCity === "string" && normalizedRaw.proposedCity.trim()) {
     studentUpdate.city = normalizedRaw.proposedCity.trim();
   }
@@ -733,7 +834,9 @@ export async function applyProfileCorrectionInTransaction(
     studentUpdate.state = normalizedRaw.proposedState.trim();
   }
   if (typeof normalizedRaw.proposedPincode === "string" && normalizedRaw.proposedPincode.trim()) {
-    studentUpdate.pincode = normalizedRaw.proposedPincode.trim();
+    const pincode = normalizedRaw.proposedPincode.trim();
+    studentUpdate.pincode = pincode;
+    studentUpdate.postalCode = pincode;
   }
 
   if (typeof normalizedRaw.proposedEmail === "string" && normalizedRaw.proposedEmail.trim()) {
@@ -775,11 +878,15 @@ export async function applyProfileCorrectionInTransaction(
     fullName: typeof normalizedRaw.proposedFatherName === "string" ? normalizedRaw.proposedFatherName.trim() : undefined,
     phone: typeof normalizedRaw.proposedFatherPhone === "string" ? normalizedRaw.proposedFatherPhone.trim() : undefined,
     email: typeof normalizedRaw.proposedFatherEmail === "string" ? normalizedRaw.proposedFatherEmail.trim().toLowerCase() : undefined,
+    occupation: typeof normalizedRaw.proposedFatherOccupation === "string" ? normalizedRaw.proposedFatherOccupation.trim() : undefined,
+    address: typeof normalizedRaw.proposedFatherAddress === "string" ? normalizedRaw.proposedFatherAddress.trim() : undefined,
   };
   const motherInput = {
     fullName: typeof normalizedRaw.proposedMotherName === "string" ? normalizedRaw.proposedMotherName.trim() : undefined,
     phone: typeof normalizedRaw.proposedMotherPhone === "string" ? normalizedRaw.proposedMotherPhone.trim() : undefined,
     email: typeof normalizedRaw.proposedMotherEmail === "string" ? normalizedRaw.proposedMotherEmail.trim().toLowerCase() : undefined,
+    occupation: typeof normalizedRaw.proposedMotherOccupation === "string" ? normalizedRaw.proposedMotherOccupation.trim() : undefined,
+    address: typeof normalizedRaw.proposedMotherAddress === "string" ? normalizedRaw.proposedMotherAddress.trim() : undefined,
   };
   const guardianInput = {
     fullName: typeof normalizedRaw.proposedGuardianName === "string" ? normalizedRaw.proposedGuardianName.trim() : undefined,
@@ -792,8 +899,8 @@ export async function applyProfileCorrectionInTransaction(
   };
 
   const hasGuardianUpdates =
-    Boolean(fatherInput.fullName || fatherInput.phone || fatherInput.email) ||
-    Boolean(motherInput.fullName || motherInput.phone || motherInput.email) ||
+    Boolean(fatherInput.fullName || fatherInput.phone || fatherInput.email || fatherInput.occupation || fatherInput.address) ||
+    Boolean(motherInput.fullName || motherInput.phone || motherInput.email || motherInput.occupation || motherInput.address) ||
     Boolean(
       guardianInput.fullName ||
         guardianInput.phone ||
@@ -815,6 +922,8 @@ export async function applyProfileCorrectionInTransaction(
               userId: true,
               fullName: true,
               phone: true,
+              occupation: true,
+              address: true,
               user: {
                 select: {
                   email: true,

@@ -113,7 +113,7 @@ export async function GET(req: NextRequest) {
     const session = await requireRole(req, ["STUDENT"]);
     assertStudentPasswordChanged(session);
 
-    const [requests, approvedRequests] = await Promise.all([
+    const [requests, approvedRequests, departments] = await Promise.all([
       db.approvalRequest.findMany({
         where: {
           userId: session.userId,
@@ -135,6 +135,11 @@ export async function GET(req: NextRequest) {
           requestedDataJson: true,
         },
       }),
+      db.department.findMany({
+        where: { institutionId: session.institutionId, status: "ACTIVE" },
+        select: { id: true, name: true, code: true },
+        orderBy: { name: "asc" },
+      }),
     ]);
 
     const lockedFields = getLockedOneTimeCorrectionFields(approvedRequests);
@@ -154,6 +159,7 @@ export async function GET(req: NextRequest) {
         success: true,
         data: sanitized,
         lockedFields,
+        departments,
       },
       {
         headers: {
@@ -180,6 +186,7 @@ export async function POST(req: NextRequest) {
       },
       include: {
         user: { select: { email: true, phone: true } },
+        currentDepartment: { select: { id: true, name: true } },
         guardianLinks: {
           include: {
             guardianAccount: {
@@ -254,6 +261,30 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    let proposedDepartmentId: string | undefined;
+    const proposedDepartment = validation.data.proposedValues.proposedDepartment;
+    if (proposedDepartment) {
+      const department = await db.department.findFirst({
+        where: {
+          institutionId: session.institutionId,
+          id: proposedDepartment,
+          status: "ACTIVE",
+        },
+        select: { id: true, name: true },
+      });
+      if (!department) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "Selected department was not found for this institution.",
+          },
+          { status: 400 },
+        );
+      }
+      proposedDepartmentId = department.id;
+      validation.data.proposedValues.proposedDepartment = department.name;
+    }
+
     const oneTimeKeys = Object.keys(
       ONE_TIME_LOCKED_CORRECTION_LABELS,
     ) as OneTimeLockedCorrectionKey[];
@@ -303,6 +334,7 @@ export async function POST(req: NextRequest) {
       ...validation.data.proposedValues,
       reason: validation.data.reason,
       currentValues,
+      ...(proposedDepartmentId ? { proposedDepartmentId } : {}),
       ...(supportingDocument ? { supportingDocument } : {}),
     };
 

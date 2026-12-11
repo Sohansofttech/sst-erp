@@ -11,19 +11,28 @@ import {
   validateAndNormalizeProfileCorrection,
 } from "../lib/student/profile-correction";
 
-test("validates all 15 supported correction fields individually and together", () => {
+test("validates all supported correction fields individually and together", () => {
   const fullPayload = {
     proposedBloodGroup: "ab+",
     proposedEmail: "Student.Updated@Example.COM",
     proposedPhone: "+91 9876543211",
     proposedEmergencyPhone: "+91 9876543210",
     proposedAddressLine: "25 Innovation Park, Electronic City",
+    proposedCity: "Bengaluru",
+    proposedState: "Karnataka",
+    proposedPincode: "560100",
+    proposedCategory: "OBC",
+    proposedDepartment: "Computer Science",
     proposedFatherName: "Ramesh Dega",
     proposedFatherPhone: "9876501234",
     proposedFatherEmail: "father@example.com",
+    proposedFatherOccupation: "Engineer",
+    proposedFatherAddress: "Father address",
     proposedMotherName: "Lakshmi Dega",
     proposedMotherPhone: "9876505678",
     proposedMotherEmail: "mother@example.com",
+    proposedMotherOccupation: "Teacher",
+    proposedMotherAddress: "Mother address",
     proposedGuardianName: "Suresh Rao",
     proposedGuardianRelationship: "Uncle",
     proposedGuardianPhone: "9876509999",
@@ -36,7 +45,7 @@ test("validates all 15 supported correction fields individually and together", (
   if (fullResult.ok) {
     assert.equal(fullResult.data.proposedValues.proposedBloodGroup, "AB+");
     assert.equal(fullResult.data.proposedValues.proposedEmail, "student.updated@example.com");
-    assert.equal(Object.keys(fullResult.data.proposedValues).length, 15);
+    assert.equal(Object.keys(fullResult.data.proposedValues).length, 24);
   }
 
   for (const field of PROFILE_CORRECTION_FIELDS) {
@@ -95,6 +104,7 @@ test("rejects empty correction requests, invalid fields, and mass-assignment key
   const massAssignmentAttempt = validateAndNormalizeProfileCorrection({
     proposedBloodGroup: "O+",
     rollNumber: "HACKED001",
+    studentUniqueId: "HACKED-ID",
     reason: "Attempted mass assignment",
   });
   assert.equal(massAssignmentAttempt.ok, false);
@@ -106,12 +116,19 @@ test("builds current values snapshot and parses summary for comparison", () => {
     institutionalEmail: "parthiv@sst.edu",
     emergencyPhone: "+91 9000000001",
     addressLine: "Old Address",
+    city: "Bengaluru",
+    state: "Karnataka",
+    postalCode: "560100",
+    category: "General",
+    currentDepartment: { name: "Computer Science" },
     guardianLinks: [
       {
         relationship: "FATHER",
         guardianAccount: {
           fullName: "Old Father",
           phone: "9111111111",
+          occupation: "Engineer",
+          address: "Old father address",
           user: { email: "oldfather@sst.edu" },
         },
       },
@@ -206,6 +223,10 @@ test("applies student and guardian updates atomically in transaction and updates
         return { id: "ga-new", ...args.data };
       },
     },
+    department: {
+      findFirst: async () => ({ id: "dept-computer-science" }),
+      findMany: async () => [{ id: "dept-computer-science" }],
+    },
   };
 
   const result = await applyProfileCorrectionInTransaction(mockTx, {
@@ -216,9 +237,19 @@ test("applies student and guardian updates atomically in transaction and updates
       proposedEmail: "newstudent@sst.edu",
       proposedEmergencyPhone: "+91 9888888888",
       proposedAddressLine: "New Address Line",
+      proposedCity: "Mysuru",
+      proposedState: "Karnataka",
+      proposedPincode: "570001",
+      proposedCategory: "OBC",
+      proposedDepartment: "Computer Science",
+      proposedDepartmentId: "dept-computer-science",
       proposedFatherName: "Updated Father",
+      proposedFatherOccupation: "Doctor",
+      proposedFatherAddress: "New father address",
       proposedMotherName: "New Mother",
       proposedMotherPhone: "+91 9777777777",
+      proposedMotherOccupation: "Teacher",
+      proposedMotherAddress: "New mother address",
       proposedGuardianName: "Local Guardian",
       proposedGuardianRelationship: "Uncle",
     }),
@@ -231,14 +262,29 @@ test("applies student and guardian updates atomically in transaction and updates
   assert.equal(studentUpdateCall.args.data.emergencyPhone, "+91 9888888888");
   assert.equal(studentUpdateCall.args.data.emergencyContact, "+91 9888888888");
   assert.equal(studentUpdateCall.args.data.addressLine, "New Address Line");
+  assert.equal(studentUpdateCall.args.data.city, "Mysuru");
+  assert.equal(studentUpdateCall.args.data.state, "Karnataka");
+  assert.equal(studentUpdateCall.args.data.pincode, "570001");
+  assert.equal(studentUpdateCall.args.data.postalCode, "570001");
+  assert.equal(studentUpdateCall.args.data.category, "OBC");
+  assert.equal(
+    studentUpdateCall.args.data.currentDepartment.connect.id_institutionId.id,
+    "dept-computer-science",
+  );
   assert.equal(studentUpdateCall.args.data.email, "newstudent@sst.edu");
 
   const fatherAccountUpdate = calls.find((c) => c.op === "guardianAccount.update");
   assert.ok(fatherAccountUpdate);
   assert.equal(fatherAccountUpdate.args.data.fullName, "Updated Father");
+  assert.equal(fatherAccountUpdate.args.data.occupation, "Doctor");
+  assert.equal(fatherAccountUpdate.args.data.address, "New father address");
 
   const createdAccounts = calls.filter((c) => c.op === "guardianAccount.create");
   assert.equal(createdAccounts.length, 2); // Mother + Guardian created & linked
+  const motherAccountCreate = createdAccounts.find((c) => c.args.data.relationship === "MOTHER");
+  assert.ok(motherAccountCreate);
+  assert.equal(motherAccountCreate.args.data.occupation, "Teacher");
+  assert.equal(motherAccountCreate.args.data.address, "New mother address");
 });
 
 test("rejects cross-institution email conflict inside transaction so transaction rolls back", async () => {
