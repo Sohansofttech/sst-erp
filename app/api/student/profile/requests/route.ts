@@ -5,8 +5,11 @@ import { assertStudentPasswordChanged } from "@/lib/security/authorize";
 import { submitRequest } from "@/lib/services/approval.service";
 import {
   buildStudentCurrentValues,
+  getLockedOneTimeCorrectionFields,
+  ONE_TIME_LOCKED_CORRECTION_LABELS,
   parseProfileCorrectionSummary,
   validateAndNormalizeProfileCorrection,
+  type OneTimeLockedCorrectionKey,
   type SupportingDocumentMeta,
 } from "@/lib/student/profile-correction";
 import db from "@/lib/db";
@@ -110,15 +113,31 @@ export async function GET(req: NextRequest) {
     const session = await requireRole(req, ["STUDENT"]);
     assertStudentPasswordChanged(session);
 
-    const requests = await db.approvalRequest.findMany({
-      where: {
-        userId: session.userId,
-        institutionId: session.institutionId,
-        requestType: "PROFILE_CORRECTION",
-      },
-      orderBy: { createdAt: "desc" },
-      take: 50,
-    });
+    const [requests, approvedRequests] = await Promise.all([
+      db.approvalRequest.findMany({
+        where: {
+          userId: session.userId,
+          institutionId: session.institutionId,
+          requestType: "PROFILE_CORRECTION",
+        },
+        orderBy: { createdAt: "desc" },
+        take: 50,
+      }),
+      db.approvalRequest.findMany({
+        where: {
+          userId: session.userId,
+          institutionId: session.institutionId,
+          requestType: "PROFILE_CORRECTION",
+          status: "APPROVED",
+        },
+        select: {
+          status: true,
+          requestedDataJson: true,
+        },
+      }),
+    ]);
+
+    const lockedFields = getLockedOneTimeCorrectionFields(approvedRequests);
 
     const sanitized = requests.map((r) => ({
       id: r.id,
@@ -134,6 +153,7 @@ export async function GET(req: NextRequest) {
       {
         success: true,
         data: sanitized,
+        lockedFields,
       },
       {
         headers: {
@@ -232,6 +252,41 @@ export async function POST(req: NextRequest) {
         { success: false, error: validation.error },
         { status: 400 },
       );
+    }
+
+    const oneTimeKeys = Object.keys(
+      ONE_TIME_LOCKED_CORRECTION_LABELS,
+    ) as OneTimeLockedCorrectionKey[];
+    const requestedOneTimeKeys = oneTimeKeys.filter((key) =>
+      Boolean(validation.data.proposedValues[key]),
+    );
+
+    if (requestedOneTimeKeys.length > 0) {
+      const approvedRequests = await db.approvalRequest.findMany({
+        where: {
+          userId: session.userId,
+          institutionId: session.institutionId,
+          requestType: "PROFILE_CORRECTION",
+          status: "APPROVED",
+        },
+        select: {
+          status: true,
+          requestedDataJson: true,
+        },
+      });
+      const lockedFields = getLockedOneTimeCorrectionFields(approvedRequests);
+
+      for (const key of requestedOneTimeKeys) {
+        if (lockedFields[key]) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: `${ONE_TIME_LOCKED_CORRECTION_LABELS[key]} can only be changed once and is now locked. Please contact your Institution Admin.`,
+            },
+            { status: 403 },
+          );
+        }
+      }
     }
 
     let supportingDocument = validation.data.supportingDocument;

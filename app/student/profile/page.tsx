@@ -51,6 +51,21 @@ function InfoRow({ label, value }: { label: string; value?: React.ReactNode }) {
 export default function StudentProfilePage() {
   const [student, setStudent] = useState<any>(null);
   const [requests, setRequests] = useState<any[]>([]);
+  const [lockedFields, setLockedFields] = useState<{
+    proposedPhone: boolean;
+    proposedEmail: boolean;
+    proposedFatherPhone: boolean;
+    proposedFatherEmail: boolean;
+    proposedMotherPhone: boolean;
+    proposedMotherEmail: boolean;
+  }>({
+    proposedPhone: false,
+    proposedEmail: false,
+    proposedFatherPhone: false,
+    proposedFatherEmail: false,
+    proposedMotherPhone: false,
+    proposedMotherEmail: false,
+  });
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<ProfileTab>("personal");
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -67,7 +82,20 @@ export default function StudentProfilePage() {
   const [supportingFile, setSupportingFile] = useState<File | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const isPhoneLocked = lockedFields.proposedPhone;
+  const isEmailLocked = lockedFields.proposedEmail;
+  const isFatherPhoneLocked = lockedFields.proposedFatherPhone;
+  const isFatherEmailLocked = lockedFields.proposedFatherEmail;
+  const isMotherPhoneLocked = lockedFields.proposedMotherPhone;
+  const isMotherEmailLocked = lockedFields.proposedMotherEmail;
+
   const updateCorrectionField = (key: ProfileCorrectionFieldKey, value: string) => {
+    if (key === "proposedPhone" && isPhoneLocked) return;
+    if (key === "proposedEmail" && isEmailLocked) return;
+    if (key === "proposedFatherPhone" && isFatherPhoneLocked) return;
+    if (key === "proposedFatherEmail" && isFatherEmailLocked) return;
+    if (key === "proposedMotherPhone" && isMotherPhoneLocked) return;
+    if (key === "proposedMotherEmail" && isMotherEmailLocked) return;
     setCorrectionForm((prev) => ({ ...prev, [key]: value }));
     if (formError) setFormError(null);
   };
@@ -81,7 +109,35 @@ export default function StudentProfilePage() {
       ]);
 
       if (profileRes.success) setStudent(profileRes.data);
-      if (requestsRes.success) setRequests(requestsRes.data);
+      if (requestsRes.success) {
+        setRequests(requestsRes.data);
+        if (requestsRes.lockedFields) {
+          setLockedFields({
+            proposedPhone: Boolean(requestsRes.lockedFields.proposedPhone),
+            proposedEmail: Boolean(requestsRes.lockedFields.proposedEmail),
+            proposedFatherPhone: Boolean(requestsRes.lockedFields.proposedFatherPhone),
+            proposedFatherEmail: Boolean(requestsRes.lockedFields.proposedFatherEmail),
+            proposedMotherPhone: Boolean(requestsRes.lockedFields.proposedMotherPhone),
+            proposedMotherEmail: Boolean(requestsRes.lockedFields.proposedMotherEmail),
+          });
+        } else if (Array.isArray(requestsRes.data)) {
+          const hasApprovedKey = (key: string) =>
+            requestsRes.data.some(
+              (r: any) =>
+                r.status === "APPROVED" &&
+                Array.isArray(r.summary?.changes) &&
+                r.summary.changes.some((c: any) => c.key === key),
+            );
+          setLockedFields({
+            proposedPhone: hasApprovedKey("proposedPhone"),
+            proposedEmail: hasApprovedKey("proposedEmail"),
+            proposedFatherPhone: hasApprovedKey("proposedFatherPhone"),
+            proposedFatherEmail: hasApprovedKey("proposedFatherEmail"),
+            proposedMotherPhone: hasApprovedKey("proposedMotherPhone"),
+            proposedMotherEmail: hasApprovedKey("proposedMotherEmail"),
+          });
+        }
+      }
     } catch (err) {
       console.error(err);
     } finally {
@@ -1005,34 +1061,76 @@ export default function StudentProfilePage() {
 
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2">
-                      <label className="text-xs font-semibold text-[#1E293B]">Email Address</label>
+                      <label className="text-xs font-semibold text-[#1E293B] flex items-center gap-1.5">
+                        Email Address
+                        {isEmailLocked && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800">
+                            Locked
+                          </span>
+                        )}
+                      </label>
                       <span className="text-[10px] text-[#64748B] truncate max-w-[140px]" title={currentProfileValues.proposedEmail || "—"}>
                         Current: {currentProfileValues.proposedEmail || "—"}
                       </span>
                     </div>
                     <input
-                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      className={`w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#123B5A] ${
+                        isEmailLocked
+                          ? "bg-slate-100 text-[#64748B] cursor-not-allowed"
+                          : "bg-white"
+                      }`}
                       type="email"
-                      placeholder="student@example.com"
-                      value={correctionForm.proposedEmail || ""}
+                      disabled={isEmailLocked}
+                      placeholder={
+                        isEmailLocked
+                          ? "Locked — already changed once"
+                          : "student@example.com"
+                      }
+                      value={isEmailLocked ? "" : correctionForm.proposedEmail || ""}
                       onChange={(e) => updateCorrectionField("proposedEmail", e.target.value)}
                     />
+                    {isEmailLocked && (
+                      <p className="text-[10px] text-amber-700">
+                        Email Address can only be changed once and is locked after approval.
+                      </p>
+                    )}
                   </div>
 
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2">
-                      <label className="text-xs font-semibold text-[#1E293B]">Phone Number</label>
+                      <label className="text-xs font-semibold text-[#1E293B] flex items-center gap-1.5">
+                        Phone Number
+                        {isPhoneLocked && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800">
+                            Locked
+                          </span>
+                        )}
+                      </label>
                       <span className="text-[10px] text-[#64748B]">
                         Current: {currentProfileValues.proposedPhone || "—"}
                       </span>
                     </div>
                     <input
-                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      className={`w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#123B5A] ${
+                        isPhoneLocked
+                          ? "bg-slate-100 text-[#64748B] cursor-not-allowed"
+                          : "bg-white"
+                      }`}
                       type="tel"
-                      placeholder="+91 9876543210"
-                      value={correctionForm.proposedPhone || ""}
+                      disabled={isPhoneLocked}
+                      placeholder={
+                        isPhoneLocked
+                          ? "Locked — already changed once"
+                          : "+91 9876543210"
+                      }
+                      value={isPhoneLocked ? "" : correctionForm.proposedPhone || ""}
                       onChange={(e) => updateCorrectionField("proposedPhone", e.target.value)}
                     />
+                    {isPhoneLocked && (
+                      <p className="text-[10px] text-amber-700">
+                        Phone Number can only be changed once and is locked after approval.
+                      </p>
+                    )}
                   </div>
 
                   <div className="space-y-1">
@@ -1092,33 +1190,67 @@ export default function StudentProfilePage() {
                   </div>
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-1">
-                      <label className="text-xs font-semibold text-[#1E293B]">Father&apos;s Phone</label>
+                      <label className="text-xs font-semibold text-[#1E293B] flex items-center gap-1">
+                        Father&apos;s Phone
+                        {isFatherPhoneLocked && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-amber-100 text-amber-800">
+                            Locked
+                          </span>
+                        )}
+                      </label>
                       <span className="text-[10px] text-[#64748B] truncate max-w-[90px]">
                         {currentProfileValues.proposedFatherPhone || "—"}
                       </span>
                     </div>
                     <input
-                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      className={`w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#123B5A] ${
+                        isFatherPhoneLocked
+                          ? "bg-slate-100 text-[#64748B] cursor-not-allowed"
+                          : "bg-white"
+                      }`}
                       type="tel"
-                      placeholder="+91 9876543210"
-                      value={correctionForm.proposedFatherPhone || ""}
+                      disabled={isFatherPhoneLocked}
+                      placeholder={isFatherPhoneLocked ? "Locked" : "+91 9876543210"}
+                      value={isFatherPhoneLocked ? "" : correctionForm.proposedFatherPhone || ""}
                       onChange={(e) => updateCorrectionField("proposedFatherPhone", e.target.value)}
                     />
+                    {isFatherPhoneLocked && (
+                      <p className="text-[10px] text-amber-700">
+                        Changed once; locked after approval.
+                      </p>
+                    )}
                   </div>
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-1">
-                      <label className="text-xs font-semibold text-[#1E293B]">Father&apos;s Email</label>
+                      <label className="text-xs font-semibold text-[#1E293B] flex items-center gap-1">
+                        Father&apos;s Email
+                        {isFatherEmailLocked && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-amber-100 text-amber-800">
+                            Locked
+                          </span>
+                        )}
+                      </label>
                       <span className="text-[10px] text-[#64748B] truncate max-w-[90px]" title={currentProfileValues.proposedFatherEmail || "—"}>
                         {currentProfileValues.proposedFatherEmail || "—"}
                       </span>
                     </div>
                     <input
-                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      className={`w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#123B5A] ${
+                        isFatherEmailLocked
+                          ? "bg-slate-100 text-[#64748B] cursor-not-allowed"
+                          : "bg-white"
+                      }`}
                       type="email"
-                      placeholder="father@example.com"
-                      value={correctionForm.proposedFatherEmail || ""}
+                      disabled={isFatherEmailLocked}
+                      placeholder={isFatherEmailLocked ? "Locked" : "father@example.com"}
+                      value={isFatherEmailLocked ? "" : correctionForm.proposedFatherEmail || ""}
                       onChange={(e) => updateCorrectionField("proposedFatherEmail", e.target.value)}
                     />
+                    {isFatherEmailLocked && (
+                      <p className="text-[10px] text-amber-700">
+                        Changed once; locked after approval.
+                      </p>
+                    )}
                   </div>
 
                   <div className="space-y-1">
@@ -1138,33 +1270,67 @@ export default function StudentProfilePage() {
                   </div>
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-1">
-                      <label className="text-xs font-semibold text-[#1E293B]">Mother&apos;s Phone</label>
+                      <label className="text-xs font-semibold text-[#1E293B] flex items-center gap-1">
+                        Mother&apos;s Phone
+                        {isMotherPhoneLocked && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-amber-100 text-amber-800">
+                            Locked
+                          </span>
+                        )}
+                      </label>
                       <span className="text-[10px] text-[#64748B] truncate max-w-[90px]">
                         {currentProfileValues.proposedMotherPhone || "—"}
                       </span>
                     </div>
                     <input
-                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      className={`w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#123B5A] ${
+                        isMotherPhoneLocked
+                          ? "bg-slate-100 text-[#64748B] cursor-not-allowed"
+                          : "bg-white"
+                      }`}
                       type="tel"
-                      placeholder="+91 9876543210"
-                      value={correctionForm.proposedMotherPhone || ""}
+                      disabled={isMotherPhoneLocked}
+                      placeholder={isMotherPhoneLocked ? "Locked" : "+91 9876543210"}
+                      value={isMotherPhoneLocked ? "" : correctionForm.proposedMotherPhone || ""}
                       onChange={(e) => updateCorrectionField("proposedMotherPhone", e.target.value)}
                     />
+                    {isMotherPhoneLocked && (
+                      <p className="text-[10px] text-amber-700">
+                        Changed once; locked after approval.
+                      </p>
+                    )}
                   </div>
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-1">
-                      <label className="text-xs font-semibold text-[#1E293B]">Mother&apos;s Email</label>
+                      <label className="text-xs font-semibold text-[#1E293B] flex items-center gap-1">
+                        Mother&apos;s Email
+                        {isMotherEmailLocked && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-amber-100 text-amber-800">
+                            Locked
+                          </span>
+                        )}
+                      </label>
                       <span className="text-[10px] text-[#64748B] truncate max-w-[90px]" title={currentProfileValues.proposedMotherEmail || "—"}>
                         {currentProfileValues.proposedMotherEmail || "—"}
                       </span>
                     </div>
                     <input
-                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      className={`w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#123B5A] ${
+                        isMotherEmailLocked
+                          ? "bg-slate-100 text-[#64748B] cursor-not-allowed"
+                          : "bg-white"
+                      }`}
                       type="email"
-                      placeholder="mother@example.com"
-                      value={correctionForm.proposedMotherEmail || ""}
+                      disabled={isMotherEmailLocked}
+                      placeholder={isMotherEmailLocked ? "Locked" : "mother@example.com"}
+                      value={isMotherEmailLocked ? "" : correctionForm.proposedMotherEmail || ""}
                       onChange={(e) => updateCorrectionField("proposedMotherEmail", e.target.value)}
                     />
+                    {isMotherEmailLocked && (
+                      <p className="text-[10px] text-amber-700">
+                        Changed once; locked after approval.
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>

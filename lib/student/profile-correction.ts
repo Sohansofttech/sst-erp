@@ -317,6 +317,59 @@ export function parseProfileCorrectionSummary(
   };
 }
 
+export const ONE_TIME_LOCKED_CORRECTION_LABELS = {
+  proposedPhone: "Phone Number",
+  proposedEmail: "Email Address",
+  proposedFatherPhone: "Father's Phone",
+  proposedFatherEmail: "Father's Email",
+  proposedMotherPhone: "Mother's Phone",
+  proposedMotherEmail: "Mother's Email",
+} as const;
+
+export type OneTimeLockedCorrectionKey = keyof typeof ONE_TIME_LOCKED_CORRECTION_LABELS;
+
+export type OneTimeLockedCorrectionFields = Record<OneTimeLockedCorrectionKey, boolean>;
+
+/**
+ * Student and parent (Father/Mother) phone numbers and emails may each be changed
+ * via profile correction at most once (after an APPROVED request). Guardian
+ * contacts remain editable across requests.
+ */
+export function getLockedOneTimeCorrectionFields(
+  requests: Array<{ status?: string | null; requestedDataJson?: string | null }>,
+): OneTimeLockedCorrectionFields {
+  const locked: OneTimeLockedCorrectionFields = {
+    proposedPhone: false,
+    proposedEmail: false,
+    proposedFatherPhone: false,
+    proposedFatherEmail: false,
+    proposedMotherPhone: false,
+    proposedMotherEmail: false,
+  };
+
+  const keys = Object.keys(ONE_TIME_LOCKED_CORRECTION_LABELS) as OneTimeLockedCorrectionKey[];
+
+  for (const req of requests) {
+    if (String(req.status || "").toUpperCase() !== "APPROVED") continue;
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse(req.requestedDataJson || "{}") as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    for (const key of keys) {
+      if (!locked[key] && typeof raw[key] === "string" && (raw[key] as string).trim()) {
+        locked[key] = true;
+      }
+    }
+
+    if (keys.every((k) => locked[k])) break;
+  }
+
+  return locked;
+}
+
 function createConflictError(message: string): Error & { statusCode: number } {
   const err = new Error(message) as Error & { statusCode: number };
   err.statusCode = 409;
