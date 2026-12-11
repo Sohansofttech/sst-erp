@@ -6,6 +6,7 @@ import { submitRequest } from "@/lib/services/approval.service";
 import {
   buildStudentCurrentValues,
   getLockedOneTimeCorrectionFields,
+  hasStudentEmailChangeAudit,
   ONE_TIME_LOCKED_CORRECTION_LABELS,
   parseProfileCorrectionSummary,
   validateAndNormalizeProfileCorrection,
@@ -113,7 +114,14 @@ export async function GET(req: NextRequest) {
     const session = await requireRole(req, ["STUDENT"]);
     assertStudentPasswordChanged(session);
 
-    const [requests, approvedRequests, departments] = await Promise.all([
+    const [student, requests, approvedRequests, departments] = await Promise.all([
+      db.student.findFirst({
+        where: {
+          userId: session.userId,
+          institutionId: session.institutionId,
+        },
+        select: { id: true },
+      }),
       db.approvalRequest.findMany({
         where: {
           userId: session.userId,
@@ -143,6 +151,20 @@ export async function GET(req: NextRequest) {
     ]);
 
     const lockedFields = getLockedOneTimeCorrectionFields(approvedRequests);
+    if (student) {
+      const emailChangeAudits = await db.auditLog.findMany({
+        where: {
+          institutionId: session.institutionId,
+          entityType: "STUDENT_PROFILE",
+          entityId: student.id,
+          action: "UPDATE",
+          newValuesJson: { contains: "email" },
+        },
+        select: { newValuesJson: true },
+      });
+      lockedFields.proposedEmail =
+        lockedFields.proposedEmail || hasStudentEmailChangeAudit(emailChangeAudits);
+    }
 
     const sanitized = requests.map((r) => ({
       id: r.id,
@@ -293,19 +315,37 @@ export async function POST(req: NextRequest) {
     );
 
     if (requestedOneTimeKeys.length > 0) {
-      const approvedRequests = await db.approvalRequest.findMany({
-        where: {
-          userId: session.userId,
-          institutionId: session.institutionId,
-          requestType: "PROFILE_CORRECTION",
-          status: "APPROVED",
-        },
-        select: {
-          status: true,
-          requestedDataJson: true,
-        },
-      });
+      const [approvedRequests, emailChangeAudits] = await Promise.all([
+        db.approvalRequest.findMany({
+          where: {
+            userId: session.userId,
+            institutionId: session.institutionId,
+            requestType: "PROFILE_CORRECTION",
+            status: "APPROVED",
+          },
+          select: {
+            status: true,
+            requestedDataJson: true,
+          },
+        }),
+        requestedOneTimeKeys.includes("proposedEmail")
+          ? db.auditLog.findMany({
+              where: {
+                institutionId: session.institutionId,
+                entityType: "STUDENT_PROFILE",
+                entityId: student.id,
+                action: "UPDATE",
+                newValuesJson: { contains: "email" },
+              },
+              select: { newValuesJson: true },
+            })
+          : Promise.resolve([]),
+      ]);
       const lockedFields = getLockedOneTimeCorrectionFields(approvedRequests);
+      if (requestedOneTimeKeys.includes("proposedEmail")) {
+        lockedFields.proposedEmail =
+          lockedFields.proposedEmail || hasStudentEmailChangeAudit(emailChangeAudits);
+      }
 
       for (const key of requestedOneTimeKeys) {
         if (lockedFields[key]) {

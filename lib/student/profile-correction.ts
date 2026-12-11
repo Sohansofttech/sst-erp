@@ -365,6 +365,38 @@ export type OneTimeLockedCorrectionKey = keyof typeof ONE_TIME_LOCKED_CORRECTION
 
 export type OneTimeLockedCorrectionFields = Record<OneTimeLockedCorrectionKey, boolean>;
 
+export function hasStudentEmailChangeAudit(
+  auditRecords: Array<{ newValuesJson?: string | null }>,
+): boolean {
+  for (const record of auditRecords) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(record.newValuesJson || "{}") as unknown;
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const raw = parsed as Record<string, unknown>;
+
+    const updatedFields = Array.isArray(raw.updatedFields) ? raw.updatedFields : [];
+    if (
+      updatedFields.some(
+        (field) =>
+          field === "email" ||
+          field === "institutionalEmail" ||
+          field === "proposedEmail",
+      ) ||
+      ["email", "institutionalEmail", "proposedEmail"].some(
+        (field) => typeof raw[field] === "string" && Boolean((raw[field] as string).trim()),
+      )
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 /**
  * Student and parent (Father/Mother) phone numbers and emails may each be changed
  * via profile correction at most once (after an APPROVED request). Guardian
