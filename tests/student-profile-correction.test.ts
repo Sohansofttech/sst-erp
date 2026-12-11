@@ -6,6 +6,7 @@ import {
   applyProfileCorrectionInTransaction,
   buildStudentCurrentValues,
   getLockedOneTimeCorrectionFields,
+  hasStudentEmailChangeAudit,
   parseProfileCorrectionSummary,
   PROFILE_CORRECTION_FIELDS,
   validateAndNormalizeProfileCorrection,
@@ -330,6 +331,8 @@ test("enforces student-only route guard, session-derived identity, and sanitized
   assert.match(routeSrc, /userId:\s*session\.userId/);
   assert.match(routeSrc, /institutionId:\s*session\.institutionId/);
   assert.match(routeSrc, /Cannot specify studentId or institutionId/);
+  assert.match(routeSrc, /hasStudentEmailChangeAudit\(emailChangeAudits\)/);
+  assert.match(routeSrc, /lockedFields\.proposedEmail\s*=/);
   assert.doesNotMatch(routeSrc, /reviewedByUserId/);
 });
 
@@ -682,4 +685,22 @@ test("locks student and parent (father/mother) phone and email independently aft
   });
   assert.equal((partialApproved as Record<string, boolean>).proposedGuardianPhone, undefined);
   assert.equal((partialApproved as Record<string, boolean>).proposedGuardianEmail, undefined);
+});
+
+test("detects an earlier student email update from profile audit history", () => {
+  assert.equal(
+    hasStudentEmailChangeAudit([
+      { newValuesJson: JSON.stringify({ updatedFields: ["phone", "email"] }) },
+      { newValuesJson: JSON.stringify({ email: "updated.student@example.com" }) },
+    ]),
+    true,
+  );
+  assert.equal(
+    hasStudentEmailChangeAudit([
+      { newValuesJson: JSON.stringify({ updatedFields: ["phone"] }) },
+      { newValuesJson: "not valid JSON" },
+      { newValuesJson: "null" },
+    ]),
+    false,
+  );
 });
