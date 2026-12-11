@@ -36,6 +36,12 @@ function detectImageType(
 export async function POST(req: NextRequest) {
   try {
     const session = await requireAuth(req);
+    if ((session.role || "").toUpperCase() === "TEACHER") {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: Teachers cannot modify student profile photos." },
+        { status: 403 },
+      );
+    }
     const formData = await req.formData();
     const file = formData.get("file");
     const requestedStudentId =
