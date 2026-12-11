@@ -10371,48 +10371,54 @@ export async function processApprovalRequest(
     );
   }
 
-  const updatedReq = await db.$transaction(async (tx) => {
-    const claim = await tx.approvalRequest.updateMany({
-      where: { id: requestId, institutionId, status: "PENDING" },
-      data: {
-        status,
-        adminRemarks,
-        reviewedByUserId: reviewerUserId,
-        reviewedAt: new Date(),
-      },
-    });
-    if (claim.count === 0) {
-      throw new Error(
-        `Cannot decide request ${requestId}: status is already processed.`
-      );
-    }
-
-    const reqRow = await tx.approvalRequest.findFirst({
-      where: { id: requestId, institutionId },
-    });
-
-    if (reqRow && reqRow.requestType === "RESOURCE_BOOKING") {
-      try {
-        const payload = JSON.parse(reqRow.requestedDataJson || "{}");
-        if (payload.bookingId) {
-          await tx.resourceBooking.updateMany({
-            where: { id: payload.bookingId, institutionId },
-            data: { status },
-          });
-        }
-      } catch {}
-    }
-
-    if (reqRow && status === "APPROVED" && reqRow.requestType === "PROFILE_CORRECTION") {
-      await applyProfileCorrectionInTransaction(tx, {
-        institutionId,
-        requestUserId: reqRow.userId,
-        requestedDataJson: reqRow.requestedDataJson,
+  const reviewedAt = new Date();
+  const updatedReq = await db.$transaction(
+    async (tx) => {
+      const claim = await tx.approvalRequest.updateMany({
+        where: { id: requestId, institutionId, status: "PENDING" },
+        data: {
+          status,
+          adminRemarks,
+          reviewedByUserId: reviewerUserId,
+          reviewedAt,
+        },
       });
-    }
+      if (claim.count === 0) {
+        throw new Error(
+          `Cannot decide request ${requestId}: status is already processed.`
+        );
+      }
 
-    return reqRow;
-  });
+      if (existingReq.requestType === "RESOURCE_BOOKING") {
+        try {
+          const payload = JSON.parse(existingReq.requestedDataJson || "{}");
+          if (payload.bookingId) {
+            await tx.resourceBooking.updateMany({
+              where: { id: payload.bookingId, institutionId },
+              data: { status },
+            });
+          }
+        } catch {}
+      }
+
+      if (status === "APPROVED" && existingReq.requestType === "PROFILE_CORRECTION") {
+        await applyProfileCorrectionInTransaction(tx, {
+          institutionId,
+          requestUserId: existingReq.userId,
+          requestedDataJson: existingReq.requestedDataJson,
+        });
+      }
+
+      return {
+        ...existingReq,
+        status,
+        adminRemarks: adminRemarks ?? existingReq.adminRemarks,
+        reviewedByUserId: reviewerUserId ?? existingReq.reviewedByUserId,
+        reviewedAt,
+      };
+    },
+    { maxWait: 5000, timeout: 15000 }
+  );
 
   if (updatedReq?.userId) {
     try {

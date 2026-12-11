@@ -286,15 +286,16 @@ test("enforces student-only route guard, session-derived identity, and sanitized
   assert.doesNotMatch(routeSrc, /reviewedByUserId/);
 });
 
-test("admin approval workflow uses atomic transaction and does not mutate student on rejection", () => {
+test("admin approval workflow uses atomic transaction with 15s timeout and does not mutate student on rejection", () => {
   const servicePath = path.join(
     process.cwd(),
     "lib/services/institution-admin.service.ts",
   );
   const serviceSrc = fs.readFileSync(servicePath, "utf8");
 
-  assert.match(serviceSrc, /db\.\$transaction\(async \(tx\)/);
-  assert.match(serviceSrc, /status === "APPROVED" && reqRow\.requestType === "PROFILE_CORRECTION"/);
+  assert.match(serviceSrc, /db\.\$transaction\(\s*async \(tx\)/);
+  assert.match(serviceSrc, /\{\s*maxWait:\s*5000,\s*timeout:\s*15000\s*\}/);
+  assert.match(serviceSrc, /status === "APPROVED" && existingReq\.requestType === "PROFILE_CORRECTION"/);
   assert.match(serviceSrc, /applyProfileCorrectionInTransaction\(tx,/);
   assert.match(serviceSrc, /existingReq\.status !== "PENDING"/);
 });
@@ -522,4 +523,62 @@ test("approval modal resets submitting state on API failure and guards duplicate
   assert.match(pageSrc, /if \(!profileCorrectionModal\.request \|\| profileCorrectionModal\.submitting\) return;/);
   assert.match(pageSrc, /submitting:\s*false,\s*error:\s*result\.error/);
   assert.match(pageSrc, /disabled=\{profileCorrectionModal\.submitting\}/);
+});
+
+test("fetches guardianLink.findMany at most once per transaction and combines student user updates", async () => {
+  let guardianFindManyCount = 0;
+  let studentUserUpdateCount = 0;
+  let gaFindUniqueCount = 0;
+
+  const mockTx: any = {
+    student: {
+      findFirst: async () => ({ id: "stu-1" }),
+      update: async () => ({}),
+    },
+    user: {
+      findFirst: async () => null,
+      findUnique: async () => null,
+      update: async () => {
+        studentUserUpdateCount += 1;
+        return { id: "user-1" };
+      },
+      create: async (args: any) => ({
+        id: `new-${Math.random()}`,
+        ...args.data,
+        guardianAccount: null,
+      }),
+    },
+    guardianLink: {
+      findMany: async () => {
+        guardianFindManyCount += 1;
+        return [];
+      },
+      upsert: async () => ({ id: "gl-new" }),
+    },
+    guardianAccount: {
+      findUnique: async () => {
+        gaFindUniqueCount += 1;
+        return null;
+      },
+      findFirst: async () => null,
+      create: async (args: any) => ({ id: `ga-${Math.random()}`, ...args.data }),
+    },
+  };
+
+  await applyProfileCorrectionInTransaction(mockTx, {
+    institutionId: "inst-1",
+    requestUserId: "user-1",
+    requestedDataJson: JSON.stringify({
+      proposedPhone: "+91 9876543210",
+      proposedEmail: "updated.student@example.com",
+      proposedFatherName: "Father One",
+      proposedMotherName: "Mother One",
+      proposedGuardianName: "Guardian One",
+      proposedGuardianRelationship: "Uncle",
+    }),
+  });
+
+  assert.equal(guardianFindManyCount, 1);
+  assert.equal(studentUserUpdateCount, 1);
+  assert.equal(gaFindUniqueCount, 0);
 });
