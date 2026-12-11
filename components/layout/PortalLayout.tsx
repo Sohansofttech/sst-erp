@@ -4,6 +4,7 @@ import React, { useCallback, useContext, useEffect, useMemo, useState } from "re
 import { Sidebar } from "./Sidebar";
 import { Header } from "./Header";
 import { MustChangePasswordBanner } from "@/components/shared/MustChangePasswordBanner";
+import { StudentPreferencesApplier } from "@/components/student/StudentPreferencesApplier";
 import { usePortalBranding } from "./PortalBrandingProvider";
 import { DEFAULT_INSTITUTION_THEME, getContrastingTextColor } from "@/lib/theme-utils";
 
@@ -181,6 +182,7 @@ const PortalLayoutFrame: React.FC<PortalLayoutProps> = ({
           />
 
           <MustChangePasswordBanner />
+          {effectiveRole === "STUDENT" && <StudentPreferencesApplier />}
         </div>
 
         <main className="flex-1 overflow-y-auto p-4 md:p-6 lg:p-8 print:p-0 print:overflow-visible">

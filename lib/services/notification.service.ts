@@ -1,5 +1,9 @@
-﻿import db from "../db";
+import db from "../db";
 import { sendAnnouncementNotification, sendEmail } from "./email.service";
+import {
+  resolveNotificationDeliveryForUser,
+  STUDENT_PREFERENCES_SETTING_PREFIX,
+} from "@/lib/student/settings";
 
 export interface CreateNotificationParams {
   institutionId: string;
@@ -8,6 +12,7 @@ export interface CreateNotificationParams {
   category: "ACADEMIC" | "EXAMINATION" | "FEE" | "ANNOUNCEMENT" | "SYSTEM" | "EVENT" | "GENERAL";
   audienceRole?: "ALL" | "STUDENT" | "PARENT" | "TEACHER";
   recipientUserIds?: string[];
+  mandatory?: boolean;
 }
 
 /**
@@ -61,18 +66,64 @@ export async function sendNotification(params: CreateNotificationParams) {
   });
 
   if (userIds.length > 0) {
-    await db.notificationRecipient.createMany({
-      data: userIds.map((uid) => ({
-        notificationId: notif.id,
-        userId: uid,
-        isRead: false,
-      })),
-      skipDuplicates: true,
-    });
+    const prefsByUserId = new Map<string, unknown>();
+    if (params.category !== "SYSTEM" && !params.mandatory) {
+      try {
+        const findMany = (
+          db as unknown as {
+            platformSetting?: {
+              findMany?: (args: {
+                where: { key: { in: string[] } };
+                select: { key: boolean; value: boolean };
+              }) => Promise<Array<{ key: string; value: unknown }>>;
+            };
+          }
+        )?.platformSetting?.findMany;
 
-    // Trigger non-blocking background email notification
+        if (typeof findMany === "function") {
+          const prefRows = await findMany({
+            where: {
+              key: { in: userIds.map((uid) => `${STUDENT_PREFERENCES_SETTING_PREFIX}${uid}`) },
+            },
+            select: { key: true, value: true },
+          });
+          for (const row of prefRows) {
+            const uid = row.key.slice(STUDENT_PREFERENCES_SETTING_PREFIX.length);
+            prefsByUserId.set(uid, row.value);
+          }
+        }
+      } catch {
+        // Default to delivery if preference lookup is unavailable
+      }
+    }
+
+    const inAppUserIds: string[] = [];
+    const emailAllowedIds = new Set<string>();
+
+    for (const uid of userIds) {
+      const delivery = resolveNotificationDeliveryForUser(prefsByUserId.get(uid), {
+        category: params.category,
+        title: params.title,
+        isMandatory: params.mandatory,
+      });
+      if (delivery.allowInApp) inAppUserIds.push(uid);
+      if (delivery.allowEmail) emailAllowedIds.add(uid);
+    }
+
+    if (inAppUserIds.length > 0) {
+      await db.notificationRecipient.createMany({
+        data: inAppUserIds.map((uid) => ({
+          notificationId: notif.id,
+          userId: uid,
+          isRead: false,
+        })),
+        skipDuplicates: true,
+      });
+    }
+
+    // Trigger non-blocking background email notification for opted-in users
     const emailRecipients = targetUsers
-      .filter((u) => Boolean(u.email) && !u.email!.endsWith(".internal"))
+      .filter((u) => emailAllowedIds.has(u.id) && Boolean(u.email) && !u.email!.endsWith(".internal"))
       .map((u) => ({ email: u.email!, name: u.name || undefined }));
 
     if (emailRecipients.length > 0) {

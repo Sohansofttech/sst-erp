@@ -93,6 +93,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { label: "Campus Services", href: "/student/campus-services", icon: Building2 },
     { label: "Mentoring & Log Book", href: "/student/mentoring", icon: Users2 },
     { label: "Feedback & Inquiries", href: "/student/feedback", icon: MessageSquare },
+    { label: "Settings", href: "/student/settings", icon: Settings },
   ];
 
   const parentNavItems = [

@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Menu, School, LogOut, Calendar, ChevronDown, KeyRound, User } from "lucide-react";
+import { Menu, School, LogOut, Calendar, ChevronDown, KeyRound, Settings, User } from "lucide-react";
 import { NotificationDropdown } from "../shared/NotificationDropdown";
 import { Badge } from "../shared/Badge";
 import { ChangePasswordModal } from "../shared/ChangePasswordModal";
@@ -214,6 +214,17 @@ export const Header: React.FC<HeaderProps> = ({
                 <User className="w-3.5 h-3.5 text-[#38BDF8]" />
                 <span>My Profile</span>
               </Link>
+              {portalType === "STUDENT" && (
+                <Link
+                  href="/student/settings"
+                  role="menuitem"
+                  onClick={() => setIsProfileMenuOpen(false)}
+                  className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-white/10 hover:text-white transition-colors"
+                >
+                  <Settings className="w-3.5 h-3.5 text-[#14B8A6]" />
+                  <span>Settings</span>
+                </Link>
+              )}
               <button
                 type="button"
                 role="menuitem"
