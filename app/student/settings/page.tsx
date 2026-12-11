@@ -16,7 +16,7 @@ import {
   type StudentPreferences,
   type StudentThemeMode,
   type StudentTimeFormat,
-} from "@/lib/student/settings";
+} from "@/lib/student/settings-shared";
 import {
   Accessibility,
   Bell,

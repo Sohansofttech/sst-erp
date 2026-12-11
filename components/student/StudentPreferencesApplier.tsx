@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import type { StudentPreferences } from "@/lib/student/settings";
+import type { StudentPreferences } from "@/lib/student/settings-shared";
 
 const STORAGE_KEY = "sst_student_preferences_v1";
 

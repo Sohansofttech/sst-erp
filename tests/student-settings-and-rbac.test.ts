@@ -7,7 +7,7 @@ import {
   mergeStudentPreferences,
   normalizeStudentPreferences,
   resolveNotificationDeliveryForUser,
-} from "../lib/student/settings";
+} from "../lib/student/settings-shared";
 
 test("normalizes and merges notification, appearance, and accessibility preferences safely", () => {
   const normalized = normalizeStudentPreferences({
@@ -155,4 +155,30 @@ test("student navigation exposes Profile, Settings, and Logout without fake 2FA"
     "utf8",
   );
   assert.match(sidebarSrc, /label:\s*"Settings",\s*href:\s*"\/student\/settings"/);
+});
+
+test("client settings components never import server-only database modules", () => {
+  const settingsPageSrc = fs.readFileSync(
+    path.join(process.cwd(), "app/student/settings/page.tsx"),
+    "utf8",
+  );
+  assert.match(settingsPageSrc, /from "@\/lib\/student\/settings-shared"/);
+  assert.doesNotMatch(settingsPageSrc, /from "@\/lib\/student\/settings"/);
+  assert.doesNotMatch(settingsPageSrc, /@\/lib\/db/);
+  assert.doesNotMatch(settingsPageSrc, /from "pg"/);
+
+  const applierSrc = fs.readFileSync(
+    path.join(process.cwd(), "components/student/StudentPreferencesApplier.tsx"),
+    "utf8",
+  );
+  assert.match(applierSrc, /from "@\/lib\/student\/settings-shared"/);
+  assert.doesNotMatch(applierSrc, /from "@\/lib\/student\/settings"/);
+  assert.doesNotMatch(applierSrc, /@\/lib\/db/);
+
+  const serverSettingsSrc = fs.readFileSync(
+    path.join(process.cwd(), "lib/student/settings.ts"),
+    "utf8",
+  );
+  assert.match(serverSettingsSrc, /import "server-only"/);
+  assert.match(serverSettingsSrc, /from "@\/lib\/db"/);
 });
