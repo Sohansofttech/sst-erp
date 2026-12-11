@@ -317,6 +317,63 @@ export function parseProfileCorrectionSummary(
   };
 }
 
+function createConflictError(message: string): Error & { statusCode: number } {
+  const err = new Error(message) as Error & { statusCode: number };
+  err.statusCode = 409;
+  return err;
+}
+
+function isPrismaUniqueConstraintError(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === "object" &&
+      (err as { code?: unknown }).code === "P2002",
+  );
+}
+
+async function findUserByEmailInsensitive(
+  tx: Prisma.TransactionClient,
+  email: string,
+) {
+  const normalized = email.trim().toLowerCase();
+  const userClient = tx.user as unknown as {
+    findFirst?: (args: unknown) => Promise<any>;
+    findUnique: (args: unknown) => Promise<any>;
+  };
+
+  if (typeof userClient.findFirst === "function") {
+    return userClient.findFirst({
+      where: { email: { equals: normalized, mode: "insensitive" } },
+      include: { guardianAccount: true },
+    });
+  }
+
+  return userClient.findUnique({
+    where: { email: normalized },
+    include: { guardianAccount: true },
+  });
+}
+
+async function findGuardianAccountByUserId(
+  tx: Prisma.TransactionClient,
+  userId: string,
+) {
+  const gaClient = tx.guardianAccount as unknown as {
+    findUnique?: (args: unknown) => Promise<any>;
+    findFirst: (args: unknown) => Promise<any>;
+  };
+
+  if (typeof gaClient.findUnique === "function") {
+    return gaClient.findUnique({
+      where: { userId },
+    });
+  }
+
+  return gaClient.findFirst({
+    where: { userId },
+  });
+}
+
 async function upsertGuardianForStudentInTx(
   tx: Prisma.TransactionClient,
   params: {
@@ -329,8 +386,11 @@ async function upsertGuardianForStudentInTx(
     customRelationshipLabel?: string;
   },
 ) {
-  const { institutionId, studentId, targetRelationship, fullName, phone, email, customRelationshipLabel } =
+  const { institutionId, studentId, targetRelationship, fullName, phone, customRelationshipLabel } =
     params;
+  const email = typeof params.email === "string" && params.email.trim()
+    ? params.email.trim().toLowerCase()
+    : undefined;
 
   if (!fullName && !phone && !email && !customRelationshipLabel) {
     return;
@@ -364,21 +424,26 @@ async function upsertGuardianForStudentInTx(
     const nextName = fullName || ga.fullName;
     const nextPhone = phone || ga.phone;
 
-    if (email && email !== ga.user?.email) {
-      const emailOwner = await tx.user.findUnique({ where: { email } });
+    if (email && email !== String(ga.user?.email || "").trim().toLowerCase()) {
+      const emailOwner = await findUserByEmailInsensitive(tx, email);
       if (emailOwner && emailOwner.id !== ga.userId) {
-        const err = new Error(`Email "${email}" is already assigned to another account.`);
-        (err as { statusCode?: number }).statusCode = 409;
+        throw createConflictError(`Email "${email}" is already assigned to another account.`);
+      }
+      try {
+        await tx.user.update({
+          where: { id: ga.userId },
+          data: {
+            email,
+            fullName: nextName,
+            phone: nextPhone || null,
+          },
+        });
+      } catch (err) {
+        if (isPrismaUniqueConstraintError(err)) {
+          throw createConflictError(`Email "${email}" is already assigned to another account.`);
+        }
         throw err;
       }
-      await tx.user.update({
-        where: { id: ga.userId },
-        data: {
-          email,
-          fullName: nextName,
-          phone: nextPhone || null,
-        },
-      });
     } else if (fullName || phone) {
       await tx.user.update({
         where: { id: ga.userId },
@@ -409,21 +474,22 @@ async function upsertGuardianForStudentInTx(
 
   // No existing link for this relationship: find or create User + GuardianAccount + GuardianLink
   let guardianUser = email
-    ? await tx.user.findUnique({
-        where: { email },
-        include: { guardianAccount: true },
-      })
+    ? await findUserByEmailInsensitive(tx, email)
     : null;
 
   if (guardianUser && guardianUser.institutionId && guardianUser.institutionId !== institutionId) {
-    const conflictErr = new Error(
+    throw createConflictError(
       `Cannot link guardian: Account with email "${email}" belongs to another institution.`,
     );
-    (conflictErr as { statusCode?: number }).statusCode = 409;
-    throw conflictErr;
   }
 
   let guardianAccount = guardianUser?.guardianAccount ?? null;
+
+  if (guardianAccount && guardianAccount.institutionId && guardianAccount.institutionId !== institutionId) {
+    throw createConflictError(
+      "Cannot link guardian: Guardian account belongs to another institution.",
+    );
+  }
 
   if (!guardianUser && phone && fullName) {
     const existingGa = await tx.guardianAccount.findFirst({
@@ -446,37 +512,60 @@ async function upsertGuardianForStudentInTx(
       email ||
       `${safeTag}_${institutionId.slice(0, 8)}_${studentId.slice(0, 8)}_${Date.now().toString(36)}@guardian.internal`;
 
-    guardianUser = await tx.user.create({
-      data: {
-        institutionId,
-        email: fallbackEmail,
-        fullName: fullName || effectiveRelationLabel,
-        phone: phone || null,
-        role: "PARENT",
-        status: "INACTIVE",
-        isActive: false,
-        passwordHash: null,
-      },
-      include: { guardianAccount: true },
-    });
+    try {
+      guardianUser = await tx.user.create({
+        data: {
+          institutionId,
+          email: fallbackEmail,
+          fullName: fullName || effectiveRelationLabel,
+          phone: phone || null,
+          role: "PARENT",
+          status: "INACTIVE",
+          isActive: false,
+          passwordHash: null,
+        },
+        include: { guardianAccount: true },
+      });
+    } catch (err) {
+      if (isPrismaUniqueConstraintError(err)) {
+        throw createConflictError(
+          email
+            ? `Cannot link guardian: Account with email "${email}" already exists.`
+            : "Cannot create guardian account due to a duplicate account conflict.",
+        );
+      }
+      throw err;
+    }
   }
 
   if (!guardianAccount) {
-    guardianAccount = await tx.guardianAccount.findFirst({
-      where: { userId: guardianUser.id, institutionId },
-    });
+    guardianAccount = await findGuardianAccountByUserId(tx, guardianUser.id);
+    if (guardianAccount && guardianAccount.institutionId && guardianAccount.institutionId !== institutionId) {
+      throw createConflictError(
+        "Cannot link guardian: Guardian account belongs to another institution.",
+      );
+    }
   }
 
   if (!guardianAccount) {
-    guardianAccount = await tx.guardianAccount.create({
-      data: {
-        institutionId,
-        userId: guardianUser.id,
-        fullName: fullName || guardianUser.fullName || effectiveRelationLabel,
-        phone: phone || guardianUser.phone || "",
-        relationship: effectiveRelationLabel,
-      },
-    });
+    try {
+      guardianAccount = await tx.guardianAccount.create({
+        data: {
+          institutionId,
+          userId: guardianUser.id,
+          fullName: fullName || guardianUser.fullName || effectiveRelationLabel,
+          phone: phone || guardianUser.phone || "",
+          relationship: effectiveRelationLabel,
+        },
+      });
+    } catch (err) {
+      if (isPrismaUniqueConstraintError(err)) {
+        throw createConflictError(
+          "Cannot create guardian account: A guardian account already exists for this user.",
+        );
+      }
+      throw err;
+    }
   }
 
   await tx.guardianLink.upsert({
@@ -569,11 +658,9 @@ export async function applyProfileCorrectionInTransaction(
     if (!isValidEmail(nextEmail)) {
       throw new Error("Invalid student email address.");
     }
-    const existingOwner = await tx.user.findUnique({ where: { email: nextEmail } });
+    const existingOwner = await findUserByEmailInsensitive(tx, nextEmail);
     if (existingOwner && existingOwner.id !== requestUserId) {
-      const err = new Error(`Email "${nextEmail}" is already in use by another account.`);
-      (err as { statusCode?: number }).statusCode = 409;
-      throw err;
+      throw createConflictError(`Email "${nextEmail}" is already in use by another account.`);
     }
     await tx.user.update({
       where: { id: requestUserId },
