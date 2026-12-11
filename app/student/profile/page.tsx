@@ -1571,6 +1571,21 @@ export default function StudentProfilePage() {
                       onChange={(e) => updateCorrectionField("proposedGuardianEmail", e.target.value)}
                     />
                   </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="text-xs font-semibold text-[#1E293B]">Guardian Occupation</label>
+                      <span className="text-[10px] text-[#64748B] truncate max-w-[120px]">
+                        Current: {currentProfileValues.proposedGuardianOccupation || "—"}
+                      </span>
+                    </div>
+                    <input
+                      className="w-full h-9 px-2.5 text-xs border border-[#CBD5E1] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#123B5A]"
+                      type="text"
+                      placeholder="Occupation"
+                      value={correctionForm.proposedGuardianOccupation || ""}
+                      onChange={(e) => updateCorrectionField("proposedGuardianOccupation", e.target.value)}
+                    />
+                  </div>
                 </div>
               </div>
 
