@@ -23,6 +23,7 @@ import {
 import { issueReceiptForPayment } from "./fee-receipt.service";
 import { assertUserRegistrationCapacity } from "@/lib/billing/user-capacity";
 import { buildFeeInvoiceScopeWhere } from "@/lib/services/fee-collection.service";
+import { createWardenScopeForbiddenError } from "@/lib/hostel/warden-scope";
 import {
   applyProfileCorrectionInTransaction,
   parseProfileCorrectionSummary,
@@ -2998,6 +2999,7 @@ export async function createStaff(
     employeeId?: string;
     roleIds?: string[];
     actorUserId?: string;
+    requireNewUser?: boolean;
   }
 ) {
   const email = data.email.trim().toLowerCase();
@@ -3016,6 +3018,11 @@ export async function createStaff(
     if (userRecord) {
       if (userRecord.institutionId && userRecord.institutionId !== institutionId) {
         const err: any = new Error("Email is already registered under another institution.");
+        err.statusCode = 409;
+        throw err;
+      }
+      if (data.requireNewUser) {
+        const err: any = new Error("An account with this email already exists. Assign the existing eligible staff or Warden account instead of creating a duplicate.");
         err.statusCode = 409;
         throw err;
       }
@@ -3118,7 +3125,11 @@ export async function createStaff(
       actorUserId: data.actorUserId || null,
       userId: userRecord.id,
       action: "STAFF_CREATED",
-      entityType: isFacultyRole ? (data.role === "HOD" ? "HOD" : "TEACHER") : (data.role === "ADMIN" ? "ADMIN" : "STAFF"),
+      entityType: data.role === "HOSTEL_WARDEN"
+        ? "HOSTEL_WARDEN"
+        : isFacultyRole
+          ? (data.role === "HOD" ? "HOD" : "TEACHER")
+          : (data.role === "ADMIN" ? "ADMIN" : "STAFF"),
       entityId: teacherRecord?.id || userRecord.id,
       newValuesJson: JSON.stringify({
         email,
@@ -7204,7 +7215,11 @@ const ALLOCATION_STUDENT_SELECT = {
   currentSection: true,
 } as const;
 
-export async function getHostelAllocations(institutionId: string, divisionId?: string) {
+export async function getHostelAllocations(
+  institutionId: string,
+  divisionId?: string,
+  wardenUserId?: string,
+) {
   try {
     const caps = await detectHostelSchemaCapabilities();
     
@@ -7214,12 +7229,16 @@ export async function getHostelAllocations(institutionId: string, divisionId?: s
         where: {
           institutionId,
           ...(divisionId ? { student: { currentDivisionId: divisionId } } : {}),
+          ...(wardenUserId ? { bed: { room: { block: { wardenUserId } } } } : {}),
         },
         include: { student: { select: ALLOCATION_STUDENT_SELECT } },
         orderBy: { allocatedDate: "desc" },
       });
       return list || [];
     } else {
+      if (wardenUserId) {
+        return [];
+      }
       // Legacy schema: hostelName, roomNumber, bedNumber, wardenName, wardenContact
       // Use parameterized raw SQL to select only legacy columns that exist
       const rows = divisionId
@@ -8151,7 +8170,7 @@ export async function transferHostelAllocation(
 // NEW: HOSTEL BLOCKS, ROOMS, BEDS
 // ============================================================================
 
-export async function getHostelBlocks(institutionId: string) {
+export async function getHostelBlocks(institutionId: string, wardenUserId?: string) {
   try {
     const caps = await detectHostelSchemaCapabilities();
     
@@ -8161,7 +8180,10 @@ export async function getHostelBlocks(institutionId: string) {
     }
     
     const blocks = await db.hostelBlock.findMany({
-      where: { institutionId },
+      where: {
+        institutionId,
+        ...(wardenUserId ? { wardenUserId } : {}),
+      },
       include: {
         warden: { select: { id: true, institutionId: true, fullName: true, email: true, phone: true } },
         rooms: {
@@ -8331,6 +8353,7 @@ export async function createHostelRoom(
     floor?: number;
     notes?: string;
     actorUserId?: string;
+    wardenUserId?: string;
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
@@ -8347,6 +8370,9 @@ export async function createHostelRoom(
   const block = await db.hostelBlock.findFirst({ where: { id: data.blockId, institutionId } });
   if (!block) {
     throw new Error("Hostel block not found in this institution.");
+  }
+  if (data.wardenUserId && block.wardenUserId !== data.wardenUserId) {
+    throw createWardenScopeForbiddenError("Forbidden: You can only add rooms to your assigned hostel blocks.");
   }
   // Check duplicate room number in block
   const existing = await db.hostelRoom.findFirst({
@@ -8396,6 +8422,7 @@ export async function updateHostelRoom(
     floor?: number | null;
     notes?: string | null;
     actorUserId?: string;
+    wardenUserId?: string;
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
@@ -8405,9 +8432,15 @@ export async function updateHostelRoom(
     );
   }
   
-  const room = await db.hostelRoom.findFirst({ where: { id: roomId, institutionId } });
+  const room = await db.hostelRoom.findFirst({
+    where: { id: roomId, institutionId },
+    include: data.wardenUserId ? { block: { select: { wardenUserId: true } } } : undefined,
+  }) as any;
   if (!room) {
     throw new Error("Hostel room not found or access denied.");
+  }
+  if (data.wardenUserId && room.block?.wardenUserId !== data.wardenUserId) {
+    throw createWardenScopeForbiddenError("Forbidden: You can only update rooms in your assigned hostel blocks.");
   }
   if (data.roomNumber && data.roomNumber !== room.roomNumber) {
     const existing = await db.hostelRoom.findFirst({
@@ -8467,7 +8500,12 @@ export async function updateHostelRoom(
   return updated;
 }
 
-export async function deleteHostelRoom(institutionId: string, roomId: string, actorUserId?: string) {
+export async function deleteHostelRoom(
+  institutionId: string,
+  roomId: string,
+  actorUserId?: string,
+  wardenUserId?: string,
+) {
   const caps = await detectHostelSchemaCapabilities();
   if (!caps.hostelInfrastructureTables) {
     throw new Error(
@@ -8475,9 +8513,15 @@ export async function deleteHostelRoom(institutionId: string, roomId: string, ac
     );
   }
   
-  const room = await db.hostelRoom.findFirst({ where: { id: roomId, institutionId } });
+  const room = await db.hostelRoom.findFirst({
+    where: { id: roomId, institutionId },
+    include: wardenUserId ? { block: { select: { wardenUserId: true } } } : undefined,
+  }) as any;
   if (!room) {
     throw new Error("Hostel room not found or access denied.");
+  }
+  if (wardenUserId && room.block?.wardenUserId !== wardenUserId) {
+    throw createWardenScopeForbiddenError("Forbidden: You can only delete rooms in your assigned hostel blocks.");
   }
   const occupiedCount = await db.hostelBed.count({
     where: { roomId, status: "OCCUPIED" },
@@ -8497,7 +8541,12 @@ export async function deleteHostelRoom(institutionId: string, roomId: string, ac
   return { success: true };
 }
 
-export async function getHostelBeds(institutionId: string, blockId?: string, roomId?: string) {
+export async function getHostelBeds(
+  institutionId: string,
+  blockId?: string,
+  roomId?: string,
+  wardenUserId?: string,
+) {
   const caps = await detectHostelSchemaCapabilities();
   if (!caps.hostelInfrastructureTables) {
     console.warn("Hostel infrastructure tables not found. Migration required. Returning empty result.");
@@ -8506,7 +8555,12 @@ export async function getHostelBeds(institutionId: string, blockId?: string, roo
   
   const where: any = { institutionId };
   if (roomId) where.roomId = roomId;
-  else if (blockId) where.room = { blockId };
+  if (blockId || wardenUserId) {
+    where.room = {
+      ...(blockId ? { blockId } : {}),
+      ...(wardenUserId ? { block: { wardenUserId } } : {}),
+    };
+  }
   const beds = await db.hostelBed.findMany({
     where,
     include: {
@@ -8522,13 +8576,27 @@ export async function updateBedStatus(
   institutionId: string,
   bedId: string,
   status: "VACANT" | "OCCUPIED" | "MAINTENANCE" | "RESERVED",
-  actorUserId?: string
+  actorUserId?: string,
+  wardenUserId?: string,
 ) {
   const caps = await detectHostelSchemaCapabilities();
   if (!caps.hostelInfrastructureTables) {
     throw new Error(
       "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
     );
+  }
+
+  if (wardenUserId) {
+    const existingBed = await db.hostelBed.findFirst({
+      where: { id: bedId, institutionId },
+      include: { room: { include: { block: { select: { wardenUserId: true } } } } },
+    });
+    if (!existingBed) {
+      throw new Error("Bed not found or access denied.");
+    }
+    if (existingBed.room?.block?.wardenUserId !== wardenUserId) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only update bed status in your assigned hostel blocks.");
+    }
   }
   
   const bed = await db.hostelBed.update({
@@ -8556,6 +8624,7 @@ export async function createHostelAllocationV2(
     studentId: string;
     bedId: string;
     actorUserId?: string;
+    wardenUserId?: string;
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
@@ -8576,6 +8645,9 @@ export async function createHostelAllocationV2(
   });
   if (!bed) {
     throw new Error("Bed not found in this institution.");
+  }
+  if (data.wardenUserId && bed.room?.block?.wardenUserId !== data.wardenUserId) {
+    throw createWardenScopeForbiddenError("Forbidden: You can only allocate beds in your assigned hostel blocks.");
   }
   if (bed.status !== "VACANT") {
     throw new Error(`Bed ${bed.bedNumber} in ${bed.room.block.name} Room ${bed.room.roomNumber} is not available (status: ${bed.status}).`);
@@ -8630,7 +8702,8 @@ export async function createHostelAllocationV2(
 export async function vacateHostelBedV2(
   institutionId: string,
   allocationId: string,
-  adminUserId?: string
+  adminUserId?: string,
+  wardenUserId?: string,
 ) {
   const caps = await detectHostelSchemaCapabilities();
   if (!caps.hostelAllocationExtended || !caps.hostelInfrastructureTables) {
@@ -8646,6 +8719,9 @@ export async function vacateHostelBedV2(
   });
   if (!allocation) {
     throw new Error("Hostel allocation not found or access denied.");
+  }
+  if (wardenUserId && allocation.bed?.room?.block?.wardenUserId !== wardenUserId) {
+    throw createWardenScopeForbiddenError("Forbidden: You can only vacate allocations in your assigned hostel blocks.");
   }
   await db.$transaction(async (tx) => {
     await tx.hostelAllocation.update({
@@ -8693,6 +8769,7 @@ export async function transferHostelAllocationV2(
   data: {
     newBedId: string;
     actorUserId?: string;
+    wardenUserId?: string;
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
@@ -8723,6 +8800,13 @@ export async function transferHostelAllocationV2(
   });
   if (!allocation) {
     throw new Error("Active hostel allocation not found or access denied.");
+  }
+  if (
+    data.wardenUserId &&
+    (allocation.bed?.room?.block?.wardenUserId !== data.wardenUserId ||
+      newBed.room?.block?.wardenUserId !== data.wardenUserId)
+  ) {
+    throw createWardenScopeForbiddenError("Forbidden: You can only transfer residents within your assigned hostel blocks.");
   }
   const oldBed = allocation.bed;
   const updated = await db.$transaction(async (tx) => {
@@ -8782,6 +8866,8 @@ export async function transferHostelAllocationV2(
 // HOSTEL ATTENDANCE
 // ============================================================================
 
+const HOSTEL_ATTENDANCE_STATUSES = ["PRESENT", "ABSENT", "ON_LEAVE", "OUT_PASS", "LATE"] as const;
+
 export async function recordHostelAttendance(
   institutionId: string,
   data: {
@@ -8790,6 +8876,7 @@ export async function recordHostelAttendance(
     status: "PRESENT" | "ABSENT" | "ON_LEAVE" | "OUT_PASS";
     markedById: string;
     notes?: string;
+    wardenUserId?: string;
   }
 ) {
   if (!data.studentId || !data.date || !data.status) {
@@ -8798,9 +8885,13 @@ export async function recordHostelAttendance(
   // Verify student has active hostel allocation
   const allocation = await db.hostelAllocation.findFirst({
     where: { institutionId, studentId: data.studentId, status: "ACTIVE" },
-  });
+    include: { bed: { include: { room: { include: { block: { select: { wardenUserId: true } } } } } } },
+  }) as any;
   if (!allocation) {
     throw new Error("Student does not have an active hostel allocation.");
+  }
+  if (data.wardenUserId && allocation.bed?.room?.block?.wardenUserId !== data.wardenUserId) {
+    throw createWardenScopeForbiddenError("Forbidden: You can only mark attendance for residents in your assigned hostel blocks.");
   }
   const record = await db.hostelAttendance.upsert({
     where: {
@@ -8841,6 +8932,7 @@ export async function recordHostelAttendanceBatch(
     date: Date;
     records: { studentId: string; status: "PRESENT" | "ABSENT" | "ON_LEAVE" | "OUT_PASS"; notes?: string }[];
     markedById: string;
+    wardenUserId?: string;
   }
 ) {
   if (!data.date || !data.records?.length || !data.markedById) {
@@ -8848,11 +8940,14 @@ export async function recordHostelAttendanceBatch(
   }
   // Verify all students have active allocations
   const studentIds = data.records.map((r) => r.studentId);
-  const allocations = await db.hostelAllocation.findMany({
-    where: { institutionId, studentId: { in: studentIds }, status: "ACTIVE" },
-    select: { studentId: true },
-  });
-  const allocatedStudentIds = new Set(allocations.map((a) => a.studentId));
+    const allocations = await db.hostelAllocation.findMany({
+      where: { institutionId, studentId: { in: studentIds }, status: "ACTIVE" },
+      include: { bed: { include: { room: { include: { block: { select: { wardenUserId: true } } } } } } },
+    }) as any[];
+    const allocatedStudentIds = new Set(allocations.map((a) => a.studentId));
+    if (data.wardenUserId && allocations.some((allocation) => allocation.bed?.room?.block?.wardenUserId !== data.wardenUserId)) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only mark attendance for residents in your assigned hostel blocks.");
+    }
   const results = [];
   for (const r of data.records) {
     if (!allocatedStudentIds.has(r.studentId)) {
@@ -8894,6 +8989,117 @@ export async function recordHostelAttendanceBatch(
   return results;
 }
 
+export async function updateHostelAttendanceRecord(
+  institutionId: string,
+  recordId: string,
+  data: {
+    status: string;
+    markedById: string;
+    notes?: string;
+    wardenUserId?: string;
+  }
+) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelAttendanceTables) {
+    throw new Error(
+      "Hostel attendance tables not found. The hostel migration has not been applied to this database."
+    );
+  }
+  if (!recordId || !(HOSTEL_ATTENDANCE_STATUSES as readonly string[]).includes(data.status)) {
+    throw new Error("A valid attendance record and status are required.");
+  }
+
+  const record = await db.hostelAttendance.findFirst({
+    where: { id: recordId, institutionId },
+  });
+  if (!record) {
+    throw new Error("Attendance record not found or access denied.");
+  }
+
+  if (data.wardenUserId) {
+    const allocation = await db.hostelAllocation.findFirst({
+      where: { institutionId, studentId: record.studentId, status: "ACTIVE" },
+      include: { bed: { include: { room: { include: { block: { select: { wardenUserId: true } } } } } } },
+    }) as any;
+    if (allocation?.bed?.room?.block?.wardenUserId !== data.wardenUserId) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only update attendance for residents in your assigned hostel blocks.");
+    }
+  }
+
+  const updated = await db.hostelAttendance.update({
+    where: { id: recordId },
+    data: {
+      status: data.status,
+      markedById: data.markedById,
+      ...(data.notes !== undefined ? { notes: data.notes } : {}),
+    },
+    include: { student: { select: ALLOCATION_STUDENT_SELECT }, markedBy: { select: { id: true, fullName: true } } },
+  });
+  await recordAuditLog(db, {
+    institutionId,
+    userId: data.markedById,
+    action: "HOSTEL_ATTENDANCE_UPDATED",
+    entityType: "HOSTEL_ATTENDANCE",
+    entityId: recordId,
+    newValuesJson: JSON.stringify({ studentId: record.studentId, status: data.status }),
+  });
+  return updated;
+}
+
+export async function bulkUpdateHostelAttendanceRecords(
+  institutionId: string,
+  recordIds: string[],
+  data: {
+    status: string;
+    markedById: string;
+    wardenUserId?: string;
+  }
+) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelAttendanceTables) {
+    throw new Error(
+      "Hostel attendance tables not found. The hostel migration has not been applied to this database."
+    );
+  }
+  const uniqueRecordIds = [...new Set(recordIds.filter((id) => typeof id === "string" && id))];
+  if (!uniqueRecordIds.length || !(HOSTEL_ATTENDANCE_STATUSES as readonly string[]).includes(data.status)) {
+    throw new Error("At least one attendance record and a valid status are required.");
+  }
+
+  const records = await db.hostelAttendance.findMany({
+    where: { id: { in: uniqueRecordIds }, institutionId },
+    select: { id: true, studentId: true },
+  });
+  if (records.length !== uniqueRecordIds.length) {
+    throw new Error("One or more attendance records were not found or access denied.");
+  }
+
+  if (data.wardenUserId) {
+    const allocations = await db.hostelAllocation.findMany({
+      where: { institutionId, studentId: { in: records.map((record) => record.studentId) }, status: "ACTIVE" },
+      include: { bed: { include: { room: { include: { block: { select: { wardenUserId: true } } } } } } },
+    }) as any[];
+    const wardenByStudent = new Map(allocations.map((allocation) => [allocation.studentId, allocation.bed?.room?.block?.wardenUserId]));
+    if (records.some((record) => wardenByStudent.get(record.studentId) !== data.wardenUserId)) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only update attendance for residents in your assigned hostel blocks.");
+    }
+  }
+
+  const result = await db.hostelAttendance.updateMany({
+    where: { id: { in: uniqueRecordIds }, institutionId },
+    data: { status: data.status, markedById: data.markedById },
+  });
+  await recordAuditLog(db, {
+    institutionId,
+    userId: data.markedById,
+    action: "HOSTEL_ATTENDANCE_BULK_UPDATED",
+    entityType: "HOSTEL_ATTENDANCE",
+    entityId: `bulk-${result.count}`,
+    newValuesJson: JSON.stringify({ count: result.count, status: data.status }),
+  });
+  return { updatedCount: result.count };
+}
+
 export async function getHostelAttendanceLogs(
   institutionId: string,
   filters?: {
@@ -8901,6 +9107,8 @@ export async function getHostelAttendanceLogs(
     startDate?: Date;
     endDate?: Date;
     status?: string;
+    blockId?: string;
+    wardenUserId?: string;
     take?: number;
     skip?: number;
   }
@@ -8914,6 +9122,21 @@ export async function getHostelAttendanceLogs(
   const where: any = { institutionId };
   if (filters?.studentId) where.studentId = filters.studentId;
   if (filters?.status) where.status = filters.status;
+  if (filters?.wardenUserId || filters?.blockId) {
+    where.student = {
+      hostelAllocation: {
+        status: "ACTIVE",
+        bed: {
+          room: {
+            block: {
+              ...(filters.wardenUserId ? { wardenUserId: filters.wardenUserId } : {}),
+              ...(filters.blockId ? { id: filters.blockId } : {}),
+            },
+          },
+        },
+      },
+    };
+  }
   if (filters?.startDate || filters?.endDate) {
     where.date = {};
     if (filters.startDate) where.date.gte = filters.startDate;
@@ -9033,6 +9256,7 @@ export async function reviewHostelLeaveRequest(
     status: "APPROVED" | "REJECTED";
     adminRemarks?: string;
     adminUserId: string;
+    wardenUserId?: string;
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
@@ -9052,6 +9276,20 @@ export async function reviewHostelLeaveRequest(
   });
   if (!leaveRequest) {
     throw new Error("Leave request not found or access denied.");
+  }
+  if (data.wardenUserId) {
+    const activeAlloc = await db.hostelAllocation.findFirst({
+      where: {
+        institutionId,
+        studentId: leaveRequest.studentId,
+        status: "ACTIVE",
+        bed: { room: { block: { wardenUserId: data.wardenUserId } } },
+      },
+      select: { id: true },
+    });
+    if (!activeAlloc) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only review leave requests for residents in your assigned hostel blocks.");
+    }
   }
   if (leaveRequest.status !== "PENDING") {
     throw new Error(`Leave request is already ${leaveRequest.status.toLowerCase()}.`);
@@ -9102,6 +9340,7 @@ export async function getHostelLeaveRequests(
     leaveType?: string;
     startDate?: Date;
     endDate?: Date;
+    wardenUserId?: string;
     take?: number;
     skip?: number;
   }
@@ -9116,6 +9355,14 @@ export async function getHostelLeaveRequests(
   if (filters?.studentId) where.studentId = filters.studentId;
   if (filters?.status) where.status = filters.status;
   if (filters?.leaveType) where.leaveType = filters.leaveType;
+  if (filters?.wardenUserId) {
+    where.student = {
+      hostelAllocation: {
+        status: "ACTIVE",
+        bed: { room: { block: { wardenUserId: filters.wardenUserId } } },
+      },
+    };
+  }
   if (filters?.startDate || filters?.endDate) {
     where.departureDate = {};
     if (filters.startDate) where.departureDate.gte = filters.startDate;
@@ -9152,6 +9399,7 @@ export async function createMaintenanceTicket(
     description: string;
     category: "PLUMBING" | "ELECTRICAL" | "CARPENTRY" | "CLEANING" | "HVAC" | "OTHER";
     priority?: "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+    wardenUserId?: string;
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
@@ -9165,18 +9413,33 @@ export async function createMaintenanceTicket(
   if (!data.reportedById || !data.title?.trim() || !data.description?.trim() || !data.category) {
     throw new Error("Reported by, title, description, and category are required.");
   }
-  // Verify block/room/bed belong to institution
+  // Verify block/room/bed belong to institution (and assigned Warden block if scoped)
   if (data.blockId) {
     const block = await db.hostelBlock.findFirst({ where: { id: data.blockId, institutionId } });
     if (!block) throw new Error("Block not found in this institution.");
+    if (data.wardenUserId && block.wardenUserId !== data.wardenUserId) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only report maintenance for your assigned hostel blocks.");
+    }
   }
   if (data.roomId) {
-    const room = await db.hostelRoom.findFirst({ where: { id: data.roomId, institutionId } });
+    const room = await db.hostelRoom.findFirst({
+      where: { id: data.roomId, institutionId },
+      include: data.wardenUserId ? { block: { select: { wardenUserId: true } } } : undefined,
+    }) as any;
     if (!room) throw new Error("Room not found in this institution.");
+    if (data.wardenUserId && room.block?.wardenUserId !== data.wardenUserId) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only report maintenance for your assigned hostel blocks.");
+    }
   }
   if (data.bedId) {
-    const bed = await db.hostelBed.findFirst({ where: { id: data.bedId, institutionId } });
+    const bed = await db.hostelBed.findFirst({
+      where: { id: data.bedId, institutionId },
+      include: data.wardenUserId ? { room: { include: { block: { select: { wardenUserId: true } } } } } : undefined,
+    }) as any;
     if (!bed) throw new Error("Bed not found in this institution.");
+    if (data.wardenUserId && bed.room?.block?.wardenUserId !== data.wardenUserId) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only report maintenance for your assigned hostel blocks.");
+    }
   }
   const ticket = await db.hostelMaintenanceTicket.create({
     data: {
@@ -9219,6 +9482,7 @@ export async function updateMaintenanceTicket(
     estimatedCost?: number | null;
     actualCost?: number | null;
     actorUserId?: string;
+    wardenUserId?: string;
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
@@ -9231,9 +9495,24 @@ export async function updateMaintenanceTicket(
   
   const ticket = await db.hostelMaintenanceTicket.findFirst({
     where: { id: ticketId, institutionId },
-  });
+    include: data.wardenUserId
+      ? {
+          block: { select: { wardenUserId: true } },
+          room: { include: { block: { select: { wardenUserId: true } } } },
+        }
+      : undefined,
+  }) as any;
   if (!ticket) {
     throw new Error("Maintenance ticket not found or access denied.");
+  }
+  if (data.wardenUserId) {
+    const inAssignedBlock =
+      ticket.block?.wardenUserId === data.wardenUserId ||
+      ticket.room?.block?.wardenUserId === data.wardenUserId ||
+      ticket.reportedById === data.wardenUserId;
+    if (!inAssignedBlock) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only update maintenance tickets in your assigned hostel blocks.");
+    }
   }
   const updateData: any = {};
   if (data.status) updateData.status = data.status;
@@ -9276,6 +9555,7 @@ export async function getMaintenanceTickets(
     category?: string;
     reportedById?: string;
     assignedToId?: string;
+    wardenUserId?: string;
     take?: number;
     skip?: number;
   }
@@ -9294,6 +9574,17 @@ export async function getMaintenanceTickets(
   if (filters?.category) where.category = filters.category;
   if (filters?.reportedById) where.reportedById = filters.reportedById;
   if (filters?.assignedToId) where.assignedToId = filters.assignedToId;
+  if (filters?.wardenUserId) {
+    where.AND = [
+      {
+        OR: [
+          { block: { wardenUserId: filters.wardenUserId } },
+          { room: { block: { wardenUserId: filters.wardenUserId } } },
+          { reportedById: filters.wardenUserId },
+        ],
+      },
+    ];
+  }
   const [tickets, total] = await Promise.all([
     db.hostelMaintenanceTicket.findMany({
       where,
@@ -9317,7 +9608,7 @@ export async function getMaintenanceTickets(
 // DASHBOARD AGGREGATIONS
 // ============================================================================
 
-export async function getHostelDashboardStats(institutionId: string) {
+export async function getHostelDashboardStats(institutionId: string, wardenUserId?: string) {
   const caps = await detectHostelSchemaCapabilities();
   
   // Legacy schema fallback values
@@ -9334,16 +9625,37 @@ export async function getHostelDashboardStats(institutionId: string) {
   };
   
   if (!caps.hostelAllocationExtended && !caps.hostelInfrastructureTables) {
-    // Use legacy hostel_allocations table
-    try {
-      const legacyAllocations = await db.$queryRaw<any[]>`
-        SELECT COUNT(*) as count FROM "hostel_allocations" WHERE "institutionId" = ${institutionId}
-      `;
-      legacyStats.totalResidents = Number(legacyAllocations[0]?.count || 0);
-    } catch {}
+    // Use legacy hostel_allocations table; Wardens with no block assignments see zero stats.
+    if (!wardenUserId) {
+      try {
+        const legacyAllocations = await db.$queryRaw<any[]>`
+          SELECT COUNT(*) as count FROM "hostel_allocations" WHERE "institutionId" = ${institutionId}
+        `;
+        legacyStats.totalResidents = Number(legacyAllocations[0]?.count || 0);
+      } catch {}
+    }
     console.warn("Hostel migration not applied. Dashboard stats limited to legacy data.");
     return legacyStats;
   }
+
+  const wardenAllocationFilter = wardenUserId
+    ? { bed: { room: { block: { wardenUserId } } } }
+    : {};
+  const wardenBlockFilter = wardenUserId ? { wardenUserId } : {};
+  const wardenRoomFilter = wardenUserId ? { block: { wardenUserId } } : {};
+  const wardenBedFilter = wardenUserId ? { room: { block: { wardenUserId } } } : {};
+  const wardenMaintenanceFilter = wardenUserId
+    ? {
+        OR: [
+          { block: { wardenUserId } },
+          { room: { block: { wardenUserId } } },
+          { reportedById: wardenUserId },
+        ],
+      }
+    : {};
+  const wardenAttendanceFilter = wardenUserId
+    ? { student: { hostelAllocation: { status: "ACTIVE", bed: { room: { block: { wardenUserId } } } } } }
+    : {};
   
   const [
     totalAllocations,
@@ -9355,23 +9667,23 @@ export async function getHostelDashboardStats(institutionId: string) {
     maintenanceTickets,
     todayAttendance,
   ] = await Promise.all([
-    caps.hostelAllocationExtended ? db.hostelAllocation.count({ where: { institutionId, status: "ACTIVE" } }) : Promise.resolve(legacyStats.totalResidents),
-    caps.hostelInfrastructureTables ? db.hostelBlock.count({ where: { institutionId } }) : Promise.resolve(0),
-    caps.hostelInfrastructureTables ? db.hostelRoom.count({ where: { institutionId } }) : Promise.resolve(0),
-    caps.hostelInfrastructureTables ? db.hostelBed.count({ where: { institutionId } }) : Promise.resolve(0),
-    caps.hostelInfrastructureTables ? db.hostelBed.count({ where: { institutionId, status: "OCCUPIED" } }) : Promise.resolve(0),
-    caps.hostelInfrastructureTables ? db.hostelBed.count({ where: { institutionId, status: "VACANT" } }) : Promise.resolve(0),
-    caps.hostelMaintenanceTables ? db.hostelMaintenanceTicket.count({ where: { institutionId, status: { in: ["OPEN", "ASSIGNED", "IN_PROGRESS"] } } }) : Promise.resolve(0),
+    caps.hostelAllocationExtended ? db.hostelAllocation.count({ where: { institutionId, status: "ACTIVE", ...wardenAllocationFilter } }) : Promise.resolve(legacyStats.totalResidents),
+    caps.hostelInfrastructureTables ? db.hostelBlock.count({ where: { institutionId, ...wardenBlockFilter } }) : Promise.resolve(0),
+    caps.hostelInfrastructureTables ? db.hostelRoom.count({ where: { institutionId, ...wardenRoomFilter } }) : Promise.resolve(0),
+    caps.hostelInfrastructureTables ? db.hostelBed.count({ where: { institutionId, ...wardenBedFilter } }) : Promise.resolve(0),
+    caps.hostelInfrastructureTables ? db.hostelBed.count({ where: { institutionId, status: "OCCUPIED", ...wardenBedFilter } }) : Promise.resolve(0),
+    caps.hostelInfrastructureTables ? db.hostelBed.count({ where: { institutionId, status: "VACANT", ...wardenBedFilter } }) : Promise.resolve(0),
+    caps.hostelMaintenanceTables ? db.hostelMaintenanceTicket.count({ where: { institutionId, status: { in: ["OPEN", "ASSIGNED", "IN_PROGRESS"] }, ...wardenMaintenanceFilter } }) : Promise.resolve(0),
     caps.hostelAttendanceTables ? (async () => {
       const today = new Date();
       today.setHours(0, 0, 0, 0);
       const tomorrow = new Date(today);
       tomorrow.setDate(tomorrow.getDate() + 1);
       const [present, absent, onLeave, outPass] = await Promise.all([
-        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "PRESENT" } }),
-        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "ABSENT" } }),
-        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "ON_LEAVE" } }),
-        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "OUT_PASS" } }),
+        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "PRESENT", ...wardenAttendanceFilter } }),
+        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "ABSENT", ...wardenAttendanceFilter } }),
+        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "ON_LEAVE", ...wardenAttendanceFilter } }),
+        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "OUT_PASS", ...wardenAttendanceFilter } }),
       ]);
       return { present, absent, onLeave, outPass, total: present + absent + onLeave + outPass };
     })() : Promise.resolve(legacyStats.todayAttendance),
@@ -9393,7 +9705,7 @@ export async function getHostelDashboardStats(institutionId: string) {
   };
 }
 
-export async function getHostelBlockOccupancy(institutionId: string) {
+export async function getHostelBlockOccupancy(institutionId: string, wardenUserId?: string) {
   const caps = await detectHostelSchemaCapabilities();
   if (!caps.hostelInfrastructureTables) {
     console.warn("Hostel infrastructure tables not found. Migration required. Returning empty result.");
@@ -9401,7 +9713,10 @@ export async function getHostelBlockOccupancy(institutionId: string) {
   }
   
   const blocks = await db.hostelBlock.findMany({
-    where: { institutionId },
+    where: {
+      institutionId,
+      ...(wardenUserId ? { wardenUserId } : {}),
+    },
     include: {
       rooms: {
         include: {
@@ -9431,7 +9746,7 @@ export async function getHostelBlockOccupancy(institutionId: string) {
   });
 }
 
-export async function getRecentHostelActivity(institutionId: string, limit = 10) {
+export async function getRecentHostelActivity(institutionId: string, limit = 10, wardenUserId?: string) {
   const caps = await detectHostelSchemaCapabilities();
   
   const [
@@ -9440,19 +9755,38 @@ export async function getRecentHostelActivity(institutionId: string, limit = 10)
     recentMaintenance,
   ] = await Promise.all([
     caps.hostelAllocationExtended && caps.hostelInfrastructureTables ? db.hostelAllocation.findMany({
-      where: { institutionId },
+      where: {
+        institutionId,
+        ...(wardenUserId ? { bed: { room: { block: { wardenUserId } } } } : {}),
+      },
       include: { student: { select: ALLOCATION_STUDENT_SELECT }, bed: { include: { room: { include: { block: true } } } } },
       orderBy: { allocatedDate: "desc" },
       take: 5,
     }) : Promise.resolve([]),
     caps.hostelLeaveTables ? db.hostelLeaveRequest.findMany({
-      where: { institutionId },
+      where: {
+        institutionId,
+        ...(wardenUserId
+          ? { student: { hostelAllocation: { status: "ACTIVE", bed: { room: { block: { wardenUserId } } } } } }
+          : {}),
+      },
       include: { student: { select: ALLOCATION_STUDENT_SELECT } },
       orderBy: { createdAt: "desc" },
       take: 5,
     }) : Promise.resolve([]),
     caps.hostelMaintenanceTables ? db.hostelMaintenanceTicket.findMany({
-      where: { institutionId },
+      where: {
+        institutionId,
+        ...(wardenUserId
+          ? {
+              OR: [
+                { block: { wardenUserId } },
+                { room: { block: { wardenUserId } } },
+                { reportedById: wardenUserId },
+              ],
+            }
+          : {}),
+      },
       include: { block: { select: { name: true } }, room: { select: { roomNumber: true } } },
       orderBy: { createdAt: "desc" },
       take: 5,
@@ -9485,8 +9819,8 @@ export async function getRecentHostelActivity(institutionId: string, limit = 10)
   return activities.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()).slice(0, limit);
 }
 
-export async function getHostelOperations(institutionId: string) {
-  const { tickets } = await getMaintenanceTickets(institutionId, { take: 100 });
+export async function getHostelOperations(institutionId: string, wardenUserId?: string) {
+  const { tickets } = await getMaintenanceTickets(institutionId, { take: 100, wardenUserId });
   return tickets;
 }
 
@@ -11711,12 +12045,28 @@ export async function getCampusInOutLogsCount(institutionId: string): Promise<nu
   }
 }
 
-export async function getCampusInOutLogs(institutionId: string, take = 50, skip = 0) {
+export async function getCampusInOutLogs(institutionId: string, take = 50, skip = 0, wardenUserId?: string) {
   const safeTake = clampLimit(take, 50, 100);
   const safeSkip = typeof skip === "number" && Number.isFinite(skip) && skip >= 0 ? Math.floor(skip) : 0;
   try {
+    let where: any = { institutionId };
+    if (wardenUserId) {
+      const caps = await detectHostelSchemaCapabilities();
+      if (!caps.hostelAllocationExtended || !caps.hostelInfrastructureTables) {
+        return [];
+      }
+      where = {
+        institutionId,
+        student: {
+          hostelAllocation: {
+            status: "ACTIVE",
+            bed: { room: { block: { wardenUserId } } },
+          },
+        },
+      };
+    }
     return await db.campusInOutLog.findMany({
-      where: { institutionId },
+      where,
       include: {
         student: {
           select: { id: true, fullName: true, rollNumber: true },

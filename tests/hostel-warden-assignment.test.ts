@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import Module from "node:module";
 import { NextRequest } from "next/server";
 import { after, before, beforeEach, test } from "node:test";
-import { getDefaultPermissionsForRole, PERMISSIONS } from "../lib/security/rbac";
+import { getDefaultPermissionsForRole, getRoleLandingRoute, PERMISSIONS } from "../lib/security/rbac";
+import { portalRoleAllows } from "../lib/auth/portal-roles";
+import { resolvePostSetupLoginRedirect } from "../lib/security/onboarding-redirect";
 
 const INSTITUTION_A = "11111111-1111-4111-8111-111111111111";
 const INSTITUTION_B = "22222222-2222-4222-8222-222222222222";
@@ -20,6 +22,8 @@ const state = {
   blocks: new Map<string, any>(),
   roleAssignments: [] as Array<{ userId: string; institutionId: string }>,
   audit: [] as Array<any>,
+  createdAccounts: [] as Array<any>,
+  missingHostelTables: false,
 };
 
 function resetState() {
@@ -35,6 +39,8 @@ function resetState() {
   state.blocks = new Map([[BLOCK_ID, { id: BLOCK_ID, institutionId: INSTITUTION_A, name: "North Hostel", type: "BOYS", wardenUserId: null }]]);
   state.roleAssignments = [];
   state.audit = [];
+  state.createdAccounts = [];
+  state.missingHostelTables = false;
 }
 
 function matches(value: any, where: any): boolean {
@@ -53,7 +59,10 @@ function matches(value: any, where: any): boolean {
 const dbStub: any = {
   $transaction: async (callback: (tx: any) => Promise<any>) => callback(dbStub),
   hostelBlock: {
-    findMany: async ({ where }: any) => [...state.blocks.values()].filter((block) => matches(block, where)),
+    findMany: async ({ where }: any) => {
+      if (state.missingHostelTables) throw Object.assign(new Error("Hostel table missing"), { code: "P2021" });
+      return [...state.blocks.values()].filter((block) => matches(block, where));
+    },
     findFirst: async ({ where }: any) => {
       const block = [...state.blocks.values()].find((candidate) => matches(candidate, where));
       return block ? { ...block } : null;
@@ -115,10 +124,29 @@ const auth = {
 
 const originalLoad = Reflect.get(Module, "_load");
 let assignmentRoute: typeof import("../app/api/admin/hostel/wardens/route");
+let mockedCreateStaffCalls: Array<{ institutionId: string; data: any }> = [];
 
 before(async () => {
   Reflect.set(Module, "_load", function (this: unknown, request: string, ...args: unknown[]) {
     if (request === "@/lib/db") return { __esModule: true, default: dbStub };
+    if (request === "@/lib/services/institution-admin.service") {
+      return {
+        createStaff: async (institutionId: string, data: any) => {
+          mockedCreateStaffCalls.push({ institutionId, data });
+          const user = {
+            id: "new-warden-user",
+            institutionId,
+            fullName: data.fullName,
+            email: data.email,
+            role: data.role,
+            isActive: false,
+            passwordHash: "must-not-be-returned",
+          };
+          state.createdAccounts.push(user);
+          return { ...user, user, invitationSent: true, invitationError: null };
+        },
+      };
+    }
     if (request === "@/lib/security/admin-auth") return auth;
     if (request === "@/lib/security/support-access") {
       return { requireReadReq: async () => {}, requireWriteReq: async () => {} };
@@ -137,11 +165,19 @@ before(async () => {
 });
 
 after(() => Reflect.set(Module, "_load", originalLoad));
-beforeEach(resetState);
+beforeEach(() => { resetState(); mockedCreateStaffCalls = []; });
 
 function putRequest(body: Record<string, string>) {
   return new NextRequest("http://localhost/api/admin/hostel/wardens", {
     method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+function postRequest(body: Record<string, string>) {
+  return new NextRequest("http://localhost/api/admin/hostel/wardens", {
+    method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -200,6 +236,74 @@ test("assignment roster is institution-scoped and lists only eligible active sta
   assert.equal(response.status, 200);
   assert.deepEqual(json.data.blocks.map((block: any) => block.id), [BLOCK_ID]);
   assert.deepEqual(json.data.eligibleStaff.map((member: any) => member.id), [STAFF_ONE]);
+});
+
+test("department admin provisions a Warden account through the existing secure invitation flow", async () => {
+  const response = await assignmentRoute.POST(postRequest({
+    fullName: "New Warden",
+    email: "new.warden@example.edu",
+    phone: "+91 98765 43210",
+  }));
+  const json = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(json.data.role, "HOSTEL_WARDEN");
+  assert.equal(json.data.isActive, false);
+  assert.equal(json.data.invitationSent, true);
+  assert.equal("passwordHash" in json.data, false);
+  assert.equal(mockedCreateStaffCalls[0].institutionId, INSTITUTION_A);
+  assert.equal(mockedCreateStaffCalls[0].data.role, "HOSTEL_WARDEN");
+  assert.equal(mockedCreateStaffCalls[0].data.requireNewUser, true);
+});
+
+test("duplicate accounts are not recreated or modified", async () => {
+  const response = await assignmentRoute.POST(postRequest({
+    fullName: "Existing Staff",
+    email: "staff.one@example.edu",
+  }));
+  const json = await response.json();
+  assert.equal(response.status, 409);
+  assert.match(json.error, /Assign the existing eligible staff/);
+  assert.equal(mockedCreateStaffCalls.length, 0);
+  assert.equal(state.users.get(STAFF_ONE).role, "STAFF");
+});
+
+test("Warden role cannot provision accounts and missing Hostel tables return a clear service error", async () => {
+  state.role = "HOSTEL_WARDEN";
+  state.permissions = [PERMISSIONS.HOSTEL_READ, PERMISSIONS.HOSTEL_WRITE];
+  const denied = await assignmentRoute.POST(postRequest({ fullName: "Blocked", email: "blocked@example.edu" }));
+  assert.equal(denied.status, 403);
+  assert.equal(mockedCreateStaffCalls.length, 0);
+
+  resetState();
+  state.missingHostelTables = true;
+  const missingSchema = await assignmentRoute.GET(new NextRequest("http://localhost/api/admin/hostel/wardens"));
+  const missingBody = await missingSchema.json();
+  assert.equal(missingSchema.status, 503);
+  assert.match(missingBody.error, /required Hostel database tables/);
+});
+
+test("an institution with no configured blocks receives an empty block list", async () => {
+  state.blocks.clear();
+  const response = await assignmentRoute.GET(new NextRequest("http://localhost/api/admin/hostel/wardens"));
+  const json = await response.json();
+  assert.equal(response.status, 200);
+  assert.deepEqual(json.data.blocks, []);
+});
+
+test("an institution without eligible active staff gets an empty eligible list, not a server error", async () => {
+  state.users.get(STAFF_ONE).isActive = false;
+  state.users.get(STAFF_TWO).status = "INACTIVE";
+  const response = await assignmentRoute.GET(new NextRequest("http://localhost/api/admin/hostel/wardens"));
+  const json = await response.json();
+  assert.equal(response.status, 200);
+  assert.deepEqual(json.data.eligibleStaff, []);
+});
+
+test("Warden password setup and login retain the separate Warden portal route and role boundary", () => {
+  assert.equal(resolvePostSetupLoginRedirect("HOSTEL_WARDEN"), "/admin/login");
+  assert.equal(portalRoleAllows("ADMIN", "HOSTEL_WARDEN"), true);
+  assert.equal(portalRoleAllows("HOSTEL_WARDEN", "ADMIN"), false);
+  assert.equal(getRoleLandingRoute("HOSTEL_WARDEN"), "/admin/hostel");
 });
 
 test("only Institution Admins can list or change Warden assignments", async () => {

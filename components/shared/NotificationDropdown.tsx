@@ -228,12 +228,16 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                       </span>
                     </div>
                     {!item.isRead && (
-                      <button data-icon-only="true"
+                      <button
+                        type="button"
+                        data-icon-only="true"
+                        data-button-style="preserve"
                         onClick={() => markRead(item.id)}
                         title="Mark as read"
-                        className="p-1 text-[#788391] hover:text-[#16A34A] rounded transition-colors shrink-0 cursor-pointer"
+                        aria-label="Mark notification as read"
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#E2E8F0] bg-white p-0 text-[#64748B] transition-colors hover:border-[#16A34A]/40 hover:bg-emerald-50 hover:text-[#16A34A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A] cursor-pointer leading-none"
                       >
-                        <Check className="w-4 h-4" />
+                        <Check className="h-3.5 w-3.5 shrink-0 block mx-auto" aria-hidden="true" />
                       </button>
                     )}
                   </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -8,29 +8,26 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Table, TableHeader, TableBody, TableRow, TableCell, TableHead } from "@/components/ui/table";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import {
   Building2,
   Bed,
   Plus,
   Search,
-  MoreVertical,
   Edit,
   Trash2,
   Eye,
   Building,
-  Users,
-  ChevronRight,
   Loader2,
-  AlertTriangle,
   CheckCircle,
   XCircle,
 } from "lucide-react";
 import { useDebounce } from "@/hooks/useDebounce";
+import { LatestRequestTracker, readApiCollection, readApiError } from "@/lib/hostel/api-collections";
 
 interface BuildingsContentProps {
+  embedded?: boolean;
   auth: {
     userId: string;
     role: string;
@@ -81,40 +78,55 @@ interface Room {
   }>;
 }
 
-export default function BuildingsContent({ auth, blocks: initialBlocks, blockOccupancy: initialOccupancy }: BuildingsContentProps) {
+export default function BuildingsContent({ embedded = false, auth, blocks: initialBlocks, blockOccupancy: initialOccupancy }: BuildingsContentProps) {
   const [blocks, setBlocks] = useState(initialBlocks);
-  const [blockOccupancy, setBlockOccupancy] = useState(initialOccupancy);
+  const [blockOccupancy] = useState(initialOccupancy);
   const [rooms, setRooms] = useState<Record<string, Room[]>>({});
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<string>("all");
   const [isLoading, setIsLoading] = useState(false);
+  const [roomsLoadError, setRoomsLoadError] = useState<string | null>(null);
+  const roomsRequestTracker = useRef(new LatestRequestTracker());
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [editingBlock, setEditingBlock] = useState<typeof blocks[0] | null>(null);
   const [formData, setFormData] = useState({ name: "", type: "BOYS", description: "", isActive: true });
 
   const debouncedSearch = useDebounce(searchQuery, 300);
 
-  const loadRooms = async (blockId: string) => {
+  const loadRooms = useCallback(async (blockId: string, signal?: AbortSignal) => {
+    const requestId = roomsRequestTracker.current.begin();
     setIsLoading(true);
     try {
-      const response = await fetch(`/api/admin/hostel/rooms?blockId=${blockId}`);
-      if (response.ok) {
-        const data = await response.json();
-        setRooms(prev => ({ ...prev, [blockId]: data.rooms }));
-      }
+      const response = await fetch(`/api/admin/hostel/rooms?blockId=${encodeURIComponent(blockId)}`, { signal });
+      if (!response.ok) throw await readApiError(response, "Unable to load rooms for this building.");
+      const payload = await response.json();
+      const roomRecords = readApiCollection<Room>(payload, ["data", "rooms"], "Hostel rooms");
+      if (!roomsRequestTracker.current.isCurrent(requestId)) return;
+      setRooms(prev => ({ ...prev, [blockId]: roomRecords }));
+      setRoomsLoadError(null);
     } catch (error) {
+      if (!roomsRequestTracker.current.isCurrent(requestId) || (error instanceof DOMException && error.name === "AbortError")) return;
+      setRoomsLoadError(error instanceof Error ? error.message : "Unable to load rooms for this building.");
       console.error("Failed to load rooms:", error);
     } finally {
-      setIsLoading(false);
+      if (roomsRequestTracker.current.isCurrent(requestId)) setIsLoading(false);
     }
-  };
+  }, []);
 
   // Load rooms for selected block
   useEffect(() => {
-    if (selectedBlockId) {
-      loadRooms(selectedBlockId);
-    }
+    if (!selectedBlockId) return;
+    const tracker = roomsRequestTracker.current;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void loadRooms(selectedBlockId, controller.signal);
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+      tracker.invalidate(tracker.begin());
+    };
   }, [selectedBlockId, loadRooms]);
 
   const handleCreateBlock = async () => {
@@ -209,44 +221,47 @@ export default function BuildingsContent({ auth, blocks: initialBlocks, blockOcc
   const selectedOccupancy = blockOccupancy.find(b => b.id === selectedBlockId);
 
   return (
-    <div className="min-h-screen bg-[#EEF1F5] text-[#202936] font-sans p-4 md:p-6 lg:p-8">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0] mb-6">
-        <div>
-          <Link
-            href="/admin/hostel"
-            className="text-sm text-[#64748B] hover:text-[#123B5A] transition-colors mb-2 inline-block flex items-center gap-1"
-          >
-            <Building2 className="w-4 h-4" />
-            Back to Dashboard
-          </Link>
-          <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight">
-            Buildings & Rooms
-          </h1>
-          <p className="text-sm text-[#64748B] mt-1">
-            Manage hostel blocks, rooms, and bed inventory
-          </p>
+    <div className="space-y-6">
+      {!embedded && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
+          <div>
+            <Link
+              href="/admin/hostel"
+              className="text-xs font-semibold text-[#64748B] hover:text-[#123B5A] transition-colors mb-1.5 inline-flex items-center gap-1"
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              Back to Hostel Management
+            </Link>
+            <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight">
+              Buildings &amp; Rooms
+            </h1>
+            <p className="text-sm text-[#64748B] mt-1">
+              Manage hostel blocks, rooms, and bed inventory across {auth.institutionName || "your institution"}.
+            </p>
+          </div>
+          {auth.role.trim().toUpperCase() !== "HOSTEL_WARDEN" && (
+            <Button size="sm" className="h-9 px-3.5 rounded-lg text-xs font-semibold gap-1.5" onClick={handleCreateBlock} leftIcon={<Plus className="w-4 h-4" />}>
+              Add Block
+            </Button>
+          )}
         </div>
-        <Button onClick={handleCreateBlock} leftIcon={<Plus className="w-4 h-4" />}>
-          Add Block
-        </Button>
-      </div>
+      )}
 
       {/* Search & Filters */}
-      <Card className="border-[#E2E8F0] mb-6">
+      <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
         <CardContent className="p-4">
-          <div className="flex flex-col sm:flex-row gap-4">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
             <div className="relative flex-1">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-[#94A3B8]" />
               <Input
                 placeholder="Search blocks by name or description..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-10"
+                className="h-9 pl-10 text-xs"
               />
             </div>
             <Select value={typeFilter} onValueChange={setTypeFilter} className="w-full sm:w-48">
-              <SelectTrigger>
+              <SelectTrigger className="h-9 text-xs">
                 <SelectValue placeholder="All Types" />
               </SelectTrigger>
               <SelectContent>
@@ -256,6 +271,11 @@ export default function BuildingsContent({ auth, blocks: initialBlocks, blockOcc
                 <SelectItem value="COED">Co-ed</SelectItem>
               </SelectContent>
             </Select>
+            {embedded && auth.role.trim().toUpperCase() !== "HOSTEL_WARDEN" && (
+              <Button size="sm" className="h-9 px-3.5 rounded-lg text-xs font-semibold gap-1.5 shrink-0" onClick={handleCreateBlock} leftIcon={<Plus className="w-4 h-4" />}>
+                Add Block
+              </Button>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -371,7 +391,12 @@ export default function BuildingsContent({ auth, blocks: initialBlocks, blockOcc
               </CardHeader>
 
               <CardContent className="p-0">
-                {selectedBlockRooms.length === 0 ? (
+                {roomsLoadError && <div role="alert" className="m-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"><span>{roomsLoadError}</span><Button variant="outline" disabled={isLoading} onClick={() => selectedBlockId && void loadRooms(selectedBlockId)}>{isLoading ? "Retrying…" : "Retry"}</Button></div>}
+                {isLoading && selectedBlockRooms.length === 0 ? (
+                  <div role="status" className="p-12 text-center text-sm text-[#64748B]"><Loader2 className="mx-auto mb-3 h-6 w-6 animate-spin" />Loading rooms…</div>
+                ) : roomsLoadError && selectedBlockRooms.length === 0 ? (
+                  <div className="p-12 text-center text-sm text-[#64748B]">Rooms could not be loaded.</div>
+                ) : selectedBlockRooms.length === 0 ? (
                   <div className="p-12 text-center text-[#64748B]">
                     <Bed className="w-12 h-12 mx-auto mb-4 text-[#CBD5E1]" />
                     <p className="text-sm mb-4">No rooms in this block yet.</p>

@@ -1,37 +1,36 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
-import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableHeader, TableBody, TableRow, TableCell, TableHead } from "@/components/ui/table";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import {
   CalendarCheck,
-  CalendarX,
   Clock,
   Users,
   Building2,
   Search,
   Download,
   Upload,
-  Plus,
   Edit,
   ChevronLeft,
   ChevronRight,
-  Loader2,
+  RefreshCw,
   AlertCircle,
   CheckCircle,
   XCircle,
 } from "lucide-react";
 import { useDebounce } from "@/hooks/useDebounce";
-import { format, startOfWeek, endOfWeek, addDays, subDays } from "date-fns";
+import { format, addDays, subDays } from "date-fns";
+import { LatestRequestTracker, readApiCollection, readApiError } from "@/lib/hostel/api-collections";
+import { SummaryMetricCard } from "@/components/shared/InteractiveSummaryCard";
 
 interface AttendanceContentProps {
+  embedded?: boolean;
   auth: {
     userId: string;
     role: string;
@@ -73,42 +72,73 @@ interface AttendanceContentProps {
 
 const STATUS_OPTIONS = ["PRESENT", "ABSENT", "ON_LEAVE", "LATE"] as const;
 
-export default function AttendanceContent({ auth, blocks, attendance: initialAttendance }: AttendanceContentProps) {
-  const [attendance, setAttendance] = useState(initialAttendance);
-  const [selectedDate, setSelectedDate] = useState(new Date());
+export default function AttendanceContent({ embedded = false, auth, blocks, attendance: initialAttendance }: AttendanceContentProps) {
+  const [attendance, setAttendance] = useState(Array.isArray(initialAttendance) ? initialAttendance : []);
+  const [selectedDate, setSelectedDate] = useState(() => new Date());
   const [selectedBlockId, setSelectedBlockId] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [isLoading, setIsLoading] = useState(false);
-  const [editingRecord, setEditingRecord] = useState<typeof attendance[0] | null>(null);
-  const [editStatus, setEditStatus] = useState<typeof STATUS_OPTIONS[number]>("PRESENT");
-  const [viewMode, setViewMode] = useState<"table" | "cards">("table");
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const requestTracker = useRef(new LatestRequestTracker());
+  const initialFilterKeyRef = useRef(`${format(selectedDate, "yyyy-MM-dd")}:all`);
+  const hasMountedRef = useRef(false);
 
   const debouncedSearch = useDebounce(searchQuery, 300);
 
-  const loadAttendance = async () => {
+  const [prevInitialAttendance, setPrevInitialAttendance] = useState(initialAttendance);
+  if (initialAttendance !== prevInitialAttendance) {
+    setPrevInitialAttendance(initialAttendance);
+    if (Array.isArray(initialAttendance)) {
+      setAttendance(initialAttendance);
+    }
+  }
+
+  const loadAttendance = useCallback(async (signal?: AbortSignal) => {
+    const requestId = requestTracker.current.begin();
     setIsLoading(true);
     try {
       const params = new URLSearchParams();
       params.set("date", format(selectedDate, "yyyy-MM-dd"));
       if (selectedBlockId !== "all") params.set("blockId", selectedBlockId);
 
-      const response = await fetch(`/api/admin/hostel/attendance?${params}`);
-      if (response.ok) {
-        const data = await response.json();
-        setAttendance(data.attendance);
+      const response = await fetch(`/api/admin/hostel/attendance?${params}`, { signal });
+      if (!response.ok) {
+        throw await readApiError(response, "Hostel attendance endpoint is unavailable for live filter reload.");
       }
+      const payload = await response.json();
+      const records = readApiCollection<AttendanceContentProps["attendance"][number]>(
+        payload,
+        ["data", "attendance"],
+        "Hostel attendance",
+      );
+      if (!requestTracker.current.isCurrent(requestId)) return;
+      setAttendance(records);
+      setLoadError(null);
     } catch (error) {
-      console.error("Failed to load attendance:", error);
+      if (!requestTracker.current.isCurrent(requestId) || (error instanceof DOMException && error.name === "AbortError")) return;
+      setLoadError(error instanceof Error ? error.message : "Failed to load hostel attendance.");
     } finally {
-      setIsLoading(false);
+      if (requestTracker.current.isCurrent(requestId)) setIsLoading(false);
     }
-  };
+  }, [selectedDate, selectedBlockId]);
 
-  // Load attendance for selected date/block
   useEffect(() => {
-    loadAttendance();
-  }, [selectedDate, selectedBlockId, loadAttendance]);
+    const tracker = requestTracker.current;
+    const filterKey = `${format(selectedDate, "yyyy-MM-dd")}:${selectedBlockId}`;
+    if (!hasMountedRef.current) {
+      hasMountedRef.current = true;
+      if (Array.isArray(initialAttendance) && filterKey === initialFilterKeyRef.current) {
+        return;
+      }
+    }
+    const controller = new AbortController();
+    void loadAttendance(controller.signal);
+    return () => {
+      controller.abort();
+      tracker.invalidate(tracker.begin());
+    };
+  }, [selectedDate, selectedBlockId, loadAttendance, initialAttendance]);
 
   const handleMarkAttendance = async (recordId: string, status: typeof STATUS_OPTIONS[number]) => {
     try {
@@ -117,11 +147,13 @@ export default function AttendanceContent({ auth, blocks, attendance: initialAtt
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
       });
-      if (response.ok) {
-        setAttendance(prev => prev.map(r => r.id === recordId ? { ...r, status } : r));
+      if (!response.ok) {
+        throw await readApiError(response, "Unable to update attendance record.");
       }
+      setAttendance(prev => prev.map(r => r.id === recordId ? { ...r, status } : r));
+      setLoadError(null);
     } catch (error) {
-      console.error("Failed to update attendance:", error);
+      setLoadError(error instanceof Error ? error.message : "Unable to update attendance record.");
     }
   };
 
@@ -135,11 +167,12 @@ export default function AttendanceContent({ auth, blocks, attendance: initialAtt
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ recordIds: filteredIds, status, date: format(selectedDate, "yyyy-MM-dd") }),
       });
-      if (response.ok) {
-        loadAttendance();
+      if (!response.ok) {
+        throw await readApiError(response, "Unable to apply bulk attendance update.");
       }
+      await loadAttendance();
     } catch (error) {
-      console.error("Failed to bulk mark attendance:", error);
+      setLoadError(error instanceof Error ? error.message : "Unable to apply bulk attendance update.");
     }
   };
 
@@ -187,63 +220,75 @@ export default function AttendanceContent({ auth, blocks, attendance: initialAtt
   };
 
   return (
-    <div className="min-h-screen bg-[#EEF1F5] text-[#202936] font-sans p-4 md:p-6 lg:p-8">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0] mb-6">
-        <div>
-          <Link
-            href="/admin/hostel"
-            className="text-sm text-[#64748B] hover:text-[#123B5A] transition-colors mb-2 inline-block flex items-center gap-1"
-          >
-            <Building2 className="w-4 h-4" />
-            Back to Dashboard
-          </Link>
-          <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight">
-            Hostel Attendance
-          </h1>
-          <p className="text-sm text-[#64748B] mt-1">
-            Mark and track daily hostel attendance for residents
-          </p>
+    <div className="space-y-6">
+      {!embedded && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
+          <div>
+            <Link
+              href="/admin/hostel"
+              className="text-xs font-semibold text-[#64748B] hover:text-[#123B5A] transition-colors mb-1.5 inline-flex items-center gap-1"
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              Back to Hostel Management
+            </Link>
+            <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight">
+              Hostel Attendance
+            </h1>
+            <p className="text-sm text-[#64748B] mt-1">
+              Mark and track daily hostel attendance for residents across {auth.institutionName || "your institution"}.
+            </p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 px-3.5 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5"
+              onClick={() => void loadAttendance()}
+              disabled={isLoading}
+            >
+              <RefreshCw className={`w-4 h-4 ${isLoading ? "animate-spin" : ""}`} />
+              <span>{isLoading ? "Refreshing…" : "Refresh"}</span>
+            </Button>
+            <Button variant="outline" size="sm" className="h-9 px-3.5 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5">
+              <Download className="w-4 h-4" />
+              <span>Export</span>
+            </Button>
+            <Button variant="outline" size="sm" className="h-9 px-3.5 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5">
+              <Upload className="w-4 h-4" />
+              <span>Import</span>
+            </Button>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" leftIcon={<Download className="w-4 h-4" />}>
-            Export
-          </Button>
-          <Button variant="outline" leftIcon={<Upload className="w-4 h-4" />}>
-            Import
-          </Button>
-        </div>
-      </div>
+      )}
 
       {/* Date & Filter Controls */}
-      <Card className="border-[#E2E8F0] mb-6">
+      <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
         <CardContent className="p-4">
-          <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center">
-            <div className="flex items-center gap-3">
-              <Button variant="outline" size="icon" onClick={() => setSelectedDate(subDays(selectedDate, 1))}>
+          <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center">
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="icon" className="h-9 w-9" onClick={() => setSelectedDate(subDays(selectedDate, 1))} aria-label="Previous day">
                 <ChevronLeft className="w-4 h-4" />
               </Button>
-              <div className="px-4 py-2 bg-white border border-[#E2E8F0] rounded-lg min-w-[180px] text-center">
-                <p className="text-xs text-[#64748B] uppercase">Date</p>
-                <p className="font-bold text-[#1E293B]">{format(selectedDate, "MMM dd, yyyy")}</p>
-                <p className="text-xs text-[#64748B]">{format(selectedDate, "EEEE")}</p>
+              <div className="px-4 py-1.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg min-w-[164px] text-center">
+                <p className="font-bold text-xs text-[#1E293B]">{format(selectedDate, "MMM dd, yyyy")}</p>
+                <p className="text-[11px] text-[#64748B]">{format(selectedDate, "EEEE")}</p>
               </div>
-              <Button variant="outline" size="icon" onClick={() => setSelectedDate(addDays(selectedDate, 1))}>
+              <Button variant="outline" size="icon" className="h-9 w-9" onClick={() => setSelectedDate(addDays(selectedDate, 1))} aria-label="Next day">
                 <ChevronRight className="w-4 h-4" />
               </Button>
               <Button
                 variant="outline"
                 size="sm"
+                className="h-9 rounded-lg text-xs font-semibold"
                 onClick={() => setSelectedDate(new Date())}
-                className="ml-2"
               >
                 Today
               </Button>
             </div>
 
             <div className="flex-1 flex flex-col sm:flex-row gap-3">
-              <Select value={selectedBlockId} onValueChange={setSelectedBlockId} className="w-full sm:w-56">
-                <SelectTrigger>
+              <Select value={selectedBlockId} onValueChange={setSelectedBlockId} className="w-full sm:w-52">
+                <SelectTrigger className="h-9 text-xs">
                   <SelectValue placeholder="All Blocks" />
                 </SelectTrigger>
                 <SelectContent>
@@ -257,7 +302,7 @@ export default function AttendanceContent({ auth, blocks, attendance: initialAtt
               </Select>
 
               <Select value={statusFilter} onValueChange={setStatusFilter} className="w-full sm:w-40">
-                <SelectTrigger>
+                <SelectTrigger className="h-9 text-xs">
                   <SelectValue placeholder="All Status" />
                 </SelectTrigger>
                 <SelectContent>
@@ -275,65 +320,86 @@ export default function AttendanceContent({ auth, blocks, attendance: initialAtt
                   placeholder="Search student name, ID, room..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-10"
+                  className="h-9 pl-10 text-xs"
                 />
               </div>
+
+              {embedded && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-9 px-3 rounded-lg text-xs font-semibold gap-1.5 shrink-0"
+                  onClick={() => void loadAttendance()}
+                  disabled={isLoading}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
+                  <span>Refresh</span>
+                </Button>
+              )}
             </div>
           </div>
         </CardContent>
       </Card>
 
+      {loadError && (
+        <div role="alert" className="flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-sm text-[#B91C1C]">
+          <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+          <span className="flex-1">{loadError}</span>
+          <button
+            type="button"
+            className="text-xs font-semibold underline underline-offset-2 cursor-pointer"
+            onClick={() => void loadAttendance()}
+            disabled={isLoading}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
       {/* Summary Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4">
-            <p className="text-xs font-semibold text-[#64748B] uppercase">Total Residents</p>
-            <h3 className="text-2xl font-black text-[#1E293B] mt-1">{stats.total}</h3>
-          </CardContent>
-        </Card>
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4">
-            <p className="text-xs font-semibold text-[#16A34A] uppercase flex items-center gap-1">
-              <CheckCircle className="w-3.5 h-3.5" /> Present
-            </p>
-            <h3 className="text-2xl font-black text-[#16A34A] mt-1">{stats.present}</h3>
-            <p className="text-xs text-[#64748B]">{stats.total > 0 ? Math.round((stats.present / stats.total) * 100) : 0}%</p>
-          </CardContent>
-        </Card>
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4">
-            <p className="text-xs font-semibold text-[#DC2626] uppercase flex items-center gap-1">
-              <XCircle className="w-3.5 h-3.5" /> Absent
-            </p>
-            <h3 className="text-2xl font-black text-[#DC2626] mt-1">{stats.absent}</h3>
-            <p className="text-xs text-[#64748B]">{stats.total > 0 ? Math.round((stats.absent / stats.total) * 100) : 0}%</p>
-          </CardContent>
-        </Card>
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4">
-            <p className="text-xs font-semibold text-[#F5A000] uppercase flex items-center gap-1">
-              <Clock className="w-3.5 h-3.5" /> On Leave
-            </p>
-            <h3 className="text-2xl font-black text-[#F5A000] mt-1">{stats.onLeave}</h3>
-            <p className="text-xs text-[#64748B]">{stats.total > 0 ? Math.round((stats.onLeave / stats.total) * 100) : 0}%</p>
-          </CardContent>
-        </Card>
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4">
-            <p className="text-xs font-semibold text-[#EA580C] uppercase flex items-center gap-1">
-              <AlertCircle className="w-3.5 h-3.5" /> Late
-            </p>
-            <h3 className="text-2xl font-black text-[#EA580C] mt-1">{stats.late}</h3>
-            <p className="text-xs text-[#64748B]">{stats.total > 0 ? Math.round((stats.late / stats.total) * 100) : 0}%</p>
-          </CardContent>
-        </Card>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5 lg:gap-4">
+        <SummaryMetricCard
+          label="Total Residents"
+          value={stats.total}
+          description="Daily roster count"
+          icon={<Users className="h-5 w-5" />}
+          accent="navy"
+        />
+        <SummaryMetricCard
+          label="Present"
+          value={stats.present}
+          description={`${stats.total > 0 ? Math.round((stats.present / stats.total) * 100) : 0}% attendance`}
+          icon={<CheckCircle className="h-5 w-5" />}
+          accent="green"
+        />
+        <SummaryMetricCard
+          label="Absent"
+          value={stats.absent}
+          description={`${stats.total > 0 ? Math.round((stats.absent / stats.total) * 100) : 0}% of roster`}
+          icon={<XCircle className="h-5 w-5" />}
+          accent="red"
+        />
+        <SummaryMetricCard
+          label="On Leave"
+          value={stats.onLeave}
+          description={`${stats.total > 0 ? Math.round((stats.onLeave / stats.total) * 100) : 0}% approved leave`}
+          icon={<Clock className="h-5 w-5" />}
+          accent="amber"
+        />
+        <SummaryMetricCard
+          label="Late"
+          value={stats.late}
+          description={`${stats.total > 0 ? Math.round((stats.late / stats.total) * 100) : 0}% late check-in`}
+          icon={<AlertCircle className="h-5 w-5" />}
+          accent="purple"
+        />
       </div>
 
       {/* Bulk Actions */}
       {filteredAttendance.length > 0 && (
-        <Card className="border-[#E2E8F0] mb-4 bg-[#F8FAFC]">
+        <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-[#F8FAFC]">
           <CardContent className="p-3 flex flex-wrap items-center justify-between gap-3">
-            <span className="text-sm font-medium text-[#1E293B]">
+            <span className="text-xs font-semibold text-[#1E293B]">
               {filteredAttendance.length} student(s) filtered
             </span>
             <div className="flex items-center gap-2">
@@ -344,7 +410,7 @@ export default function AttendanceContent({ auth, blocks, attendance: initialAtt
                   variant="outline"
                   size="sm"
                   className={`gap-1 ${getStatusColor(status).replace("bg-", "border-").replace("text-", "text-")}`}
-                  onClick={() => handleBulkMark(status)}
+                  onClick={() => void handleBulkMark(status)}
                   disabled={isLoading}
                 >
                   {getStatusIcon(status)}
@@ -357,13 +423,19 @@ export default function AttendanceContent({ auth, blocks, attendance: initialAtt
       )}
 
       {/* Attendance Table */}
-      <Card className="border-[#E2E8F0]">
+      <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white overflow-hidden">
         <CardContent className="p-0">
           {filteredAttendance.length === 0 ? (
             <div className="p-12 text-center text-[#64748B]">
-              <CalendarCheck className="w-12 h-12 mx-auto mb-4 text-[#CBD5E1]" />
-              <p className="text-sm">{debouncedSearch || statusFilter !== "all" ? "No students match your filters." : "No attendance records for this date."}</p>
-              <Button variant="outline" className="mt-4" onClick={loadAttendance} leftIcon={<Loader2 className="w-4 h-4" />}>
+              <CalendarCheck className="w-10 h-10 mx-auto mb-3 text-[#CBD5E1]" />
+              <p className="text-sm font-medium text-[#1E293B]">
+                {debouncedSearch || statusFilter !== "all" ? "No students match your filters" : "No attendance records for this date"}
+              </p>
+              <p className="text-xs text-[#64748B] mt-1">
+                {debouncedSearch || statusFilter !== "all" ? "Adjust your search or status filter to view residents." : "Attendance entries will appear once hostel attendance is marked for the selected date."}
+              </p>
+              <Button variant="outline" size="sm" className="mt-4" disabled={isLoading} onClick={() => void loadAttendance()}>
+                <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${isLoading ? "animate-spin" : ""}`} />
                 Refresh
               </Button>
             </div>

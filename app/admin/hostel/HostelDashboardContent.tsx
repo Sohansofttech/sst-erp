@@ -321,14 +321,24 @@ export default function HostelDashboardContent({
                 {blockOccupancy.length === 0 ? (
                   <div className="text-center py-8 text-[#64748B]">
                     <Building2 className="w-12 h-12 mx-auto mb-4 text-[#CBD5E1]" />
-                    <p className="text-sm">No hostel blocks configured yet.</p>
-                    <Link
-                      href="/admin/hostel/blocks"
-                      className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-[#123B5A] hover:underline"
-                    >
-                      <Building2 className="w-3.5 h-3.5" />
-                      Create your first block
-                    </Link>
+                    <p className="text-sm">
+                      {auth.role.trim().toUpperCase() === "HOSTEL_WARDEN"
+                        ? "No hostel blocks are currently assigned to you."
+                        : "No hostel blocks configured yet."}
+                    </p>
+                    {auth.role.trim().toUpperCase() === "HOSTEL_WARDEN" ? (
+                      <p className="mt-2 text-xs text-[#64748B]">
+                        Ask your Institution Admin to assign you to a building or block.
+                      </p>
+                    ) : (
+                      <Link
+                        href="/admin/hostel/blocks"
+                        className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-[#123B5A] hover:underline"
+                      >
+                        <Building2 className="w-3.5 h-3.5" />
+                        Create your first block
+                      </Link>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-3">

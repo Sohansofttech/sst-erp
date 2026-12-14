@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { verifyAdminPageAccess } from "@/lib/security/admin-page-guard";
 import { getHostelLeaveRequests, getHostelBlocks } from "@/lib/services/institution-admin.service";
+import { getScopedWardenUserId } from "@/lib/hostel/warden-scope";
 import LeaveContent from "./LeaveContent";
 
 async function getLeaveData() {
@@ -12,10 +13,11 @@ async function getLeaveData() {
   if (!institutionId) {
     throw new Error("Institution not found");
   }
+  const wardenUserId = getScopedWardenUserId(auth.role, auth.userId);
 
   const [blocks, leaveRequestsResult] = await Promise.all([
-    getHostelBlocks(institutionId),
-    getHostelLeaveRequests(institutionId, { status: "PENDING" }),
+    getHostelBlocks(institutionId, wardenUserId),
+    getHostelLeaveRequests(institutionId, { status: "PENDING", wardenUserId }),
   ]);
 
   const contentAuth = {
@@ -68,12 +70,10 @@ export default async function LeavePage() {
 
 function LeaveSkeleton() {
   return (
-    <div className="min-h-screen bg-[#EEF1F5] text-[#202936] font-sans p-4 md:p-6 lg:p-8">
-      <div className="max-w-7xl w-full mx-auto space-y-6">
-        <div className="bg-white rounded-xl shadow-sm border border-[#E5E9EF] p-12 text-center">
-          <div className="w-8 h-8 border-3 border-[#123B5A] border-t-transparent rounded-full animate-spin mx-auto mb-3" />
-          <p className="text-xs text-[#64748B]">Loading leave requests...</p>
-        </div>
+    <div className="space-y-6">
+      <div className="rounded-xl border border-[#E2E8F0] bg-white p-12 text-center shadow-xs">
+        <div className="mx-auto mb-3 h-7 w-7 animate-spin rounded-full border-2 border-[#123B5A] border-t-transparent" />
+        <p className="text-xs font-medium text-[#64748B]">Loading leave requests...</p>
       </div>
     </div>
   );
