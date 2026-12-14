@@ -11,6 +11,7 @@ import {
   Globe,
   Loader2,
   Lock,
+  Pencil,
   Plus,
   RotateCcw,
   Save,
@@ -19,6 +20,7 @@ import {
 import { toast } from "sonner"
 
 import { cn } from "@/lib/utils"
+import { TeacherActivityLog } from "@/components/teacher/TeacherActivityLog"
 import {
   EmptyState,
   ErrorState,
@@ -75,6 +77,7 @@ import {
   publishInternalAssessment,
   requestIACorrection,
   saveIAMarks,
+  updateInternalAssessment,
 } from "@/lib/services/teacher.service"
 import type { ApprovalStatus } from "@/types/common"
 import type { InternalAssessment, SubjectAllocation } from "@/types/teacher"
@@ -148,7 +151,7 @@ export function TeacherAssessmentsClient({
 }: {
   initialData?: AssessmentsInitialData | null
 }) {
-  const { academicYear, slug, role } = useTeacherRole()
+  const { academicYear, slug } = useTeacherRole()
 
   const initialDefaultIA = React.useMemo(() => {
     if (!initialData?.assessments?.length) return undefined
@@ -166,6 +169,7 @@ export function TeacherAssessmentsClient({
   const [subjectAllocs, setSubjectAllocs] = React.useState<SubjectAllocation[]>(
     initialData?.subjectAllocs ?? []
   )
+  const [activity, setActivity] = React.useState(initialData?.activity ?? [])
   const [activeTab, setActiveTab] = React.useState("enter")
 
   // Marks entry selection & editable state
@@ -199,6 +203,8 @@ export function TeacherAssessmentsClient({
     React.useState<InternalAssessment | null>(null)
   const [correctionNote, setCorrectionNote] = React.useState("")
   const [requestingCorrection, setRequestingCorrection] = React.useState(false)
+  const [editingAssessment, setEditingAssessment] =
+    React.useState<InternalAssessment | null>(null)
 
   const {
     register,
@@ -249,17 +255,23 @@ export function TeacherAssessmentsClient({
   }, [])
 
   const fetchAssessments = React.useCallback(async () => {
-    const { assessments: iaList, subjectAllocs: subs } = await getAssessmentsPageData(slug)
-    return { iaList, subs }
+    const { assessments: iaList, subjectAllocs: subs, activity: events } = await getAssessmentsPageData(slug)
+    return { iaList, subs, events }
+  }, [slug])
+
+  const refreshActivity = React.useCallback(async () => {
+    const latest = await getAssessmentsPageData(slug)
+    setActivity(latest.activity)
   }, [slug])
 
   const retryLoad = React.useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
-      const { iaList, subs } = await fetchAssessments()
+      const { iaList, subs, events } = await fetchAssessments()
       setAssessments(iaList)
       setSubjectAllocs(subs)
+      setActivity(events)
       if (subs[0]) {
         setValue("subjectAllocationId", subs[0].id)
       }
@@ -283,10 +295,11 @@ export function TeacherAssessmentsClient({
     if (initialData) return
     let active = true
     fetchAssessments()
-      .then(({ iaList, subs }) => {
+      .then(({ iaList, subs, events }) => {
         if (!active) return
         setAssessments(iaList)
         setSubjectAllocs(subs)
+        setActivity(events)
         if (subs[0]) {
           setValue("subjectAllocationId", subs[0].id)
         }
@@ -333,7 +346,42 @@ export function TeacherAssessmentsClient({
     [assessments, selectedAssessmentId]
   )
 
+  const marksDirty = React.useMemo(() => {
+    if (!activeAssessment || activeAssessment.status === "locked") return false
+    if (markRows.length !== activeAssessment.marks.length) return true
+    return markRows.some((row, idx) => {
+      const base = activeAssessment.marks[idx]
+      if (!base || base.studentId !== row.studentId) return true
+      const baseMark =
+        base.obtainedMarks !== null && base.obtainedMarks !== undefined
+          ? String(base.obtainedMarks)
+          : ""
+      return (
+        row.obtainedMarks !== baseMark ||
+        row.isAbsent !== Boolean(base.isAbsent) ||
+        row.remarks !== (base.remarks ?? "")
+      )
+    })
+  }, [activeAssessment, markRows])
+
+  React.useEffect(() => {
+    if (!marksDirty) return
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ""
+    }
+    window.addEventListener("beforeunload", handleBeforeUnload)
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload)
+  }, [marksDirty])
+
   const handleSelectAssessment = (iaId: string) => {
+    if (
+      iaId !== selectedAssessmentId &&
+      marksDirty &&
+      !window.confirm("Discard unsaved IA marks changes?")
+    ) {
+      return
+    }
     setSelectedAssessmentId(iaId)
     const found = assessments.find((a) => a.id === iaId)
     syncLocalRows(found)
@@ -442,14 +490,17 @@ export function TeacherAssessmentsClient({
       setAssessments((prev) =>
         prev.map((ia) => (ia.id === updated.id ? updated : ia))
       )
+      void refreshActivity().catch(() => {})
       syncLocalRows(updated)
       toast.success(
         targetStatus === "submitted"
           ? `${updated.componentName} marks submitted for HoD approval`
           : `${updated.componentName} marks saved as draft`
       )
-    } catch {
-      toast.error("Could not save IA marks.")
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Could not save IA marks."
+      )
     } finally {
       setSavingMarks(false)
     }
@@ -457,8 +508,8 @@ export function TeacherAssessmentsClient({
 
   const handlePublishToStudents = async () => {
     if (!activeAssessment) return
-    if (role !== "hod" && activeAssessment.status !== "approved") {
-      toast.error("Please submit marks for HoD approval before publishing to students.")
+    if (activeAssessment.status !== "approved") {
+      toast.error("HoD approval is required before publishing to students.")
       return
     }
     if (Object.keys(markErrors).length > 0) {
@@ -471,21 +522,87 @@ export function TeacherAssessmentsClient({
       setAssessments((prev) =>
         prev.map((ia) => (ia.id === published.id ? published : ia))
       )
+      void refreshActivity().catch(() => {})
       syncLocalRows(published)
       toast.success(
         `${published.title} published to students and locked against edits.`
       )
-    } catch {
-      toast.error("Failed to publish assessment.")
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to publish assessment."
+      )
     } finally {
       setSavingMarks(false)
     }
+  }
+
+  const resetDefineForm = (allocId?: string) => {
+    setEditingAssessment(null)
+    reset({
+      subjectAllocationId: allocId ?? subjectAllocs[0]?.id ?? "",
+      title: "",
+      componentName: "",
+      maxMarks: 40,
+      passingMarks: 14,
+      weightagePercent: 20,
+      conductedDate: getTodayDate(),
+      mode: "OFFLINE",
+      venue: "",
+      syllabus: "",
+      scheduledTime: "",
+    })
+  }
+
+  const startEditComponent = (ia: InternalAssessment) => {
+    const matchedAlloc =
+      subjectAllocs.find(
+        (s) => s.sectionId === ia.sectionId && s.subjectId === ia.subjectId
+      ) ?? subjectAllocs[0]
+    setEditingAssessment(ia)
+    reset({
+      subjectAllocationId: matchedAlloc?.id ?? "",
+      title: ia.title,
+      componentName: ia.componentName,
+      maxMarks: ia.maxMarks,
+      passingMarks: ia.passingMarks,
+      weightagePercent: ia.weightagePercent,
+      conductedDate: ia.conductedDate || getTodayDate(),
+      mode: ia.mode ?? "OFFLINE",
+      venue: ia.venue ?? "",
+      syllabus: ia.syllabus ?? "",
+      scheduledTime: ia.scheduledTime ?? "",
+    })
+    setActiveTab("define")
   }
 
   const onCreateComponent = async (values: DefineIAFormValues) => {
     const alloc = subjectAllocs.find((s) => s.id === values.subjectAllocationId)
     if (!alloc) return
     try {
+      if (editingAssessment) {
+        const updated = await updateInternalAssessment(editingAssessment.id, {
+          title: values.title,
+          componentName: values.componentName,
+          maxMarks: values.maxMarks,
+          passingMarks: values.passingMarks,
+          weightagePercent: values.weightagePercent,
+          conductedDate: values.conductedDate,
+          mode: values.mode,
+          venue: values.venue?.trim() || undefined,
+          syllabus: values.syllabus?.trim() || undefined,
+          scheduledTime: values.scheduledTime?.trim() || undefined,
+        })
+        setAssessments((prev) =>
+          prev.map((ia) => (ia.id === updated.id ? updated : ia))
+        )
+        void refreshActivity().catch(() => {})
+        if (selectedAssessmentId === updated.id) {
+          syncLocalRows(updated)
+        }
+        resetDefineForm(alloc.id)
+        toast.success(`Updated IA component "${updated.componentName}"`)
+        return
+      }
       const created = await createInternalAssessment({
         classId: alloc.classId,
         className: alloc.className,
@@ -505,21 +622,10 @@ export function TeacherAssessmentsClient({
         scheduledTime: values.scheduledTime?.trim() || undefined,
       })
       setAssessments((prev) => [created, ...prev])
+      void refreshActivity().catch(() => {})
       setSelectedAssessmentId(created.id)
       syncLocalRows(created)
-      reset({
-        subjectAllocationId: alloc.id,
-        title: "",
-        componentName: "",
-        maxMarks: 40,
-        passingMarks: 14,
-        weightagePercent: 20,
-        conductedDate: getTodayDate(),
-        mode: "OFFLINE",
-        venue: "",
-        syllabus: "",
-        scheduledTime: "",
-      })
+      resetDefineForm(alloc.id)
       toast.success(`Defined IA component "${created.componentName}"`, {
         description:
           values.mode === "OFFLINE"
@@ -529,7 +635,11 @@ export function TeacherAssessmentsClient({
       setActiveTab("enter")
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Could not create IA component."
+        err instanceof Error
+          ? err.message
+          : editingAssessment
+            ? "Could not update IA component."
+            : "Could not create IA component."
       )
     }
   }
@@ -549,14 +659,19 @@ export function TeacherAssessmentsClient({
       setAssessments((prev) =>
         prev.map((ia) => (ia.id === updated.id ? updated : ia))
       )
+      void refreshActivity().catch(() => {})
       if (selectedAssessmentId === updated.id) {
         syncLocalRows(updated)
       }
       setCorrectionTarget(null)
       setCorrectionNote("")
-      toast.success("Correction request logged and marks re-opened.")
-    } catch {
-      toast.error("Could not submit correction request.")
+      toast.success("Correction request submitted to HoD for review.")
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Could not submit correction request."
+      )
     } finally {
       setRequestingCorrection(false)
     }
@@ -584,7 +699,10 @@ export function TeacherAssessmentsClient({
   const isLocked = activeAssessment?.status === "locked"
 
   const correctionAssessments = assessments.filter(
-    (a) => a.status === "returned" || Boolean(a.correctionNote)
+    (a) =>
+      a.status === "returned" ||
+      Boolean(a.correctionRequested) ||
+      Boolean(a.correctionNote)
   )
 
   return (
@@ -624,9 +742,15 @@ export function TeacherAssessmentsClient({
             <form onSubmit={handleSubmit(onCreateComponent)} noValidate>
               <CardHeader>
                 <div>
-                  <CardTitle>Define New IA Component</CardTitle>
+                  <CardTitle>
+                    {editingAssessment
+                      ? `Edit IA Component (${editingAssessment.componentName})`
+                      : "Define New IA Component"}
+                  </CardTitle>
                   <CardDescription>
-                    Create an internal test, quiz weightage, or lab evaluation component.
+                    {editingAssessment
+                      ? "Update details for this draft or returned internal assessment."
+                      : "Create an internal test, quiz weightage, or lab evaluation component."}
                   </CardDescription>
                 </div>
               </CardHeader>
@@ -641,6 +765,7 @@ export function TeacherAssessmentsClient({
                   >
                     <Select
                       value={selectedAllocId}
+                      disabled={Boolean(editingAssessment)}
                       onValueChange={(val) =>
                         setValue("subjectAllocationId", val, {
                           shouldValidate: true,
@@ -788,38 +913,32 @@ export function TeacherAssessmentsClient({
                   </FormField>
                 </div>
               </CardContent>
-              <CardFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-between">
+              <CardFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end border-t border-[#E5E9EF] pt-4">
                 <Button
                   type="button"
                   variant="outline"
                   className="w-full sm:w-auto"
                   disabled={creatingIA}
-                  onClick={() =>
-                    reset({
-                      subjectAllocationId: subjectAllocs[0]?.id ?? "",
-                      title: "",
-                      componentName: "",
-                      maxMarks: 40,
-                      passingMarks: 14,
-                      weightagePercent: 20,
-                      conductedDate: getTodayDate(),
-                      mode: "OFFLINE",
-                      venue: "",
-                      syllabus: "",
-                      scheduledTime: "",
-                    })
-                  }
+                  onClick={() => resetDefineForm()}
                 >
                   <RotateCcw className="size-4" />
-                  Reset
+                  {editingAssessment ? "Cancel Edit" : "Reset"}
                 </Button>
                 <Button type="submit" disabled={creatingIA} className="w-full sm:w-auto">
                   {creatingIA ? (
                     <Loader2 className="size-4 animate-spin" />
+                  ) : editingAssessment ? (
+                    <Save className="size-4" />
                   ) : (
                     <Plus className="size-4" />
                   )}
-                  {creatingIA ? "Creating..." : "Create IA Component"}
+                  {creatingIA
+                    ? editingAssessment
+                      ? "Saving..."
+                      : "Creating..."
+                    : editingAssessment
+                      ? "Save Changes"
+                      : "Create IA Component"}
                 </Button>
               </CardFooter>
             </form>
@@ -866,17 +985,30 @@ export function TeacherAssessmentsClient({
                       {ia.weightagePercent}%
                     </p>
                   </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      handleSelectAssessment(ia.id)
-                      setActiveTab("enter")
-                    }}
-                  >
-                    Open Marks
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {(ia.status === "draft" || ia.status === "returned") && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => startEditComponent(ia)}
+                      >
+                        <Pencil className="size-3.5" />
+                        Edit
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        handleSelectAssessment(ia.id)
+                        setActiveTab("enter")
+                      }}
+                    >
+                      Open Marks
+                    </Button>
+                  </div>
                 </div>
                 ))
               )}
@@ -1009,48 +1141,6 @@ export function TeacherAssessmentsClient({
                       {activeAssessment.passingMarks}
                     </CardDescription>
                   </div>
-
-                  {!isLocked && (
-                    <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2 w-full sm:w-auto">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]"
-                        disabled={savingMarks}
-                        onClick={() => void handleSaveMarks("draft", false)}
-                      >
-                        {savingMarks ? (
-                          <Loader2 className="size-4 animate-spin" />
-                        ) : (
-                          <Save className="size-4" />
-                        )}
-                        {savingMarks ? "Saving..." : "Save Draft"}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        className="w-full sm:w-auto rounded-xl"
-                        disabled={savingMarks}
-                        onClick={() => void handleSaveMarks("submitted", true)}
-                      >
-                        {savingMarks ? (
-                          <Loader2 className="size-4 animate-spin" />
-                        ) : (
-                          <Send className="size-4" />
-                        )}
-                        {savingMarks ? "Submitting..." : "Submit for HoD Approval"}
-                      </Button>
-                      <Button
-                        type="button"
-                        className="w-full sm:w-auto rounded-xl bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]"
-                        disabled={savingMarks}
-                        onClick={() => void handlePublishToStudents()}
-                      >
-                        <Globe className="size-4" />
-                        Publish to Students
-                      </Button>
-                    </div>
-                  )}
                 </CardHeader>
 
                 <CardContent className="pt-5">
@@ -1151,6 +1241,52 @@ export function TeacherAssessmentsClient({
                     </Table>
                   </div>
                 </CardContent>
+                {!isLocked && (
+                  <CardFooter className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 border-t border-[#E5E9EF] pt-4">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]"
+                      disabled={savingMarks}
+                      onClick={() => void handleSaveMarks("draft", false)}
+                    >
+                      {savingMarks ? (
+                        <Loader2 className="size-4 animate-spin" />
+                      ) : (
+                        <Save className="size-4" />
+                      )}
+                      {savingMarks ? "Saving..." : "Save Draft"}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      className="w-full sm:w-auto rounded-xl"
+                      disabled={savingMarks}
+                      onClick={() => void handleSaveMarks("submitted", true)}
+                    >
+                      {savingMarks ? (
+                        <Loader2 className="size-4 animate-spin" />
+                      ) : (
+                        <Send className="size-4" />
+                      )}
+                      {savingMarks ? "Submitting..." : "Submit for HoD Approval"}
+                    </Button>
+                    <Button
+                      type="button"
+                      className="w-full sm:w-auto rounded-xl bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]"
+                      disabled={savingMarks || activeAssessment.status !== "approved"}
+                      title={
+                        activeAssessment.status !== "approved"
+                          ? "HoD approval is required before publishing to students"
+                          : undefined
+                      }
+                      onClick={() => void handlePublishToStudents()}
+                    >
+                      <Globe className="size-4" />
+                      Publish to Students
+                    </Button>
+                  </CardFooter>
+                )}
               </Card>
             </>
           ) : (
@@ -1197,24 +1333,40 @@ export function TeacherAssessmentsClient({
                             {ia.className}-{ia.section} · {ia.subjectName}
                           </p>
                         </div>
-                        <StatusBadge status="Rejected" />
+                        <StatusBadge
+                          status={
+                            ia.correctionRequested
+                              ? "Pending"
+                              : ia.status === "returned"
+                                ? "Rejected"
+                                : mapApprovalToStatusBadge(ia.status)
+                          }
+                        />
                       </div>
-                      {ia.correctionNote && (
+                      {(ia.correctionRequestNote || ia.correctionNote) && (
                         <p className="text-[13px] text-rose-700">
-                          {ia.correctionNote}
+                          {ia.correctionRequested
+                            ? `Pending HoD Review: ${ia.correctionRequestNote}`
+                            : ia.correctionNote}
                         </p>
                       )}
-                      <Button
-                        type="button"
-                        size="sm"
-                        className="rounded-xl bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]"
-                        onClick={() => {
-                          handleSelectAssessment(ia.id)
-                          setActiveTab("enter")
-                        }}
-                      >
-                        Edit & Resubmit Marks
-                      </Button>
+                      {ia.status === "returned" ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          className="rounded-xl bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]"
+                          onClick={() => {
+                            handleSelectAssessment(ia.id)
+                            setActiveTab("enter")
+                          }}
+                        >
+                          Edit & Resubmit Marks
+                        </Button>
+                      ) : ia.correctionRequested ? (
+                        <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800">
+                          Pending HoD Approval to Re-open
+                        </Badge>
+                      ) : null}
                     </div>
                   ))
                 )}
@@ -1251,13 +1403,14 @@ export function TeacherAssessmentsClient({
                         size="sm"
                         variant="outline"
                         className="w-full sm:w-auto"
+                        disabled={Boolean(ia.correctionRequested)}
                         onClick={() => {
                           setCorrectionTarget(ia)
                           setCorrectionNote("")
                         }}
                       >
                         <RotateCcw className="size-3.5" />
-                        Request Correction
+                        {ia.correctionRequested ? "Pending HoD Review" : "Request Correction"}
                       </Button>
                     </div>
                   ))}
@@ -1294,7 +1447,7 @@ export function TeacherAssessmentsClient({
                 placeholder="Specify student roll no(s) and verification reason..."
               />
             </div>
-            <DialogFooter className="flex-col-reverse sm:flex-row gap-2">
+            <DialogFooter className="flex-col-reverse sm:flex-row sm:justify-end gap-2">
               <Button
                 type="button"
                 variant="outline"
@@ -1308,12 +1461,12 @@ export function TeacherAssessmentsClient({
                 {requestingCorrection ? (
                   <>
                     <Loader2 className="size-4 animate-spin" />
-                    Re-opening...
+                    Submitting...
                   </>
                 ) : (
                   <>
                     <CheckCircle2 className="size-4" />
-                    Re-open for Correction
+                    Submit Correction Request
                   </>
                 )}
               </Button>
@@ -1321,6 +1474,7 @@ export function TeacherAssessmentsClient({
           </form>
         </DialogContent>
       </Dialog>
+      <TeacherActivityLog events={activity} title="IA Workflow Activity" />
     </div>
   )
 }

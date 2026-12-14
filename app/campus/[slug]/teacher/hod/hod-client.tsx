@@ -55,8 +55,10 @@ export type HodDashboardInitialData = Awaited<ReturnType<typeof getHodDashboardD
 
 export function HodDashboardClient({
   initialData = null,
+  initialError = null,
 }: {
   initialData?: HodDashboardInitialData | null
+  initialError?: string | null
 }) {
   const { slug, user } = useTeacherRole()
   const deptName = user?.department || "Department"
@@ -77,8 +79,8 @@ export function HodDashboardClient({
   const [sectionResults, setSectionResults] = React.useState(
     initialData?.sectionResults ?? []
   )
-  const [loading, setLoading] = React.useState(!initialData)
-  const [error, setError] = React.useState<string | null>(null)
+  const [loading, setLoading] = React.useState(!initialData && !initialError)
+  const [error, setError] = React.useState<string | null>(initialError)
 
   const loadData = React.useCallback(async () => {
     setLoading(true)
@@ -110,17 +112,12 @@ export function HodDashboardClient({
   }, [slug, user.employeeId, user.name])
 
   React.useEffect(() => {
-    if (initialData) return
+    if (initialData || initialError) return
     loadData()
-  }, [loadData, initialData])
+  }, [loadData, initialData, initialError])
 
   if (loading) {
-    return (
-      <LoadingState
-        title="Loading Department Leadership"
-        description={`Aggregating ${deptName} faculty load, IA queues, and substitution rosters...`}
-      />
-    )
+    return null
   }
 
   if (error) {

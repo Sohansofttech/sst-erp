@@ -1,6 +1,5 @@
 import { Suspense } from "react"
 import { connection } from "next/server"
-import { LoadingState } from "@/components/shared/StateViews"
 import { getClassTeacherNoticesPageData } from "@/lib/services/teacher.service"
 import { ParentNoticesClient } from "./notices-client"
 
@@ -22,14 +21,7 @@ export default function ParentNoticesPage({
   params: Promise<{ slug: string }>
 }) {
   return (
-    <Suspense
-      fallback={
-        <LoadingState
-          title="Loading Workspace"
-          description="Preparing your classes, schedules, and academic data..."
-        />
-      }
-    >
+    <Suspense fallback={null}>
       <ParentNoticesPageContent params={params} />
     </Suspense>
   )

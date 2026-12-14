@@ -23,7 +23,6 @@ import {
   FolderOpen,
   GraduationCap,
   HeartHandshake,
-  History,
   LayoutDashboard,
   Loader2,
   LogOut,
@@ -31,9 +30,9 @@ import {
   Menu,
   ShieldAlert,
   ShieldCheck,
+  Settings,
   User,
   UserCheck,
-  UserCircle2,
   Users,
   X,
 } from "lucide-react"
@@ -71,7 +70,8 @@ import {
   type TeacherRoleContextUser,
 } from "./teacher-role-context"
 import { TEACHER_ROLE_CONFIGS } from "@/lib/auth/roles"
-import { getTeacherPortalKpis } from "@/lib/services/teacher.service"
+import { getMyFacultyPresenceStatus, getTeacherPortalKpis } from "@/lib/services/teacher.service"
+import type { TeacherOwnPresence } from "@/types/teacher"
 import { TeacherDivisionSwitcher, type AssignedDivision } from "@/components/teacher/TeacherDivisionSwitcher"
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo"
 import {
@@ -171,6 +171,7 @@ function TeacherRoleSwitch({
               <button
                 key={option.value}
                 type="button"
+                data-button-style="preserve"
                 disabled={isSwitching}
                 onClick={() => void handleSwitch(option.value)}
                 aria-pressed={active}
@@ -241,7 +242,6 @@ function SidebarContent({
   pathname,
   user,
   onSignOut,
-  sidebarFooter,
   onNavigate,
   pendingHref,
   onLinkClick,
@@ -257,7 +257,6 @@ function SidebarContent({
   pathname: string
   user: TeacherRoleContextUser
   onSignOut?: () => void
-  sidebarFooter?: React.ReactNode
   onNavigate?: () => void
   pendingHref?: string | null
   onLinkClick?: (href: string) => void
@@ -329,7 +328,8 @@ function SidebarContent({
       {/* Profile banner inside sidebar */}
       <div className="mx-3 mt-2 mb-1 flex items-center gap-3 rounded-xl bg-white/[0.06] p-3 border border-white/10">
         <Avatar className="size-10 shrink-0 ring-2 ring-[var(--portal-accent,#F5A000)]/60">
-        <AvatarFallback className="bg-[var(--portal-accent,#F5A000)] text-[var(--portal-accent-text,#FFFFFF)] font-bold text-xs">
+          <AvatarImage src={user.photoUrl} alt={user.name} className="object-cover" />
+          <AvatarFallback className="bg-[var(--portal-accent,#F5A000)] text-[var(--portal-accent-text,#FFFFFF)] font-bold text-xs">
             {userInitials}
           </AvatarFallback>
         </Avatar>
@@ -470,10 +470,10 @@ function SidebarContent({
 
       {/* Sidebar footer */}
       <div className="border-t border-white/10 p-3 space-y-2 pb-safe">
-        {sidebarFooter}
         {onSignOut && (
           <button
             type="button"
+            data-button-style="preserve"
             onClick={onSignOut}
             className="flex w-full min-h-[40px] items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-medium text-white/75 hover:bg-[#1B4D70] hover:text-white transition-colors"
           >
@@ -511,22 +511,83 @@ function TeacherPortalShellInner({
     setAcademicYear,
     slug,
     institutionName,
+    setInstitutionName,
     user,
     signOut,
   } = useTeacherRole()
+  const [activeBranding, setActiveBranding] = React.useState(branding)
+  const [avatarUrl, setAvatarUrl] = React.useState<string | undefined>(user.photoUrl)
+  const [ownPresence, setOwnPresence] = React.useState<TeacherOwnPresence | null>(null)
+  const [presenceLoadFailed, setPresenceLoadFailed] = React.useState(false)
+
+  React.useEffect(() => {
+    setAvatarUrl(user.photoUrl)
+  }, [user.photoUrl])
+
+  React.useEffect(() => {
+    const handleAvatarUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ avatarUrl?: string | null }>).detail
+      setAvatarUrl(detail?.avatarUrl ?? undefined)
+    }
+    window.addEventListener("teacherAvatarUpdated", handleAvatarUpdated)
+    return () => {
+      window.removeEventListener("teacherAvatarUpdated", handleAvatarUpdated)
+    }
+  }, [])
+
+  React.useEffect(() => {
+    let active = true
+    getMyFacultyPresenceStatus(slug)
+      .then((result) => { if (active) setOwnPresence(result) })
+      .catch(() => { if (active) setPresenceLoadFailed(true) })
+    return () => { active = false }
+  }, [slug])
+
+  // Branding is non-security layout data. Load it after the authenticated shell
+  // is visible so a cold branding lookup cannot block teacher navigation.
+  React.useEffect(() => {
+    let active = true
+
+    fetch(`/api/campus/${slug}/teacher/branding`, {
+      credentials: "include",
+      cache: "no-store",
+    })
+      .then(async (response) => {
+        if (!response.ok) return null
+        return response.json()
+      })
+      .then((result) => {
+        if (!active || !result?.success || !result.data?.themeConfig) return
+        if (typeof result.data.displayName === "string" && result.data.displayName.trim()) {
+          setInstitutionName(result.data.displayName)
+        }
+        setActiveBranding({
+          logoUrl: result.data.logoUrl ?? null,
+          themeConfig: result.data.themeConfig,
+        })
+      })
+      .catch(() => {
+        // Keep the built-in theme if optional branding is temporarily unavailable.
+      })
+
+    return () => {
+      active = false
+    }
+  }, [setInstitutionName, slug])
+
   const portalThemeStyle = {
-    "--portal-sidebar-bg": branding.themeConfig.sidebarBackground,
-    "--portal-active-nav": branding.themeConfig.activeSidebarNav,
-    "--portal-primary-button": branding.themeConfig.primaryButtonColor,
-    "--portal-workspace-bg": branding.themeConfig.workspaceBackground,
-    "--portal-card-bg": branding.themeConfig.cardBackground,
-    "--portal-primary-text": branding.themeConfig.primaryTextColor,
-    "--portal-secondary-text": branding.themeConfig.secondaryTextColor,
-    "--portal-accent": branding.themeConfig.accentColor,
-    "--portal-sidebar-text": getContrastingTextColor(branding.themeConfig.sidebarBackground),
-    "--portal-active-nav-text": getContrastingTextColor(branding.themeConfig.activeSidebarNav),
-    "--portal-accent-text": getContrastingTextColor(branding.themeConfig.accentColor),
-    "--portal-primary-button-text": getContrastingTextColor(branding.themeConfig.primaryButtonColor),
+    "--portal-sidebar-bg": activeBranding.themeConfig.sidebarBackground,
+    "--portal-active-nav": activeBranding.themeConfig.activeSidebarNav,
+    "--portal-primary-button": activeBranding.themeConfig.primaryButtonColor,
+    "--portal-workspace-bg": activeBranding.themeConfig.workspaceBackground,
+    "--portal-card-bg": activeBranding.themeConfig.cardBackground,
+    "--portal-primary-text": activeBranding.themeConfig.primaryTextColor,
+    "--portal-secondary-text": activeBranding.themeConfig.secondaryTextColor,
+    "--portal-accent": activeBranding.themeConfig.accentColor,
+    "--portal-sidebar-text": getContrastingTextColor(activeBranding.themeConfig.sidebarBackground),
+    "--portal-active-nav-text": getContrastingTextColor(activeBranding.themeConfig.activeSidebarNav),
+    "--portal-accent-text": getContrastingTextColor(activeBranding.themeConfig.accentColor),
+    "--portal-primary-button-text": getContrastingTextColor(activeBranding.themeConfig.primaryButtonColor),
   } as React.CSSProperties;
 
   const [mobileOpen, setMobileOpen] = React.useState(false)
@@ -704,11 +765,6 @@ function TeacherPortalShellInner({
               exact: true,
             },
             {
-              label: "Attendance History",
-              href: `${base}/attendance/history`,
-              icon: <History className="size-4" />,
-            },
-            {
               label: "Internal Assessments (IA)",
               href: `${base}/assessments`,
               icon: <ClipboardCheck className="size-4" />,
@@ -741,7 +797,7 @@ function TeacherPortalShellInner({
               icon: <Calendar className="size-4" />,
             },
             {
-              label: "Results Tracker",
+              label: "Results",
               href: `${base}/results`,
               icon: <FileSpreadsheet className="size-4" />,
             },
@@ -749,11 +805,6 @@ function TeacherPortalShellInner({
               label: "Student Mentoring",
               href: `${base}/mentoring`,
               icon: <HeartHandshake className="size-4" />,
-            },
-            {
-              label: "Faculty Profile",
-              href: `${base}/profile`,
-              icon: <UserCircle2 className="size-4" />,
             },
           ],
         },
@@ -829,11 +880,6 @@ function TeacherPortalShellInner({
               href: `${base}/communication`,
               icon: <Megaphone className="size-4" />,
             },
-            {
-              label: "HoD Profile",
-              href: `${base}/profile`,
-              icon: <UserCircle2 className="size-4" />,
-            },
           ],
         },
       ]
@@ -876,11 +922,6 @@ function TeacherPortalShellInner({
             exact: true,
           },
           {
-            label: "Attendance History",
-            href: `${base}/attendance/history`,
-            icon: <History className="size-4" />,
-          },
-          {
             label: "Internal Assessments (IA)",
             href: `${base}/assessments`,
             icon: <ClipboardCheck className="size-4" />,
@@ -908,7 +949,7 @@ function TeacherPortalShellInner({
         defaultOpen: true,
         items: [
           {
-            label: "Results Tracker",
+            label: "Results",
             href: `${base}/results`,
             icon: <FileSpreadsheet className="size-4" />,
           },
@@ -937,7 +978,7 @@ function TeacherPortalShellInner({
             badgeTone: "warning",
           },
           {
-            label: "Campus Duties",
+            label: "Campus",
             href: `${base}/duties`,
             icon: <Briefcase className="size-4" />,
           },
@@ -945,11 +986,6 @@ function TeacherPortalShellInner({
             label: "Communication",
             href: `${base}/communication`,
             icon: <Megaphone className="size-4" />,
-          },
-          {
-            label: "My Profile",
-            href: `${base}/profile`,
-            icon: <UserCircle2 className="size-4" />,
           },
         ],
       },
@@ -984,38 +1020,22 @@ function TeacherPortalShellInner({
     menuButtonRef.current?.focus()
   }
 
-  const sidebarFooter = (
-    <div className="space-y-1.5 rounded-xl bg-white/[0.06] border border-white/10 px-3 py-2.5">
-      <div className="flex items-center justify-between text-[11px] font-bold text-white/70">
-        <span>ACTIVE WORKSPACE</span>
-        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--portal-accent,#F5A000)]/25 px-2 py-0.5 text-[10px] font-bold text-[var(--portal-accent,#F5A000)]">
-          <Award className="size-2.5" />
-          {currentRoleMeta?.label}
-        </span>
-      </div>
-      <p className="truncate font-mono text-[12px] text-white/90">
-        /{slug} · AY {academicYear}
-      </p>
-    </div>
-  )
-
   return (
     <div
       className="sst-teacher-theme min-h-screen bg-[var(--portal-workspace-bg,#EEF1F5)] text-[var(--portal-primary-text,#202936)]"
       style={portalThemeStyle}
     >
       {/* Desktop Fixed Left Sidebar (>=1024px) */}
-      <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:w-64 lg:flex-col shadow-lg">
+      <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-40 lg:flex lg:w-64 lg:flex-col shadow-lg print:hidden">
         <SidebarContent
           institutionName={institutionName}
-          institutionLogo={branding.logoUrl}
+          institutionLogo={activeBranding.logoUrl}
           institutionSlug={slug}
           portalLabel={portalLabel}
           groups={navGroups}
           pathname={pathname}
-          user={user}
+          user={{ ...user, photoUrl: avatarUrl }}
           onSignOut={signOut}
-          sidebarFooter={sidebarFooter}
           pendingHref={pendingHref}
           onLinkClick={setPendingHref}
           academicYear={academicYear}
@@ -1044,14 +1064,13 @@ function TeacherPortalShellInner({
           >
             <SidebarContent
               institutionName={institutionName}
-              institutionLogo={branding.logoUrl}
+              institutionLogo={activeBranding.logoUrl}
               institutionSlug={slug}
               portalLabel={portalLabel}
               groups={navGroups}
               pathname={pathname}
-              user={user}
+              user={{ ...user, photoUrl: avatarUrl }}
               onSignOut={signOut}
-              sidebarFooter={sidebarFooter}
               onNavigate={handleCloseDrawer}
               pendingHref={pendingHref}
               onLinkClick={setPendingHref}
@@ -1066,7 +1085,7 @@ function TeacherPortalShellInner({
       {/* Main Content Column */}
       <div className="flex min-h-screen flex-col lg:pl-64">
         {/* Responsive Header Bar */}
-        <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between border-b border-[#E2E8F0] bg-[var(--portal-card-bg,#FFFFFF)] px-3 sm:px-4 lg:px-8 shadow-xs">
+        <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between border-b border-[#E2E8F0] bg-[var(--portal-card-bg,#FFFFFF)] px-3 sm:px-4 lg:px-8 shadow-xs print:hidden">
           {/* Left section: Hamburger + Institution Brand */}
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <Button
@@ -1084,7 +1103,7 @@ function TeacherPortalShellInner({
             <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
               <div className="hidden size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[var(--portal-sidebar-bg,#123B5A)] text-[var(--portal-sidebar-text,#FFFFFF)] sm:flex">
                 <InstitutionLogo
-                  logoUrl={branding.logoUrl}
+                  logoUrl={activeBranding.logoUrl}
                   institutionName={institutionName}
                   className="size-full object-contain p-1"
                   fallback={<Building2 className="size-4" />}
@@ -1148,6 +1167,33 @@ function TeacherPortalShellInner({
               initialUnreadCount={unreadCount}
             />
 
+            {(() => {
+              const status = ownPresence?.status
+              const label = !status ? (presenceLoadFailed ? "Unavailable" : "Checking") : status === "present" ? "Present"
+                : status === "absent" ? "Absent"
+                  : status === "on_leave" ? "On Leave"
+                    : status === "half_day" ? "Half Day"
+                      : status === "late" ? "Late"
+                        : "Not Yet"
+              const color = status === "present"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : status === "absent"
+                  ? "border-rose-200 bg-rose-50 text-rose-800"
+                  : status === "on_leave" || status === "half_day" || status === "late"
+                    ? "border-amber-200 bg-amber-50 text-amber-800"
+                    : "border-slate-200 bg-slate-50 text-slate-700"
+              return (
+                <span
+                  role="status"
+                  aria-label={ownPresence ? `Your attendance status today: ${label}, ${ownPresence.date} ${ownPresence.timeZone}` : `Your attendance status today: ${label}`}
+                  title={ownPresence ? `Status: ${label} · School date ${ownPresence.date} (${ownPresence.timeZone})` : "Checking your status"}
+                  className={cn("inline-flex h-8 items-center rounded-full border px-2 text-[10px] font-semibold sm:px-2.5 sm:text-[11px]", color)}
+                >
+                  {label}
+                </span>
+              )
+            })()}
+
             {/* User Profile Dropdown */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -1158,6 +1204,7 @@ function TeacherPortalShellInner({
                   aria-label="User account menu"
                 >
                   <Avatar className="size-8 sm:size-9 ring-2 ring-[var(--portal-accent,#F5A000)]/60">
+                    <AvatarImage src={avatarUrl} alt={user.name} className="object-cover" />
                     <AvatarFallback className="bg-[var(--portal-sidebar-bg,#123B5A)] text-xs font-bold text-[var(--portal-sidebar-text,#FFFFFF)]">
                       {userInitials}
                     </AvatarFallback>
@@ -1171,6 +1218,7 @@ function TeacherPortalShellInner({
                 <DropdownMenuLabel className="p-2">
                   <div className="flex items-center gap-2.5">
                     <Avatar className="size-9 ring-1 ring-[var(--portal-accent,#F5A000)]/40">
+                      <AvatarImage src={avatarUrl} alt={user.name} className="object-cover" />
                       <AvatarFallback className="bg-[var(--portal-sidebar-bg,#123B5A)] text-xs font-bold text-[var(--portal-sidebar-text,#FFFFFF)]">
                         {userInitials}
                       </AvatarFallback>
@@ -1198,6 +1246,7 @@ function TeacherPortalShellInner({
                       <button
                         key={y}
                         type="button"
+                        data-button-style="preserve"
                         onClick={() => handleYearChange(y)}
                         className={cn(
                           "flex-1 rounded-lg py-1 text-center text-[11px] font-bold transition-all",
@@ -1217,7 +1266,14 @@ function TeacherPortalShellInner({
                 <DropdownMenuItem asChild className="rounded-xl text-[13px] font-medium text-[#202936] focus:bg-[#EEF1F5]">
                   <Link href={`${base}/profile`} prefetch={false} className="flex items-center gap-2">
                     <User className="size-4 text-[#788391]" />
-                    <span>My Faculty Profile</span>
+                    <span>My Profile</span>
+                  </Link>
+                </DropdownMenuItem>
+
+                <DropdownMenuItem asChild className="rounded-xl text-[13px] font-medium text-[#202936] focus:bg-[#EEF1F5]">
+                  <Link href={`${base}/settings`} prefetch={false} className="flex items-center gap-2">
+                    <Settings className="size-4 text-[#788391]" />
+                    <span>Settings</span>
                   </Link>
                 </DropdownMenuItem>
 

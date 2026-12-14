@@ -1,6 +1,5 @@
 import { Suspense } from "react"
 import { connection } from "next/server"
-import { LoadingState } from "@/components/shared/StateViews"
 import { getSectionResultsWorkspaceData } from "@/lib/services/teacher.service"
 import { SectionResultsClient } from "./section-results-client"
 
@@ -28,15 +27,7 @@ export default function SectionResultsPage({
   searchParams: Promise<{ examScheduleId?: string }>
 }) {
   return (
-    <Suspense
-      fallback={
-        <LoadingState
-          title="Compiling Section Results & Report Cards"
-          description="Aggregating subject-wise marks, attendance percentages, standing tags, and approval history..."
-          rows={5}
-        />
-      }
-    >
+    <Suspense fallback={null}>
       <SectionResultsPageContent params={params} searchParams={searchParams} />
     </Suspense>
   )

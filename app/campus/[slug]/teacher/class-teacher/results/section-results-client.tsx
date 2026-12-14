@@ -191,6 +191,26 @@ export function SectionResultsClient({
     }
   }, [initialData, syncFromCompilation])
 
+  const sectionResultsDirty = React.useMemo(() => {
+    if (!compilation) return false
+    if (overallNote !== (compilation.overallNote || "")) return true
+    return compilation.students.some(
+      (s) =>
+        (standingTags[s.studentId] || s.standingTag) !== s.standingTag ||
+        (remarks[s.studentId] ?? "") !== (s.classTeacherRemark ?? "")
+    )
+  }, [compilation, overallNote, remarks, standingTags])
+
+  React.useEffect(() => {
+    if (!sectionResultsDirty) return
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ""
+    }
+    window.addEventListener("beforeunload", handleBeforeUnload)
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload)
+  }, [sectionResultsDirty])
+
   const loadWorkspace = React.useCallback(
     async (examScheduleId?: string, isSwitch = false) => {
       if (isSwitch) setSwitchingExam(true)
@@ -380,11 +400,11 @@ export function SectionResultsClient({
         />
         <EmptyState
           title="No Examination Schedule Found"
-          description="No examination schedule is available for this section yet. Ask the Institution Admin to create an exam schedule, or check Results Tracker."
+          description="No examination schedule is available for this section yet. Ask the Institution Admin to create an exam schedule, or check Results."
           action={
             <Button asChild className="rounded-xl bg-[#123B5A] text-white">
               <Link href={`/campus/${slug}/teacher/results`} prefetch={false}>
-                Open Results Tracker
+                Open Results
               </Link>
             </Button>
           }
@@ -486,7 +506,15 @@ export function SectionResultsClient({
             <div className="w-full sm:w-72">
               <Select
                 value={compilation.examScheduleId}
-                onValueChange={(val) => loadWorkspace(val, true)}
+                onValueChange={(val) => {
+                  if (
+                    sectionResultsDirty &&
+                    !window.confirm("Discard unsaved standing tags or remarks?")
+                  ) {
+                    return
+                  }
+                  void loadWorkspace(val, true)
+                }}
                 disabled={switchingExam}
               >
                 <SelectTrigger
@@ -652,7 +680,7 @@ export function SectionResultsClient({
             Subject-Wise Marks Collection ({compilation.subjects.length} Subjects)
           </CardTitle>
           <CardDescription className="text-xs text-[#788391]">
-            Subject teachers enter marks in Results Tracker. All section subjects are automatically collected here.
+            Subject teachers enter marks in Results. All section subjects are automatically collected here.
           </CardDescription>
         </CardHeader>
         <CardContent className="p-0">

@@ -1,13 +1,11 @@
 "use client"
 
 import * as React from "react"
-import Link from "next/link"
 import {
   AlertCircle,
   CalendarCheck,
   CheckCheck,
   Clock,
-  History,
   Loader2,
   Lock,
   Save,
@@ -32,6 +30,7 @@ import {
   Card,
   CardContent,
   CardDescription,
+  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
@@ -373,6 +372,22 @@ export function TeacherAttendanceClient({
   )
   const isReadOnly = isAcademicYearClosed || isSessionLocked
 
+  const attendanceDirty = React.useMemo(() => {
+    if (isReadOnly || students.length === 0) return false
+    const baseline = buildDefaultStatuses(students, matchingSession)
+    return students.some((s) => statuses[s.studentId] !== baseline[s.studentId])
+  }, [isReadOnly, matchingSession, statuses, students])
+
+  React.useEffect(() => {
+    if (!attendanceDirty) return
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ""
+    }
+    window.addEventListener("beforeunload", handleBeforeUnload)
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload)
+  }, [attendanceDirty])
+
   const handleMarkAllPresent = () => {
     if (isReadOnly) return
     const next: Record<string, AttendanceStatus> = {}
@@ -536,14 +551,6 @@ export function TeacherAttendanceClient({
             <Badge variant="outline">New Session</Badge>
           )
         }
-        action={
-          <Button variant="outline" asChild className="w-full sm:w-auto">
-            <Link href={`/campus/${slug}/teacher/attendance/history`}>
-              <History className="size-4" />
-              Attendance History
-            </Link>
-          </Button>
-        }
       />
 
       {/* Top Filter Bar */}
@@ -690,11 +697,6 @@ export function TeacherAttendanceClient({
               </p>
             </div>
           </div>
-          <Button variant="outline" size="sm" asChild className="shrink-0 bg-card">
-            <Link href={`/campus/${slug}/teacher/attendance/history`}>
-              View Audit Log
-            </Link>
-          </Button>
         </div>
       )}
 
@@ -785,43 +787,6 @@ export function TeacherAttendanceClient({
               {selectedDate} · Period {selectedPeriod} · Each student must be explicitly marked. Use &apos;Mark All Present&apos; to expedite, then adjust exceptions.
             </CardDescription>
           </div>
-          {!isReadOnly && (
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
-              {!isAlreadySubmittedEditable && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="w-full sm:w-auto"
-                  disabled={submitting || loadingStudents}
-                  onClick={() => void performSave("draft")}
-                >
-                  {submitting ? (
-                    <Loader2 className="size-4 animate-spin text-muted-foreground" />
-                  ) : (
-                    <Save className="size-4" />
-                  )}
-                  Save Draft
-                </Button>
-              )}
-              <Button
-                type="button"
-                className="w-full sm:w-auto"
-                disabled={submitting || loadingStudents || students.length === 0 || unmarkedCount > 0}
-                onClick={() => {
-                  if (unmarkedCount > 0) {
-                    toast.error(`Please review and mark all students before submission (${unmarkedCount} unmarked).`)
-                    return
-                  }
-                  setConfirmOpen(true)
-                }}
-              >
-                <Send className="size-4" />
-                {isAlreadySubmittedEditable
-                  ? "Submit Correction"
-                  : "Submit Attendance"}
-              </Button>
-            </div>
-          )}
         </CardHeader>
 
         <CardContent>
@@ -914,6 +879,7 @@ export function TeacherAttendanceClient({
                                 <button
                                   key={pill.value}
                                   type="button"
+                                  data-button-style="preserve"
                                   disabled={isReadOnly}
                                   aria-pressed={active}
                                   onClick={() =>
@@ -946,6 +912,43 @@ export function TeacherAttendanceClient({
             </div>
           )}
         </CardContent>
+        {!isReadOnly && (
+          <CardFooter className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 border-t pt-4">
+            {!isAlreadySubmittedEditable && (
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full sm:w-auto"
+                disabled={submitting || loadingStudents}
+                onClick={() => void performSave("draft")}
+              >
+                {submitting ? (
+                  <Loader2 className="size-4 animate-spin text-muted-foreground" />
+                ) : (
+                  <Save className="size-4" />
+                )}
+                Save Draft
+              </Button>
+            )}
+            <Button
+              type="button"
+              className="w-full sm:w-auto"
+              disabled={submitting || loadingStudents || students.length === 0 || unmarkedCount > 0}
+              onClick={() => {
+                if (unmarkedCount > 0) {
+                  toast.error(`Please review and mark all students before submission (${unmarkedCount} unmarked).`)
+                  return
+                }
+                setConfirmOpen(true)
+              }}
+            >
+              <Send className="size-4" />
+              {isAlreadySubmittedEditable
+                ? "Submit Correction"
+                : "Submit Attendance"}
+            </Button>
+          </CardFooter>
+        )}
       </Card>
 
       {/* Confirmation Modal */}
@@ -1065,7 +1068,7 @@ export function TeacherAttendanceClient({
             </p>
           </div>
 
-          <DialogFooter className="flex-col-reverse sm:flex-row gap-2">
+          <DialogFooter className="flex-col-reverse sm:flex-row sm:justify-end gap-2">
             <Button
               type="button"
               variant="outline"

@@ -1,22 +1,21 @@
 "use client"
 
-import { Suspense } from "react"
-import dynamic from "next/dynamic"
-import { LoadingState } from "@/components/shared/StateViews"
-
-const TeacherDashboardClientDynamic = dynamic(
-  () => import("./teacher-dashboard-client").then((mod) => mod.TeacherDashboardClient),
-  { ssr: false, loading: () => <LoadingState title="Loading Dashboard" description="Preparing your workspace..." /> }
-)
+import type { TeacherDashboardOverview } from "@/lib/services/teacher.service"
+import { TeacherDashboardClient } from "./teacher-dashboard-client"
 
 interface TeacherDashboardClientWrapperProps {
-  initialOverview: any
+  initialOverview: TeacherDashboardOverview | null
+  initialError?: string | null
 }
 
-export function TeacherDashboardClientWrapper({ initialOverview }: TeacherDashboardClientWrapperProps) {
+export function TeacherDashboardClientWrapper({
+  initialOverview,
+  initialError = null,
+}: TeacherDashboardClientWrapperProps) {
   return (
-    <Suspense fallback={<LoadingState title="Loading Dashboard" description="Preparing your workspace..." />}>
-      <TeacherDashboardClientDynamic initialOverview={initialOverview} />
-    </Suspense>
+    <TeacherDashboardClient
+      initialOverview={initialOverview}
+      initialError={initialError}
+    />
   )
 }

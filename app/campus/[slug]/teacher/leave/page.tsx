@@ -1,6 +1,5 @@
 import { Suspense } from "react"
 import { connection } from "next/server"
-import { LoadingState } from "@/components/shared/StateViews"
 import { getLeavePageData } from "@/lib/services/teacher.service"
 import { TeacherLeaveClient } from "./leave-client"
 
@@ -22,14 +21,7 @@ export default function TeacherLeavePage({
   params: Promise<{ slug: string }>
 }) {
   return (
-    <Suspense
-      fallback={
-        <LoadingState
-          title="Loading Workspace"
-          description="Preparing your classes, schedules, and academic data..."
-        />
-      }
-    >
+    <Suspense fallback={null}>
       <TeacherLeavePageContent params={params} />
     </Suspense>
   )
