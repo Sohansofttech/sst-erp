@@ -1,7 +1,8 @@
+import { Suspense } from "react"
 import { redirect } from "next/navigation"
 import { requireTeacherSession } from "@/lib/auth/teacher-session"
 
-export default async function HodLayout({
+async function HodLayoutResolver({
   params,
   children,
 }: {
@@ -19,4 +20,18 @@ export default async function HodLayout({
   }
 
   return <>{children}</>
+}
+
+export default function HodLayout({
+  params,
+  children,
+}: {
+  params: Promise<{ slug: string }>
+  children: React.ReactNode
+}) {
+  return (
+    <Suspense fallback={null}>
+      <HodLayoutResolver params={params}>{children}</HodLayoutResolver>
+    </Suspense>
+  )
 }

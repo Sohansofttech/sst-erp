@@ -1,3 +1,4 @@
+import { Suspense } from "react"
 import { redirect } from "next/navigation"
 import { connection } from "next/server"
 import { ForbiddenError, getSession } from "@/lib/auth/session"
@@ -111,5 +112,9 @@ export default function TeacherLayout({
   params: Promise<{ slug: string }>
   children: React.ReactNode
 }) {
-  return <TeacherLayoutResolver params={params}>{children}</TeacherLayoutResolver>
+  return (
+    <Suspense fallback={null}>
+      <TeacherLayoutResolver params={params}>{children}</TeacherLayoutResolver>
+    </Suspense>
+  )
 }
