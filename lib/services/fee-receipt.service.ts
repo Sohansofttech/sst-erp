@@ -301,6 +301,9 @@ export interface IssueReceiptInput {
   generatedByName?: string | null;
   signatureAssetId?: string | null;
   copyMode?: ReceiptCopyMode | null;
+  receiptNumberOverride?: string | null;
+  pdfUrlOverride?: string | null;
+  paymentKnownNew?: boolean;
 }
 
 async function feeReceiptSnapshotSupported(tx: any): Promise<boolean> {
@@ -321,7 +324,7 @@ export async function issueReceiptForPayment(
   // columns on a pre-migration database (which would throw P2022).
   const supportsSnapshot = await feeReceiptSnapshotSupported(tx);
 
-  if (typeof tx?.feeReceipt?.findUnique === "function") {
+  if (!input.paymentKnownNew && typeof tx?.feeReceipt?.findUnique === "function") {
     const existing = await tx.feeReceipt.findUnique({
       where: { feePaymentId: input.feePaymentId },
       select: supportsSnapshot
@@ -339,21 +342,23 @@ export async function issueReceiptForPayment(
 
   const config = await ensureReceiptConfig(tx, input.institutionId);
   const issuedAt = input.issuedAt ?? new Date();
-  const allocated = await allocateReceiptNumber(
-    tx,
-    input.institutionId,
-    issuedAt,
-    config
-  );
+  const overrideNumber = input.receiptNumberOverride?.trim() || "";
+  const receiptNumber = overrideNumber
+    ? overrideNumber
+    : (await allocateReceiptNumber(tx, input.institutionId, issuedAt, config)).receiptNumber;
+  const pdfUrl =
+    input.pdfUrlOverride && input.pdfUrlOverride.trim()
+      ? input.pdfUrlOverride.trim()
+      : buildReceiptPdfUrl(input.feePaymentId);
 
   const baseData = {
     institutionId: input.institutionId,
     feePaymentId: input.feePaymentId,
-    receiptNumber: allocated.receiptNumber,
+    receiptNumber,
     issuedDate: issuedAt,
     amountPaid: input.amountPaid,
     paymentMode: input.paymentMode,
-    pdfUrl: buildReceiptPdfUrl(input.feePaymentId),
+    pdfUrl,
   };
 
   const snapshotData = {

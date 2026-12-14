@@ -24,6 +24,8 @@ export interface FeeSchemaCapabilities {
   feeReceiptExtended: boolean;
   /** `fee_invoices.academicYearId` + relation. */
   feeInvoiceAcademicYear: boolean;
+  /** `fee_payments.voidedAt` marker. */
+  feePaymentVoiding: boolean;
   /** Tables `fee_receipt_configs` / `fee_receipt_sequences` / `fee_signature_assets`. */
   receiptConfigTables: boolean;
 }
@@ -32,6 +34,7 @@ const ALL_SUPPORTED: FeeSchemaCapabilities = {
   feePaymentExtended: true,
   feeReceiptExtended: true,
   feeInvoiceAcademicYear: true,
+  feePaymentVoiding: true,
   receiptConfigTables: true,
 };
 
@@ -133,6 +136,7 @@ export async function detectFeeSchemaCapabilities(
         present.has("fee_receipts.amountInWords") &&
         present.has("fee_receipts.copyMode"),
       feeInvoiceAcademicYear: present.has("fee_invoices.academicYearId"),
+      feePaymentVoiding: present.has("fee_payments.voidedAt"),
       receiptConfigTables:
         tables.has("fee_receipt_configs") &&
         tables.has("fee_receipt_sequences") &&
@@ -144,6 +148,7 @@ export async function detectFeeSchemaCapabilities(
       feePaymentExtended: false,
       feeReceiptExtended: false,
       feeInvoiceAcademicYear: false,
+      feePaymentVoiding: false,
       receiptConfigTables: false,
     };
     return cached;
