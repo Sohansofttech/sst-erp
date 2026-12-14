@@ -1,22 +1,23 @@
 "use client"
 
-import { Suspense } from "react"
-import dynamic from "next/dynamic"
-import { LoadingState } from "@/components/shared/StateViews"
-
-const ClassTeacherDashboardClientDynamic = dynamic(
-  () => import("./class-teacher-client").then((mod) => mod.ClassTeacherDashboardClient),
-  { ssr: false, loading: () => <LoadingState title="Loading Homeroom" description="Preparing your class data..." /> }
-)
+import {
+  ClassTeacherDashboardClient,
+  type ClassTeacherDashboardInitialData,
+} from "./class-teacher-client"
 
 interface ClassTeacherDashboardClientWrapperProps {
-  initialData: any
+  initialData: ClassTeacherDashboardInitialData | null
+  initialError?: string | null
 }
 
-export function ClassTeacherDashboardClientWrapper({ initialData }: ClassTeacherDashboardClientWrapperProps) {
+export function ClassTeacherDashboardClientWrapper({
+  initialData,
+  initialError = null,
+}: ClassTeacherDashboardClientWrapperProps) {
   return (
-    <Suspense fallback={<LoadingState title="Loading Homeroom" description="Preparing your class data..." />}>
-      <ClassTeacherDashboardClientDynamic initialData={initialData} />
-    </Suspense>
+    <ClassTeacherDashboardClient
+      initialData={initialData}
+      initialError={initialError}
+    />
   )
 }

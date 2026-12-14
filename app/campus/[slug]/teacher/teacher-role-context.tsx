@@ -13,6 +13,7 @@ export interface TeacherRoleContextUser {
   email: string
   role: string
   initials: string
+  photoUrl?: string
   employeeId?: string
   department?: string
   homeroomClass?: string
@@ -29,6 +30,7 @@ export interface TeacherRoleContextValue {
   setAcademicYear: (year: string) => void
   slug: string
   institutionName: string
+  setInstitutionName: (name: string) => void
   user: TeacherRoleContextUser
   signOut: () => Promise<void>
 }
@@ -67,6 +69,7 @@ export function TeacherRoleProvider({
   const [academicYear, setAcademicYear] = React.useState(
     initialAcademicYear || academicYears[0] || "2026-27"
   )
+  const [activeInstitutionName, setActiveInstitutionName] = React.useState(institutionName)
 
   // Sync if initialRole changes on server
   React.useEffect(() => {
@@ -141,7 +144,8 @@ export function TeacherRoleProvider({
       academicYears,
       setAcademicYear,
       slug,
-      institutionName,
+      institutionName: activeInstitutionName,
+      setInstitutionName: setActiveInstitutionName,
       user,
       signOut,
     }),
@@ -153,7 +157,7 @@ export function TeacherRoleProvider({
       academicYear,
       academicYears,
       slug,
-      institutionName,
+      activeInstitutionName,
       user,
       signOut,
     ]

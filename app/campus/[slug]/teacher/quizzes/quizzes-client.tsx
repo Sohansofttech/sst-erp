@@ -10,12 +10,16 @@ import {
   FileCheck2,
   ListChecks,
   Loader2,
+  Pencil,
   Plus,
   RotateCcw,
+  Save,
   Send,
   Trash2,
 } from "lucide-react"
 import { toast } from "sonner"
+
+import { TeacherActivityLog } from "@/components/teacher/TeacherActivityLog"
 
 import {
   EmptyState,
@@ -70,6 +74,7 @@ import {
   evaluateQuizSubmission,
   getQuizzesPageData,
   getQuizSubmissions,
+  updateQuiz,
   updateQuizStatus,
 } from "@/lib/services/teacher.service"
 import type {
@@ -129,14 +134,7 @@ const createQuizSchema = z
     description: z.string().optional(),
     scheduledAt: z
       .string()
-      .min(1, "Start date-time is required")
-      .refine(
-        (val) => {
-          const today = new Date().toISOString().slice(0, 10)
-          return val.slice(0, 10) >= today
-        },
-        { message: "Scheduled start date cannot be in the past" }
-      ),
+      .min(1, "Start date-time is required"),
     closesAt: z.string().min(1, "End date-time is required"),
     durationMinutes: z
       .number({ error: "Enter duration" })
@@ -170,7 +168,9 @@ export function TeacherQuizzesClient({
   const [subjectAllocs, setSubjectAllocs] = React.useState<SubjectAllocation[]>(
     initialData?.subjectAllocs ?? []
   )
+  const [activity, setActivity] = React.useState(initialData?.activity ?? [])
   const [activeTab, setActiveTab] = React.useState("list")
+  const [editingQuiz, setEditingQuiz] = React.useState<Quiz | null>(null)
 
   // Quiz Results tab state
   const [selectedQuizId, setSelectedQuizId] = React.useState(
@@ -194,6 +194,7 @@ export function TeacherQuizzesClient({
     control,
     handleSubmit,
     setValue,
+    setError: setFormError,
     reset,
     formState: { errors: formErrors, isSubmitting },
   } = useForm<CreateQuizValues>({
@@ -237,17 +238,19 @@ export function TeacherQuizzesClient({
       subjectAllocs: allocs,
       firstQuizId,
       firstSubmissions: firstSubs,
+      activity: events,
     } = await getQuizzesPageData(slug)
-    return { quizList, allocs, firstQuizId, firstSubs }
+    return { quizList, allocs, firstQuizId, firstSubs, events }
   }, [slug])
 
   const retryLoad = React.useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
-      const { quizList, allocs, firstQuizId, firstSubs } = await fetchInitial()
+      const { quizList, allocs, firstQuizId, firstSubs, events } = await fetchInitial()
       setQuizzes(quizList)
       setSubjectAllocs(allocs)
+      setActivity(events)
       if (allocs[0]) setValue("subjectAllocationId", allocs[0].id)
       setSelectedQuizId(firstQuizId)
       setSubmissions(firstSubs)
@@ -262,10 +265,11 @@ export function TeacherQuizzesClient({
     if (initialData) return
     let active = true
     fetchInitial()
-      .then(({ quizList, allocs, firstQuizId, firstSubs }) => {
+      .then(({ quizList, allocs, firstQuizId, firstSubs, events }) => {
         if (!active) return
         setQuizzes(quizList)
         setSubjectAllocs(allocs)
+        setActivity(events)
         if (allocs[0]) setValue("subjectAllocationId", allocs[0].id)
         setSelectedQuizId(firstQuizId)
         setSubmissions(firstSubs)
@@ -312,27 +316,187 @@ export function TeacherQuizzesClient({
       setQuizzes((prev) =>
         prev.map((q) => (q.id === updated.id ? updated : q))
       )
+      void fetchInitial().then(({ events }) => setActivity(events)).catch(() => {})
       toast.success(
         nextStatus === "published"
           ? `Quiz "${updated.title}" published to students`
           : `Quiz "${updated.title}" closed`
       )
-    } catch {
+    } catch (err) {
       // Revert on failure
       setQuizzes((prev) =>
         prev.map((q) => (q.id === quiz.id ? { ...q, status: quiz.status } : q))
       )
-      toast.error("Could not update quiz status.")
+      toast.error(
+        err instanceof Error ? err.message : "Could not update quiz status."
+      )
     } finally {
       setTogglingQuizId(null)
     }
   }
 
-  const onCreateQuiz = async (values: CreateQuizValues) => {
+  const resetQuizForm = (allocId?: string) => {
+    setEditingQuiz(null)
+    reset({
+      subjectAllocationId: allocId ?? subjectAllocs[0]?.id ?? "",
+      title: "",
+      description: "",
+      ...getDefaultQuizSchedule(),
+      durationMinutes: 20,
+      questions: [
+        {
+          prompt: "",
+          questionType: "mcq",
+          optionA: "",
+          optionB: "",
+          optionC: "",
+          optionD: "",
+          correctAnswer: "Option A",
+          marks: 2,
+        },
+      ],
+    })
+  }
+
+  const startNewQuiz = () => {
+    resetQuizForm()
+    setActiveTab("create")
+  }
+
+  const startEditQuiz = (quiz: Quiz) => {
+    const matchedAlloc =
+      subjectAllocs.find(
+        (s) => s.sectionId === quiz.sectionId && s.subjectId === quiz.subjectId
+      ) ?? subjectAllocs[0]
+    setEditingQuiz(quiz)
+    reset({
+      subjectAllocationId: matchedAlloc?.id ?? "",
+      title: quiz.title,
+      description: quiz.description ?? "",
+      scheduledAt: quiz.scheduledAt.slice(0, 16),
+      closesAt: quiz.closesAt.slice(0, 16),
+      durationMinutes: quiz.durationMinutes,
+      questions:
+        quiz.questions.length > 0
+          ? quiz.questions.map((q) => {
+              const ca = q.correctAnswer
+              const normalizedMcq =
+                ca === "A" || ca === "Option A"
+                  ? "Option A"
+                  : ca === "B" || ca === "Option B"
+                    ? "Option B"
+                    : ca === "C" || ca === "Option C"
+                      ? "Option C"
+                      : "Option D"
+              const mappedType: "mcq" | "short_answer" =
+                q.questionType === "mcq" ? "mcq" : "short_answer"
+              return {
+                prompt: q.prompt,
+                questionType: mappedType,
+                optionA: q.options?.[0] ?? "",
+                optionB: q.options?.[1] ?? "",
+                optionC: q.options?.[2] ?? "",
+                optionD: q.options?.[3] ?? "",
+                correctAnswer:
+                  mappedType === "mcq" ? normalizedMcq : q.correctAnswer,
+                marks: q.marks,
+              }
+            })
+          : [
+              {
+                prompt: "",
+                questionType: "mcq",
+                optionA: "",
+                optionB: "",
+                optionC: "",
+                optionD: "",
+                correctAnswer: "Option A",
+                marks: 2,
+              },
+            ],
+    })
+    setActiveTab("create")
+  }
+
+  const onCreateQuiz = async (
+    values: CreateQuizValues,
+    targetStatus: "draft" | "published" = "published"
+  ) => {
     const alloc = subjectAllocs.find((s) => s.id === values.subjectAllocationId)
     if (!alloc) return
 
+    if (!editingQuiz) {
+      const today = new Date().toISOString().slice(0, 10)
+      if (values.scheduledAt.slice(0, 10) < today) {
+        setFormError("scheduledAt", {
+          type: "manual",
+          message: "Scheduled start date cannot be in the past",
+        })
+        return
+      }
+    }
+
+    const mappedQuestions = values.questions.map((q, idx) => {
+      if (q.questionType === "mcq") {
+        const options = [
+          q.optionA?.trim() ?? "",
+          q.optionB?.trim() ?? "",
+          q.optionC?.trim() ?? "",
+          q.optionD?.trim() ?? "",
+        ]
+        const resolvedCorrect =
+          q.correctAnswer === "Option A"
+            ? "A"
+            : q.correctAnswer === "Option B"
+              ? "B"
+              : q.correctAnswer === "Option C"
+                ? "C"
+                : q.correctAnswer === "Option D"
+                  ? "D"
+                  : q.correctAnswer
+        return {
+          questionNumber: idx + 1,
+          prompt: q.prompt.trim(),
+          questionType: "mcq" as const,
+          options,
+          correctAnswer: resolvedCorrect,
+          marks: q.marks,
+        }
+      }
+      return {
+        questionNumber: idx + 1,
+        prompt: q.prompt.trim(),
+        questionType: "short_answer" as const,
+        correctAnswer: q.correctAnswer.trim(),
+        marks: q.marks,
+      }
+    })
+
     try {
+      if (editingQuiz) {
+        const updated = await updateQuiz(editingQuiz.id, {
+          title: values.title.trim(),
+          description: values.description?.trim() || undefined,
+          durationMinutes: values.durationMinutes,
+          scheduledAt: values.scheduledAt,
+          closesAt: values.closesAt,
+          status: targetStatus,
+          questions: mappedQuestions,
+        })
+        setQuizzes((prev) =>
+          prev.map((q) => (q.id === updated.id ? updated : q))
+        )
+        void fetchInitial().then(({ events }) => setActivity(events)).catch(() => {})
+        resetQuizForm(alloc.id)
+        toast.success(
+          targetStatus === "draft"
+            ? `Quiz "${updated.title}" saved as draft (${updated.totalMarks} marks)`
+            : `Quiz "${updated.title}" updated & published (${updated.totalMarks} marks)`
+        )
+        setActiveTab("list")
+        return
+      }
+
       const created = await createQuiz({
         classId: alloc.classId,
         className: alloc.className,
@@ -345,68 +509,27 @@ export function TeacherQuizzesClient({
         durationMinutes: values.durationMinutes,
         scheduledAt: values.scheduledAt,
         closesAt: values.closesAt,
-        status: "published",
-        questions: values.questions.map((q, idx) => {
-          if (q.questionType === "mcq") {
-            const options = [
-              q.optionA?.trim() ?? "",
-              q.optionB?.trim() ?? "",
-              q.optionC?.trim() ?? "",
-              q.optionD?.trim() ?? "",
-            ]
-            const resolvedCorrect =
-              q.correctAnswer === "Option A"
-                ? "A"
-                : q.correctAnswer === "Option B"
-                  ? "B"
-                  : q.correctAnswer === "Option C"
-                    ? "C"
-                    : q.correctAnswer === "Option D"
-                      ? "D"
-                      : q.correctAnswer
-            return {
-              questionNumber: idx + 1,
-              prompt: q.prompt.trim(),
-              questionType: "mcq" as const,
-              options,
-              correctAnswer: resolvedCorrect,
-              marks: q.marks,
-            }
-          }
-          return {
-            questionNumber: idx + 1,
-            prompt: q.prompt.trim(),
-            questionType: "short_answer" as const,
-            correctAnswer: q.correctAnswer.trim(),
-            marks: q.marks,
-          }
-        }),
+        status: targetStatus,
+        questions: mappedQuestions,
       })
 
       setQuizzes((prev) => [created, ...prev])
-      reset({
-        subjectAllocationId: alloc.id,
-        title: "",
-        description: "",
-        ...getDefaultQuizSchedule(),
-        durationMinutes: 20,
-        questions: [
-          {
-            prompt: "",
-            questionType: "mcq",
-            optionA: "",
-            optionB: "",
-            optionC: "",
-            optionD: "",
-            correctAnswer: "Option A",
-            marks: 2,
-          },
-        ],
-      })
-      toast.success(`Quiz "${created.title}" published (${created.totalMarks} marks)`)
+      void fetchInitial().then(({ events }) => setActivity(events)).catch(() => {})
+      resetQuizForm(alloc.id)
+      toast.success(
+        targetStatus === "draft"
+          ? `Quiz "${created.title}" saved as draft (${created.totalMarks} marks)`
+          : `Quiz "${created.title}" published (${created.totalMarks} marks)`
+      )
       setActiveTab("list")
-    } catch {
-      toast.error("Failed to create quiz.")
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : editingQuiz
+            ? "Failed to update quiz."
+            : "Failed to create quiz."
+      )
     }
   }
 
@@ -434,10 +557,13 @@ export function TeacherQuizzesClient({
       setSubmissions((prev) =>
         prev.map((s) => (s.id === updated.id ? updated : s))
       )
+      void fetchInitial().then(({ events }) => setActivity(events)).catch(() => {})
       setEvaluatingSub(null)
       toast.success(`Updated score for ${updated.studentName}`)
-    } catch {
-      toast.error("Could not save evaluation.")
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Could not save evaluation."
+      )
     } finally {
       setSavingEval(false)
     }
@@ -470,7 +596,7 @@ export function TeacherQuizzesClient({
         title="Quiz Management"
         subtitle={`Build formative MCQ & short-answer quizzes, schedule timed windows, and review scores · AY ${academicYear}`}
         action={
-          <Button type="button" className="w-full sm:w-auto" onClick={() => setActiveTab("create")}>
+          <Button type="button" className="w-full sm:w-auto" onClick={startNewQuiz}>
             <Plus className="size-4" />
             Create Quiz
           </Button>
@@ -482,8 +608,8 @@ export function TeacherQuizzesClient({
           <TabsTrigger value="list" icon={<ListChecks />} count={quizzes.length}>
             All Quizzes
           </TabsTrigger>
-          <TabsTrigger value="create" icon={<Plus />}>
-            Create Quiz Wizard
+          <TabsTrigger value="create" icon={editingQuiz ? <Pencil /> : <Plus />}>
+            {editingQuiz ? "Edit Quiz" : "Create Quiz Wizard"}
           </TabsTrigger>
           <TabsTrigger value="results" icon={<FileCheck2 />}>
             Quiz Results
@@ -559,11 +685,21 @@ export function TeacherQuizzesClient({
                     </p>
                   </CardContent>
 
-                  <CardFooter className="flex-col sm:flex-row gap-2">
+                  <CardFooter className="flex flex-wrap gap-2">
+                    {quiz.status !== "closed" && quiz.attemptCount === 0 && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => startEditQuiz(quiz)}
+                      >
+                        <Pencil className="size-4" />
+                        Edit
+                      </Button>
+                    )}
                     <Button
                       type="button"
                       variant="outline"
-                      className="w-full sm:flex-1"
+                      className="flex-1"
                       disabled={togglingQuizId === quiz.id}
                       onClick={() => void handleToggleStatus(quiz)}
                     >
@@ -580,7 +716,7 @@ export function TeacherQuizzesClient({
                     </Button>
                     <Button
                       type="button"
-                      className="w-full sm:flex-1"
+                      className="flex-1"
                       onClick={() => void handleSelectResultQuiz(quiz.id)}
                     >
                       <ListChecks className="size-4" />
@@ -595,7 +731,7 @@ export function TeacherQuizzesClient({
 
         {/* Tab 2: Create Quiz Wizard */}
         <TabsContent value="create" className="mt-4">
-          <form onSubmit={handleSubmit(onCreateQuiz)} className="space-y-6" noValidate>
+          <form onSubmit={handleSubmit((vals) => onCreateQuiz(vals, "published"))} className="space-y-6" noValidate>
             <Card className="py-0 gap-0">
               <CardHeader>
                 <div>
@@ -613,6 +749,7 @@ export function TeacherQuizzesClient({
                   error={formErrors.subjectAllocationId?.message}
                 >
                   <Select
+                    disabled={Boolean(editingQuiz)}
                     value={selectedAllocId}
                     onValueChange={(val) =>
                       setValue("subjectAllocationId", val, {
@@ -898,35 +1035,54 @@ export function TeacherQuizzesClient({
                 })}
               </CardContent>
 
-              <CardFooter className="flex-col-reverse sm:flex-row justify-between gap-2">
+              <CardFooter className="flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t pt-4">
                 <Button
                   type="button"
                   variant="outline"
                   className="w-full sm:w-auto"
-                  onClick={() => setActiveTab("list")}
+                  onClick={() => {
+                    resetQuizForm()
+                    setActiveTab("list")
+                  }}
                 >
                   Cancel
                 </Button>
-                <div className="flex flex-col-reverse sm:flex-row gap-2 w-full sm:w-auto">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="w-full sm:w-auto"
-                    disabled={isSubmitting}
-                    onClick={() => reset()}
-                  >
-                    <RotateCcw className="size-4" />
-                    Reset
-                  </Button>
-                  <Button type="submit" disabled={isSubmitting} className="w-full sm:w-auto">
-                    {isSubmitting ? (
-                      <Loader2 className="size-4 animate-spin" />
-                    ) : (
-                      <Send className="size-4" />
-                    )}
-                    {isSubmitting ? "Publishing..." : "Publish Quiz"}
-                  </Button>
-                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full sm:w-auto"
+                  disabled={isSubmitting}
+                  onClick={() => resetQuizForm()}
+                >
+                  <RotateCcw className="size-4" />
+                  Reset
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isSubmitting}
+                  className="w-full sm:w-auto"
+                  onClick={() => void handleSubmit((vals) => onCreateQuiz(vals, "draft"))()}
+                >
+                  <Save className="size-4" />
+                  Save Draft
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full sm:w-auto"
+                >
+                  {isSubmitting ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <Send className="size-4" />
+                  )}
+                  {isSubmitting
+                    ? "Publishing..."
+                    : editingQuiz
+                      ? "Save & Publish Quiz"
+                      : "Publish Quiz"}
+                </Button>
               </CardFooter>
             </Card>
           </form>
@@ -1096,7 +1252,7 @@ export function TeacherQuizzesClient({
                 />
               </div>
             </div>
-            <DialogFooter className="flex-col-reverse sm:flex-row gap-2">
+            <DialogFooter className="flex-col-reverse sm:flex-row sm:justify-end gap-2">
               <Button
                 type="button"
                 variant="outline"
@@ -1113,6 +1269,7 @@ export function TeacherQuizzesClient({
           </form>
         </DialogContent>
       </Dialog>
+      <TeacherActivityLog events={activity} title="Quiz Activity" />
     </div>
   )
 }

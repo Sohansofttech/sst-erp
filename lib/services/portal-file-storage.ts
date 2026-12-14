@@ -4,6 +4,7 @@ import { isSupabaseConfigured } from "@/lib/supabase/config"
 import { uploadCourseMaterialFile as uploadToSupabase } from "@/lib/supabase/storage"
 
 export const LOCAL_UPLOAD_ROOT = path.resolve(process.cwd(), "data", "uploads")
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export const ALLOWED_PORTAL_FILE_EXTENSIONS = new Set([
   "pdf",
@@ -18,6 +19,7 @@ export const ALLOWED_PORTAL_FILE_EXTENSIONS = new Set([
   "jpg",
   "jpeg",
   "txt",
+  "md",
   "zip",
 ])
 
@@ -57,8 +59,12 @@ export function getContentTypeForFilename(filename: string): string {
     case "jpg":
     case "jpeg":
       return "image/jpeg"
+    case "webp":
+      return "image/webp"
     case "txt":
       return "text/plain; charset=utf-8"
+    case "md":
+      return "text/markdown; charset=utf-8"
     case "zip":
       return "application/zip"
     default:
@@ -75,7 +81,7 @@ export async function storePortalFile(params: {
 }): Promise<{ publicUrl: string; filePath: string; fileSizeLabel: string }> {
   const fileSizeLabel = formatBytesLabel(params.buffer.byteLength)
 
-  if (isSupabaseConfigured()) {
+  if (isSupabaseConfigured() && UUID_REGEX.test(params.institutionId)) {
     const uploaded = await uploadToSupabase({
       file: params.buffer,
       filename: params.filename,

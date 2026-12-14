@@ -29,6 +29,7 @@ import {
   Card,
   CardContent,
   CardDescription,
+  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
@@ -188,18 +189,6 @@ export function HodFacultyAttendanceClient({
               Dept Dashboard
             </Link>
             </Button>
-            <Button
-              onClick={handleSave}
-              disabled={saving || attendance.length === 0}
-              className="w-full sm:w-auto rounded-xl bg-[#F5A000] font-bold text-[#123B5A] hover:bg-[#E09200]"
-            >
-              {saving ? (
-                <Loader2 className="mr-1.5 size-4 animate-spin" />
-              ) : (
-                <Save className="mr-1.5 size-4" />
-              )}
-              {saving ? "Saving..." : "Save Faculty Attendance"}
-            </Button>
           </div>
         }
       />
@@ -344,6 +333,22 @@ export function HodFacultyAttendanceClient({
             </div>
           )}
         </CardContent>
+        {attendance.length > 0 && (
+          <CardFooter className="flex justify-end border-t border-[#E5E9EF] px-6 py-4">
+            <Button
+              onClick={handleSave}
+              disabled={saving || attendance.length === 0}
+              className="w-full sm:w-auto rounded-xl bg-[#F5A000] font-bold text-[#123B5A] hover:bg-[#E09200]"
+            >
+              {saving ? (
+                <Loader2 className="mr-1.5 size-4 animate-spin" />
+              ) : (
+                <Save className="mr-1.5 size-4" />
+              )}
+              {saving ? "Saving..." : "Save Faculty Attendance"}
+            </Button>
+          </CardFooter>
+        )}
       </Card>
     </div>
   )

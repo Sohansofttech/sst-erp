@@ -49,8 +49,10 @@ export type ClassTeacherDashboardInitialData = Awaited<
 
 export function ClassTeacherDashboardClient({
   initialData = null,
+  initialError = null,
 }: {
   initialData?: ClassTeacherDashboardInitialData | null
+  initialError?: string | null
 }) {
   const { slug, user } = useTeacherRole()
   const homeroomName = user.homeroomClass || "Assigned Homeroom"
@@ -63,8 +65,8 @@ export function ClassTeacherDashboardClient({
   const [sectionResultSummary, setSectionResultSummary] = React.useState(
     initialData?.sectionResultSummary ?? null
   )
-  const [loading, setLoading] = React.useState(!initialData)
-  const [error, setError] = React.useState<string | null>(null)
+  const [loading, setLoading] = React.useState(!initialData && !initialError)
+  const [error, setError] = React.useState<string | null>(initialError)
 
   const loadData = React.useCallback(async () => {
     setLoading(true)
@@ -86,17 +88,12 @@ export function ClassTeacherDashboardClient({
   }, [slug])
 
   React.useEffect(() => {
-    if (initialData) return
+    if (initialData || initialError) return
     loadData()
-  }, [loadData, initialData])
+  }, [loadData, initialData, initialError])
 
   if (loading) {
-    return (
-      <LoadingState
-        title="Loading Homeroom Section"
-        description={`Aggregating ${homeroomName} student metrics, attendance defaulters, and leave queue...`}
-      />
-    )
+    return null
   }
 
   if (error) {

@@ -209,7 +209,46 @@ export function TeacherResultsClient({
 
   const activeEntry = entries.find((e) => e.id === selectedId) ?? null
 
+  const resultsDirty = React.useMemo(() => {
+    if (
+      !activeEntry ||
+      activeEntry.entryStatus === "locked" ||
+      activeEntry.publicationStatus === "locked"
+    ) {
+      return false
+    }
+    const baseline = buildRowsFromEntry(activeEntry)
+    if (draftRows.length !== baseline.length) return true
+    return draftRows.some((row, idx) => {
+      const base = baseline[idx]
+      return (
+        !base ||
+        row.theoryMarks !== base.theoryMarks ||
+        row.practicalMarks !== base.practicalMarks ||
+        row.isAbsent !== base.isAbsent ||
+        row.remarks !== base.remarks
+      )
+    })
+  }, [activeEntry, draftRows])
+
+  React.useEffect(() => {
+    if (!resultsDirty) return
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ""
+    }
+    window.addEventListener("beforeunload", handleBeforeUnload)
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload)
+  }, [resultsDirty])
+
   const handleEntryChange = (newId: string) => {
+    if (
+      newId !== selectedId &&
+      resultsDirty &&
+      !window.confirm("Discard unsaved result marks changes?")
+    ) {
+      return
+    }
     const next = entries.find((e) => e.id === newId)
     if (!next) return
     setSelectedId(newId)

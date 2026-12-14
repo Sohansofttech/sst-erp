@@ -137,7 +137,7 @@ export async function POST(
 
     invalidateTeacherSessionCache(payload.institutionId)
     invalidateTeacherAssignmentsCache(payload.institutionId, payload.userId)
-    await invalidateTeacherDashboardCache()
+    await invalidateTeacherDashboardCache(payload.institutionId)
 
     const response = NextResponse.json({
       success: true,

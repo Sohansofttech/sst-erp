@@ -1,13 +1,11 @@
 import { Suspense } from "react"
-import { cookies } from "next/headers"
 import { redirect } from "next/navigation"
 import { connection } from "next/server"
 import { ForbiddenError, getSession } from "@/lib/auth/session"
 import { getTeacherSession } from "@/lib/auth/teacher-session"
-import { LoadingState } from "@/components/shared/StateViews"
 import { TeacherPortalShell } from "./teacher-portal-shell"
 import type { TeacherRole } from "@/lib/auth/roles"
-import { getLayoutData } from "@/lib/cache/layout-cache"
+import { DEFAULT_INSTITUTION_THEME } from "@/lib/theme-utils"
 
 function formatInstitutionName(slug: string): string {
   if (slug === "demo-school") return "Vidya Niketan Public School"
@@ -62,16 +60,14 @@ async function TeacherLayoutResolver({
     redirect(`/login?from=${encodeURIComponent(`/campus/${slug}/teacher`)}&error=unauthorized`)
   }
 
-  const cookieStore = await cookies()
-  const activeCookieDivisionId = cookieStore.get("sst_active_division")?.value ?? null
-
-  const layoutData = await getLayoutData(slug, activeCookieDivisionId, teacherSession)
-
   const mustChangePassword = Boolean(
     erpSession?.mustChangePassword || (teacherSession.user as any)?.mustChangePassword
   )
 
-  const institutionName = layoutData.branding.displayName
+  // Keep the authenticated shell independent from optional layout data queries.
+  // The institution name is already part of the validated teacher session.
+  const institutionName =
+    teacherSession.institution.name || formatInstitutionName(slug)
   const activeRole: TeacherRole = teacherSession.activeRole || "teacher"
   const availableRoles: TeacherRole[] = teacherSession.availableRoles || ["teacher"]
 
@@ -80,6 +76,7 @@ async function TeacherLayoutResolver({
     email: teacherSession.user.email,
     role: teacherSession.profile.designation,
     initials: getInitials(teacherSession.profile.fullName),
+    photoUrl: teacherSession.user.avatarUrl ?? undefined,
     employeeId: teacherSession.profile.employeeCode,
     department: teacherSession.profile.departmentName,
     homeroomClass: teacherSession.profile.classTeacherOf,
@@ -100,11 +97,7 @@ async function TeacherLayoutResolver({
       academicYears={academicYearsList}
       initialAcademicYear={initialAcademicYear}
       user={userContext}
-      branding={layoutData.branding}
-      initialKpis={{ unreadNotificationsCount: layoutData.unreadNotificationsCount, pendingApprovalsCount: layoutData.pendingApprovalsCount }}
-      initialDivisions={layoutData.divisions.divisions}
-      initialActiveDivisionId={layoutData.divisions.activeDivisionId}
-      initialNotifications={layoutData.recentNotifications}
+      branding={{ logoUrl: null, themeConfig: DEFAULT_INSTITUTION_THEME }}
       initialMustChangePassword={mustChangePassword}
     >
       {children}
@@ -120,18 +113,7 @@ export default function TeacherLayout({
   children: React.ReactNode
 }) {
   return (
-    <Suspense
-      fallback={
-        <div className="flex min-h-screen items-center justify-center bg-[#EEF1F5] p-6">
-          <div className="w-full max-w-md">
-            <LoadingState
-              title="Loading Campus Workspace"
-              description="Authenticating session and preparing workspace..."
-            />
-          </div>
-        </div>
-      }
-    >
+    <Suspense fallback={null}>
       <TeacherLayoutResolver params={params}>{children}</TeacherLayoutResolver>
     </Suspense>
   )

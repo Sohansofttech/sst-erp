@@ -249,6 +249,7 @@ export function TeacherClassesClient({
             <button
               key={classAllocation.id}
               type="button"
+              data-button-style="preserve"
               onClick={() => void handleSelectClass(classAllocation.sectionId)}
               className="text-left focus-visible:outline-none"
             >

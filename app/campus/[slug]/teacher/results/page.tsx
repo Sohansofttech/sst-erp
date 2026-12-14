@@ -1,6 +1,5 @@
 import { Suspense } from "react"
 import { connection } from "next/server"
-import { LoadingState } from "@/components/shared/StateViews"
 import { getResultsPageData } from "@/lib/services/teacher.service"
 import { TeacherResultsClient } from "./results-client"
 
@@ -26,14 +25,7 @@ export default function TeacherResultsPage({
   searchParams: Promise<{ entryId?: string }>
 }) {
   return (
-    <Suspense
-      fallback={
-        <LoadingState
-          title="Loading Workspace"
-          description="Preparing your classes, schedules, and academic data..."
-        />
-      }
-    >
+    <Suspense fallback={null}>
       <TeacherResultsPageContent params={params} searchParams={searchParams} />
     </Suspense>
   )

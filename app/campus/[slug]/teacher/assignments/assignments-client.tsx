@@ -12,12 +12,17 @@ import {
   ExternalLink,
   FileText,
   Loader2,
+  Pencil,
   Plus,
+  Save,
+  Send,
   Upload,
+  X,
 } from "lucide-react"
 import { toast } from "sonner"
 
 import { cn } from "@/lib/utils"
+import { TeacherActivityLog } from "@/components/teacher/TeacherActivityLog"
 import {
   EmptyState,
   ErrorState,
@@ -67,6 +72,8 @@ import {
   getAssignmentsPageData,
   getAssignmentSubmissions,
   gradeAssignmentSubmission,
+  publishAssignment,
+  updateAssignment,
 } from "@/lib/services/teacher.service"
 import type {
   Assignment,
@@ -121,6 +128,7 @@ export function TeacherAssignmentsClient({
   const [assignments, setAssignments] = React.useState<Assignment[]>(
     initialData?.assignments ?? []
   )
+  const [activity, setActivity] = React.useState(initialData?.activity ?? [])
   const [subjectAllocs, setSubjectAllocs] = React.useState<SubjectAllocation[]>(
     initialData?.subjectAllocs ?? []
   )
@@ -128,8 +136,10 @@ export function TeacherAssignmentsClient({
 
   // Create Assignment Dialog state
   const [createOpen, setCreateOpen] = React.useState(false)
+  const [editingAssignment, setEditingAssignment] = React.useState<Assignment | null>(null)
   const [attachmentFile, setAttachmentFile] = React.useState<File | null>(null)
   const [attachmentName, setAttachmentName] = React.useState("")
+  const [clearAttachment, setClearAttachment] = React.useState(false)
   const [attachmentError, setAttachmentError] = React.useState<string | null>(
     null
   )
@@ -175,17 +185,18 @@ export function TeacherAssignmentsClient({
   const allowLate = useWatch({ control, name: "allowLateSubmission" })
 
   const fetchInitial = React.useCallback(async () => {
-    const { assignments: asgList, subjectAllocs: allocs } = await getAssignmentsPageData(slug)
-    return { asgList, allocs }
+    const { assignments: asgList, subjectAllocs: allocs, activity: events } = await getAssignmentsPageData(slug)
+    return { asgList, allocs, events }
   }, [slug])
 
   const retryLoad = React.useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
-      const { asgList, allocs } = await fetchInitial()
+      const { asgList, allocs, events } = await fetchInitial()
       setAssignments(asgList)
       setSubjectAllocs(allocs)
+      setActivity(events)
       if (allocs[0]) setValue("subjectAllocationId", allocs[0].id)
     } catch (err) {
       setError(
@@ -200,10 +211,11 @@ export function TeacherAssignmentsClient({
     if (initialData) return
     let active = true
     fetchInitial()
-      .then(({ asgList, allocs }) => {
+      .then(({ asgList, allocs, events }) => {
         if (!active) return
         setAssignments(asgList)
         setSubjectAllocs(allocs)
+        setActivity(events)
         if (allocs[0]) setValue("subjectAllocationId", allocs[0].id)
         setError(null)
       })
@@ -237,11 +249,15 @@ export function TeacherAssignmentsClient({
       return
     }
     setAttachmentError(null)
+    setClearAttachment(false)
     setAttachmentFile(file)
     setAttachmentName(file.name)
   }
 
-  const onCreateAssignment = async (values: CreateAssignmentValues) => {
+  const onCreateAssignment = async (
+    values: CreateAssignmentValues,
+    targetStatus: "draft" | "published" = "published"
+  ) => {
     const alloc = subjectAllocs.find((s) => s.id === values.subjectAllocationId)
     if (!alloc) return
     try {
@@ -261,6 +277,29 @@ export function TeacherAssignmentsClient({
         resolvedAttachmentUrl = uploadJson.data.fileUrl
       }
 
+      if (editingAssignment) {
+        const updated = await updateAssignment(editingAssignment.id, {
+          title: values.title,
+          unit: values.unit?.trim() || undefined,
+          description: values.description,
+          dueDate: values.dueDate,
+          maxMarks: values.maxMarks,
+          allowLateSubmission: values.allowLateSubmission,
+          attachmentName: attachmentName || undefined,
+          attachmentUrl: resolvedAttachmentUrl,
+          clearAttachment: clearAttachment && !attachmentFile,
+        })
+        setAssignments((prev) => prev.map((item) => item.id === updated.id ? updated : item))
+        const refreshed = await getAssignmentsPageData(slug)
+        setActivity(refreshed.activity)
+        setCreateOpen(false)
+        setEditingAssignment(null)
+        setAttachmentFile(null)
+        setClearAttachment(false)
+        toast.success(`Assignment "${updated.title}" updated`)
+        return
+      }
+
       const created = await createAssignment({
         classId: alloc.classId,
         className: alloc.className,
@@ -276,12 +315,15 @@ export function TeacherAssignmentsClient({
         allowLateSubmission: values.allowLateSubmission,
         attachmentName: attachmentName || undefined,
         attachmentUrl: resolvedAttachmentUrl,
-        status: "published",
+        status: targetStatus,
       })
       setAssignments((prev) => [created, ...prev])
+      const refreshed = await getAssignmentsPageData(slug)
+      setActivity(refreshed.activity)
       setCreateOpen(false)
       setAttachmentFile(null)
       setAttachmentName("")
+      setClearAttachment(false)
       reset({
         subjectAllocationId: alloc.id,
         title: "",
@@ -291,9 +333,54 @@ export function TeacherAssignmentsClient({
         maxMarks: 20,
         allowLateSubmission: true,
       })
-      toast.success(`Assignment "${created.title}" published`)
+      toast.success(
+        targetStatus === "draft"
+          ? `Assignment "${created.title}" saved as draft`
+          : `Assignment "${created.title}" published`
+      )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to create assignment.")
+    }
+  }
+
+  const startEditAssignment = (assignment: Assignment) => {
+    const allocation = subjectAllocs.find((item) => item.sectionId === assignment.sectionId && item.subjectId === assignment.subjectId)
+    if (!allocation) {
+      toast.error("This assignment's class and subject are no longer in your allocations.")
+      return
+    }
+    setEditingAssignment(assignment)
+    setAttachmentFile(null)
+    setClearAttachment(false)
+    setAttachmentName(assignment.attachmentName || "")
+    setValue("subjectAllocationId", allocation.id)
+    setValue("title", assignment.title)
+    setValue("unit", assignment.unit || "")
+    setValue("description", assignment.description)
+    setValue("dueDate", assignment.dueDate)
+    setValue("maxMarks", assignment.maxMarks)
+    setValue("allowLateSubmission", assignment.allowLateSubmission !== false)
+    setCreateOpen(true)
+  }
+
+  const openCreateAssignment = () => {
+    setEditingAssignment(null)
+    setAttachmentFile(null)
+    setClearAttachment(false)
+    setAttachmentName("")
+    reset({ subjectAllocationId: subjectAllocs[0]?.id ?? "", title: "", unit: "", description: "", dueDate: getDefaultDueDate(), maxMarks: 20, allowLateSubmission: true })
+    setCreateOpen(true)
+  }
+
+  const handlePublishAssignment = async (assignment: Assignment) => {
+    try {
+      const updated = await publishAssignment(assignment.id)
+      setAssignments((prev) => prev.map((item) => item.id === updated.id ? updated : item))
+      const refreshed = await getAssignmentsPageData(slug)
+      setActivity(refreshed.activity)
+      toast.success(`Assignment "${updated.title}" published`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not publish assignment.")
     }
   }
 
@@ -351,6 +438,8 @@ export function TeacherAssignmentsClient({
       setSubmissions((prev) =>
         prev.map((item) => (item.id === updated.id ? updated : item))
       )
+      const refreshed = await getAssignmentsPageData(slug)
+      setActivity(refreshed.activity)
       if (sub.status !== "graded") {
         setAssignments((prev) =>
           prev.map((a) =>
@@ -369,8 +458,8 @@ export function TeacherAssignmentsClient({
         return next
       })
       toast.success(`Graded ${updated.studentName} (${parsed}/${reviewingAssignment.maxMarks})`)
-    } catch {
-      toast.error("Failed to save grade.")
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save grade.")
     } finally {
       setSavingSubmissionId(null)
     }
@@ -485,6 +574,7 @@ export function TeacherAssignmentsClient({
                             {sub.fileName ? (
                               <button
                                 type="button"
+                                data-button-style="preserve"
                                 onClick={() => {
                                   if (sub.fileUrl) {
                                     window.open(sub.fileUrl, "_blank", "noopener,noreferrer")
@@ -581,6 +671,8 @@ export function TeacherAssignmentsClient({
             )}
           </CardContent>
         </Card>
+
+        <TeacherActivityLog events={activity} title="Assignment Activity" />
       </div>
     )
   }
@@ -606,7 +698,7 @@ export function TeacherAssignmentsClient({
         title="Assignment Management"
         subtitle={`Create class assignments, track submission progress, and grade student work · AY ${academicYear}`}
         action={
-          <Button type="button" className="w-full sm:w-auto" onClick={() => setCreateOpen(true)}>
+          <Button type="button" className="w-full sm:w-auto" onClick={openCreateAssignment}>
             <Plus className="size-4" />
             Create Assignment
           </Button>
@@ -644,7 +736,7 @@ export function TeacherAssignmentsClient({
           title="No assignments found"
           description="Create your first assignment for this class and section."
           action={
-            <Button type="button" onClick={() => setCreateOpen(true)}>
+            <Button type="button" onClick={openCreateAssignment}>
               <Plus className="size-4" />
               Create Assignment
             </Button>
@@ -717,16 +809,36 @@ export function TeacherAssignmentsClient({
                       {asg.gradedCount} of {asg.submittedCount} submissions graded
                     </p>
                   </div>
+
+                  {asg.attachmentUrl && (
+                    <a
+                      href={asg.attachmentUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[#123B5A] hover:underline"
+                    >
+                      <FileText className="size-3.5" />
+                      <span className="truncate max-w-56">
+                        {asg.attachmentName || "View Attachment"}
+                      </span>
+                      <ExternalLink className="size-3 shrink-0" />
+                    </a>
+                  )}
                 </CardContent>
 
-                <CardFooter className="border-t pt-4">
-                  <Button
-                    type="button"
-                    className="w-full"
-                    onClick={() => void openReviewSubmissions(asg)}
-                  >
-                    <ClipboardList className="size-4" />
-                    Review Submissions
+                <CardFooter className="flex flex-wrap gap-2 border-t pt-4">
+                  {asg.canEdit && asg.status !== "closed" && (
+                    <Button type="button" variant="outline" onClick={() => startEditAssignment(asg)}>
+                      <Pencil className="size-4" /> Edit
+                    </Button>
+                  )}
+                  {asg.canEdit && asg.status === "draft" && (
+                    <Button type="button" variant="secondary" onClick={() => void handlePublishAssignment(asg)}>
+                      <Send className="size-4" /> Publish
+                    </Button>
+                  )}
+                  <Button type="button" className="flex-1" onClick={() => void openReviewSubmissions(asg)}>
+                    <ClipboardList className="size-4" /> Review Submissions
                   </Button>
                 </CardFooter>
               </Card>
@@ -735,14 +847,16 @@ export function TeacherAssignmentsClient({
         </div>
       )}
 
+      <TeacherActivityLog events={activity} title="Assignment Activity" />
+
       {/* Create Assignment Dialog */}
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog open={createOpen} onOpenChange={(open) => { setCreateOpen(open); if (!open) setEditingAssignment(null) }}>
         <DialogContent className="max-h-[90vh] overflow-y-auto w-[calc(100vw-2rem)] sm:max-w-lg">
-          <form onSubmit={handleSubmit(onCreateAssignment)}>
+          <form onSubmit={handleSubmit((vals) => onCreateAssignment(vals, "published"))}>
             <DialogHeader>
-              <DialogTitle>Create Assignment</DialogTitle>
+              <DialogTitle>{editingAssignment ? "Edit Assignment" : "Create Assignment"}</DialogTitle>
               <DialogDescription>
-                Publish a new coursework task to students with due date and max marks.
+                {editingAssignment ? "Update this assignment's details. Class and subject stay fixed." : "Create a coursework task with due date, marks, and optional attachment."}
               </DialogDescription>
             </DialogHeader>
 
@@ -750,6 +864,7 @@ export function TeacherAssignmentsClient({
               <div className="space-y-1.5">
                 <Label htmlFor="asg-alloc">Class & Subject</Label>
                 <Select
+                  disabled={Boolean(editingAssignment)}
                   value={selectedAllocId}
                   onValueChange={(val) =>
                     setValue("subjectAllocationId", val, {
@@ -853,25 +968,42 @@ export function TeacherAssignmentsClient({
 
               <div className="space-y-1.5">
                 <Label htmlFor="asg-file">Attachment (Optional, max 10 MB)</Label>
-                <label
-                  htmlFor="asg-file"
-                  className="flex cursor-pointer items-center justify-between rounded-lg border border-dashed px-3.5 py-2.5 text-[13px] transition-colors hover:bg-muted/40"
-                >
-                  <span className="flex items-center gap-2 text-muted-foreground">
-                    <Upload className="size-4 text-primary" />
-                    {attachmentName || "Click to attach worksheet PDF/DOCX"}
-                  </span>
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor="asg-file"
+                    className="flex flex-1 cursor-pointer items-center justify-between rounded-lg border border-dashed px-3.5 py-2.5 text-[13px] transition-colors hover:bg-muted/40"
+                  >
+                    <span className="flex items-center gap-2 text-muted-foreground">
+                      <Upload className="size-4 text-primary" />
+                      {attachmentName || "Click to attach worksheet PDF/DOCX"}
+                    </span>
+                    {attachmentName && (
+                      <CheckCircle2 className="size-4 text-success" />
+                    )}
+                    <input
+                      id="asg-file"
+                      type="file"
+                      accept=".pdf,.doc,.docx,.png,.jpg"
+                      className="sr-only"
+                      onChange={handleFileChange}
+                    />
+                  </label>
                   {attachmentName && (
-                    <CheckCircle2 className="size-4 text-success" />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label="Remove attachment"
+                      onClick={() => {
+                        setAttachmentFile(null)
+                        setAttachmentName("")
+                        setClearAttachment(true)
+                      }}
+                    >
+                      <X className="size-4" />
+                    </Button>
                   )}
-                  <input
-                    id="asg-file"
-                    type="file"
-                    accept=".pdf,.doc,.docx,.png,.jpg"
-                    className="sr-only"
-                    onChange={handleFileChange}
-                  />
-                </label>
+                </div>
                 {attachmentError && (
                   <p className="text-xs font-medium text-error">
                     {attachmentError}
@@ -880,7 +1012,7 @@ export function TeacherAssignmentsClient({
               </div>
             </div>
 
-            <DialogFooter className="flex-col-reverse sm:flex-row gap-2">
+            <DialogFooter className="flex-col-reverse sm:flex-row sm:justify-end gap-2">
               <Button
                 type="button"
                 variant="outline"
@@ -890,16 +1022,51 @@ export function TeacherAssignmentsClient({
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={isSubmitting} className="w-full sm:w-auto">
-                {isSubmitting ? (
-                  <>
-                    <Loader2 className="size-4 animate-spin" />
-                    Publishing...
-                  </>
-                ) : (
-                  "Publish Assignment"
-                )}
-              </Button>
+              {editingAssignment ? (
+                <Button type="submit" disabled={isSubmitting} className="w-full sm:w-auto">
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 className="size-4 animate-spin" />
+                      Saving...
+                    </>
+                  ) : (
+                    <>
+                      <Save className="size-4" />
+                      Save Changes
+                    </>
+                  )}
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isSubmitting}
+                    className="w-full sm:w-auto"
+                    onClick={() => void handleSubmit((vals) => onCreateAssignment(vals, "draft"))()}
+                  >
+                    <Save className="size-4" />
+                    Save Draft
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="w-full sm:w-auto"
+                  >
+                    {isSubmitting ? (
+                      <>
+                        <Loader2 className="size-4 animate-spin" />
+                        Publishing...
+                      </>
+                    ) : (
+                      <>
+                        <Send className="size-4" />
+                        Publish Assignment
+                      </>
+                    )}
+                  </Button>
+                </>
+              )}
             </DialogFooter>
           </form>
         </DialogContent>

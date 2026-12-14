@@ -10,9 +10,12 @@ import {
   ExternalLink,
   FileText,
   FolderOpen,
+  Globe,
   Link2,
   Loader2,
+  Pencil,
   Plus,
+  Save,
   Search,
   StickyNote,
   Trash2,
@@ -22,6 +25,7 @@ import {
 import { toast } from "sonner"
 
 import { cn } from "@/lib/utils"
+import { TeacherActivityLog } from "@/components/teacher/TeacherActivityLog"
 import {
   EmptyState,
   ErrorState,
@@ -59,6 +63,7 @@ import {
   createLearningMaterial,
   deleteLearningMaterial,
   getLmsPageData,
+  updateLearningMaterial,
 } from "@/lib/services/teacher.service"
 import type {
   LearningMaterial,
@@ -136,11 +141,14 @@ export function TeacherLMSClient({
   const [subjectAllocs, setSubjectAllocs] = React.useState<SubjectAllocation[]>(
     initialData?.subjectAllocs ?? []
   )
+  const [activity, setActivity] = React.useState(initialData?.activity ?? [])
   const [subjectFilter, setSubjectFilter] = React.useState("all")
   const [searchQuery, setSearchQuery] = React.useState("")
 
   // Upload/Add dialog state
   const [dialogOpen, setDialogOpen] = React.useState(false)
+  const [editingMaterial, setEditingMaterial] =
+    React.useState<LearningMaterial | null>(null)
   const [selectedFile, setSelectedFile] = React.useState<{
     file: File
     name: string
@@ -149,6 +157,7 @@ export function TeacherLMSClient({
   const [fileError, setFileError] = React.useState<string | null>(null)
   const [isDragging, setIsDragging] = React.useState(false)
   const [deletingId, setDeletingId] = React.useState<string | null>(null)
+  const [togglingId, setTogglingId] = React.useState<string | null>(null)
 
   const {
     register,
@@ -173,17 +182,22 @@ export function TeacherLMSClient({
   const materialType = useWatch({ control, name: "type" })
 
   const fetchInitial = React.useCallback(async () => {
-    const { materials: mats, subjectAllocs: allocs } = await getLmsPageData(slug)
-    return { mats, allocs }
+    const {
+      materials: mats,
+      subjectAllocs: allocs,
+      activity: events,
+    } = await getLmsPageData(slug)
+    return { mats, allocs, events }
   }, [slug])
 
   const retryLoad = React.useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
-      const { mats, allocs } = await fetchInitial()
+      const { mats, allocs, events } = await fetchInitial()
       setMaterials(mats)
       setSubjectAllocs(allocs)
+      setActivity(events)
       if (allocs[0]) setValue("subjectAllocationId", allocs[0].id)
     } catch (err) {
       setError(
@@ -200,10 +214,11 @@ export function TeacherLMSClient({
     if (initialData) return
     let active = true
     fetchInitial()
-      .then(({ mats, allocs }) => {
+      .then(({ mats, allocs, events }) => {
         if (!active) return
         setMaterials(mats)
         setSubjectAllocs(allocs)
+        setActivity(events)
         if (allocs[0]) setValue("subjectAllocationId", allocs[0].id)
         setError(null)
       })
@@ -248,9 +263,53 @@ export function TeacherLMSClient({
     setSelectedFile({ file, name: file.name, sizeLabel })
   }
 
-  const onCreateMaterial = async (values: AddMaterialValues) => {
+  const openCreateDialog = () => {
+    setEditingMaterial(null)
+    setSelectedFile(null)
+    setFileError(null)
+    reset({
+      subjectAllocationId: subjectAllocs[0]?.id ?? "",
+      unit: "",
+      title: "",
+      type: "pdf",
+      description: "",
+      resourceUrl: "",
+    })
+    setDialogOpen(true)
+  }
+
+  const startEditMaterial = (item: LearningMaterial) => {
+    const matchedAlloc =
+      subjectAllocs.find(
+        (s) =>
+          s.subjectId === item.subjectId &&
+          (!item.section || s.section === item.section)
+      ) ?? subjectAllocs[0]
+    setEditingMaterial(item)
+    setSelectedFile(null)
+    setFileError(null)
+    reset({
+      subjectAllocationId: matchedAlloc?.id ?? "",
+      unit: item.unit,
+      title: item.title,
+      type: item.type,
+      description: item.description ?? "",
+      resourceUrl:
+        item.type === "video" || item.type === "link" ? item.fileUrl : "",
+    })
+    setDialogOpen(true)
+  }
+
+  const onCreateMaterial = async (
+    values: AddMaterialValues,
+    targetPublished = true
+  ) => {
     const isFileMode = values.type === "pdf" || values.type === "note"
-    if (isFileMode && !selectedFile) {
+    const hasExistingFile =
+      Boolean(editingMaterial) &&
+      (editingMaterial?.type === "pdf" || editingMaterial?.type === "note") &&
+      Boolean(editingMaterial?.fileUrl)
+    if (isFileMode && !selectedFile && !hasExistingFile) {
       setFileError("Please attach a valid file (max 10 MB) before uploading.")
       return
     }
@@ -259,8 +318,12 @@ export function TeacherLMSClient({
     if (!alloc) return
 
     try {
-      let resolvedFileUrl = values.resourceUrl?.trim() ?? ""
-      let resolvedSizeLabel = isFileMode ? selectedFile?.sizeLabel : undefined
+      let resolvedFileUrl =
+        values.resourceUrl?.trim() ||
+        (editingMaterial && isFileMode ? editingMaterial.fileUrl : "")
+      let resolvedSizeLabel = isFileMode
+        ? selectedFile?.sizeLabel ?? editingMaterial?.fileSizeLabel
+        : undefined
 
       if (isFileMode && selectedFile?.file) {
         const fd = new FormData()
@@ -278,6 +341,32 @@ export function TeacherLMSClient({
         resolvedSizeLabel = uploadJson.data.fileSizeLabel || resolvedSizeLabel
       }
 
+      if (editingMaterial) {
+        const updated = await updateLearningMaterial(editingMaterial.id, {
+          unit: values.unit.trim(),
+          title: values.title.trim(),
+          description: values.description?.trim() || undefined,
+          type: values.type,
+          fileUrl: resolvedFileUrl,
+          fileSizeLabel: resolvedSizeLabel,
+          isPublished: targetPublished,
+        })
+        setMaterials((prev) =>
+          prev.map((m) => (m.id === updated.id ? updated : m))
+        )
+        void fetchInitial().then(({ events }) => setActivity(events)).catch(() => {})
+        setDialogOpen(false)
+        setEditingMaterial(null)
+        setSelectedFile(null)
+        setFileError(null)
+        toast.success(
+          targetPublished
+            ? `Updated & published "${updated.title}"`
+            : `Saved draft "${updated.title}"`
+        )
+        return
+      }
+
       const created = await createLearningMaterial({
         classId: alloc.classId,
         className: alloc.className,
@@ -290,10 +379,11 @@ export function TeacherLMSClient({
         type: values.type,
         fileUrl: resolvedFileUrl,
         fileSizeLabel: resolvedSizeLabel,
-        isPublished: true,
+        isPublished: targetPublished,
       })
 
       setMaterials((prev) => [created, ...prev])
+      void fetchInitial().then(({ events }) => setActivity(events)).catch(() => {})
       setDialogOpen(false)
       setSelectedFile(null)
       setFileError(null)
@@ -305,9 +395,44 @@ export function TeacherLMSClient({
         description: "",
         resourceUrl: "",
       })
-      toast.success(`Added "${created.title}" to ${created.unit}`)
+      toast.success(
+        targetPublished
+          ? `Added & published "${created.title}" to ${created.unit}`
+          : `Saved draft "${created.title}" in ${created.unit}`
+      )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to save study material.")
+    }
+  }
+
+  const handleTogglePublish = async (material: LearningMaterial) => {
+    if (togglingId === material.id) return
+    setTogglingId(material.id)
+    try {
+      const updated = await updateLearningMaterial(material.id, {
+        unit: material.unit,
+        title: material.title,
+        description: material.description,
+        type: material.type,
+        fileUrl: material.fileUrl,
+        fileSizeLabel: material.fileSizeLabel,
+        isPublished: !material.isPublished,
+      })
+      setMaterials((prev) =>
+        prev.map((m) => (m.id === updated.id ? updated : m))
+      )
+      void fetchInitial().then(({ events }) => setActivity(events)).catch(() => {})
+      toast.success(
+        updated.isPublished
+          ? `Published "${updated.title}" to students`
+          : `Moved "${updated.title}" to Draft`
+      )
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Could not update publish status."
+      )
+    } finally {
+      setTogglingId(null)
     }
   }
 
@@ -317,9 +442,12 @@ export function TeacherLMSClient({
     try {
       await deleteLearningMaterial(material.id)
       setMaterials((prev) => prev.filter((m) => m.id !== material.id))
+      void fetchInitial().then(({ events }) => setActivity(events)).catch(() => {})
       toast.info(`Removed "${material.title}"`)
-    } catch {
-      toast.error("Could not delete study material.")
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Could not delete study material."
+      )
     } finally {
       setDeletingId(null)
     }
@@ -380,7 +508,7 @@ export function TeacherLMSClient({
         title="Study Material (LMS)"
         subtitle={`Organize lecture PDFs, video lessons, and reference links by unit · AY ${academicYear}`}
         action={
-          <Button type="button" className="w-full sm:w-auto" onClick={() => setDialogOpen(true)}>
+          <Button type="button" className="w-full sm:w-auto" onClick={openCreateDialog}>
             <Plus className="size-4" />
             Add Study Material
           </Button>
@@ -428,7 +556,7 @@ export function TeacherLMSClient({
           title="No study materials found"
           description="Upload PDF notes or attach video/reference links for your students."
           action={
-            <Button type="button" className="rounded-xl bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]" onClick={() => setDialogOpen(true)}>
+            <Button type="button" className="rounded-xl bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]" onClick={openCreateDialog}>
               <Plus className="size-4" />
               Add Study Material
             </Button>
@@ -496,7 +624,32 @@ export function TeacherLMSClient({
                             </span>
                           )}
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            className="rounded-lg border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]"
+                            disabled={togglingId === item.id}
+                            onClick={() => void handleTogglePublish(item)}
+                          >
+                            {togglingId === item.id ? (
+                              <Loader2 className="size-3.5 animate-spin" />
+                            ) : (
+                              <Globe className="size-3.5" />
+                            )}
+                            {item.isPublished ? "Unpublish" : "Publish"}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            className="rounded-lg border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]"
+                            onClick={() => startEditMaterial(item)}
+                          >
+                            <Pencil className="size-3.5" />
+                            Edit
+                          </Button>
                           <Button
                             type="button"
                             size="xs"
@@ -539,14 +692,30 @@ export function TeacherLMSClient({
         </div>
       )}
 
+      <TeacherActivityLog events={activity} title="Study Material Activity" />
+
       {/* Upload / Add Material Dialog */}
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+      <Dialog
+        open={dialogOpen}
+        onOpenChange={(open) => {
+          setDialogOpen(open)
+          if (!open) {
+            setEditingMaterial(null)
+            setSelectedFile(null)
+            setFileError(null)
+          }
+        }}
+      >
         <DialogContent className="max-h-[90vh] overflow-y-auto w-[calc(100vw-2rem)] sm:max-w-lg">
-          <form onSubmit={handleSubmit(onCreateMaterial)}>
+          <form onSubmit={handleSubmit((vals) => onCreateMaterial(vals, true))}>
             <DialogHeader>
-              <DialogTitle>Add Study Material</DialogTitle>
+              <DialogTitle>
+                {editingMaterial ? "Edit Study Material" : "Add Study Material"}
+              </DialogTitle>
               <DialogDescription>
-                Upload lecture PDFs (max 10 MB) or share curated video and web reference links.
+                {editingMaterial
+                  ? "Update unit, title, description, attachment, or publish status."
+                  : "Upload lecture PDFs (max 10 MB) or share curated video and web reference links."}
               </DialogDescription>
             </DialogHeader>
 
@@ -555,6 +724,7 @@ export function TeacherLMSClient({
                 <div className="space-y-1.5">
                   <Label htmlFor="lms-alloc">Course & Class</Label>
                   <Select
+                    disabled={Boolean(editingMaterial)}
                     value={selectedAllocId}
                     onValueChange={(val) =>
                       setValue("subjectAllocationId", val, {
@@ -676,7 +846,9 @@ export function TeacherLMSClient({
                     ) : (
                       <>
                         <p className="mt-2 text-[13.5px] font-semibold text-foreground">
-                          Drag & drop file here, or click to browse
+                          {editingMaterial && editingMaterial.fileUrl
+                            ? "Current file attached — drag or click to replace"
+                            : "Drag & drop file here, or click to browse"}
                         </p>
                         <p className="mt-0.5 text-[12px] text-muted-foreground">
                           Allowed: PDF, PPT/PPTX, DOC/DOCX, MD · Max size 10 MB
@@ -717,23 +889,41 @@ export function TeacherLMSClient({
               )}
             </div>
 
-            <DialogFooter className="flex-col-reverse sm:flex-row gap-2">
+            <DialogFooter className="flex-col-reverse sm:flex-row sm:justify-end gap-2">
               <Button
                 type="button"
                 variant="outline"
+                disabled={isSubmitting}
                 className="w-full sm:w-auto"
                 onClick={() => setDialogOpen(false)}
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={isSubmitting} className="w-full sm:w-auto">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={isSubmitting}
+                className="w-full sm:w-auto"
+                onClick={() => void handleSubmit((vals) => onCreateMaterial(vals, false))()}
+              >
+                <Save className="size-4" />
+                Save Draft
+              </Button>
+              <Button
+                type="submit"
+                disabled={isSubmitting}
+                className="w-full sm:w-auto"
+              >
                 {isSubmitting ? (
                   <>
                     <Loader2 className="size-4 animate-spin" />
-                    Uploading...
+                    Saving...
                   </>
                 ) : (
-                  "Add Material"
+                  <>
+                    <Globe className="size-4" />
+                    {editingMaterial ? "Save & Publish" : "Save & Publish"}
+                  </>
                 )}
               </Button>
             </DialogFooter>
