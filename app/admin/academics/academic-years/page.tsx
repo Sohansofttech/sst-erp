@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Modal } from "@/components/ui/modal";
 import { Alert } from "@/components/ui/alert";
+import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableEmpty } from "@/components/ui/table";
 import {
   Calendar,
@@ -65,6 +66,7 @@ function mapApiToAY(item: any): AcademicYear {
 export default function AcademicYearsPage() {
   // Data fetching state
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
+  const [showActiveYearOnly, setShowActiveYearOnly] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -105,6 +107,9 @@ export default function AcademicYearsPage() {
   }, [loadAcademicYears]);
 
   const activeAcademicYear = academicYears.find((ay) => ay.isActive) || null;
+  const visibleAcademicYears = showActiveYearOnly
+    ? academicYears.filter((academicYear) => academicYear.isActive)
+    : academicYears;
 
   const handleOpenAddModal = () => {
     setEditingAY(null);
@@ -386,32 +391,25 @@ export default function AcademicYearsPage() {
       )}
 
       {/* Current Active Indicator Card */}
-      <Card className="border-l-4 border-l-[#16A34A] bg-[#F0FDF4]/40">
-        <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-[#DCFCE7] text-[#16A34A] flex items-center justify-center font-bold">
-              <CheckCircle className="w-5 h-5" />
-            </div>
-            <div>
-              <span className="text-xs uppercase font-bold text-[#16A34A] tracking-wider block">
-                Current System Active Year
-              </span>
-              <h4 className="text-lg font-bold text-[#123B5A]">
-                AY {activeAcademicYear?.name || "None Selected"}
-              </h4>
-              <p className="text-xs text-[#64748B]">
-                Valid: {activeAcademicYear?.startDate ? formatDate(activeAcademicYear.startDate) : "N/A"} to{" "}
-                {activeAcademicYear?.endDate ? formatDate(activeAcademicYear.endDate) : "N/A"} •{" "}
-                {activeAcademicYear?.terms.length || 0} Terms
-              </p>
-            </div>
-          </div>
-          <div className="text-xs text-[#16A34A] font-semibold bg-white px-3 py-1.5 rounded-lg border border-[#BBF7D0] shadow-xs">
-            All student enrollments and fee dues scope to this cycle
-          </div>
-        </CardContent>
-      </Card>
-
+      <InteractiveSummaryCard
+        label="Current System Active Year"
+        value={activeAcademicYear ? `AY ${activeAcademicYear.name}` : "None Selected"}
+        icon={<CheckCircle className="h-5 w-5" />}
+        accent="green"
+        selected={showActiveYearOnly}
+        onClick={() => setShowActiveYearOnly(true)}
+        ariaLabel={activeAcademicYear
+          ? `Show the active academic year, ${activeAcademicYear.name}`
+          : "Show active academic year; none configured"}
+        description={
+          <>
+            Valid: {activeAcademicYear?.startDate ? formatDate(activeAcademicYear.startDate) : "N/A"} to{" "}
+            {activeAcademicYear?.endDate ? formatDate(activeAcademicYear.endDate) : "N/A"} · {activeAcademicYear?.terms.length || 0} Terms
+            <span className="mt-0.5 block">All student enrollments and fee dues scope to this cycle</span>
+          </>
+        }
+        disabled={isLoading}
+      />
       {/* Academic Years Table */}
       <Card>
         <CardHeader>
@@ -420,27 +418,46 @@ export default function AcademicYearsPage() {
               <CalendarDays className="w-5 h-5 text-[#F5A000]" />
               <CardTitle>Configured Academic Years</CardTitle>
             </div>
-            <span className="text-xs text-[#64748B]">
-              Total: {academicYears.length} Cycles
-            </span>
+            <div className="flex items-center gap-3 text-xs text-[#64748B]">
+              <span aria-live="polite">
+                {showActiveYearOnly
+                  ? `Showing ${visibleAcademicYears.length} active of ${academicYears.length} cycles`
+                  : `Total: ${academicYears.length} Cycles`}
+              </span>
+              {showActiveYearOnly && (
+                <button
+                  type="button"
+                  onClick={() => setShowActiveYearOnly(false)}
+                  className="rounded-sm font-semibold text-[#123B5A] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A]"
+                >
+                  Show all
+                </button>
+              )}
+            </div>
           </div>
         </CardHeader>
         <CardContent className="p-0">
-          <Table>
+          <Table className="min-w-[980px] table-fixed">
+            <colgroup>
+              <col style={{ width: "30%" }} />
+              <col style={{ width: "16%" }} />
+              <col style={{ width: "16%" }} />
+              <col style={{ width: "16%" }} />
+              <col style={{ width: "22%" }} />
+            </colgroup>
             <TableHeader>
-              <TableRow>
+              <TableRow className="h-11">
                 <TableHead>Academic Cycle</TableHead>
                 <TableHead>Start Date</TableHead>
                 <TableHead>End Date</TableHead>
-                <TableHead>Terms Breakdown</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
+                <TableHead className="whitespace-nowrap text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {isLoading ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="py-8 text-center text-sm text-[#64748B]">
+                  <TableCell colSpan={5} className="py-8 text-center text-sm text-[#64748B]">
                     <div className="flex items-center justify-center gap-2">
                       <Loader2 className="w-4 h-4 animate-spin text-[#F5A000]" />
                       <span>Loading academic years...</span>
@@ -449,42 +466,17 @@ export default function AcademicYearsPage() {
                 </TableRow>
               ) : (
                 <>
-                  {academicYears.map((ay) => (
+                  {visibleAcademicYears.map((ay) => (
                     <TableRow key={ay.id}>
-                      <TableCell className="font-bold text-[#123B5A]">
+                      <TableCell className="align-middle font-bold text-[#123B5A]">
                         <div className="flex items-center gap-2">
                           <Calendar className="w-4 h-4 text-[#F5A000]" />
                           <span>AY {ay.name}</span>
                         </div>
                       </TableCell>
-                      <TableCell>{formatDate(ay.startDate)}</TableCell>
-                      <TableCell>{formatDate(ay.endDate)}</TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {ay.terms && ay.terms.length > 0 ? (
-                            ay.terms.map((term) => (
-                              <span
-                                key={term.id}
-                                className={`text-[11px] px-2 py-0.5 rounded font-medium border ${
-                                  term.isCurrent
-                                    ? "bg-[#EFF6FF] text-[#F5A000] border-[#BFDBFE]"
-                                    : "bg-[#F8FAFC] text-[#64748B] border-[#E2E8F0]"
-                                }`}
-                                title={
-                                  term.startDate && term.endDate
-                                    ? `${formatDate(term.startDate)} to ${formatDate(term.endDate)}`
-                                    : undefined
-                                }
-                              >
-                                {term.name} {term.isCurrent && "★"}
-                              </span>
-                            ))
-                          ) : (
-                            <span className="text-xs text-[#94A3B8] italic">0 terms</span>
-                          )}
-                        </div>
-                      </TableCell>
-                      <TableCell>
+                      <TableCell className="whitespace-nowrap align-middle">{formatDate(ay.startDate)}</TableCell>
+                      <TableCell className="whitespace-nowrap align-middle">{formatDate(ay.endDate)}</TableCell>
+                      <TableCell className="whitespace-nowrap align-middle">
                         {ay.isActive ? (
                           <Badge variant="success" size="md">
                             ● Active Calendar
@@ -495,7 +487,7 @@ export default function AcademicYearsPage() {
                           </Badge>
                         )}
                       </TableCell>
-                      <TableCell className="text-right whitespace-nowrap">
+                      <TableCell className="whitespace-nowrap text-right align-middle">
                         <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                           {!ay.isActive && (
                             <Button
@@ -532,8 +524,13 @@ export default function AcademicYearsPage() {
                       </TableCell>
                     </TableRow>
                   ))}
-                  {academicYears.length === 0 && (
-                    <TableEmpty colSpan={6} message="No academic years configured yet." />
+                  {visibleAcademicYears.length === 0 && (
+                    <TableEmpty
+                      colSpan={5}
+                      message={showActiveYearOnly
+                        ? "No active academic year is configured."
+                        : "No academic years configured yet."}
+                    />
                   )}
                 </>
               )}

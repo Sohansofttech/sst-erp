@@ -323,6 +323,7 @@ export type GuardianRelationship = "Father" | "Mother" | "Local Guardian" | "Leg
 
 export interface GuardianItem {
   id: string; // e.g. "GRD-001"
+  legacyGuardianId?: string;
   guardianId: string; // e.g. "GRD-001"
   fullName: string;
   relationship: GuardianRelationship;
@@ -368,10 +369,12 @@ export interface StaffItem {
   designation: string; // e.g. "Professor & HOD", "Assistant Professor"
   departmentId: string;
   departmentName: string;
-  employmentType: StaffEmploymentType;
+  employmentType: StaffEmploymentType | "Unspecified";
   joiningDate: string;
   qualification: string;
   assignedRoleId: string;
+  assignedRoleIds?: string[];
+  assignedRoleCodes?: string[];
   assignedRoleName: string;
   status: StaffStatus;
   gender: "Male" | "Female" | "Other";

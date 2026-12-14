@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import type { GuardianRelationship } from "@prisma/client";
 import db from "@/lib/db";
 import { sendAnnouncementNotification, sendPasswordSetupInvitation, sendRoleCredentialInvitation, getAppBaseUrl, getRolePortalLoginUrl } from "./email.service";
 import { sendNotification, notifyStudentAndParents, notifyAdmissionApplicant, notifyTransportAssignment, notifySubjectAllocation } from "./notification.service";
@@ -1386,6 +1387,21 @@ export async function getStudents(
         guardianLinks: {
           include: { guardianAccount: true },
         },
+        guardians: {
+          select: {
+            guardianId: true,
+            guardian: {
+              select: {
+                id: true,
+                user: {
+                  select: {
+                    guardianAccount: { select: { id: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       skip: safeSkip,
@@ -1930,7 +1946,7 @@ export async function getGuardians(
   options?: { includeArchived?: boolean }
 ) {
   try {
-    const [accounts, archivedSetting] = await Promise.all([
+    const [accounts, legacyGuardians, archivedSetting] = await Promise.all([
       db.guardianAccount.findMany({
         where: { institutionId },
         select: {
@@ -1943,6 +1959,10 @@ export async function getGuardians(
           address: true,
           createdAt: true,
           guardianLinks: {
+            where: {
+              institutionId,
+              student: { is: { institutionId } },
+            },
             select: {
               id: true,
               studentId: true,
@@ -1971,7 +1991,38 @@ export async function getGuardians(
           },
         },
         orderBy: { createdAt: "desc" },
-        take: 500,
+      }),
+      db.guardian.findMany({
+        where: { institutionId },
+        include: {
+          user: {
+            select: {
+              id: true,
+              email: true,
+              isActive: true,
+              status: true,
+              passwordHash: true,
+              lastLoginAt: true,
+            },
+          },
+          students: {
+            select: {
+              studentId: true,
+              relationship: true,
+              isEmergencyContact: true,
+              canPickup: true,
+              student: {
+                select: {
+                  id: true,
+                  fullName: true,
+                  rollNumber: true,
+                  admissionNumber: true,
+                },
+              },
+            },
+          },
+        },
+        orderBy: { createdAt: "desc" },
       }),
       db.platformSetting
         .findUnique({
@@ -1984,62 +2035,199 @@ export async function getGuardians(
       ? (archivedSetting?.value as any[])
       : [];
     const archivedMap = new Map(archivedList.map((a: any) => [a.id, a]));
+    const byUser = new Map<string, any>();
+    const mapped: any[] = [];
 
-    if (accounts) {
-      const mapped = accounts.map((ga) => {
-        const archiveRecord =
-          archivedMap.get(ga.id) ||
-          (ga.userId ? archivedMap.get(ga.userId) : null);
-        const verifiedCount = ga.guardianLinks.filter((gl) => gl.isVerified).length;
-        const hasUser = !!ga.user;
-        const hasPassword = !!ga.user?.passwordHash && ga.user.passwordHash.startsWith("$2");
-        const isActive = !!ga.user?.isActive && ga.user?.status === "ACTIVE";
+    for (const account of accounts) {
+      const archiveRecord = archivedMap.get(account.id) || (account.userId ? archivedMap.get(account.userId) : null);
+      const verifiedCount = account.guardianLinks.filter((link) => link.isVerified).length;
+      const hasPassword = !!account.user?.passwordHash && account.user.passwordHash.startsWith("$2");
+      const isActive = !!account.user?.isActive && account.user?.status === "ACTIVE";
+      let portalStatus: "ACTIVE" | "PENDING_SETUP" | "DISABLED" | "NOT_CREATED" | "UNVERIFIED" = "NOT_CREATED";
+      if (verifiedCount === 0) portalStatus = "UNVERIFIED";
+      else if (!account.user) portalStatus = "NOT_CREATED";
+      else if (!hasPassword) portalStatus = "PENDING_SETUP";
+      else portalStatus = isActive ? "ACTIVE" : "DISABLED";
 
-        let portalStatus: "ACTIVE" | "PENDING_SETUP" | "DISABLED" | "NOT_CREATED" | "UNVERIFIED" = "NOT_CREATED";
-        if (verifiedCount === 0) {
-          portalStatus = "UNVERIFIED";
-        } else if (!hasUser) {
-          portalStatus = "NOT_CREATED";
-        } else if (!hasPassword) {
-          portalStatus = "PENDING_SETUP";
-        } else {
-          portalStatus = isActive ? "ACTIVE" : "DISABLED";
-        }
-
-        return {
-          id: ga.id,
-          guardianUniqueId: `GRD-${ga.id.slice(-4)}`,
-          fullName: ga.fullName,
-          phone: ga.phone,
-          email: ga.user?.email || null,
-          occupation: ga.occupation,
-          relationship: ga.relationship,
-          isArchived: Boolean(archiveRecord),
-          archivedAt: archiveRecord?.archivedAt || null,
-          archivedBy: archiveRecord?.archivedBy || null,
-          archiveReason: archiveRecord?.reason || null,
-          userId: ga.userId,
-          portalUserId: ga.userId,
-          portalAccess: isActive && verifiedCount > 0,
-          portalStatus,
-          hasVerifiedRelationship: verifiedCount > 0,
-          lastLoginAt: ga.user?.lastLoginAt || null,
-          students: ga.guardianLinks.map((gl) => ({
-            studentId: gl.studentId,
-            student: gl.student,
-            isVerified: gl.isVerified,
-            canAccessPortal: gl.canAccessPortal,
-            relationship: gl.relationship,
-          })),
-          createdAt: ga.createdAt,
-        };
-      });
-      return options?.includeArchived ? mapped : mapped.filter((row) => !row.isArchived);
+      const row = {
+        id: account.id,
+        guardianUniqueId: `GRD-${account.id.slice(-4)}`,
+        fullName: account.fullName,
+        phone: account.phone,
+        email: account.user?.email || null,
+        occupation: account.occupation,
+        relationship: account.relationship,
+        isArchived: Boolean(archiveRecord),
+        archivedAt: archiveRecord?.archivedAt || null,
+        archivedBy: archiveRecord?.archivedBy || null,
+        archiveReason: archiveRecord?.reason || null,
+        status: archiveRecord ? "ARCHIVED" : "ACTIVE",
+        userId: account.userId,
+        portalUserId: account.userId,
+        portalAccess: isActive && verifiedCount > 0,
+        portalStatus,
+        hasVerifiedRelationship: verifiedCount > 0,
+        lastLoginAt: account.user?.lastLoginAt || null,
+        isEmergencyContact: false,
+        students: account.guardianLinks.map((link) => ({
+          studentId: link.studentId,
+          student: link.student,
+          isVerified: link.isVerified,
+          canAccessPortal: link.canAccessPortal,
+          relationship: link.relationship,
+          isEmergencyContact: false,
+        })),
+        createdAt: account.createdAt,
+      };
+      mapped.push(row);
+      if (account.userId) byUser.set(account.userId, row);
     }
+
+    for (const guardian of legacyGuardians) {
+      const archiveRecord = archivedMap.get(guardian.id) || (guardian.userId ? archivedMap.get(guardian.userId) : null);
+      const hasPassword = !!guardian.user?.passwordHash && guardian.user.passwordHash.startsWith("$2");
+      const isActive = !!guardian.user?.isActive && guardian.user?.status === "ACTIVE";
+      const hasUser = !!guardian.user;
+      const students = guardian.students.map((link) => ({
+        studentId: link.studentId,
+        student: link.student,
+        isVerified: false,
+        canAccessPortal: false,
+        relationship: link.relationship,
+        isEmergencyContact: link.isEmergencyContact,
+      }));
+      const legacyRow = {
+        id: guardian.id,
+        legacyGuardianId: guardian.id,
+        guardianUniqueId: guardian.guardianUniqueId,
+        fullName: guardian.fullName,
+        phone: guardian.phone,
+        alternatePhone: guardian.alternatePhone,
+        email: guardian.email || guardian.user?.email || null,
+        addressLine: guardian.addressLine,
+        city: guardian.city,
+        state: guardian.state,
+        postalCode: guardian.postalCode,
+        occupation: guardian.occupation,
+        company: guardian.company,
+        relationship: guardian.relationship,
+        isArchived: Boolean(archiveRecord),
+        archivedAt: archiveRecord?.archivedAt || null,
+        archivedBy: archiveRecord?.archivedBy || null,
+        archiveReason: archiveRecord?.reason || null,
+        status: archiveRecord ? "ARCHIVED" : guardian.status,
+        userId: guardian.userId,
+        portalUserId: guardian.userId,
+        portalAccess: false,
+        portalStatus: hasUser ? hasPassword && isActive ? "ACTIVE" : "UNVERIFIED" : "NOT_CREATED",
+        hasVerifiedRelationship: false,
+        lastLoginAt: guardian.user?.lastLoginAt || null,
+        isEmergencyContact: students.some((link) => link.isEmergencyContact),
+        students,
+        createdAt: guardian.createdAt,
+      };
+
+      const existing = guardian.userId ? byUser.get(guardian.userId) : undefined;
+      if (!existing) {
+        mapped.push(legacyRow);
+        if (guardian.userId) byUser.set(guardian.userId, legacyRow);
+        continue;
+      }
+
+      existing.legacyGuardianId = guardian.id;
+      existing.isEmergencyContact = Boolean(existing.isEmergencyContact || legacyRow.isEmergencyContact);
+      if (!existing.addressLine) existing.addressLine = guardian.addressLine;
+      if (!existing.city) existing.city = guardian.city;
+      if (!existing.state) existing.state = guardian.state;
+      if (!existing.postalCode) existing.postalCode = guardian.postalCode;
+      const studentMap = new Map<string, any>(existing.students.map((link: any) => [link.studentId, link]));
+      for (const link of students) {
+        const current = studentMap.get(link.studentId);
+        studentMap.set(link.studentId, current ? { ...link, ...current, isEmergencyContact: Boolean(current.isEmergencyContact || link.isEmergencyContact) } : link);
+      }
+      existing.students = [...studentMap.values()];
+      existing.isArchived = Boolean(existing.isArchived || legacyRow.isArchived);
+      if (existing.isArchived) existing.status = "ARCHIVED";
+    }
+
+    const visible = options?.includeArchived ? mapped : mapped.filter((row) => !row.isArchived);
+    return visible;
   } catch (err: any) {
-    console.warn("GuardianAccount lookup error:", err.message);
+    console.warn("Guardian records lookup error:", err.message);
+    throw err;
   }
-  return [];
+}
+
+function toGuardianRelationshipEnum(value: string | undefined): GuardianRelationship {
+  const normalized = String(value || "OTHER").trim().toUpperCase().replace(/[ -]+/g, "_");
+  return (["FATHER", "MOTHER", "LOCAL_GUARDIAN", "LEGAL_GUARDIAN", "OTHER"].includes(normalized)
+    ? normalized
+    : "OTHER") as GuardianRelationship;
+}
+
+export async function linkGuardianToStudent(
+  institutionId: string,
+  guardianId: string,
+  studentId: string,
+  relationship?: string,
+  actorUserId?: string
+) {
+  return db.$transaction(async (tx: any) => {
+    const account = isValidUuid(guardianId)
+      ? await tx.guardianAccount.findFirst({ where: { institutionId, id: guardianId }, select: { id: true, userId: true, fullName: true } })
+      : null;
+    const legacy = account?.userId
+      ? await tx.guardian.findFirst({ where: { institutionId, userId: account.userId }, select: { id: true, userId: true, fullName: true } })
+      : !account && isValidUuid(guardianId)
+        ? await tx.guardian.findFirst({ where: { institutionId, id: guardianId }, select: { id: true, userId: true, fullName: true } })
+        : null;
+    if (!account && !legacy) throw new Error("Guardian not found or access denied.");
+
+    const student = await tx.student.findFirst({ where: { id: studentId, institutionId }, select: { id: true, fullName: true } });
+    if (!student) throw new Error("Student not found or access denied.");
+
+    if (account) {
+      await tx.guardianLink.upsert({
+        where: { guardianAccountId_studentId: { guardianAccountId: account.id, studentId: student.id } },
+        update: {},
+        create: {
+          institutionId,
+          guardianAccountId: account.id,
+          studentId: student.id,
+          relationship: relationship || "GUARDIAN",
+          isVerified: false,
+          canAccessPortal: false,
+          isPrimary: false,
+        },
+      });
+    }
+    if (legacy) {
+      await tx.studentGuardian.upsert({
+        where: { studentId_guardianId: { studentId: student.id, guardianId: legacy.id } },
+        update: {},
+        create: {
+          institutionId,
+          studentId: student.id,
+          guardianId: legacy.id,
+          relationship: toGuardianRelationshipEnum(relationship),
+          isEmergencyContact: false,
+          canPickup: true,
+        },
+      });
+    }
+
+    await recordAuditLog(tx, {
+      institutionId,
+      actorUserId: actorUserId || null,
+      userId: account?.userId || legacy?.userId || null,
+      action: "GUARDIAN_STUDENT_LINKED",
+      entityType: "GUARDIAN_LINK",
+      entityId: account?.id || legacy?.id || null,
+      newValuesJson: JSON.stringify({ studentId: student.id }),
+    });
+
+    return { guardianId: account?.id || legacy?.id, studentId: student.id, guardianName: account?.fullName || legacy?.fullName, studentName: student.fullName };
+  });
 }
 
 export async function createGuardian(
@@ -2311,6 +2499,7 @@ export async function updateGuardian(
     company?: string;
     isEmergencyContact?: boolean;
     status?: string;
+    legacyGuardianId?: string;
   },
   actorUserId?: string
 ) {
@@ -2347,6 +2536,85 @@ export async function updateGuardian(
       },
     });
     guardianAccount = candidates.find((ga) => ga.id.toLowerCase().endsWith(suffix)) || null;
+  }
+
+  let legacyGuardian = guardianAccount?.userId
+    ? await db.guardian.findFirst({ where: { institutionId, userId: guardianAccount.userId }, include: { user: true } })
+    : isValidUuid(cleanId)
+      ? await db.guardian.findFirst({ where: { institutionId, id: cleanId }, include: { user: true } })
+      : null;
+  if (!legacyGuardian && !guardianAccount && cleanId.startsWith("GRD-")) {
+    const suffix = cleanId.slice(4).toLowerCase();
+    const candidates = await db.guardian.findMany({ where: { institutionId }, include: { user: true } });
+    legacyGuardian = candidates.find((guardian) => guardian.id.toLowerCase().endsWith(suffix)) || null;
+  }
+
+  if (!guardianAccount && legacyGuardian) {
+    let normalizedEmail: string | undefined;
+    if (data.email !== undefined) {
+      normalizedEmail = String(data.email).trim().toLowerCase();
+      if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[a-zA-Z0-9._-]+$/.test(normalizedEmail)) {
+        throw new Error("Please enter a valid email address.");
+      }
+      const conflictingUser = await db.user.findFirst({
+        where: { email: { equals: normalizedEmail, mode: "insensitive" }, ...(legacyGuardian.userId ? { id: { not: legacyGuardian.userId } } : {}) },
+        select: { id: true },
+      });
+      if (conflictingUser) throw new Error(`Email address "${normalizedEmail}" is already registered to another user account.`);
+    }
+
+    const updatedLegacy = await db.$transaction(async (tx: any) => {
+      const updatedGuardian = await tx.guardian.update({
+        where: { id: legacyGuardian.id },
+        data: {
+          ...(data.fullName ? { fullName: data.fullName.trim() } : {}),
+          ...(data.phone ? { phone: data.phone.trim() } : {}),
+          ...(data.relationship ? { relationship: toGuardianRelationshipEnum(data.relationship) } : {}),
+          ...(data.alternatePhone !== undefined ? { alternatePhone: data.alternatePhone || null } : {}),
+          ...(normalizedEmail ? { email: normalizedEmail } : {}),
+          ...(data.addressLine !== undefined ? { addressLine: data.addressLine || null } : {}),
+          ...(data.city !== undefined ? { city: data.city || null } : {}),
+          ...(data.state !== undefined ? { state: data.state || null } : {}),
+          ...(data.postalCode !== undefined ? { postalCode: data.postalCode || null } : {}),
+          ...(data.occupation !== undefined ? { occupation: data.occupation || null } : {}),
+          ...(data.company !== undefined ? { company: data.company || null } : {}),
+        },
+      });
+      let updatedUser = legacyGuardian.user;
+      if (legacyGuardian.userId) {
+        updatedUser = await tx.user.update({
+          where: { id: legacyGuardian.userId },
+          data: {
+            ...(normalizedEmail ? { email: normalizedEmail } : {}),
+            ...(data.fullName ? { fullName: data.fullName.trim(), name: data.fullName.trim() } : {}),
+            ...(data.phone ? { phone: data.phone.trim() } : {}),
+          },
+        });
+      }
+      await recordAuditLog(tx, {
+        institutionId,
+        userId: legacyGuardian.userId,
+        actorUserId,
+        action: "GUARDIAN_UPDATED",
+        entityType: "GUARDIAN",
+        entityId: legacyGuardian.id,
+        newValuesJson: JSON.stringify({ fullName: data.fullName, email: normalizedEmail, phone: data.phone }),
+      });
+      return { guardian: updatedGuardian, user: updatedUser };
+    });
+    return {
+      id: updatedLegacy.guardian.id,
+      legacyGuardianId: updatedLegacy.guardian.id,
+      guardianUniqueId: updatedLegacy.guardian.guardianUniqueId,
+      fullName: updatedLegacy.guardian.fullName,
+      phone: updatedLegacy.guardian.phone,
+      alternatePhone: updatedLegacy.guardian.alternatePhone,
+      email: updatedLegacy.guardian.email || updatedLegacy.user?.email || null,
+      occupation: updatedLegacy.guardian.occupation,
+      relationship: updatedLegacy.guardian.relationship,
+      userId: updatedLegacy.guardian.userId,
+      students: [],
+    };
   }
 
   if (!guardianAccount) {
@@ -2400,6 +2668,29 @@ export async function updateGuardian(
         },
       },
     });
+
+    if (data.legacyGuardianId) {
+      const linkedLegacy = await tx.guardian.findFirst({
+        where: { id: data.legacyGuardianId, institutionId, userId: guardianAccount.userId },
+      });
+      if (!linkedLegacy) throw new Error("Guardian not found or access denied.");
+      await tx.guardian.update({
+        where: { id: linkedLegacy.id },
+        data: {
+          ...(data.fullName ? { fullName: data.fullName.trim() } : {}),
+          ...(data.phone ? { phone: data.phone.trim() } : {}),
+          ...(data.relationship ? { relationship: toGuardianRelationshipEnum(data.relationship) } : {}),
+          ...(data.alternatePhone !== undefined ? { alternatePhone: data.alternatePhone || null } : {}),
+          ...(normalizedEmail ? { email: normalizedEmail } : {}),
+          ...(data.addressLine !== undefined ? { addressLine: data.addressLine || null } : {}),
+          ...(data.city !== undefined ? { city: data.city || null } : {}),
+          ...(data.state !== undefined ? { state: data.state || null } : {}),
+          ...(data.postalCode !== undefined ? { postalCode: data.postalCode || null } : {}),
+          ...(data.occupation !== undefined ? { occupation: data.occupation || null } : {}),
+          ...(data.company !== undefined ? { company: data.company || null } : {}),
+        },
+      });
+    }
 
     // B. Synchronize User login & notification email
     let updatedUser = guardianAccount.user;
@@ -2538,6 +2829,24 @@ export async function getStaff(
         .catch(() => []),
     ]);
 
+    // The authenticated user/teacher records are the canonical directory source.
+    // Staff is optional enrichment and must never make those records disappear.
+    const staffProfilesByUserId = new Map<string, any>();
+    const staffUserIds = users.map((user) => user.id);
+    if (staffUserIds.length > 0) {
+      try {
+        const staffProfiles = await db.staff.findMany({
+          where: { institutionId, userId: { in: staffUserIds } },
+          include: { department: { select: { name: true } } },
+        });
+        for (const profile of staffProfiles) {
+          if (profile.userId) staffProfilesByUserId.set(profile.userId, profile);
+        }
+      } catch {
+        console.warn("[getStaff] Optional Staff profile details unavailable; retaining institution user records.");
+      }
+    }
+
     const assignmentsByUser = new Map<string, Array<{ id: string; name: string; code: string }>>();
     for (const a of roleAssignments as any[]) {
       if (!a.role) continue;
@@ -2561,6 +2870,7 @@ export async function getStaff(
 
     const staffRows = users.map((u) => {
       let teacherProfile = u.teacherProfile;
+      const persistedStaffProfile = staffProfilesByUserId.get(u.id);
       const isTeacherRole = u.role === "TEACHER" || u.role === "HOD";
 
       if (isTeacherRole && !teacherProfile) {
@@ -2583,31 +2893,39 @@ export async function getStaff(
             id: teacherProfile.id,
             institutionId: teacherProfile.institutionId,
             userId: u.id,
-            staffEmployeeId: teacherProfile.employeeId,
+            staffEmployeeId: persistedStaffProfile?.staffEmployeeId || teacherProfile.employeeId,
             firstName,
             lastName,
             fullName: u.fullName || `${firstName} ${lastName}`,
             email: u.email,
             phone: u.phone || "",
-            designation: teacherProfile.designation,
-            department: teacherProfile.department,
-            departmentId: teacherProfile.department,
-            status: u.isActive ? "ACTIVE" : "INACTIVE",
+            designation: persistedStaffProfile?.designation || teacherProfile.designation,
+            department: persistedStaffProfile?.department?.name || teacherProfile.department,
+            departmentId: persistedStaffProfile?.departmentId || teacherProfile.department,
+            joiningDate: persistedStaffProfile?.joiningDate || null,
+            employmentType: persistedStaffProfile?.employmentType || null,
+            status: !u.isActive || u.status !== "ACTIVE"
+              ? "INACTIVE"
+              : persistedStaffProfile?.status === "ON_LEAVE" ? "ON_LEAVE" : "ACTIVE",
           }
         : {
-            id: u.id,
+            id: persistedStaffProfile?.id || u.id,
             institutionId: u.institutionId,
             userId: u.id,
-            staffEmployeeId: `ADM-${u.id.slice(0, 6)}`,
-            firstName,
-            lastName,
-            fullName: u.fullName || `${firstName} ${lastName}`,
+            staffEmployeeId: persistedStaffProfile?.staffEmployeeId || `ADM-${u.id.slice(0, 6)}`,
+            firstName: persistedStaffProfile?.firstName || firstName,
+            lastName: persistedStaffProfile?.lastName || lastName,
+            fullName: persistedStaffProfile?.fullName || u.fullName || `${firstName} ${lastName}`,
             email: u.email,
-            phone: u.phone || "",
-            designation: ROLE_META[u.role || ""]?.designation || "Staff Member",
-            department: ROLE_META[u.role || ""]?.department || "Administration",
-            departmentId: ROLE_META[u.role || ""]?.department || "Administration",
-            status: u.isActive ? "ACTIVE" : "INACTIVE",
+            phone: u.phone || persistedStaffProfile?.phone || "",
+            designation: persistedStaffProfile?.designation || ROLE_META[u.role || ""]?.designation || "Staff Member",
+            department: persistedStaffProfile?.department?.name || ROLE_META[u.role || ""]?.department || "Administration",
+            departmentId: persistedStaffProfile?.departmentId || ROLE_META[u.role || ""]?.department || "Administration",
+            joiningDate: persistedStaffProfile?.joiningDate || null,
+            employmentType: persistedStaffProfile?.employmentType || null,
+            status: !u.isActive || u.status !== "ACTIVE"
+              ? "INACTIVE"
+              : persistedStaffProfile?.status === "ON_LEAVE" ? "ON_LEAVE" : "ACTIVE",
           };
 
       const archiveRecord =
@@ -2629,8 +2947,8 @@ export async function getStaff(
       ? staffRows
       : staffRows.filter((row) => !row.isArchived && row.isActive !== false);
   } catch (err: any) {
-    console.warn("[getStaff] Query failed, returning empty list:", err?.message);
-    return [];
+    console.warn("[getStaff] Institution-scoped directory query failed.");
+    throw err;
   }
 }
 
@@ -3977,6 +4295,7 @@ export async function getClasses(institutionId: string, divisionId?: string) {
       where: whereClause,
       include: {
         course: true,
+        academicYear: { select: { id: true, name: true } },
         sections: true,
         division: true,
       },
@@ -10932,6 +11251,78 @@ export async function getGuardianDependencies(institutionId: string, guardianId:
     activeStudents,
     hasActiveStudents: activeStudents.length > 0,
   };
+}
+
+export async function unlinkGuardianFromStudent(
+  institutionId: string,
+  guardianId: string,
+  studentId: string,
+  actorUserId?: string
+) {
+  return db.$transaction(async (tx: any) => {
+    let guardianAccount = isValidUuid(guardianId)
+      ? await tx.guardianAccount.findFirst({
+          where: {
+            institutionId,
+            OR: [{ id: guardianId }, { userId: guardianId }],
+          },
+          select: { id: true, userId: true, fullName: true },
+        })
+      : null;
+
+    if (!guardianAccount && guardianId.startsWith("GRD-")) {
+      const suffix = guardianId.slice(4).toLowerCase();
+      const candidates = await tx.guardianAccount.findMany({
+        where: { institutionId },
+        select: { id: true, userId: true, fullName: true },
+      });
+      guardianAccount = candidates.find((candidate: any) => candidate.id.toLowerCase().endsWith(suffix)) || null;
+    }
+    let legacyGuardian = guardianAccount?.userId
+      ? await tx.guardian.findFirst({
+          where: { institutionId, userId: guardianAccount.userId },
+          select: { id: true, userId: true, fullName: true },
+        })
+      : isValidUuid(guardianId)
+        ? await tx.guardian.findFirst({ where: { institutionId, id: guardianId }, select: { id: true, userId: true, fullName: true } })
+        : null;
+    if (!legacyGuardian && !guardianAccount && guardianId.startsWith("GRD-")) {
+      const suffix = guardianId.slice(4).toLowerCase();
+      const candidates = await tx.guardian.findMany({ where: { institutionId }, select: { id: true, userId: true, fullName: true } });
+      legacyGuardian = candidates.find((candidate: any) => candidate.id.toLowerCase().endsWith(suffix)) || null;
+    }
+    if (!guardianAccount && !legacyGuardian) throw new Error("Guardian not found or access denied.");
+
+    const student = await tx.student.findFirst({
+      where: { id: studentId, institutionId },
+      select: { id: true, fullName: true },
+    });
+    if (!student) throw new Error("Student not found or access denied.");
+
+    const [accountLink, legacyLink] = await Promise.all([
+      guardianAccount
+        ? tx.guardianLink.deleteMany({ where: { institutionId, guardianAccountId: guardianAccount.id, studentId: student.id } })
+        : Promise.resolve({ count: 0 }),
+      legacyGuardian
+        ? tx.studentGuardian.deleteMany({ where: { institutionId, guardianId: legacyGuardian.id, studentId: student.id } })
+        : Promise.resolve({ count: 0 }),
+    ]);
+    const removedCount = accountLink.count + legacyLink.count;
+
+    if (removedCount > 0) {
+      await recordAuditLog(tx, {
+        institutionId,
+        actorUserId: actorUserId || null,
+        userId: guardianAccount?.userId || legacyGuardian?.userId,
+        action: "GUARDIAN_STUDENT_UNLINKED",
+        entityType: "GUARDIAN_LINK",
+        entityId: guardianAccount?.id || legacyGuardian?.id,
+        newValuesJson: JSON.stringify({ studentId: student.id }),
+      });
+    }
+
+    return { removedCount, guardianName: guardianAccount?.fullName || legacyGuardian?.fullName, studentName: student.fullName };
+  });
 }
 
 export async function archiveGuardian(

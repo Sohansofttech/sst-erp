@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/table";
 import {
   Plus,
+  Users,
   Search,
   UserCheck,
   UserX,
@@ -35,11 +36,12 @@ import {
   ArrowUpDown,
   KeyRound,
   Archive,
-  RotateCcw,
 } from "lucide-react";
 import { StudentItem, StudentStatus } from "@/types/institution";
 import { PortalAccountStatus } from "@/lib/utils/credential-helpers";
 import { StudentPdfImport } from "@/components/admin/StudentPdfImport";
+import { StudentsGuardianManager } from "@/components/admin/StudentsGuardianManager";
+import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 
 const CredentialManagementModal = dynamic(
   () => import("@/components/admin/CredentialManagementModal").then((m) => m.CredentialManagementModal),
@@ -60,7 +62,6 @@ export default function StudentsPage() {
     updateStudent,
     deactivateStudent,
     archiveStudent,
-    restoreStudent,
     guardians,
     linkGuardianToStudent,
     unlinkGuardianFromStudent,
@@ -81,10 +82,13 @@ export default function StudentsPage() {
   const [classFilter, setClassFilter] = useState("ALL");
   const [sectionFilter, setSectionFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [summaryFilter, setSummaryFilter] = useState<"all" | "active" | "inactive" | "newAdmissions" | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportMsg, setExportMsg] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [sortBy, setSortBy] = useState<"name" | "roll" | "date">("name");
-  const [directoryView, setDirectoryView] = useState<"active" | "archived">("active");
+  const [directoryView, setDirectoryView] = useState<"active" | "deactivated">("active");
+  const [directorySection, setDirectorySection] = useState<"students" | "guardians">("students");
+  const [currentPage, setCurrentPage] = useState(1);
 
   // Modal States
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
@@ -221,13 +225,9 @@ export default function StudentsPage() {
     }
   }, [availableSections, sectionFilter]);
 
-  // Filtered & Sorted Student List
-  const filteredStudents = useMemo(() => {
+  // Apply search and academic placement filters before directory and KPI filters.
+  const studentsMatchingFilters = useMemo(() => {
     const result = students.filter((s) => {
-      // Filter by directory view (Active vs Archived)
-      if (directoryView === "active" && s.status === "Archived") return false;
-      if (directoryView === "archived" && s.status !== "Archived") return false;
-
       const query = debouncedSearchQuery.toLowerCase();
       const matchesSearch =
         debouncedSearchQuery === "" ||
@@ -256,6 +256,52 @@ export default function StudentsPage() {
       );
     });
 
+    return result;
+  }, [
+    students,
+    debouncedSearchQuery,
+    ayFilter,
+    deptFilter,
+    courseFilter,
+    classFilter,
+    sectionFilter,
+    statusFilter,
+  ]);
+
+  const admissionCycle = useMemo(() => {
+    const cycleId = ayFilter !== "ALL" ? ayFilter : activeAcademicYear?.id;
+    if (!cycleId) return null;
+    return academicYears.find((year) => year.id === cycleId) ??
+      (activeAcademicYear?.id === cycleId ? activeAcademicYear : null);
+  }, [academicYears, activeAcademicYear, ayFilter]);
+
+  const isNewAdmission = useCallback((student: StudentItem) => {
+    const cycleId = ayFilter !== "ALL" ? ayFilter : activeAcademicYear?.id;
+    if (!admissionCycle) return Boolean(cycleId && student.academicYearId === cycleId);
+    if (!student.admissionDate) return false;
+    const admissionTimestamp = new Date(student.admissionDate).getTime();
+    const cycleStart = new Date(admissionCycle.startDate).getTime();
+    const cycleEnd = new Date(admissionCycle.endDate).getTime();
+    if (Number.isFinite(admissionTimestamp) && Number.isFinite(cycleStart) &&
+      Number.isFinite(cycleEnd)) {
+      return admissionTimestamp >= cycleStart && admissionTimestamp <= cycleEnd;
+    }
+    return Boolean(cycleId && student.academicYearId === cycleId);
+  }, [activeAcademicYear, admissionCycle, ayFilter]);
+
+  // Summary cards intentionally take precedence over the two directory tabs so their
+  // result sets are not accidentally narrowed by whichever tab was previously selected.
+  // Archived remains a separate lifecycle state and is excluded from enrolled totals.
+  const filteredStudents = useMemo(() => {
+    const result = studentsMatchingFilters.filter((student) => {
+      if (summaryFilter === "all") return student.status !== "Archived";
+      if (summaryFilter === "active") return student.status === "Active";
+      if (summaryFilter === "inactive") return student.status === "Inactive" || student.status === "Suspended";
+      if (summaryFilter === "newAdmissions") return student.status !== "Archived" && isNewAdmission(student);
+      if (directoryView === "active") return student.status === "Active";
+      return student.status === "Inactive";
+    });
+
     result.sort((a, b) => {
       if (sortBy === "name") {
         return a.fullName.localeCompare(b.fullName);
@@ -269,38 +315,38 @@ export default function StudentsPage() {
 
     return result;
   }, [
-    students,
+    studentsMatchingFilters,
     directoryView,
-    debouncedSearchQuery,
-    ayFilter,
-    deptFilter,
-    courseFilter,
-    classFilter,
-    sectionFilter,
-    statusFilter,
+    summaryFilter,
+    isNewAdmission,
     sortBy,
   ]);
 
-  // Statistics (single pass)
+  // KPI totals follow the ordinary filters, independent of directory and KPI selections.
   const stats = useMemo(() => {
     let active = 0;
     let inactive = 0;
     let archived = 0;
     let newlyAdmitted = 0;
-    for (const s of students) {
+    for (const s of studentsMatchingFilters) {
       if (s.status === "Active") active += 1;
       else if (s.status === "Inactive" || s.status === "Suspended") inactive += 1;
       else if (s.status === "Archived") archived += 1;
-      if (s.admissionDate?.startsWith("2026")) newlyAdmitted += 1;
+      if (isNewAdmission(s)) newlyAdmitted += 1;
     }
     return {
-      total: students.length,
+      total: studentsMatchingFilters.filter((student) => student.status !== "Archived").length,
       active,
       inactive,
       archived,
       newlyAdmitted,
     };
-  }, [students]);
+  }, [studentsMatchingFilters, isNewAdmission]);
+
+  const directoryCounts = useMemo(() => ({
+    active: studentsMatchingFilters.filter((student) => student.status === "Active").length,
+    deactivated: studentsMatchingFilters.filter((student) => student.status === "Inactive").length,
+  }), [studentsMatchingFilters]);
 
   const guardiansById = useMemo(() => {
     const map = new Map<string, (typeof guardians)[number]>();
@@ -311,7 +357,6 @@ export default function StudentsPage() {
   }, [guardians]);
 
   const PAGE_SIZE = 50;
-  const [currentPage, setCurrentPage] = useState(1);
   const totalPages = Math.max(1, Math.ceil(filteredStudents.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
   const paginatedStudents = useMemo(() => {
@@ -346,20 +391,32 @@ export default function StudentsPage() {
       | { type: "group"; key: string; label: string; count: number }
       | { type: "row"; student: StudentItem }
     > = [];
-    let lastKey: string | null = null;
+    const groups = new Map<string, { firstStudent: StudentItem; students: StudentItem[] }>();
+
+    // Sorting can interleave students from the same section. Coalesce the page
+    // by section before emitting headings so each section key appears once.
     for (const stu of paginatedStudents) {
       const key = sectionKeyOf(stu);
-      if (key !== lastKey) {
-        entries.push({
-          type: "group",
-          key,
-          label: sectionLabelOf(stu),
-          count: groupCounts.get(key) || 0,
-        });
-        lastKey = key;
+      const group = groups.get(key);
+      if (group) {
+        group.students.push(stu);
+      } else {
+        groups.set(key, { firstStudent: stu, students: [stu] });
       }
-      entries.push({ type: "row", student: stu });
     }
+
+    for (const [key, group] of groups) {
+      entries.push({
+        type: "group",
+        key,
+        label: sectionLabelOf(group.firstStudent),
+        count: groupCounts.get(key) || 0,
+      });
+      for (const student of group.students) {
+        entries.push({ type: "row", student });
+      }
+    }
+
     return entries;
   }, [paginatedStudents, groupCounts]);
 
@@ -800,71 +857,104 @@ export default function StudentsPage() {
         </div>
       </div>
 
-      {/* KPI Cards Grid */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
-        <Card className="border-l-4 border-l-[#123B5A]">
-          <CardContent className="p-4">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#123B5A]">
-              Total Enrolled Students
-            </span>
-            <h3 className="text-2xl font-black text-[#123B5A] mt-1">{stats.total}</h3>
-            <p className="text-[11px] text-[#64748B] mt-0.5">Across All Programs & Semesters</p>
-          </CardContent>
-        </Card>
-
-        <Card className="border-l-4 border-l-[#16A34A]">
-          <CardContent className="p-4">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#16A34A]">
-              Active Students
-            </span>
-            <h3 className="text-2xl font-black text-[#16A34A] mt-1">{stats.active}</h3>
-            <p className="text-[11px] text-[#16A34A] font-medium mt-0.5">Regularly Attending</p>
-          </CardContent>
-        </Card>
-
-        <Card className="border-l-4 border-l-[#64748B]">
-          <CardContent className="p-4">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
-              Inactive / On Leave
-            </span>
-            <h3 className="text-2xl font-black text-[#64748B] mt-1">{stats.inactive}</h3>
-            <p className="text-[11px] text-[#64748B] mt-0.5">Preserved Academic Records</p>
-          </CardContent>
-        </Card>
-
-        <Card className="border-l-4 border-l-[#14B8A6]">
-          <CardContent className="p-4">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#0D9488]">
-              New Admissions (2026)
-            </span>
-            <h3 className="text-2xl font-black text-[#0D9488] mt-1">{stats.newlyAdmitted}</h3>
-            <p className="text-[11px] text-[#0D9488] font-medium mt-0.5">Admitted This Academic Cycle</p>
-          </CardContent>
-        </Card>
+      <div role="group" aria-label="Student directory sections" className="flex w-full max-w-md rounded-lg border border-slate-200 bg-slate-50 p-1">
+        <button
+          type="button"
+          aria-pressed={directorySection === "students"}
+          onClick={() => setDirectorySection("students")}
+          className={`flex-1 rounded-md px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A000] ${directorySection === "students" ? "bg-white text-[#123B5A] shadow-sm" : "text-slate-600 hover:text-slate-900"}`}
+        >
+          Students
+        </button>
+        <button
+          type="button"
+          aria-pressed={directorySection === "guardians"}
+          onClick={() => setDirectorySection("guardians")}
+          className={`flex-1 rounded-md px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A000] ${directorySection === "guardians" ? "bg-white text-[#123B5A] shadow-sm" : "text-slate-600 hover:text-slate-900"}`}
+        >
+          Guardians
+        </button>
       </div>
 
+      {directorySection === "students" ? (
+      <>
+
+      {/* KPI Cards Grid */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
+        <InteractiveSummaryCard
+          label="Total Enrolled Students"
+          value={stats.total}
+          description="Across All Programs & Semesters"
+          icon={<Users className="h-5 w-5" />}
+          accent="navy"
+          selected={summaryFilter === "all"}
+          onClick={() => {
+            setSummaryFilter("all");
+            setCurrentPage(1);
+          }}
+          preventTextSelection
+        />
+        <InteractiveSummaryCard
+          label="Active Students"
+          value={stats.active}
+          description="Regularly Attending"
+          icon={<UserCheck className="h-5 w-5" />}
+          accent="green"
+          selected={summaryFilter === "active"}
+          onClick={() => {
+            setSummaryFilter("active");
+            setCurrentPage(1);
+          }}
+          preventTextSelection
+        />
+        <InteractiveSummaryCard
+          label="Inactive / On Leave"
+          value={stats.inactive}
+          description="Preserved Academic Records"
+          icon={<UserX className="h-5 w-5" />}
+          accent="slate"
+          selected={summaryFilter === "inactive"}
+          onClick={() => {
+            setSummaryFilter("inactive");
+            setCurrentPage(1);
+          }}
+          preventTextSelection
+        />
+        <InteractiveSummaryCard
+          label={admissionCycle ? `New Admissions (${admissionCycle.name})` : "New Admissions"}
+          value={stats.newlyAdmitted}
+          description={admissionCycle ? "Admitted during this academic year" : "No academic year configured"}
+          icon={<Plus className="h-5 w-5" />}
+          accent="teal"
+          selected={summaryFilter === "newAdmissions"}
+          onClick={() => {
+            setSummaryFilter("newAdmissions");
+            setCurrentPage(1);
+          }}
+          preventTextSelection
+        />
+      </div>
       {/* Search, Filter & Sort Controls */}
       <Card>
-        <CardContent className="p-4">
-          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-            {/* Search Input */}
-            <div className="relative flex-1 min-w-[240px]">
-              <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[#64748B]" />
+        <CardContent className="space-y-3 p-4">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-8">
+            <div className="relative min-w-0 sm:col-span-2 lg:col-span-2 2xl:col-span-2">
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
               <input
                 type="text"
                 placeholder="Search by student name, Student ID, Admission No, Roll No, or email..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="sst-btn-glass w-full pl-9 pr-4 py-2 text-xs rounded-full border border-[#E2E8F0] focus:border-[#F5A000] focus:outline-none"
+                aria-label="Search Students"
+                className="h-10 w-full rounded-md border border-[#E2E8F0] bg-white py-2 pl-10 pr-3 text-sm text-[#1E293B] placeholder:text-slate-400 focus:border-[#F5A000] focus:outline-none focus:ring-2 focus:ring-[#F5A000]/20"
               />
             </div>
 
-            {/* Filter Dropdowns */}
-            <div className="flex flex-wrap items-center gap-2">
-              <select
+            <select
+                aria-label="Academic Year"
                 value={ayFilter}
                 onChange={(e) => setAyFilter(e.target.value)}
-                className="sst-btn-glass px-3.5 py-2 text-xs font-medium rounded-full border border-[#E2E8F0] text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[165px] truncate cursor-pointer"
+                className="h-10 w-full min-w-0 truncate rounded-md border border-[#E2E8F0] bg-white px-3 text-sm font-medium text-[#1E293B] focus:border-[#F5A000] focus:outline-none focus:ring-2 focus:ring-[#F5A000]/20"
               >
                 <option value="ALL">All Academic Years</option>
                 {ayOptions.length === 0 && <option disabled>No academic years found</option>}
@@ -873,12 +963,13 @@ export default function StudentsPage() {
                     {ay.name}
                   </option>
                 ))}
-              </select>
+            </select>
 
-              <select
+            <select
+                aria-label="Department"
                 value={deptFilter}
                 onChange={(e) => setDeptFilter(e.target.value)}
-                className="sst-btn-glass px-3.5 py-2 text-xs font-medium rounded-full border border-[#E2E8F0] text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[165px] truncate cursor-pointer"
+                className="h-10 w-full min-w-0 truncate rounded-md border border-[#E2E8F0] bg-white px-3 text-sm font-medium text-[#1E293B] focus:border-[#F5A000] focus:outline-none focus:ring-2 focus:ring-[#F5A000]/20"
               >
                 <option value="ALL">All Departments</option>
                 {deptOptions.length === 0 && <option disabled>No departments found</option>}
@@ -887,12 +978,13 @@ export default function StudentsPage() {
                     {d.code || d.name}
                   </option>
                 ))}
-              </select>
+            </select>
 
-              <select
+            <select
+                aria-label="Course"
                 value={courseFilter}
                 onChange={(e) => setCourseFilter(e.target.value)}
-                className="sst-btn-glass px-3.5 py-2 text-xs font-medium rounded-full border border-[#E2E8F0] text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[165px] truncate cursor-pointer"
+                className="h-10 w-full min-w-0 truncate rounded-md border border-[#E2E8F0] bg-white px-3 text-sm font-medium text-[#1E293B] focus:border-[#F5A000] focus:outline-none focus:ring-2 focus:ring-[#F5A000]/20"
               >
                 <option value="ALL">All Courses</option>
                 {availableCourses.length === 0 && <option disabled>No courses found</option>}
@@ -901,12 +993,13 @@ export default function StudentsPage() {
                     {c.code || c.name}
                   </option>
                 ))}
-              </select>
+            </select>
 
-              <select
+            <select
+                aria-label="Class"
                 value={classFilter}
                 onChange={(e) => setClassFilter(e.target.value)}
-                className="sst-btn-glass px-3.5 py-2 text-xs font-medium rounded-full border border-[#E2E8F0] text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[165px] truncate cursor-pointer"
+                className="h-10 w-full min-w-0 truncate rounded-md border border-[#E2E8F0] bg-white px-3 text-sm font-medium text-[#1E293B] focus:border-[#F5A000] focus:outline-none focus:ring-2 focus:ring-[#F5A000]/20"
               >
                 <option value="ALL">All Classes</option>
                 {availableClasses.length === 0 && <option disabled>No classes found</option>}
@@ -915,12 +1008,13 @@ export default function StudentsPage() {
                     {cls.name}
                   </option>
                 ))}
-              </select>
+            </select>
 
-              <select
+            <select
+                aria-label="Section"
                 value={sectionFilter}
                 onChange={(e) => setSectionFilter(e.target.value)}
-                className="sst-btn-glass px-3.5 py-2 text-xs font-medium rounded-full border border-[#E2E8F0] text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[165px] truncate cursor-pointer"
+                className="h-10 w-full min-w-0 truncate rounded-md border border-[#E2E8F0] bg-white px-3 text-sm font-medium text-[#1E293B] focus:border-[#F5A000] focus:outline-none focus:ring-2 focus:ring-[#F5A000]/20"
               >
                 <option value="ALL">All Sections</option>
                 {availableSections.length === 0 && <option disabled>No sections found</option>}
@@ -929,40 +1023,45 @@ export default function StudentsPage() {
                     {sec.name}
                   </option>
                 ))}
-              </select>
+            </select>
 
-              <select
+            <select
+                aria-label="Status"
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="sst-btn-glass px-3.5 py-2 text-xs font-medium rounded-full border border-[#E2E8F0] text-[#1E293B] focus:border-[#F5A000] focus:outline-none cursor-pointer"
+                className="h-10 w-full min-w-0 rounded-md border border-[#E2E8F0] bg-white px-3 text-sm font-medium text-[#1E293B] focus:border-[#F5A000] focus:outline-none focus:ring-2 focus:ring-[#F5A000]/20"
               >
                 <option value="ALL">All Statuses</option>
                 <option value="Active">Active</option>
                 <option value="Inactive">Inactive</option>
                 <option value="Suspended">Suspended</option>
                 <option value="Alumni">Alumni</option>
+            </select>
+          </div>
+
+          <div className="flex flex-col gap-2 border-t border-slate-100 pt-3 sm:flex-row sm:items-center">
+            <label className="flex min-w-0 items-center gap-2 text-sm font-medium text-slate-600 sm:w-64">
+              <ArrowUpDown className="h-4 w-4 shrink-0 text-[#64748B]" />
+              <select
+                aria-label="Sort students"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as "name" | "roll" | "date")}
+                className="h-10 w-full rounded-md border border-[#E2E8F0] bg-white px-3 text-sm font-medium text-[#1E293B] focus:border-[#F5A000] focus:outline-none focus:ring-2 focus:ring-[#F5A000]/20"
+              >
+                <option value="name">Sort: Name (A-Z)</option>
+                <option value="roll">Sort: Roll No</option>
+                <option value="date">Sort: Admission Date</option>
               </select>
-
-              <div className="flex items-center gap-1.5 border-l border-[#E2E8F0] pl-2">
-                <ArrowUpDown className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-                <select
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as "name" | "roll" | "date")}
-                  className="sst-btn-glass px-3.5 py-2 text-xs font-medium rounded-full border border-[#E2E8F0] text-[#1E293B] focus:border-[#F5A000] focus:outline-none cursor-pointer"
-                >
-                  <option value="name">Sort: Name (A-Z)</option>
-                  <option value="roll">Sort: Roll No</option>
-                  <option value="date">Sort: Admission Date</option>
-                </select>
-              </div>
-
+            </label>
+            <div className="flex flex-col gap-2 sm:ml-auto sm:flex-row sm:items-center">
               {(searchQuery ||
                 ayFilter !== "ALL" ||
                 deptFilter !== "ALL" ||
                 courseFilter !== "ALL" ||
                 classFilter !== "ALL" ||
                 sectionFilter !== "ALL" ||
-                statusFilter !== "ALL") && (
+                statusFilter !== "ALL" ||
+                summaryFilter !== null) && (
                 <Button
                   variant="ghost"
                   size="sm"
@@ -974,13 +1073,15 @@ export default function StudentsPage() {
                     setClassFilter("ALL");
                     setSectionFilter("ALL");
                     setStatusFilter("ALL");
+                    setSummaryFilter(null);
+                    setCurrentPage(1);
                   }}
-                  className="text-xs text-[#DC2626]"
+                  className="h-10 rounded-md px-4 text-sm text-[#DC2626]"
                 >
-                  Reset
+                  Reset filters
                 </Button>
               )}
-              <Button variant="outline" size="sm" disabled={exporting} onClick={handleExport} className="text-xs">
+              <Button variant="outline" size="sm" disabled={exporting} onClick={handleExport} className="h-10 rounded-md px-4 text-sm">
                 {exporting ? "Exporting…" : "Export CSV"}
               </Button>
             </div>
@@ -997,36 +1098,46 @@ export default function StudentsPage() {
       <Card className="border-slate-200 shadow-sm bg-white overflow-hidden">
         <CardHeader className="p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <CardTitle className="text-base font-semibold text-slate-800 flex items-center gap-2">
-            <span>{directoryView === "active" ? "Student Directory" : "Archived Student Records"}</span>
+            <span>{summaryFilter === "all" ? "All Enrolled Students" : summaryFilter === "active" ? "Active Students" : summaryFilter === "inactive" ? "Inactive / On Leave" : summaryFilter === "newAdmissions" ? "New Admissions" : directoryView === "active" ? "Student Directory" : "Deactivated Students"}</span>
             <span className="text-xs font-normal text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
               {filteredStudents.length} students
             </span>
           </CardTitle>
 
-          <div className="flex items-center gap-2">
+          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
             <StudentPdfImport />
-            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+            <div role="group" aria-label="Student directory views" className="inline-flex w-full rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs sm:w-auto">
               <button
                 type="button"
-                onClick={() => setDirectoryView("active")}
-                className={`px-3 py-1 font-medium rounded-md transition-all cursor-pointer ${
-                  directoryView === "active"
+                aria-pressed={directoryView === "active" && summaryFilter === null}
+                onClick={() => {
+                  setDirectoryView("active");
+                  setSummaryFilter(null);
+                  setCurrentPage(1);
+                }}
+                className={`flex-1 rounded-md px-3 py-1 font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A000] focus-visible:ring-offset-1 sm:flex-none ${
+                  directoryView === "active" && summaryFilter === null
                     ? "bg-emerald-600 text-white shadow-sm"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                Active Students ({stats.total - stats.archived})
+                Active Students ({directoryCounts.active})
               </button>
               <button
                 type="button"
-                onClick={() => setDirectoryView("archived")}
-                className={`px-3 py-1 font-medium rounded-md transition-all cursor-pointer ${
-                  directoryView === "archived"
+                aria-pressed={directoryView === "deactivated" && summaryFilter === null}
+                onClick={() => {
+                  setDirectoryView("deactivated");
+                  setSummaryFilter(null);
+                  setCurrentPage(1);
+                }}
+                className={`flex-1 rounded-md px-3 py-1 font-medium transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A000] focus-visible:ring-offset-1 sm:flex-none ${
+                  directoryView === "deactivated" && summaryFilter === null
                     ? "bg-slate-800 text-white shadow-sm"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                Archived Records ({stats.archived})
+                Deactivated Students ({directoryCounts.deactivated})
               </button>
             </div>
           </div>
@@ -1035,10 +1146,9 @@ export default function StudentsPage() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Student ID / Roll No</TableHead>
+                <TableHead>Admission No / Student ID</TableHead>
                 <TableHead>Student Name</TableHead>
                 <TableHead>Cohort Placement</TableHead>
-                <TableHead>Admission No</TableHead>
                 <TableHead>Linked Guardians</TableHead>
                 <TableHead>Portal Access</TableHead>
                 <TableHead>Status</TableHead>
@@ -1048,7 +1158,7 @@ export default function StudentsPage() {
             <TableBody>
               {paginatedStudents.length === 0 ? (
                 <TableEmpty
-                  colSpan={8}
+                  colSpan={7}
                   message="No students found matching your search and filter criteria."
                 />
               ) : (
@@ -1056,7 +1166,7 @@ export default function StudentsPage() {
                   if (entry.type === "group") {
                     return (
                       <TableRow key={`grp-${entry.key}`} className="bg-slate-50">
-                        <TableCell colSpan={8} className="py-1.5 px-4">
+                        <TableCell colSpan={7} className="py-1.5 px-4">
                           <div className="flex items-center justify-between">
                             <span className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
                               {entry.label}
@@ -1076,14 +1186,12 @@ export default function StudentsPage() {
 
                   return (
                     <TableRow key={stu.id}>
-                      {/* ID / Roll */}
+                      {/* Prefer admission number; fall back to student ID, then roll number. */}
                       <TableCell>
                         <span className="font-mono text-xs font-bold text-[#123B5A] bg-[#EFF6FF] px-2 py-0.5 rounded border border-[#BFDBFE] whitespace-nowrap inline-block">
-                          {stu.studentId}
+                          {stu.admissionNumber?.trim() || stu.studentId?.trim() || stu.rollNumber?.trim() || "—"}
                         </span>
-                        <span className="block text-[11px] font-semibold text-[#64748B] mt-0.5 whitespace-nowrap">
-                          Roll: {stu.rollNumber}
-                        </span>
+                        <span className="text-[10px] text-[#94A3B8] block whitespace-nowrap">Admitted: {stu.admissionDate}</span>
                       </TableCell>
 
                       {/* Name & Contact */}
@@ -1111,16 +1219,6 @@ export default function StudentsPage() {
                         </span>
                         <span className="text-[11px] text-[#64748B] block truncate max-w-[200px]">
                           {stu.courseName} • {stu.batch}
-                        </span>
-                      </TableCell>
-
-                      {/* Admission */}
-                      <TableCell>
-                        <span className="font-mono text-xs text-[#1E293B] block whitespace-nowrap">
-                          {stu.admissionNumber}
-                        </span>
-                        <span className="text-[10px] text-[#94A3B8] block whitespace-nowrap">
-                          Adm: {stu.admissionDate}
                         </span>
                       </TableCell>
 
@@ -1209,47 +1307,6 @@ export default function StudentsPage() {
                             {stu.status === "Active" ? <UserX className="w-4 h-4" /> : <UserCheck className="w-4 h-4" />}
                           </button>
 
-                          {stu.status !== "Archived" ? (
-                            <button data-icon-only="true"
-                              type="button"
-                              onClick={async () => {
-                                if (
-                                  confirm(
-                                    `Archive student ${stu.fullName} (${stu.studentId})?\n\nHistorical attendance, examination results, and fee records will be permanently preserved. Login portal access will be disabled.`
-                                  )
-                                ) {
-                                  const res = await archiveStudent(stu.id, "ARCHIVE");
-                                  if (!res.success) {
-                                    alert(res.message);
-                                  }
-                                }
-                              }}
-                              className="inline-flex shrink-0 items-center justify-center text-[#64748B] hover:text-[#DC2626] hover:bg-[#FEE2E2] transition-colors cursor-pointer"
-                              title="Archive Student (Preserve Academic History)"
-                            >
-                              <Archive className="w-4 h-4" />
-                            </button>
-                          ) : (
-                            <button data-icon-only="true"
-                              type="button"
-                              onClick={async () => {
-                                if (
-                                  confirm(
-                                    `Restore student ${stu.fullName} (${stu.studentId}) to active directory?\n\nAcademic enrollment will be restored. For security, portal access requires fresh credential setup.`
-                                  )
-                                ) {
-                                  const res = await restoreStudent(stu.id);
-                                  if (!res.success) {
-                                    alert(res.message);
-                                  }
-                                }
-                              }}
-                              className="p-1.5 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 rounded transition-colors cursor-pointer"
-                              title="Restore Student Record"
-                            >
-                              <RotateCcw className="w-4 h-4" />
-                            </button>
-                          )}
                         </div>
                       </TableCell>
                     </TableRow>
@@ -2053,6 +2110,10 @@ export default function StudentsPage() {
               : []
           }
         />
+      )}
+      </>
+      ) : (
+        <StudentsGuardianManager />
       )}
     </div>
   );

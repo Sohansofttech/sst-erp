@@ -947,10 +947,10 @@ export default function DashboardPage() {
       </Card>
 
       {/* 5. Split Section: Live Audit Stream (Left) & Pending Approvals (Right) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
         {/* Left Column: Live Activity Stream (7/12) */}
         <div className="lg:col-span-7 space-y-4">
-          <Card className="shadow-xs h-full">
+          <Card className="shadow-xs">
             <CardHeader className="p-4 pb-2 border-b border-[#E2E8F0]">
               <div className="flex items-center justify-between">
                 <CardTitle className="text-sm font-bold text-[#1E293B] flex items-center gap-2">
@@ -1010,7 +1010,7 @@ export default function DashboardPage() {
 
         {/* Right Column: Pending Decision Queue (5/12) */}
         <div className="lg:col-span-5 space-y-4">
-          <Card className="shadow-xs h-full">
+          <Card className="shadow-xs">
             <CardHeader className="p-4 pb-2 border-b border-[#E2E8F0]">
               <div className="flex items-center justify-between">
                 <CardTitle className="text-sm font-bold text-[#1E293B] flex items-center gap-2">

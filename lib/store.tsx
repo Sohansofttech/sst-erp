@@ -720,12 +720,31 @@ function mapDbStaffToItem(u: any): StaffItem {
       ? "Administrator"
       : "Faculty");
 
-  const resolvedDepartmentName = tp?.department || "General";
-  const resolvedDepartmentId = tp?.departmentId || "";
+  const resolvedDepartmentName = tp?.department || u.staff?.department || "General";
+  const resolvedDepartmentId = u.staff?.departmentId || tp?.departmentId || "";
   const employeeId =
-    tp?.employeeId || (u.id ? `EMP-${u.id.slice(0, 8)}` : "EMP-STAFF");
-
-  const isTeachingFaculty = isTeachingFacultyTitle(resolvedDesignation, resolvedRole);
+    u.staff?.staffEmployeeId || tp?.employeeId || (u.id ? `EMP-${u.id.slice(0, 8)}` : "EMP-STAFF");
+  const roleAssignments = Array.isArray(u.assignedRoles) ? u.assignedRoles : [];
+  const assignedRole = roleAssignments[0];
+  const resolvedRoleId = assignedRole?.id || u.role || "TEACHER";
+  const resolvedRoleName = assignedRole?.name || assignedRole?.code || u.role || "TEACHER";
+  const employmentType = String(u.staff?.employmentType || "").toUpperCase();
+  const employmentTypeLabel = employmentType === "FULL_TIME" || employmentType === "FULL-TIME"
+    ? "Full-Time"
+    : employmentType === "PART_TIME" || employmentType === "PART-TIME"
+      ? "Part-Time"
+      : employmentType === "CONTRACT"
+        ? "Contract"
+        : employmentType === "VISITING"
+          ? "Visiting"
+          : "Unspecified";
+  const resolvedStatus = u.isArchived
+    ? "Archived"
+    : u.staff?.status === "ON_LEAVE"
+      ? "On Leave"
+      : isActive
+        ? "Active"
+        : "Inactive";
 
   return {
     id: u.id,
@@ -738,12 +757,16 @@ function mapDbStaffToItem(u: any): StaffItem {
     designation: resolvedDesignation,
     departmentId: resolvedDepartmentId,
     departmentName: resolvedDepartmentName,
-    employmentType: (tp?.employmentType || "Full-Time") as any,
-    joiningDate: tp?.joiningDate ? String(tp.joiningDate).split("T")[0] : (u.createdAt ? String(u.createdAt).split("T")[0] : "2026-01-01"),
+    employmentType: employmentTypeLabel,
+    joiningDate: u.staff?.joiningDate
+      ? String(u.staff.joiningDate).split("T")[0]
+      : tp?.joiningDate ? String(tp.joiningDate).split("T")[0] : (u.createdAt ? String(u.createdAt).split("T")[0] : "2026-01-01"),
     qualification: tp?.qualification || "Postgraduate",
-    assignedRoleId: resolvedRole,
-    assignedRoleName: resolvedRole,
-    status: (u.isArchived ? "Archived" : u.status === "ACTIVE" ? "Active" : "Inactive") as StaffStatus,
+    assignedRoleId: resolvedRoleId,
+    assignedRoleIds: roleAssignments.map((role: any) => role.id).filter(Boolean),
+    assignedRoleCodes: [...roleAssignments.map((role: any) => role.code), u.role].filter(Boolean),
+    assignedRoleName: resolvedRoleName,
+    status: resolvedStatus as StaffStatus,
     gender: tp?.gender === "FEMALE" ? "Female" : tp?.gender === "OTHER" ? "Other" : "Male",
     dob: tp?.dateOfBirth ? String(tp.dateOfBirth).split("T")[0] : undefined,
     addressLine: tp?.address || undefined,
@@ -752,13 +775,14 @@ function mapDbStaffToItem(u: any): StaffItem {
     portalStatus,
     portalUserId: u.id,
     portalEmail: u.email,
-    isTeachingFaculty,
+    isTeachingFaculty: isTeachingFacultyTitle(resolvedDesignation, assignedRole?.code || u.role || resolvedRoleName),
   };
 }
 
 function mapDbGuardianToItem(ga: any): GuardianItem {
   return {
     id: ga.id,
+    legacyGuardianId: ga.legacyGuardianId,
     guardianId: ga.guardianUniqueId || `GRD-${ga.id.slice(-4)}`,
     fullName: ga.fullName,
     relationship: (ga.relationship || "Father") as any,
@@ -769,7 +793,7 @@ function mapDbGuardianToItem(ga: any): GuardianItem {
     state: ga.state || "",
     postalCode: ga.postalCode || "",
     occupation: ga.occupation || "Guardian",
-    isEmergencyContact: true,
+    isEmergencyContact: Boolean(ga.isEmergencyContact),
     status: ga.isArchived ? "Archived" : "Active",
     studentIds: Array.isArray(ga.students) ? ga.students.map((s: any) => s.studentId || s.id) : [],
     createdAt: ga.createdAt ? String(ga.createdAt).split("T")[0] : new Date().toISOString().split("T")[0],
@@ -1422,13 +1446,13 @@ export function InstitutionProvider({
     try {
       setIsStudentsLoading(true);
       setStudentsError(null);
-      const pageSize = 500;
+      const pageSize = 100;
       let page = 1;
       let total = Number.POSITIVE_INFINITY;
       const collected: any[] = [];
       while (collected.length < total) {
         const res = await fetch(
-          `/api/admin/students?page=${page}&pageSize=${pageSize}&sort=createdAt&order=desc`,
+          `/api/admin/students?status=ALL&page=${page}&take=${pageSize}`,
           { credentials: "include" }
         );
         const json = await res.json();
@@ -1436,8 +1460,8 @@ export function InstitutionProvider({
           throw new Error(json.error || "Failed to load students.");
         }
         collected.push(...json.data);
-        total = typeof json.total === "number" ? json.total : collected.length;
-        if (json.data.length < pageSize) break;
+        total = typeof json.pagination?.total === "number" ? json.pagination.total : collected.length;
+        if (json.data.length === 0 || collected.length >= total) break;
         page += 1;
       }
       const mapped = collected.map(mapDbStudentToItem);
@@ -2247,6 +2271,30 @@ export function InstitutionProvider({
         saveState("guardians", updated);
         return updated;
       });
+
+      const guardian = guardians.find((item) => item.id === guardianId || item.guardianId === guardianId);
+      const student = students.find((item) => item.id === studentId || item.studentId === studentId);
+      if (guardian && student?.id) {
+        fetch("/api/admin/guardians", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "LINK_STUDENT",
+            guardianId: guardian.id,
+            relationship: guardian.relationship,
+            studentId: student.id,
+          }),
+        })
+          .then(async (response) => {
+            const result = await response.json();
+            if (!response.ok || !result.success) throw new Error(result.error || "Failed to persist guardian link.");
+          })
+          .catch((error) => {
+            console.warn("Guardian link could not be saved:", error instanceof Error ? error.message : "request failed");
+            void Promise.all([refreshGuardians(), refreshStudents()]);
+          });
+      }
     }
 
     return studentUpdated;
@@ -2274,6 +2322,19 @@ export function InstitutionProvider({
       saveState("guardians", updated);
       return updated;
     });
+
+    fetch(
+      `/api/admin/guardians?id=${encodeURIComponent(guardianId)}&studentId=${encodeURIComponent(studentId)}`,
+      { method: "DELETE", credentials: "include" }
+    )
+      .then(async (response) => {
+        const result = await response.json();
+        if (!response.ok || !result.success) throw new Error(result.error || "Failed to persist guardian unlink.");
+      })
+      .catch((error) => {
+        console.warn("Guardian unlink could not be saved:", error instanceof Error ? error.message : "request failed");
+        void Promise.all([refreshGuardians(), refreshStudents()]);
+      });
   };
 
   // =========================================================================
