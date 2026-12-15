@@ -56,6 +56,7 @@ export default function CommunicationPage() {
   const [isSending, setIsSending] = useState(false);
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
+  const [deliveryFilter, setDeliveryFilter] = useState<"ALL" | "HAS_DELIVERIES" | "HAS_READS">("ALL");
 
   // Broadcast form
   const [title, setTitle] = useState("");
@@ -126,15 +127,31 @@ export default function CommunicationPage() {
     let emergencyCount = 0;
     let totalRecipients = 0;
     let totalReads = 0;
+    let withDeliveriesCount = 0;
+    let withReadsCount = 0;
     for (const n of notifications) {
       if (n.category === "EMERGENCY") emergencyCount += 1;
-      const rec = typeof n.totalRecipients === "number" ? n.totalRecipients : Array.isArray(n.recipients) ? n.recipients.length : 0;
+      const rec =
+        typeof n.totalRecipients === "number"
+          ? n.totalRecipients
+          : Array.isArray(n.recipients)
+            ? n.recipients.length
+            : 0;
       const read = typeof n.readCount === "number" ? n.readCount : 0;
+      if (rec > 0) withDeliveriesCount += 1;
+      if (read > 0) withReadsCount += 1;
       totalRecipients += rec;
       totalReads += read;
     }
     const readRate = totalRecipients > 0 ? Math.round((totalReads / totalRecipients) * 100) : null;
-    return { emergencyCount, totalRecipients, totalReads, readRate };
+    return {
+      emergencyCount,
+      totalRecipients,
+      totalReads,
+      withDeliveriesCount,
+      withReadsCount,
+      readRate,
+    };
   }, [notifications]);
 
   const filteredNotifications = useMemo(() => {
@@ -146,6 +163,17 @@ export default function CommunicationPage() {
           ? n.category === "FINANCE" || n.category === "FEE_REMINDER"
           : n.category === categoryFilter);
       if (!catMatch) return false;
+
+      const rec =
+        typeof n.totalRecipients === "number"
+          ? n.totalRecipients
+          : Array.isArray(n.recipients)
+            ? n.recipients.length
+            : 0;
+      const read = typeof n.readCount === "number" ? n.readCount : 0;
+      if (deliveryFilter === "HAS_DELIVERIES" && rec <= 0) return false;
+      if (deliveryFilter === "HAS_READS" && read <= 0) return false;
+
       if (!q) return true;
       return (
         String(n.title || "").toLowerCase().includes(q) ||
@@ -153,7 +181,13 @@ export default function CommunicationPage() {
         String(n.audienceRole || "").toLowerCase().includes(q)
       );
     });
-  }, [notifications, categoryFilter, search]);
+  }, [notifications, categoryFilter, deliveryFilter, search]);
+
+  const clearAllFilters = () => {
+    setCategoryFilter("ALL");
+    setDeliveryFilter("ALL");
+    setSearch("");
+  };
 
   return (
     <div className="space-y-6">
@@ -232,7 +266,7 @@ export default function CommunicationPage() {
         </div>
       )}
 
-      {/* Communication KPI Summary Cards (backed strictly by actual circular & recipient records) */}
+      {/* Communication KPI Summary Cards (all four interactive & backed strictly by actual circular/recipient data) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <InteractiveSummaryCard
           label="Published Circulars"
@@ -240,8 +274,11 @@ export default function CommunicationPage() {
           description="Show all circular notices"
           icon={<Bell className="h-5 w-5" />}
           accent="navy"
-          selected={categoryFilter === "ALL"}
-          onClick={() => setCategoryFilter("ALL")}
+          selected={categoryFilter === "ALL" && deliveryFilter === "ALL"}
+          onClick={() => {
+            setCategoryFilter("ALL");
+            setDeliveryFilter("ALL");
+          }}
           ariaLabel="Show all published circulars"
           className="rounded-[6px]"
         />
@@ -261,9 +298,16 @@ export default function CommunicationPage() {
         <InteractiveSummaryCard
           label="Recipient Deliveries"
           value={loading ? "—" : metrics.totalRecipients}
-          description="Logged notification recipients"
+          description={`${metrics.withDeliveriesCount} circular(s) with recipients`}
           icon={<Users className="h-5 w-5" />}
           accent="teal"
+          selected={deliveryFilter === "HAS_DELIVERIES"}
+          onClick={() =>
+            setDeliveryFilter((prev) =>
+              prev === "HAS_DELIVERIES" ? "ALL" : "HAS_DELIVERIES"
+            )
+          }
+          ariaLabel="Filter circulars with logged recipient deliveries"
           className="rounded-[6px]"
         />
         <InteractiveSummaryCard
@@ -273,67 +317,93 @@ export default function CommunicationPage() {
             loading
               ? "Loading delivery telemetry"
               : metrics.readRate !== null
-                ? `${metrics.readRate}% acknowledged by recipients`
-                : "No recipient deliveries logged yet"
+                ? `${metrics.readRate}% across ${metrics.withReadsCount} circular(s)`
+                : "No recipient reads logged yet"
           }
           icon={<CheckCircle2 className="h-5 w-5" />}
           accent="green"
+          selected={deliveryFilter === "HAS_READS"}
+          onClick={() =>
+            setDeliveryFilter((prev) => (prev === "HAS_READS" ? "ALL" : "HAS_READS"))
+          }
+          ariaLabel="Filter circulars with actual read receipts"
           className="rounded-[6px]"
         />
       </div>
 
       {/* Filters & Search */}
       <Card className="rounded-[6px] border-[#E2E8F0]">
-        <CardContent className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="relative w-full lg:w-80">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#94A3B8]" />
-            <input
-              type="text"
-              placeholder="Search circular title, body, or audience..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full h-9 pl-9 pr-3 text-xs bg-white border border-[#CBD5E1] rounded-[6px] focus:outline-hidden focus:ring-1 focus:ring-[#123B5A]"
-            />
+        <CardContent className="p-4 space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="relative w-full lg:w-80">
+              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#94A3B8]" />
+              <input
+                type="text"
+                placeholder="Search circular title, body, or audience..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className="w-full h-9 pl-9 pr-3 text-xs bg-white border border-[#CBD5E1] rounded-[6px] focus:outline-hidden focus:ring-1 focus:ring-[#123B5A]"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 w-full lg:w-auto">
+              {CATEGORIES.map((cat) => {
+                const count =
+                  cat === "ALL"
+                    ? notifications.length
+                    : cat === "FINANCE"
+                      ? notifications.filter((n) => n.category === "FINANCE" || n.category === "FEE_REMINDER").length
+                      : notifications.filter((n) => n.category === cat).length;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    data-button-style="preserve"
+                    onClick={() => setCategoryFilter(cat)}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-[6px] transition-colors cursor-pointer ${
+                      categoryFilter === cat
+                        ? "bg-[#123B5A] text-white"
+                        : "bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]"
+                    }`}
+                  >
+                    {cat} ({count})
+                  </button>
+                );
+              })}
+              {(categoryFilter !== "ALL" || deliveryFilter !== "ALL" || search.trim() !== "") && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={clearAllFilters}
+                  className="rounded-[6px] text-xs"
+                >
+                  Clear Filters
+                </Button>
+              )}
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 w-full lg:w-auto">
-            {CATEGORIES.map((cat) => {
-              const count =
-                cat === "ALL"
-                  ? notifications.length
-                  : cat === "FINANCE"
-                    ? notifications.filter((n) => n.category === "FINANCE" || n.category === "FEE_REMINDER").length
-                    : notifications.filter((n) => n.category === cat).length;
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  data-button-style="preserve"
-                  onClick={() => setCategoryFilter(cat)}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-[6px] transition-colors cursor-pointer ${
-                    categoryFilter === cat
-                      ? "bg-[#123B5A] text-white"
-                      : "bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]"
-                  }`}
-                >
-                  {cat} ({count})
-                </button>
-              );
-            })}
-            {(categoryFilter !== "ALL" || search.trim() !== "") && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setCategoryFilter("ALL");
-                  setSearch("");
-                }}
-                className="rounded-[6px] text-xs"
+          {deliveryFilter !== "ALL" && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F1F5F9] text-xs">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[#123B5A]">
+                Active Card Filter:{" "}
+                <Badge variant="navy">
+                  {deliveryFilter === "HAS_DELIVERIES"
+                    ? "With Recipient Deliveries (> 0 sent)"
+                    : "With Read Receipts (> 0 read)"}
+                </Badge>
+              </span>
+              <button
+                type="button"
+                data-button-style="preserve"
+                onClick={() => setDeliveryFilter("ALL")}
+                className="text-xs font-semibold text-[#64748B] hover:text-[#123B5A] underline cursor-pointer"
               >
-                Clear Filters
-              </Button>
-            )}
-          </div>
+                Clear card filter
+              </button>
+            </div>
+          )}
         </CardContent>
       </Card>
 

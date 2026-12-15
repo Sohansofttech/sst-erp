@@ -258,6 +258,10 @@ test("Expenses page uses 3-row aligned filter grid, compact action buttons, and 
   assert.match(src, /id="exp-sort-by"/);
   assert.match(src, /id="exp-sort-dir"/);
 
+  assert.match(src, /role="tablist"/);
+  assert.match(src, /data-button-style="preserve"/);
+  assert.match(src, /overflow-x-hidden/);
+  assert.match(src, /rounded-\[6px\]/);
   assert.match(src, /Clear Filters/);
   assert.match(src, /Manage Categories/);
   assert.match(src, /Manage Vendors/);
@@ -365,6 +369,10 @@ test("Six admin UI pages use rectangular InteractiveSummaryCard, honest live met
   assert.match(commSrc, /totalRecipients/);
   assert.match(commSrc, /readCount/);
   assert.match(commSrc, /setCategoryFilter\("ALL"\)/);
+  assert.match(commSrc, /"HAS_DELIVERIES"/);
+  assert.match(commSrc, /"HAS_READS"/);
+  assert.match(commSrc, /clearAllFilters/);
+  assert.match(commSrc, /Clear card filter/);
   assert.match(commSrc, /categoryFilter === "FINANCE"[\s\S]*FEE_REMINDER/);
 
   // 3. Grievances & Feedback (/admin/feedback)
