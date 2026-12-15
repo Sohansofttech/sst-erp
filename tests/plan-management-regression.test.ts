@@ -26,16 +26,20 @@ function loadModule(path: string, stubs: Record<string, unknown>) {
 
 function harness() {
   const writes: Record<string, unknown>[] = [];
+  let cacheInvalidations = 0;
   let stored: Record<string, unknown> = {
-    id, price: 100, currency: "INR", billingCycle: "MONTHLY", customCycleDays: null,
+    id, code: "BASIC", price: 100, currency: "INR", billingCycle: "MONTHLY", customCycleDays: null,
     studentLimit: 50, maxUsers: 7, storageLimitMb: null, archivedAt: null,
     _count: { subscriptions: 1 },
   };
   const tx = {
-    $queryRaw: async () => [],
+    $queryRaw: async () => [{ id, archivedAt: null }],
     platformFeature: { count: async () => 0 },
+    platformInstitution: { findUnique: async () => ({ id, name: "Institution", type: "SCHOOL" }) },
+    platformSetting: { findUnique: async () => null },
     subscriptionPlan: {
-      findFirst: async () => stored,
+      findFirst: async ({ where }: { where?: { code?: { notIn?: string[] } } } = {}) =>
+        where?.code?.notIn?.includes(String(stored.code)) ? null : stored,
       create: async ({ data }: { data: Record<string, unknown> }) => { writes.push(data); stored = { ...stored, ...data }; return { id }; },
       update: async ({ data }: { data: Record<string, unknown> }) => { writes.push(data); stored = { ...stored, ...data }; return { id }; },
     },
@@ -48,11 +52,15 @@ function harness() {
     subscriptionPlan: { findUnique: async () => stored },
   };
   const common = {
-    "@prisma/client": { Prisma: { PrismaClientKnownRequestError: class extends Error {} } },
+    "@prisma/client": { Prisma: { PrismaClientKnownRequestError: class extends Error {}, TransactionIsolationLevel: { Serializable: "Serializable" } } },
     "next/cache": { revalidatePath: () => {} },
     "@/lib/super-admin/prisma": { prisma },
     "@/lib/super-admin/require-super-admin": { requireSuperAdmin: async () => ({ id }) },
     "@/lib/institution-type-config": {},
+    "@/lib/subscriptions/plan-availability": {
+      availablePlanCodeFilter: () => ({ code: { notIn: ["AIT2026", "AIT2027"] } }),
+    },
+    "@/lib/subscriptions/management-data": { invalidatePlanCatalogueCache: () => { cacheInvalidations += 1; } },
   };
   const management = loadModule("app/subscriptions/actions.ts", {
     ...common,
@@ -64,7 +72,7 @@ function harness() {
     "@/lib/billing/subscription-plan": planHelpers,
     "@/app/subscriptions/actions": {},
   });
-  return { writes, management, superAdmin, getStored: () => stored };
+  return { writes, management, superAdmin, getStored: () => stored, setStored: (value: Record<string, unknown>) => { stored = value; }, getCacheInvalidations: () => cacheInvalidations };
 }
 
 const input = {
@@ -102,6 +110,26 @@ test("management create and edit persist student limit and types without writing
   assert.equal(invalid.success, false);
 });
 
+test("institution subscription assignment rejects the internal test plan code", async () => {
+  const h = harness();
+  h.setStored({ ...h.getStored(), code: "AIT2026", name: "Aarohan Institute of Technology (TEST)" });
+
+  const result = await h.management.manageInstitutionSubscription({
+    institutionId: id,
+    subscriptionId: null,
+    action: "assign",
+    planId: id,
+  } as never) as { success?: boolean; message?: string };
+
+  assert.equal(result.success, false);
+  assert.match(result.message ?? "", /active plan/i);
+
+  const formData = new FormData();
+  formData.set("institutionId", id);
+  formData.set("planId", id);
+  await assert.rejects(h.superAdmin.createInstitutionSubscription(formData as never), /selected plan is not active/i);
+});
+
 test("super admin forms persist student limit and types without rewriting legacy values", async () => {
   const h = harness();
   await h.superAdmin.createPlan(form() as never);
@@ -118,6 +146,16 @@ test("super admin forms persist student limit and types without rewriting legacy
   update.set("studentLimit", "51");
   await assert.rejects(h.superAdmin.updatePlan(update as never), /existing subscription terms/);
   assert.equal(h.writes.length, 2);
+});
+
+test("plan availability changes invalidate the Subscription Center catalogue cache", async () => {
+  const h = harness();
+  const formData = new FormData();
+  formData.set("id", id);
+  formData.set("active", "false");
+  await h.superAdmin.setPlanActive(formData as never);
+  assert.equal(h.getCacheInvalidations(), 1);
+  assert.equal(h.getStored().isActive, false);
 });
 
 test("plan API forwards compatible types and rejects invalid types", async () => {

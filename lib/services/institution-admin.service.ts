@@ -1,6 +1,7 @@
 import crypto from "crypto";
-import type { GuardianRelationship } from "@prisma/client";
+import type { GuardianRelationship, Prisma } from "@prisma/client";
 import db from "@/lib/db";
+import { measureInstitutionAdminDashboardOperation } from "./institution-admin-performance";
 import { sendAnnouncementNotification, sendPasswordSetupInvitation, sendRoleCredentialInvitation, getAppBaseUrl, getRolePortalLoginUrl } from "./email.service";
 import { sendNotification, notifyStudentAndParents, notifyAdmissionApplicant, notifyTransportAssignment, notifySubjectAllocation } from "./notification.service";
 import { signPasswordSetupToken } from "@/lib/auth/jwt";
@@ -171,7 +172,8 @@ export async function recordAuditLog(
     entityId?: string | null;
     oldValuesJson?: string | null;
     newValuesJson?: string | null;
-  }
+  },
+  options: { actorAlreadyValidated?: boolean } = {}
 ) {
   try {
     const id = crypto.randomUUID();
@@ -179,7 +181,7 @@ export async function recordAuditLog(
     let effectiveUserId = data.userId && isValidUuid(data.userId) ? data.userId : null;
 
     // Verify foreign keys concurrently to prevent constraint violations that abort transactions
-    if (client.user && (effectiveActorUserId || effectiveUserId)) {
+    if (!options.actorAlreadyValidated && client.user && (effectiveActorUserId || effectiveUserId)) {
       try {
         const [actorExists, userExists] = await Promise.all([
           effectiveActorUserId
@@ -226,7 +228,10 @@ export async function recordAuditLog(
 // ----------------------------------------------------------------------------
 // 0. DASHBOARD & SYSTEM OVERVIEW
 // ----------------------------------------------------------------------------
-export async function getDashboardMetrics(institutionId: string) {
+export async function getDashboardMetrics(
+  institutionId: string,
+  correlationId = crypto.randomUUID(),
+) {
   try {
     // 1. Real Student Counts (raw SQL avoids Prisma StudentStatus enum casting error)
     // 1. Run independent metrics queries concurrently via Promise.allSettled
@@ -249,49 +254,49 @@ export async function getDashboardMetrics(institutionId: string) {
       auditRes,
       subRes,
     ] = await Promise.allSettled([
-      db.$queryRaw`
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.students", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count,
                COUNT(*) FILTER (WHERE status = 'ACTIVE' OR status IS NULL)::int as active_count,
                COUNT(*) FILTER (WHERE "createdAt" >= NOW() - INTERVAL '30 days')::int as current_term_count,
                COUNT(*) FILTER (WHERE "createdAt" < NOW() - INTERVAL '30 days')::int as prior_term_count
         FROM students
         WHERE "institutionId" = ${institutionId}
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.staff", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count
         FROM users
         WHERE "institutionId" = ${institutionId}
           AND role IN ('TEACHER', 'ADMIN', 'STAFF')
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.courses", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count
         FROM courses
         WHERE "institutionId" = ${institutionId}
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.departments", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(DISTINCT d)::int as count
         FROM (
           SELECT department as d FROM courses WHERE "institutionId" = ${institutionId} AND department IS NOT NULL AND department != ''
           UNION
           SELECT department as d FROM teachers WHERE "institutionId" = ${institutionId} AND department IS NOT NULL AND department != ''
         ) depts
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.pending_admissions", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count
         FROM admission_applications
         WHERE "institutionId" = ${institutionId} AND status = 'SUBMITTED'
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_payments", "database_client_call", () => db.$queryRaw`
         SELECT COALESCE(SUM(amount), 0)::float as total
         FROM fee_payments
         WHERE "institutionId" = ${institutionId} AND status = 'SUCCESS'
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_invoice_total", "database_client_call", () => db.$queryRaw`
         SELECT COALESCE(SUM("paidAmount"), 0)::float as total_paid
         FROM fee_invoices
         WHERE "institutionId" = ${institutionId}
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_invoice_breakdown", "database_client_call", () => db.$queryRaw`
         SELECT
           COALESCE(SUM("totalAmount"), 0)::float as total_invoiced,
           COALESCE(SUM("paidAmount"), 0)::float as total_collected,
@@ -299,8 +304,8 @@ export async function getDashboardMetrics(institutionId: string) {
           COALESCE(SUM("outstandingAmount") FILTER (WHERE status = 'OVERDUE' OR (status != 'PAID' AND "dueDate" < NOW())), 0)::float as overdue_due
         FROM fee_invoices
         WHERE "institutionId" = ${institutionId}
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.attendance", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as total_records,
                COUNT(*) FILTER (WHERE UPPER(status) IN ('PRESENT', 'LATE', 'ON_DUTY', 'HALF_DAY', 'ABSENT'))::int as countable,
                (
@@ -311,34 +316,34 @@ export async function getDashboardMetrics(institutionId: string) {
                COUNT(*) FILTER (WHERE UPPER(status) IN ('EXCUSED', 'ON_LEAVE'))::int as excused_count
         FROM attendance_records
         WHERE "institutionId" = ${institutionId}
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.pending_approvals", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count
         FROM approval_requests
         WHERE "institutionId" = ${institutionId} AND status = 'PENDING'
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.events", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count
         FROM events
         WHERE "institutionId" = ${institutionId}
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.academic_year", "database_client_call", () => db.$queryRaw`
         SELECT id, name, "startDate", "endDate", "isCurrent"
         FROM academic_years
         WHERE "institutionId" = ${institutionId} AND "isCurrent" = true
         LIMIT 1
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.hostel_allocations", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count
         FROM hostel_allocations
         WHERE "institutionId" = ${institutionId}
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.transport_allocations", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count
         FROM transport_allocations
         WHERE "institutionId" = ${institutionId}
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.admission_breakdown", "database_client_call", () => db.$queryRaw`
         SELECT
           COUNT(*)::int as total,
           COUNT(*) FILTER (WHERE status = 'SUBMITTED')::int as submitted,
@@ -346,17 +351,26 @@ export async function getDashboardMetrics(institutionId: string) {
           COUNT(*) FILTER (WHERE status = 'ENROLLED' OR "convertedStudentId" IS NOT NULL)::int as enrolled
         FROM admission_applications
         WHERE "institutionId" = ${institutionId}
-      `,
-      getAuditLogs(institutionId, 8).catch((err) => {
+      `),
+      measureInstitutionAdminDashboardOperation(
+        correlationId,
+        "dashboard.metrics.audit_logs",
+        "dashboard_task",
+        () => getAuditLogs(institutionId, 8),
+      ).catch((err) => {
         console.warn("Recent activities fallback:", err?.message);
         return [] as any[];
       }),
-      import("@/lib/services/subscription.service")
-        .then((m) => m.getInstitutionSubscriptionStatus(institutionId))
-        .catch((err) => {
-          console.warn("Could not load subscription status for dashboard:", err?.message);
-          return null;
-        }),
+      measureInstitutionAdminDashboardOperation(
+        correlationId,
+        "dashboard.metrics.subscription_status",
+        "dashboard_task",
+        () => import("@/lib/services/subscription.service")
+          .then((m) => m.getInstitutionSubscriptionStatus(institutionId)),
+      ).catch((err) => {
+        console.warn("Could not load subscription status for dashboard:", err?.message);
+        return null;
+      }),
     ]);
 
     let studentsCount = 0;
@@ -4672,14 +4686,18 @@ export async function getTimetableSlots(institutionId: string, sectionId?: strin
 export async function createTimetableSlot(
   institutionId: string,
   data: {
+    academicYearId?: string;
+    academicTermId?: string;
     sectionId?: string;
     section?: string;
     subjectId: string;
     teacherId?: string;
+    periodConfigId?: string;
     dayOfWeek: any;
     startTime: string;
     endTime: string;
     roomNumber: string;
+    remarks?: string;
     courseId?: string;
     semester?: number;
   }
@@ -4708,9 +4726,12 @@ export async function createTimetableSlot(
   }
 
   const slotId = crypto.randomUUID();
+  const validAcademicYearId = isUuid(data.academicYearId) ? data.academicYearId : null;
+  const validAcademicTermId = isUuid(data.academicTermId) ? data.academicTermId : null;
   const validSectionId = isUuid(data.sectionId) ? data.sectionId : null;
   const validCourseId = isUuid(courseId) ? courseId : null;
   const validTeacherId = data.teacherId && isUuid(data.teacherId) ? data.teacherId : null;
+  const validPeriodConfigId = isUuid(data.periodConfigId) ? data.periodConfigId : null;
   const validSubjectId = isUuid(data.subjectId) ? data.subjectId : null;
 
   if (!validSubjectId) {
@@ -4719,21 +4740,26 @@ export async function createTimetableSlot(
 
   await db.$executeRaw`
     INSERT INTO timetable_slots (
-      id, "institutionId", "courseId", semester, section, "sectionId", "subjectId", "teacherId", "dayOfWeek", "startTime", "endTime", "roomNumber", status, "createdAt"
+      id, "institutionId", "academicYearId", "academicTermId", "courseId", semester, section, "sectionId", "subjectId", "teacherId", "periodConfigId", "dayOfWeek", "startTime", "endTime", "roomNumber", status, remarks, "createdAt", "updatedAt"
     ) VALUES (
       ${slotId},
       ${institutionId},
+      ${validAcademicYearId},
+      ${validAcademicTermId},
       ${validCourseId},
       ${semester || 1},
       ${section},
       ${validSectionId},
       ${validSubjectId},
       ${validTeacherId},
+      ${validPeriodConfigId},
       ${data.dayOfWeek}::"DayOfWeek",
       ${data.startTime},
       ${data.endTime},
       ${data.roomNumber || null},
       'ACTIVE',
+      ${data.remarks || null},
+      NOW(),
       NOW()
     )
   `;
@@ -6314,17 +6340,24 @@ export async function recordFeePayment(
     referenceDate?: string | Date;
     referenceBank?: string;
     paymentSource?: string;
-  }
+    receiptNumberOverride?: string;
+    pdfUrlOverride?: string | null;
+    collectedByNameOverride?: string | null;
+    particularsJson?: Record<string, unknown>;
+    gatewayOrderIdOverride?: string | null;
+    verifiedAt?: string | Date;
+    suppressNotifications?: boolean;
+  },
+  options?: { tx?: Prisma.TransactionClient; preloadedInvoice?: any; invoiceLocked?: boolean; transactionRefPrevalidated?: boolean; auditActorAlreadyValidated?: boolean }
 ) {
   if (!data.invoiceId) {
     throw new Error("Invoice ID is required to record a fee payment.");
   }
 
-  try {
-    return await db.$transaction(async (tx) => {
+  const runInTx = async (tx: Prisma.TransactionClient) => {
       const caps = await detectFeeSchemaCapabilities(tx);
-      await lockFeeInvoiceForUpdate(tx, data.invoiceId, institutionId);
-      const invoice = await tx.feeInvoice.findFirst({
+      if (!options?.invoiceLocked) await lockFeeInvoiceForUpdate(tx, data.invoiceId, institutionId);
+      const invoice = options?.preloadedInvoice ?? await tx.feeInvoice.findFirst({
         where: { id: data.invoiceId, institutionId },
         // Legacy-safe explicit select (see getFeeInvoices for rationale).
         select: {
@@ -6396,12 +6429,14 @@ export async function recordFeePayment(
         throw new Error(`Invoice ${invoice.invoiceNumber || data.invoiceId} is already fully settled.`);
       }
 
-      const collectorName = await resolveFeeActorDisplayName(
-        tx,
-        institutionId,
-        data.actorUserId,
-        data.actorDisplayName
-      );
+      const collectorName =
+        sanitizeFeeActorDisplayName(data.collectedByNameOverride) ??
+        (await resolveFeeActorDisplayName(
+          tx,
+          institutionId,
+          data.actorUserId,
+          data.actorDisplayName
+        ));
 
       const validated = validateOfflinePaymentInput({
         paymentMethod: data.paymentMethod,
@@ -6420,7 +6455,7 @@ export async function recordFeePayment(
         validated.transactionRef ||
         `${validated.channel || "OFFLINE"}-${Date.now()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
 
-      const existingTx = await tx.feePayment.findFirst({
+      const existingTx = options?.transactionRefPrevalidated ? null : await tx.feePayment.findFirst({
         where: { transactionRef: finalTransactionRef, institutionId },
         select: LEGACY_FEE_PAYMENT_SELECT,
       });
@@ -6451,6 +6486,18 @@ export async function recordFeePayment(
 
       const paymentDate = data.paymentDate ? new Date(data.paymentDate) : new Date();
       const referenceDate = data.referenceDate ? new Date(data.referenceDate) : null;
+      const verifiedAtValue = isPendingVerification
+        ? null
+        : data.verifiedAt
+          ? new Date(data.verifiedAt)
+          : new Date();
+      const mergedParticulars =
+        data.particularsJson || (data.methodDetails && Object.keys(data.methodDetails).length > 0)
+          ? {
+              ...(data.methodDetails || {}),
+              ...(data.particularsJson || {}),
+            }
+          : undefined;
 
       // Only write the Stage-1 columns when the additive migration is applied.
       // On legacy databases these fields do not exist and Prisma would emit
@@ -6461,13 +6508,10 @@ export async function recordFeePayment(
             referenceDate,
             referenceBank: data.referenceBank || data.methodDetails?.bankName || null,
             paymentSource: data.paymentSource || "FEE_ENTRY",
-            collectedByUserId: data.actorUserId || null,
+            collectedByUserId: data.collectedByNameOverride ? null : (data.actorUserId || null),
             collectedByName: collectorName,
             remarks: data.remarks || null,
-            particularsJson:
-              data.methodDetails && Object.keys(data.methodDetails).length > 0
-                ? (data.methodDetails as any)
-                : undefined,
+            particularsJson: mergedParticulars as any,
           }
         : {};
 
@@ -6479,10 +6523,10 @@ export async function recordFeePayment(
           amount: data.amount,
           paymentMethod: validated.normalizedMethod,
           transactionRef: finalTransactionRef,
-          gatewayOrderId: data.idempotencyKey || null,
+          gatewayOrderId: data.idempotencyKey || data.gatewayOrderIdOverride || null,
           status: isPendingVerification ? "PENDING" : "SUCCESS",
           backendVerified: !isPendingVerification,
-          verifiedAt: isPendingVerification ? null : new Date(),
+          verifiedAt: verifiedAtValue,
           ...extendedPaymentFields,
         },
         // Keep the RETURNING clause legacy-safe even when the extended columns
@@ -6535,6 +6579,9 @@ export async function recordFeePayment(
         paymentMode: validated.normalizedMethod,
         issuedAt: paymentDate,
         generatedByName: collectorName,
+        receiptNumberOverride: data.receiptNumberOverride,
+        pdfUrlOverride: data.pdfUrlOverride,
+        paymentKnownNew: true,
       });
 
       const totalPaise = Math.round(Number(invoice.totalAmount) * 100);
@@ -6583,7 +6630,7 @@ export async function recordFeePayment(
             cashierUserId: data.actorUserId || null,
             generatedByName: collectorName,
           }),
-        });
+        }, { actorAlreadyValidated: options?.auditActorAlreadyValidated });
       }
 
       return {
@@ -6598,34 +6645,39 @@ export async function recordFeePayment(
         collectorName,
         alreadyProcessed: false,
       };
-    }).then(async (result) => {
-      if (!result.alreadyProcessed && result.status === "SUCCESS" && result.receipt) {
-        try {
-          await notifyStudentAndParents({
-            institutionId,
-            studentIds: [result.studentId],
-            title: `Fee Payment Confirmed: ${result.receipt.receiptNumber}`,
-            message: `Payment of ₹${Number(data.amount).toLocaleString("en-IN")} for ${result.invoiceTitle} (${data.paymentMethod}) has been recorded. Receipt ${result.receipt.receiptNumber} generated.`,
-            category: "FEE",
-          });
-        } catch (notifyErr) {
-          console.warn("[recordFeePayment] Notification dispatch warning:", notifyErr);
-        }
+  };
+
+  try {
+    const result = options?.tx
+      ? await runInTx(options.tx)
+      : await db.$transaction(runInTx);
+
+    if (!data.suppressNotifications && !result.alreadyProcessed && result.status === "SUCCESS" && result.receipt) {
+      try {
+        await notifyStudentAndParents({
+          institutionId,
+          studentIds: [result.studentId],
+          title: `Fee Payment Confirmed: ${result.receipt.receiptNumber}`,
+          message: `Payment of ₹${Number(data.amount).toLocaleString("en-IN")} for ${result.invoiceTitle} (${data.paymentMethod}) has been recorded. Receipt ${result.receipt.receiptNumber} generated.`,
+          category: "FEE",
+        });
+      } catch (notifyErr) {
+        console.warn("[recordFeePayment] Notification dispatch warning:", notifyErr);
       }
-      return {
-        payment: result.payment,
-        receipt: result.receipt,
-        status: result.status,
-        alreadyProcessed: result.alreadyProcessed,
-        studentId: result.studentId,
-        invoiceTitle: result.invoiceTitle,
-        previousPaid: result.previousPaid,
-        remainingBalance: result.remainingBalance,
-        invoiceNumber: result.invoiceNumber,
-        collectorName: result.collectorName,
-        cashierUserId: data.actorUserId || null,
-      };
-    });
+    }
+    return {
+      payment: result.payment,
+      receipt: result.receipt,
+      status: result.status,
+      alreadyProcessed: result.alreadyProcessed,
+      studentId: result.studentId,
+      invoiceTitle: result.invoiceTitle,
+      previousPaid: result.previousPaid,
+      remainingBalance: result.remainingBalance,
+      invoiceNumber: result.invoiceNumber,
+      collectorName: result.collectorName,
+      cashierUserId: data.actorUserId || null,
+    };
   } catch (err: any) {
     if (err?.code === "P2002") {
       throw new Error(`Duplicate payment transaction reference: ${data.transactionRef} has already been recorded.`);
@@ -12069,11 +12121,7 @@ export async function getAuditLogs(institutionId: string, take = 50, page = 1) {
         action,
         "entityType" as "tableName",
         "entityId" as "recordId",
-        "createdAt",
-        "actorUserId"::text as "userId",
-        "oldValuesJson"::text as "oldValuesJson",
-        "newValuesJson"::text as "newValuesJson",
-        "ipAddress"
+        "createdAt"
       FROM audit_logs
       WHERE "institutionId"::text = ${institutionId}
       UNION ALL
@@ -12082,11 +12130,7 @@ export async function getAuditLogs(institutionId: string, take = 50, page = 1) {
         action,
         entity as "tableName",
         "entityId" as "recordId",
-        "createdAt",
-        "userId"::text as "userId",
-        NULL::text as "oldValuesJson",
-        metadata::text as "newValuesJson",
-        "ipAddress"
+        "createdAt"
       FROM "AuditLog"
       WHERE "institutionId"::text = ${institutionId}
       ORDER BY "createdAt" DESC, id DESC

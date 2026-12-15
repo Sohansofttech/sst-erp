@@ -4,6 +4,10 @@ import { useMemo, useState } from "react";
 import Link from "next/link";
 import { Activity, ArrowUpRight, BarChart3, Building2, CreditCard, Database, GraduationCap, Layers3, Users } from "lucide-react";
 import type { DashboardSummary } from "@/lib/super-admin/dashboard";
+import {
+  filterSubscriptionDistribution,
+  toggleSubscriptionDistributionSelection,
+} from "@/lib/super-admin/subscription-distribution";
 
 const numberFormat = new Intl.NumberFormat("en-IN");
 const palette = ["#12365a", "#f5a623", "#2563eb", "#16a34a", "#7c3aed", "#0f766e", "#dc2626"];
@@ -195,45 +199,78 @@ function AreaChart({ data, currency }: { data: DashboardSummary["timeline"]; cur
   );
 }
 
-function DonutChart({ items, emptyMessage = "No data is available." }: { items: { label: string; value: number }[]; emptyMessage?: string }) {
+function DonutChart({
+  items,
+  emptyMessage = "No data is available.",
+  selectedItem = null,
+  onSelectItem,
+}: {
+  items: { label: string; value: number }[];
+  emptyMessage?: string;
+  selectedItem?: string | null;
+  onSelectItem?: (label: string | null) => void;
+}) {
   const [hidden, setHidden] = useState<string[]>([]);
-  const visible = items.filter((item) => !hidden.includes(item.label));
+  const visible = onSelectItem
+    ? filterSubscriptionDistribution(items, selectedItem)
+    : items.filter((item) => !hidden.includes(item.label));
   const total = visible.reduce((sum, item) => sum + item.value, 0);
-  if (items.length === 0 || total === 0) return <div className="sa-chart-empty">{emptyMessage}</div>;
+  const selectedPlanHasNoRecords = Boolean(onSelectItem && selectedItem !== null && total === 0);
+  if (items.length === 0 || (total === 0 && !selectedPlanHasNoRecords)) {
+    return <div className="sa-chart-empty">{emptyMessage}</div>;
+  }
+
   const stops = visible.reduce<{ cursor: number; values: string[] }>(
-    (result, item, index) => {
+    (result, item) => {
       const start = result.cursor;
       const cursor = start + (item.value / total) * 360;
-      result.values.push(`${palette[index % palette.length]} ${start}deg ${cursor}deg`);
+      result.values.push(`${palette[items.indexOf(item) % palette.length]} ${start}deg ${cursor}deg`);
       return { cursor, values: result.values };
     },
     { cursor: 0, values: [] }
   ).values;
   return (
     <div className="sa-donut-layout">
-      <div className="sa-donut" style={{ background: `conic-gradient(${stops.join(", ")})` }}>
+      <div
+        className="sa-donut"
+        style={{
+          background: total === 0 ? "#e2e8f0" : `conic-gradient(${stops.join(", ")})`,
+        }}
+      >
         <div>
           <strong>{formatNumber(total)}</strong>
           <span>records</span>
         </div>
       </div>
       <div className="sa-chart-legend sa-chart-legend-stack">
-        {items.map((item, index) => (
-          <button
-            type="button"
-            className={`sa-legend-button ${hidden.includes(item.label) ? "" : "is-visible"}`}
-            key={item.label}
-            onClick={() =>
-              setHidden((current) =>
-                current.includes(item.label) ? current.filter((value) => value !== item.label) : [...current, item.label]
-              )
-            }
-          >
-            <i style={{ background: palette[index % palette.length] }} />
-            <span>{item.label}</span>
-            <strong>{formatNumber(item.value)}</strong>
-          </button>
-        ))}
+        {items.map((item, index) => {
+          const isSelected = Boolean(onSelectItem && selectedItem === item.label);
+          const isVisible = onSelectItem
+            ? selectedItem === null || isSelected
+            : !hidden.includes(item.label);
+
+          return (
+            <button
+              type="button"
+              className={`sa-legend-button ${isVisible ? "is-visible" : ""} ${isSelected ? "is-selected" : ""}`}
+              key={item.label}
+              aria-pressed={onSelectItem ? isSelected : isVisible}
+              onClick={() => {
+                if (onSelectItem) {
+                  onSelectItem(toggleSubscriptionDistributionSelection(selectedItem, item.label));
+                  return;
+                }
+                setHidden((current) =>
+                  current.includes(item.label) ? current.filter((value) => value !== item.label) : [...current, item.label]
+                );
+              }}
+            >
+              <i style={{ background: palette[index % palette.length] }} />
+              <span>{item.label}</span>
+              <strong>{formatNumber(item.value)}</strong>
+            </button>
+          );
+        })}
       </div>
     </div>
   );
@@ -282,6 +319,10 @@ function Funnel({ items }: { items: { label: string; value: number }[] }) {
 
 export function DashboardAnalytics({ summary, isRefreshing = false }: { summary: DashboardSummary; isRefreshing?: boolean }) {
   const [revenueTab, setRevenueTab] = useState<"trend" | "plans">("trend");
+  const [selectedSubscriptionPlan, setSelectedSubscriptionPlan] = useState<string | null>(null);
+  const subscriptionEmptyMessage = selectedSubscriptionPlan
+    ? `No active ${selectedSubscriptionPlan} subscriptions are available.`
+    : "No active subscriptions are available.";
   const usage = useMemo(
     () =>
       summary.usageByInstitution
@@ -319,7 +360,12 @@ export function DashboardAnalytics({ summary, isRefreshing = false }: { summary:
             </div>
             <CreditCard size={19} aria-hidden="true" />
           </div>
-          <DonutChart items={summary.subscriptionDistribution} emptyMessage="No active subscriptions are available." />
+          <DonutChart
+            items={summary.subscriptionDistribution}
+            emptyMessage={subscriptionEmptyMessage}
+            selectedItem={selectedSubscriptionPlan}
+            onSelectItem={setSelectedSubscriptionPlan}
+          />
         </article>
       </section>
 

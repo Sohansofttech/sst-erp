@@ -29,11 +29,15 @@ import type {
   ClassAllocation,
   CreateAnnouncementInput,
   CreateAssignmentInput,
+  UpdateAssignmentInput,
   CreateInternalAssessmentInput,
+  UpdateInternalAssessmentInput,
   CreateLearningMaterialInput,
+  UpdateLearningMaterialInput,
   CreateLogBookEntryInput,
   CreateMentoringSessionInput,
   CreateQuizInput,
+  UpdateQuizInput,
   CreateTeacherLeaveInput,
   DepartmentFacultyLoad,
   DepartmentFacultySchedule,
@@ -68,15 +72,22 @@ import type {
   StudentStandingEntry,
   SubjectAllocation,
   SubmitAttendanceInput,
+  TeacherAcademicResponsibility,
+  TeacherOwnPresence,
   TeacherDashboardData,
+  TeacherActivityEvent,
   TeacherLeaveRequest,
   TeacherProfile,
+  UploadTeacherDocumentInput,
+  TimetableDay,
   TimetableSlot,
 } from "@/types/teacher"
+import { FEE_REPORTING_TIMEZONE, getReportingDateString } from "@/lib/fees/day-boundary"
 import { prisma } from "@/lib/prisma"
 import {
   getTeacherSession,
   getTeacherSessionToken,
+  invalidateTeacherSessionCache,
   verifyTeacherSession,
   TeacherAuthError,
   resolveInstitution as resolveDbInstitution,
@@ -130,7 +141,7 @@ const teacherCache = new Map<string, { data: ResolvedTeacher; timestamp: number 
 const inFlightResolutions = new Map<string, Promise<ResolvedTeacher>>()
 const ayMetaCache = new Map<string, { id: string; name: string; startDate: Date; endDate: Date; timestamp: number }>()
 
-const SERVICE_CACHE_TTL_MS = 15_000
+const SERVICE_CACHE_TTL_MS = 45_000
 const teacherSlotsCache = new Map<string, { data: any[]; timestamp: number }>()
 const classAllocCache = new Map<string, { data: ClassAllocation[]; timestamp: number }>()
 const inFlightClassAlloc = new Map<string, Promise<ClassAllocation[]>>()
@@ -173,6 +184,7 @@ interface TeacherRequestScope {
   resolvedSectionId?: string
   sectionRosters?: Map<string, StudentRosterItem[]>
   sectionAttendancePool?: {
+    pairs: Set<string>
     students: Array<{
       id: string
       rollNumber: string
@@ -190,6 +202,7 @@ interface TeacherRequestScope {
     }>
   }
   sectionAttendancePoolPromise?: Promise<{
+    pairs: Set<string>
     students: Array<{
       id: string
       rollNumber: string
@@ -709,20 +722,80 @@ async function getScopedTeacherSlots(teacherId: string, institutionId: string): 
 
   // Fetch slots + subject + course in a single roundtrip
   const fetchPromise = (async () => {
-    const slots = await prisma.timetable_slots.findMany({
-      where: {
-        teacherId,
-        institutionId,
-      },
-      include: {
-        subject: {
-          include: {
-            course: { select: { id: true, name: true } },
-          },
+    const teacherRecord = await prisma.teachers.findFirst({
+      where: { id: teacherId, institutionId },
+      select: { userId: true },
+    }).catch(() => null)
+    const linkedStaff = teacherRecord?.userId
+      ? await prisma.staff.findFirst({
+          where: { institutionId, userId: teacherRecord.userId },
+          select: { id: true },
+        }).catch(() => null)
+      : null
+    const slotWhere = {
+      institutionId,
+      OR: [{ teacherId }, ...(linkedStaff?.id ? [{ staffId: linkedStaff.id }] : [])],
+    }
+    const baseSlotIncludes = {
+      subject: {
+        include: {
+          course: { select: { id: true, name: true } },
         },
       },
-      orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
-    })
+      sectionRel: {
+        select: { id: true, name: true, classId: true, class: { select: { name: true } } },
+      },
+    }
+    const minimalSlotIncludes = {
+      subject: {
+        include: {
+          course: { select: { id: true, name: true } },
+        },
+      },
+    }
+    let slots: any[]
+    if (!isUuid(institutionId)) {
+      slots = await prisma.timetable_slots.findMany({
+        where: slotWhere,
+        include: minimalSlotIncludes,
+        orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+      })
+    } else {
+      try {
+        slots = await prisma.timetable_slots.findMany({
+          where: slotWhere,
+          include: {
+            ...baseSlotIncludes,
+            periodConfig: {
+              select: { periodNumber: true, name: true, type: true, isBreak: true, startTime: true, endTime: true },
+            },
+          },
+          orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+        })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (!/public\.(PeriodConfig|Section|Class)|table .*(PeriodConfig|Section|Class).*does not exist|invalid input syntax for type uuid/i.test(message)) {
+          throw error
+        }
+
+        // Older development databases may have timetable slots without optional
+        // PeriodConfig / Section / Class tables. Retry without those optional joins.
+        console.warn("[getScopedTeacherSlots] Optional timetable relation unavailable; loading slots from base fields.")
+        try {
+          slots = await prisma.timetable_slots.findMany({
+            where: slotWhere,
+            include: baseSlotIncludes,
+            orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+          })
+        } catch {
+          slots = await prisma.timetable_slots.findMany({
+            where: slotWhere,
+            include: minimalSlotIncludes,
+            orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+          })
+        }
+      }
+    }
 
     setBoundedMap(
       teacherSlotsCache,
@@ -890,7 +963,7 @@ export async function getTeacherDashboard(
   const now = Date.now()
 
   const cached = dashboardCache.get(cacheKey)
-  if (cached && now - cached.timestamp < 15_000) {
+  if (cached && now - cached.timestamp < SERVICE_CACHE_TTL_MS) {
     return clone(cached.data)
   }
 
@@ -913,7 +986,6 @@ export async function getTeacherDashboard(
       const targetYearId = academicYearId ?? currentAY?.id
 
       const [
-        liveProfile,
         liveClassAllocations,
         liveSubjectAllocations,
         liveTimetable,
@@ -924,7 +996,6 @@ export async function getTeacherDashboard(
         liveStudentLeaves,
         liveAttendanceSessions,
       ] = await Promise.all([
-        getTeacherProfile(activeTeacherId),
         getClassAllocations(activeTeacherId, targetYearId),
         getSubjectAllocations(activeTeacherId, targetYearId),
         getWeeklyTimetable(activeTeacherId),
@@ -935,6 +1006,31 @@ export async function getTeacherDashboard(
         getStudentLeaveRequests("pending"),
         getAttendanceSessions({ institutionId: activeInstId, take: 50 }),
       ])
+
+      const liveProfile: TeacherProfile = {
+        id: activeTeacherId,
+        institutionId: activeInstId,
+        employeeCode: resolved.teacher.employeeId || "",
+        fullName: resolved.user.fullName || resolved.user.name || "",
+        email: resolved.user.email || "",
+        phone: resolved.user.phone || "",
+        photoUrl: resolved.user.avatarUrl ?? undefined,
+        designation: resolved.teacher.designation || "",
+        departmentId: "",
+        departmentName: resolved.teacher.department || "General",
+        qualification: null,
+        experienceYears: null,
+        joiningDate: null,
+        isClassTeacher: Boolean(
+          resolved.activeRole === "class_teacher" ||
+            resolved.availableRoles?.includes("class_teacher")
+        ),
+        classTeacherOf: resolved.homeroomClass,
+        subjectsHandled: Array.from(
+          new Set(liveSubjectAllocations.map((item) => item.subjectName).filter(Boolean))
+        ),
+        status: resolved.user.isActive === false ? "inactive" : "active",
+      }
 
       const today = getTodayDayOfWeek()
       const todayTimetable = liveTimetable
@@ -995,7 +1091,7 @@ export async function getTeacherDashboard(
         notifications: clone(liveNotifications),
       }
 
-      setBoundedMap(dashboardCache, cacheKey, { data: result, timestamp: Date.now() }, 500, (v, now) => now - v.timestamp >= 15_000)
+      setBoundedMap(dashboardCache, cacheKey, { data: result, timestamp: Date.now() }, 500, (v, now) => now - v.timestamp >= SERVICE_CACHE_TTL_MS)
       return result
     } finally {
       inFlightDashboard.delete(cacheKey)
@@ -1067,8 +1163,9 @@ async function loadSharedSectionAttendancePool(
   pairs: Array<{ semester: number; section: string }>,
   attendanceStartDate: Date
 ) {
+  const pairSet = new Set(pairs.map((p) => `${p.semester}-${p.section}`))
   if (pairs.length === 0) {
-    return { students: [], records: [] }
+    return { pairs: pairSet, students: [], records: [] }
   }
 
   const scoped = activeTeacherScope.getStore()
@@ -1102,7 +1199,7 @@ async function loadSharedSectionAttendancePool(
     })
 
     if (students.length === 0) {
-      const empty = { students: [], records: [] }
+      const empty = { pairs: pairSet, students: [], records: [] }
       if (scoped && scoped.resolved.institutionId === institutionId) {
         scoped.sectionAttendancePool = empty
       }
@@ -1125,7 +1222,7 @@ async function loadSharedSectionAttendancePool(
       },
     })
 
-    const result = { students, records }
+    const result = { pairs: pairSet, students, records }
     if (scoped && scoped.resolved.institutionId === institutionId) {
       scoped.sectionAttendancePool = result
     }
@@ -1211,7 +1308,7 @@ export async function getTeacherDashboardOverview(
   const now = Date.now()
 
   const cached = overviewCache.get(overviewKey)
-  if (cached && now - cached.timestamp < 15_000) {
+  if (cached && now - cached.timestamp < SERVICE_CACHE_TTL_MS) {
     return clone(cached.data)
   }
 
@@ -1222,7 +1319,7 @@ export async function getTeacherDashboardOverview(
 
   const promise = activeTeacherScope.run({ resolved, slug: normSlug }, async (): Promise<TeacherDashboardOverview> => {
     try {
-      const todayIso = new Date().toISOString().split("T")[0]
+      const todayIso = getReportingDateString()
       const [currentAY, teacherSlots] = await Promise.all([
         getScopedCurrentAcademicYear(activeInstId),
         getScopedTeacherSlots(resolved.teacher.id, activeInstId),
@@ -1266,7 +1363,7 @@ export async function getTeacherDashboardOverview(
         alerts,
       }
 
-      setBoundedMap(overviewCache, overviewKey, { data: result, timestamp: Date.now() }, 500, (v, now) => now - v.timestamp >= 15_000)
+      setBoundedMap(overviewCache, overviewKey, { data: result, timestamp: Date.now() }, 500, (v, now) => now - v.timestamp >= SERVICE_CACHE_TTL_MS)
       return result
     } finally {
       inFlightOverview.delete(overviewKey)
@@ -1329,76 +1426,497 @@ export async function getTeacherUnreadNotificationCount(userId: string, institut
 // ---------------------------------------------------------------------------
 // Profile & Allocations (Live Database with Multi-Tenant Filtering)
 // ---------------------------------------------------------------------------
+async function getTeacherAcademicResponsibilities(
+  teacherId: string,
+  institutionId: string,
+  staffId?: string
+): Promise<TeacherAcademicResponsibility[]> {
+  const slotQueryWhere = {
+    institutionId,
+    status: "ACTIVE" as const,
+    OR: [{ teacherId }, ...(staffId ? [{ staffId }] : [])],
+  }
+  const baseRespSlotInclude = {
+    subject: { select: { name: true } },
+    sectionRel: {
+      include: {
+        class: {
+          include: { academicYear: { select: { id: true, name: true } } },
+        },
+        _count: {
+          select: { students: { where: { status: "ACTIVE" } } },
+        },
+      },
+    },
+    academicYear: { select: { id: true, name: true } },
+  }
+  const minimalRespSlotInclude = {
+    subject: { select: { name: true, course: { select: { name: true } } } },
+    academicYear: { select: { id: true, name: true } },
+  }
+  const [slots, classTeacherSections] = await Promise.all([
+    !isUuid(institutionId)
+      ? prisma.timetable_slots.findMany({
+          where: slotQueryWhere,
+          include: minimalRespSlotInclude,
+          orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+        }).catch(() => [])
+      : prisma.timetable_slots.findMany({
+          where: slotQueryWhere,
+          include: {
+            ...baseRespSlotInclude,
+            periodConfig: {
+              select: { periodNumber: true, startTime: true, endTime: true },
+            },
+          },
+          orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+        }).catch(() =>
+          prisma.timetable_slots.findMany({
+            where: slotQueryWhere,
+            include: baseRespSlotInclude,
+            orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+          }).catch(() =>
+            prisma.timetable_slots.findMany({
+              where: slotQueryWhere,
+              include: minimalRespSlotInclude,
+              orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+            }).catch(() => [])
+          )
+        ),
+    staffId && isUuid(institutionId) && isUuid(staffId)
+      ? prisma.section.findMany({
+          where: {
+            institutionId,
+            classTeacherStaffId: staffId,
+            status: "ACTIVE",
+            class: { academicYear: { isCurrent: true } },
+          },
+          include: {
+            class: {
+              include: { academicYear: { select: { id: true, name: true } } },
+            },
+            _count: {
+              select: { students: { where: { status: "ACTIVE" } } },
+            },
+          },
+          orderBy: { name: "asc" },
+        }).catch(() => [])
+      : Promise.resolve([]),
+  ])
+
+  type ResponsibilityDraft = TeacherAcademicResponsibility & {
+    sectionId: string | null
+    academicYearId: string | null
+  }
+  const rows = new Map<string, ResponsibilityDraft>()
+  const ensureRow = (input: {
+    sectionId?: string | null
+    academicYearId?: string | null
+    academicYear?: string | null
+    className?: string | null
+    section?: string | null
+    semester?: number | null
+    studentCount?: number | null
+    isClassTeacher?: boolean
+  }) => {
+    const sectionId = input.sectionId || null
+    const academicYearId = input.academicYearId || null
+    const key = `${academicYearId || "no-year"}|${sectionId || `${input.className || "no-class"}|${input.section || "no-section"}`}`
+    let row = rows.get(key)
+    if (!row) {
+      row = {
+        id: key,
+        academicYear: input.academicYear || null,
+        className: input.className || null,
+        section: input.section || null,
+        semester: input.semester ?? null,
+        subjects: [],
+        studentCount: input.studentCount ?? null,
+        isClassTeacher: Boolean(input.isClassTeacher),
+        timetable: [],
+        sectionId,
+        academicYearId,
+      }
+      rows.set(key, row)
+    } else {
+      row.studentCount ??= input.studentCount ?? null
+      row.isClassTeacher ||= Boolean(input.isClassTeacher)
+      row.className ??= input.className || null
+      row.section ??= input.section || null
+      row.semester ??= input.semester ?? null
+      row.academicYear ??= input.academicYear || null
+    }
+    return row
+  }
+
+  for (const section of classTeacherSections as any[]) {
+    ensureRow({
+      sectionId: section.id,
+      academicYearId: section.class?.academicYearId,
+      academicYear: section.class?.academicYear?.name,
+      className: section.class?.name,
+      section: section.name,
+      semester: section.class?.semester,
+      studentCount: section._count?.students ?? null,
+      isClassTeacher: true,
+    })
+  }
+
+  for (const slot of slots as any[]) {
+    const section = slot.sectionRel
+    const classRecord = section?.class
+    const row = ensureRow({
+      sectionId: slot.sectionId,
+      academicYearId: slot.academicYearId || classRecord?.academicYearId,
+      academicYear: slot.academicYear?.name || classRecord?.academicYear?.name,
+      className: classRecord?.name,
+      section: section?.name || slot.section,
+      semester: classRecord?.semester ?? slot.semester,
+      studentCount: section?._count?.students ?? null,
+      isClassTeacher: Boolean(staffId && section?.classTeacherStaffId === staffId),
+    })
+    const subjectName = slot.subject?.name
+    if (subjectName && !row.subjects.includes(subjectName)) {
+      row.subjects.push(subjectName)
+    }
+    const day = String(slot.dayOfWeek || "")
+      .toLowerCase()
+      .replace(/^./, (letter) => letter.toUpperCase())
+    const timetableEntry = {
+      day,
+      period: slot.periodConfig?.periodNumber ?? null,
+      startTime: slot.startTime || slot.periodConfig?.startTime || null,
+      endTime: slot.endTime || slot.periodConfig?.endTime || null,
+      room: slot.roomNumber || section?.roomNumber || null,
+    }
+    if (!row.timetable.some((entry) =>
+      entry.day === timetableEntry.day &&
+      entry.period === timetableEntry.period &&
+      entry.startTime === timetableEntry.startTime &&
+      entry.endTime === timetableEntry.endTime &&
+      entry.room === timetableEntry.room
+    )) {
+      row.timetable.push(timetableEntry)
+    }
+  }
+
+  return Array.from(rows.values())
+    .map(({ sectionId: _sectionId, academicYearId: _academicYearId, ...row }) => ({
+      ...row,
+      subjects: row.subjects.sort((a, b) => a.localeCompare(b)),
+      timetable: row.timetable.sort((a, b) =>
+        `${a.day}-${a.period ?? 0}-${a.startTime ?? ""}`.localeCompare(
+          `${b.day}-${b.period ?? 0}-${b.startTime ?? ""}`
+        )
+      ),
+    }))
+    .sort((a, b) =>
+      `${a.academicYear ?? ""}-${a.className ?? ""}-${a.section ?? ""}`.localeCompare(
+        `${b.academicYear ?? ""}-${b.className ?? ""}-${b.section ?? ""}`
+      )
+    )
+}
+
+const PROFILE_UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+const ALLOWED_TEACHER_BLOOD_GROUPS = new Set([
+  "A+",
+  "A-",
+  "B+",
+  "B-",
+  "AB+",
+  "AB-",
+  "O+",
+  "O-",
+])
+
+const ALLOWED_TEACHER_DOCUMENT_TYPES = new Set([
+  "CV / Resume",
+  "Education Certificate",
+  "Experience Certificate",
+  "Identity Proof",
+  "Address Proof",
+  "Professional Certificate",
+])
+
+async function ensureLinkedStaffRecord(
+  teacher: {
+    id: string
+    employeeId?: string | null
+    department?: string | null
+    designation?: string | null
+  },
+  user: {
+    id: string
+    email?: string | null
+    fullName?: string | null
+    name?: string | null
+    phone?: string | null
+    isActive?: boolean | null
+  },
+  institutionId: string
+): Promise<{ id: string }> {
+  const orConditions: Array<Record<string, string>> = [{ userId: user.id }]
+  if (teacher.employeeId) {
+    orConditions.push({ staffEmployeeId: teacher.employeeId })
+  }
+  if (user.email) {
+    orConditions.push({ email: user.email })
+  }
+
+  const existing = await prisma.staff.findFirst({
+    where: { institutionId, OR: orConditions },
+    select: { id: true, userId: true },
+  })
+  if (existing) {
+    if (!existing.userId) {
+      await prisma.staff
+        .updateMany({
+          where: { id: existing.id, institutionId, userId: null },
+          data: { userId: user.id, updatedAt: new Date() },
+        })
+        .catch(() => {})
+    }
+    return { id: existing.id }
+  }
+
+  const displayName =
+    (user.fullName || user.name || user.email || "Faculty Member").trim() ||
+    "Faculty Member"
+  const parts = displayName.split(/\s+/).filter(Boolean)
+  const firstName = parts[0] || "Faculty"
+  const lastName = parts.slice(1).join(" ") || "Member"
+
+  let departmentId: string | null = null
+  if (PROFILE_UUID_REGEX.test(institutionId) && teacher.department) {
+    const dept = await prisma.department
+      .findFirst({
+        where: {
+          institutionId,
+          OR: [
+            { name: { equals: teacher.department, mode: "insensitive" } },
+            { code: { equals: teacher.department, mode: "insensitive" } },
+          ],
+        },
+        select: { id: true },
+      })
+      .catch(() => null)
+    departmentId = dept?.id ?? null
+  }
+
+  try {
+    const inserted = (await prisma.$queryRaw<Array<{ id: string }>>`
+      INSERT INTO "Staff" (
+        "institutionId",
+        "userId",
+        "staffEmployeeId",
+        "firstName",
+        "lastName",
+        "fullName",
+        "email",
+        "phone",
+        "departmentId",
+        "designation",
+        "employmentType",
+        "status",
+        "createdAt",
+        "updatedAt"
+      )
+      VALUES (
+        ${institutionId},
+        ${user.id},
+        ${teacher.employeeId?.trim() || `EMP-${teacher.id.slice(0, 8)}`},
+        ${firstName},
+        ${lastName},
+        ${displayName},
+        ${user.email?.trim() || `${teacher.id}@institution.local`},
+        ${user.phone?.trim() || ""},
+        ${departmentId},
+        ${teacher.designation?.trim() || "Faculty Member"},
+        'FULL_TIME'::"StaffEmploymentType",
+        ${user.isActive === false ? "INACTIVE" : "ACTIVE"}::"StaffStatus",
+        NOW(),
+        NOW()
+      )
+      RETURNING "id"::text AS "id"
+    `) as Array<{ id: string }>
+    if (inserted[0]?.id) {
+      return { id: inserted[0].id }
+    }
+    throw new Error("Could not create linked staff profile.")
+  } catch (createErr) {
+    const raced = await prisma.staff
+      .findFirst({
+        where: { institutionId, OR: orConditions },
+        select: { id: true },
+      })
+      .catch(() => null)
+    if (raced) return raced
+    throw createErr
+  }
+}
+
 export async function getTeacherProfile(
   teacherId?: string
 ): Promise<TeacherProfile> {
   const { teacher, user, institutionId } = await resolveActiveTeacher(teacherId)
-
-  let slots: any[] = []
+  const staffWhere = {
+    institutionId,
+    OR: [
+      { userId: user.id },
+      ...(user.email ? [{ email: user.email }] : []),
+      ...(teacher.employeeId ? [{ staffEmployeeId: teacher.employeeId }] : []),
+    ],
+  }
+  let staff: any = null
+  let extendedProfileFieldsAvailable = false
   try {
-    slots = await getScopedTeacherSlots(teacher.id, institutionId)
+    staff = await prisma.staff.findFirst({
+      where: staffWhere,
+      select: {
+        id: true, institutionId: true, userId: true, staffEmployeeId: true,
+        firstName: true, lastName: true, fullName: true, email: true, phone: true,
+        departmentId: true, designation: true, employmentType: true, qualification: true,
+        joiningDate: true, gender: true, status: true,
+        dateOfBirth: true, bloodGroup: true, nationality: true, maritalStatus: true,
+        personalEmail: true, experienceYears: true, previousInstitution: true,
+        reportingManager: true, staffCategory: true, presentAddress: true,
+        permanentAddress: true, emergencyContactName: true,
+        emergencyContactRelationship: true, emergencyContactPhone: true,
+        emergencyContactEmail: true,
+      },
+    })
+    extendedProfileFieldsAvailable = true
   } catch (err) {
-    console.warn("[getTeacherProfile] DB query error:", err)
-  }
-
-  // Format distinct subjects handled
-  const subjectsSet = new Set<string>()
-  slots.forEach((s: any) => {
-    const sub = s.subject ?? s.subjects
-    if (sub) {
-      const clsName = s.semester === 1 ? "10" : "11"
-      subjectsSet.add(`${sub.name} (${clsName}-${s.section})`)
-    }
-  })
-  const subjectsHandled = Array.from(subjectsSet)
-
-  const deptCode = teacher.department
-    ? `dept-${teacher.department.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`
-    : "dept-general"
-
-  let assignedSectionLabel: string | undefined
-  if (isUuid(institutionId) && isUuid(teacher.id)) {
+    console.warn("[getTeacherProfile] Extended staff fields are unavailable; reading legacy fields only:", err)
     try {
-      const secRows: Array<{ className: string; sectionName: string }> = await prisma.$queryRaw`
-        SELECT c.name AS "className", s.name AS "sectionName"
-        FROM "Section" s
-        JOIN "Class" c ON c.id = s."classId"
-        WHERE s."institutionId" = ${institutionId}::uuid
-          AND s."classTeacherStaffId" = ${teacher.id}::uuid
-          AND s.status = 'ACTIVE'
-        LIMIT 1
-      `
-      if (secRows?.[0]) {
-        assignedSectionLabel = `${secRows[0].className} - ${secRows[0].sectionName}`
-      }
-    } catch {}
+      staff = await prisma.staff.findFirst({
+        where: staffWhere,
+        select: {
+          id: true, institutionId: true, userId: true, staffEmployeeId: true,
+          firstName: true, lastName: true, fullName: true, email: true, phone: true,
+          departmentId: true, designation: true, employmentType: true, qualification: true,
+          joiningDate: true, gender: true, status: true,
+        },
+      })
+    } catch (legacyError) {
+      console.warn("[getTeacherProfile] Legacy staff profile query failed:", legacyError)
+    }
   }
-
-  const hasClassTeacherDesignation = Boolean(
-    teacher.designation?.toLowerCase().includes("class teacher") || assignedSectionLabel
+  let resolvedDepartmentName: string | null = null
+  if (
+    staff?.departmentId &&
+    PROFILE_UUID_REGEX.test(String(staff.departmentId)) &&
+    PROFILE_UUID_REGEX.test(institutionId)
+  ) {
+    const deptRow = await prisma.department
+      .findFirst({
+        where: { id: String(staff.departmentId), institutionId },
+        select: { name: true },
+      })
+      .catch(() => null)
+    resolvedDepartmentName = deptRow?.name ?? null
+  }
+  const academicResponsibilities = await getTeacherAcademicResponsibilities(
+    teacher.id,
+    institutionId,
+    staff?.id
+  ).catch((err: unknown) => {
+    console.warn("[getTeacherProfile] Academic responsibility query error:", err)
+    return []
+  })
+  const subjectsHandled = Array.from(
+    new Set(academicResponsibilities.flatMap((item) => item.subjects))
   )
+  const departmentName = resolvedDepartmentName || teacher.department || null
+  const assignedSectionLabel = academicResponsibilities
+    .filter((item) => item.isClassTeacher)
+    .map((item) => `${item.className || "Class"} - ${item.section || "Section"}`)
+    .join(", ")
+  const employmentStatus = staff?.status
+    ? String(staff.status).toLowerCase()
+    : null
+  const status =
+    employmentStatus === "active" ||
+    employmentStatus === "on_leave" ||
+    employmentStatus === "inactive"
+      ? employmentStatus
+      : user.isActive === false
+        ? "inactive"
+        : "active"
+
+  const [qualificationRows, documentRows, correctionRows] = staff?.id
+    ? await Promise.all([
+        prisma.teacherQualification.findMany({
+          where: { institutionId, staffId: staff.id },
+          select: { id: true, degree: true, specialization: true, collegeOrUniversity: true, passingYear: true, grade: true, certificateUrl: true, previousRole: true, subjectsTaught: true, achievements: true },
+          orderBy: { createdAt: "desc" },
+        }).catch((err: unknown) => { console.warn("[getTeacherProfile] Qualifications are unavailable:", err); return [] }),
+        prisma.teacherDocument.findMany({
+          where: { institutionId, staffId: staff.id },
+          select: { id: true, documentType: true, title: true, fileName: true, fileUrl: true, status: true, verificationNote: true, uploadedAt: true, reviewedAt: true },
+          orderBy: { createdAt: "desc" },
+        }).catch((err: unknown) => { console.warn("[getTeacherProfile] Teacher documents are unavailable:", err); return [] }),
+        prisma.teacherProfileCorrectionRequest.findMany({
+          where: { institutionId, staffId: staff.id, requestedByUserId: user.id },
+          select: { id: true, fieldName: true, currentValue: true, requestedValue: true, reason: true, status: true, reviewNote: true, createdAt: true, reviewedAt: true },
+          orderBy: { createdAt: "desc" },
+        }).catch((err: unknown) => { console.warn("[getTeacherProfile] Correction requests are unavailable:", err); return [] }),
+      ])
+    : [[], [], []]
 
   return {
     id: teacher.id,
     institutionId: teacher.institutionId,
-    employeeCode: teacher.employeeId,
-    fullName: user.fullName || "Faculty Member",
-    email: user.email,
-    phone: user.phone || "",
+    employeeCode: staff?.staffEmployeeId || teacher.employeeId || "",
+    fullName: staff?.fullName || user.fullName || "",
+    email: staff?.email || user.email || "",
+    phone: staff?.phone || user.phone || "",
     photoUrl: user.avatarUrl ?? undefined,
-    designation: teacher.designation,
-    departmentId: deptCode,
-    departmentName: teacher.department ? `Department of ${teacher.department}` : "General Department",
-    qualification: (teacher as any).qualification || "Not provided",
-    specialization: (teacher as any).specialization || "",
-    experienceYears: (teacher as any).experienceYears ?? 0,
-    joiningDate: teacher.createdAt ? new Date(teacher.createdAt).toISOString().split("T")[0] : "",
-    isClassTeacher: hasClassTeacherDesignation,
-    classTeacherOf: assignedSectionLabel || (teacher as any).homeroomClass || (teacher as any).classTeacherOf || (hasClassTeacherDesignation ? "Assigned Section" : undefined),
+    designation: staff?.designation || teacher.designation || "",
+    departmentId: staff?.departmentId || "",
+    departmentName: departmentName || "Not recorded",
+    qualification: staff?.qualification || null,
+    experienceYears: staff?.experienceYears ?? null,
+    joiningDate: staff?.joiningDate
+      ? new Date(staff.joiningDate).toISOString().split("T")[0]
+      : null,
+    employmentType: staff?.employmentType ? String(staff.employmentType) : null,
+    employmentStatus: staff?.status ? String(staff.status) : null,
+    gender: staff?.gender ? String(staff.gender) : null,
+    dateOfBirth: staff?.dateOfBirth ? new Date(staff.dateOfBirth).toISOString().slice(0, 10) : null,
+    bloodGroup: staff?.bloodGroup ?? null,
+    nationality: staff?.nationality ?? null,
+    maritalStatus: staff?.maritalStatus ?? null,
+    personalEmail: staff?.personalEmail ?? null,
+    previousInstitution: staff?.previousInstitution ?? null,
+    reportingManager: staff?.reportingManager ?? null,
+    staffCategory: staff?.staffCategory ?? null,
+    presentAddress: staff?.presentAddress ?? null,
+    permanentAddress: staff?.permanentAddress ?? null,
+    emergencyContactName: staff?.emergencyContactName ?? null,
+    emergencyContactRelationship: staff?.emergencyContactRelationship ?? null,
+    emergencyContactPhone: staff?.emergencyContactPhone ?? null,
+    emergencyContactEmail: staff?.emergencyContactEmail ?? null,
+    extendedProfileFieldsAvailable,
+    qualifications: qualificationRows,
+    documents: documentRows.map((item: any) => ({
+      ...item,
+      status: String(item.status || "PENDING").toLowerCase() as "pending" | "approved" | "rejected",
+      uploadedAt: item.uploadedAt ? new Date(item.uploadedAt).toISOString() : null,
+      reviewedAt: item.reviewedAt ? new Date(item.reviewedAt).toISOString() : null,
+    })),
+    correctionRequests: correctionRows.map((item: any) => ({
+      ...item,
+      createdAt: new Date(item.createdAt).toISOString(),
+      reviewedAt: item.reviewedAt ? new Date(item.reviewedAt).toISOString() : null,
+    })),
+    isClassTeacher: academicResponsibilities.some((item) => item.isClassTeacher),
+    classTeacherOf: assignedSectionLabel || undefined,
     subjectsHandled,
-    officeRoom: (teacher as any).officeRoom || "",
-    bio: (teacher as any).bio || "",
-    status: user.isActive ? "active" : "inactive",
+    academicResponsibilities,
+    status,
   }
 }
 
@@ -1406,27 +1924,254 @@ export async function updateTeacherProfile(
   patch: Partial<
     Pick<
       TeacherProfile,
-      "phone" | "officeRoom" | "bio" | "specialization" | "qualification"
+      | "dateOfBirth"
+      | "gender"
+      | "bloodGroup"
+      | "nationality"
+      | "maritalStatus"
+      | "phone"
+      | "personalEmail"
+      | "presentAddress"
+      | "permanentAddress"
+      | "emergencyContactName"
+      | "emergencyContactRelationship"
+      | "emergencyContactPhone"
+      | "emergencyContactEmail"
     >
-  >,
+  > &
+    Record<string, unknown>,
   teacherId?: string
 ): Promise<TeacherProfile> {
-  const { teacher, institutionId } = await resolveActiveTeacher(teacherId)
-
-  if (patch.phone) {
-    await prisma.users.updateMany({
-      where: {
-        id: teacher.userId,
-        institutionId,
-      },
-      data: {
-        phone: patch.phone,
-        updatedAt: new Date(),
-      },
-    })
+  const { teacher, user, institutionId } = await resolveActiveTeacher(teacherId)
+  const editableFields = new Set([
+    "dateOfBirth",
+    "gender",
+    "bloodGroup",
+    "nationality",
+    "maritalStatus",
+    "phone",
+    "personalEmail",
+    "presentAddress",
+    "permanentAddress",
+    "emergencyContactName",
+    "emergencyContactRelationship",
+    "emergencyContactPhone",
+    "emergencyContactEmail",
+  ])
+  if (Object.keys(patch).some((key) => !editableFields.has(key))) {
+    throw new Error("One or more profile fields are read-only.")
+  }
+  if (!Object.keys(patch).length) {
+    throw new Error("No editable profile fields were provided.")
+  }
+  for (const [key, value] of Object.entries(patch)) {
+    if (
+      value !== undefined &&
+      value !== null &&
+      (typeof value !== "string" ||
+        value.length > (key.toLowerCase().includes("address") ? 500 : 254))
+    ) {
+      throw new Error(`Invalid ${key} value.`)
+    }
+  }
+  if (
+    patch.phone !== undefined &&
+    typeof patch.phone === "string" &&
+    (!patch.phone.trim() || patch.phone.trim().length > 32)
+  ) {
+    throw new Error("A contact phone number of 1 to 32 characters is required.")
+  }
+  for (const key of ["personalEmail", "emergencyContactEmail"] as const) {
+    const raw = patch[key]
+    const value = typeof raw === "string" ? raw.trim() : ""
+    if (value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+      throw new Error(
+        `Enter a valid ${key === "personalEmail" ? "personal" : "emergency contact"} email.`
+      )
+    }
   }
 
+  let parsedDob: Date | null | undefined = undefined
+  if (patch.dateOfBirth !== undefined) {
+    const rawDob = typeof patch.dateOfBirth === "string" ? patch.dateOfBirth.trim() : ""
+    if (!rawDob) {
+      parsedDob = null
+    } else {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDob)) {
+        throw new Error("Date of birth must use YYYY-MM-DD format.")
+      }
+      const dt = new Date(`${rawDob}T00:00:00.000Z`)
+      if (Number.isNaN(dt.getTime()) || dt.toISOString().slice(0, 10) !== rawDob || dt > new Date()) {
+        throw new Error("Enter a valid past date of birth.")
+      }
+      parsedDob = dt
+    }
+  }
+
+  let parsedGender: "MALE" | "FEMALE" | "OTHER" | null | undefined = undefined
+  if (patch.gender !== undefined) {
+    const rawGender = typeof patch.gender === "string" ? patch.gender.trim().toUpperCase() : ""
+    if (!rawGender) {
+      parsedGender = null
+    } else if (rawGender === "MALE" || rawGender === "FEMALE" || rawGender === "OTHER") {
+      parsedGender = rawGender
+    } else {
+      throw new Error("Gender must be MALE, FEMALE, or OTHER.")
+    }
+  }
+
+  let parsedBloodGroup: string | null | undefined = undefined
+  if (patch.bloodGroup !== undefined) {
+    const rawBg = typeof patch.bloodGroup === "string" ? patch.bloodGroup.trim().toUpperCase() : ""
+    if (!rawBg) {
+      parsedBloodGroup = null
+    } else if (!ALLOWED_TEACHER_BLOOD_GROUPS.has(rawBg)) {
+      throw new Error("Enter a valid blood group (A+, A-, B+, B-, AB+, AB-, O+, O-).")
+    } else {
+      parsedBloodGroup = rawBg
+    }
+  }
+
+  const profile = await getTeacherProfile(teacher.id)
+  const stringStaffKeys = [
+    "nationality",
+    "maritalStatus",
+    "phone",
+    "personalEmail",
+    "presentAddress",
+    "permanentAddress",
+    "emergencyContactName",
+    "emergencyContactRelationship",
+    "emergencyContactPhone",
+    "emergencyContactEmail",
+  ] as const
+
+  const staffData: Record<string, string | Date | null> = {}
+  for (const key of stringStaffKeys) {
+    if (patch[key] !== undefined) {
+      const val = typeof patch[key] === "string" ? patch[key].trim() : ""
+      staffData[key] = val || null
+    }
+  }
+  if (parsedDob !== undefined) staffData.dateOfBirth = parsedDob
+  if (parsedGender !== undefined) staffData.gender = parsedGender
+  if (parsedBloodGroup !== undefined) staffData.bloodGroup = parsedBloodGroup
+
+  const needsExtendedStaff = Object.keys(staffData).some((key) => key !== "phone")
+  if (needsExtendedStaff && !profile.extendedProfileFieldsAvailable) {
+    throw new Error("Personal and contact profile fields require the teacher profile migration on this development database.")
+  }
+
+  const staff =
+    Object.keys(staffData).length > 0 && profile.extendedProfileFieldsAvailable
+      ? await ensureLinkedStaffRecord(teacher, user, institutionId)
+      : null
+
+  await prisma.$transaction(async (tx: any) => {
+    if (typeof patch.phone === "string") {
+      await tx.users.updateMany({
+        where: { id: teacher.userId, institutionId },
+        data: { phone: patch.phone.trim(), updatedAt: new Date() },
+      })
+    }
+    if (staff?.id && Object.keys(staffData).length) {
+      await tx.staff.updateMany({
+        where: { id: staff.id, institutionId },
+        data: { ...staffData, updatedAt: new Date() },
+      })
+    }
+  })
+  invalidateTeacherSessionCache(institutionId)
   return getTeacherProfile(teacher.id)
+}
+
+const TEACHER_PROFILE_CORRECTION_FIELDS = new Set([
+  "fullName", "employeeCode", "designation", "departmentName", "employmentType",
+  "joiningDate", "employmentStatus", "email", "gender", "dateOfBirth", "bloodGroup",
+  "nationality", "maritalStatus", "experienceYears", "previousInstitution",
+  "reportingManager", "staffCategory", "qualification",
+])
+
+export async function requestTeacherProfileCorrection(
+  fieldName: string,
+  requestedValue: string,
+  reason: string
+): Promise<TeacherProfile> {
+  const resolved = await resolveActiveTeacher()
+  if (!TEACHER_PROFILE_CORRECTION_FIELDS.has(fieldName)) throw new Error("This profile field cannot be submitted for correction.")
+  const cleanValue = requestedValue.trim()
+  const cleanReason = reason.trim()
+  if (!cleanValue || cleanValue.length > 500 || cleanReason.length < 5 || cleanReason.length > 2000) {
+    throw new Error("Provide a requested value of up to 500 characters and a reason of 5 to 2000 characters.")
+  }
+  const profile = await getTeacherProfile(resolved.teacher.id)
+  if (!profile.extendedProfileFieldsAvailable) {
+    throw new Error("Correction requests require the teacher profile migration on this development database.")
+  }
+  const staff = await ensureLinkedStaffRecord(
+    resolved.teacher,
+    resolved.user,
+    resolved.institutionId
+  )
+  await prisma.teacherProfileCorrectionRequest.create({
+    data: {
+      institutionId: resolved.institutionId,
+      staffId: staff.id,
+      requestedByUserId: resolved.user.id,
+      fieldName,
+      currentValue: String((profile as any)[fieldName] ?? "") || null,
+      requestedValue: cleanValue,
+      reason: cleanReason,
+      status: "PENDING",
+    },
+  })
+  return getTeacherProfile(resolved.teacher.id)
+}
+
+export async function uploadTeacherDocument(
+  input: UploadTeacherDocumentInput
+): Promise<TeacherProfile> {
+  const resolved = await resolveActiveTeacher()
+  const docType = input.documentType.trim()
+  const title = input.title.trim()
+  const fileName = input.fileName.trim()
+  const fileUrl = input.fileUrl.trim()
+
+  if (!ALLOWED_TEACHER_DOCUMENT_TYPES.has(docType)) {
+    throw new Error("Unsupported document category selected.")
+  }
+  if (title.length < 2 || title.length > 160) {
+    throw new Error("Document title must be between 2 and 160 characters.")
+  }
+  if (!fileName || fileName.length > 200) {
+    throw new Error("A valid document filename is required.")
+  }
+  if (!fileUrl.startsWith("/api/shared/files?") && !/^https:\/\//i.test(fileUrl)) {
+    throw new Error("Invalid uploaded document reference URL.")
+  }
+
+  const profile = await getTeacherProfile(resolved.teacher.id)
+  if (!profile.extendedProfileFieldsAvailable) {
+    throw new Error("Document uploads require the teacher profile migration on this development database.")
+  }
+  const staff = await ensureLinkedStaffRecord(
+    resolved.teacher,
+    resolved.user,
+    resolved.institutionId
+  )
+  await prisma.teacherDocument.create({
+    data: {
+      institutionId: resolved.institutionId,
+      staffId: staff.id,
+      documentType: docType,
+      title,
+      fileName,
+      fileUrl,
+      status: "PENDING",
+      uploadedAt: new Date(),
+    },
+  })
+  return getTeacherProfile(resolved.teacher.id)
 }
 
 export async function getClassAllocations(
@@ -1743,9 +2488,41 @@ export async function getSubjectAllocations(
 // ---------------------------------------------------------------------------
 // Timetable & Student Roster (Live Database with Multi-Tenant Filtering)
 // ---------------------------------------------------------------------------
+function getDayNamesInDateRange(fromDate?: string, toDate?: string): Set<TimetableDay> | null {
+  if (!fromDate || !toDate) return null
+  const start = new Date(`${fromDate.slice(0, 10)}T00:00:00Z`)
+  const end = new Date(`${toDate.slice(0, 10)}T00:00:00Z`)
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return null
+  const names: TimetableDay[] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+  const covered = new Set<TimetableDay>()
+  const cursor = new Date(start)
+  for (let i = 0; i < 7 && cursor <= end; i++) {
+    covered.add(names[cursor.getUTCDay()])
+    cursor.setUTCDate(cursor.getUTCDate() + 1)
+  }
+  return covered
+}
+
+function getReportingDayAndMinutes(now = new Date()): { day: TimetableDay; minutes: number } {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: FEE_REPORTING_TIMEZONE,
+    weekday: "long",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(now)
+  const weekday = parts.find((p) => p.type === "weekday")?.value as TimetableDay | undefined
+  const hour = Number(parts.find((p) => p.type === "hour")?.value ?? "0") % 24
+  const minute = Number(parts.find((p) => p.type === "minute")?.value ?? "0")
+  return {
+    day: weekday || "Monday",
+    minutes: hour * 60 + minute,
+  }
+}
+
 export async function getWeeklyTimetable(
   teacherId?: string,
-  day?: DayOfWeek
+  day?: TimetableDay
 ): Promise<TimetableSlot[]> {
   const { teacher, institutionId } = await resolveActiveTeacher(teacherId)
   const ttKey = `${institutionId}|${teacher.id}|${typeof day === "string" ? day : ""}`
@@ -1755,10 +2532,12 @@ export async function getWeeklyTimetable(
   }
 
   let currentAY: { id: string } | null = null
+  let currentYearSlots: any[] = []
   let dbSlots: any[] = []
+  let configuredPeriods: Array<{ periodNumber: number; startTime: string; endTime: string }> = []
   let activeSubstitutions: any[] = []
   try {
-    const todayIso = new Date().toLocaleDateString("en-CA")
+    const todayIso = getReportingDateString()
     const [ayRes, slotsRes, subRes] = await Promise.all([
       getScopedCurrentAcademicYear(institutionId),
       getScopedTeacherSlots(teacher.id, institutionId),
@@ -1773,9 +2552,19 @@ export async function getWeeklyTimetable(
       }).catch(() => []),
     ])
     currentAY = ayRes
-    dbSlots = typeof day === "string" && day
-      ? slotsRes.filter((s: any) => String(s.dayOfWeek || "").toUpperCase() === day.toUpperCase())
+    if (isUuid(institutionId) && currentAY?.id && isUuid(currentAY.id)) {
+      configuredPeriods = await prisma.periodConfig.findMany({
+        where: { institutionId, academicYearId: currentAY.id, isActive: true },
+        select: { periodNumber: true, startTime: true, endTime: true },
+        orderBy: { periodNumber: "asc" },
+      }).catch(() => [])
+    }
+    currentYearSlots = currentAY?.id && currentAY.id !== "active-academic-year"
+      ? slotsRes.filter((s: any) => !s.academicYearId || s.academicYearId === currentAY?.id)
       : slotsRes
+    dbSlots = typeof day === "string" && day
+      ? currentYearSlots.filter((s: any) => String(s.dayOfWeek || "").toUpperCase() === day.toUpperCase())
+      : currentYearSlots
     activeSubstitutions = (subRes || [])
       .map((r: any) => {
         try {
@@ -1795,35 +2584,68 @@ export async function getWeeklyTimetable(
   }
   const academicYearId = currentAY?.id ?? "active-academic-year"
 
-  // Group periods per day to assign sequential period numbers
-  const periodCounters: Record<string, number> = {}
+  // Build consistent period numbering across all days by matching PeriodConfig time
+  // windows first, or otherwise ordering distinct (startTime, endTime) slots chronologically.
+  const periodNumberByTimeKey = new Map<string, number>()
+  for (const p of configuredPeriods) {
+    const key = `${String(p.startTime || "").trim()}__${String(p.endTime || "").trim()}`
+    if (p.startTime && p.endTime && !periodNumberByTimeKey.has(key)) {
+      periodNumberByTimeKey.set(key, p.periodNumber)
+    }
+  }
+  const unmappedTimeWindows = Array.from(
+    new Set(
+      currentYearSlots
+        .filter((s: any) => s.periodConfig?.periodNumber == null)
+        .map((s: any) => `${String(s.startTime || "").trim()}__${String(s.endTime || "").trim()}`)
+        .filter((key) => !periodNumberByTimeKey.has(key))
+    )
+  ).sort((a, b) => {
+    const [aStart, aEnd] = a.split("__")
+    const [bStart, bEnd] = b.split("__")
+    const diff = (parseTimeToMinutes(aStart) ?? 9999) - (parseTimeToMinutes(bStart) ?? 9999)
+    if (diff !== 0) return diff
+    return (parseTimeToMinutes(aEnd) ?? 9999) - (parseTimeToMinutes(bEnd) ?? 9999)
+  })
+  const usedNumbers = new Set(periodNumberByTimeKey.values())
+  let nextSlotNumber = 1
+  for (const key of unmappedTimeWindows) {
+    while (usedNumbers.has(nextSlotNumber)) nextSlotNumber += 1
+    periodNumberByTimeKey.set(key, nextSlotNumber)
+    usedNumbers.add(nextSlotNumber)
+  }
 
-  const dayMap: Record<string, DayOfWeek> = {
+  const dayMap: Record<string, TimetableDay> = {
     MONDAY: "Monday",
     TUESDAY: "Tuesday",
     WEDNESDAY: "Wednesday",
     THURSDAY: "Thursday",
     FRIDAY: "Friday",
     SATURDAY: "Saturday",
-    SUNDAY: "Monday",
+    SUNDAY: "Sunday",
   }
 
   const slots: TimetableSlot[] = dbSlots.map((s: any) => {
     const rawDay = String(s.dayOfWeek || "MONDAY").toUpperCase()
-    const dayName: DayOfWeek = dayMap[rawDay] ?? (s.dayOfWeek as DayOfWeek) ?? "Monday"
-    periodCounters[dayName] = (periodCounters[dayName] ?? 0) + 1
-    const period = periodCounters[dayName]
+    const dayName: TimetableDay = dayMap[rawDay] ?? (s.dayOfWeek as TimetableDay) ?? "Monday"
+    const timeKey = `${String(s.startTime || s.periodConfig?.startTime || "").trim()}__${String(s.endTime || s.periodConfig?.endTime || "").trim()}`
+    const period = Number(s.periodConfig?.periodNumber ?? periodNumberByTimeKey.get(timeKey) ?? 1)
 
-    const { classId, className, sectionId } = formatSectionIdentifiers(
-      Number(s.semester ?? 1),
-      String(s.section || "A")
-    )
+    const classId = s.sectionRel?.classId || s.courseId || ""
+    const className = s.sectionRel?.class?.name || s.subject?.course?.name || "Class not recorded"
+    const sectionId = s.sectionRel?.id || s.sectionId || ""
 
-    const matchedSub = activeSubstitutions.find(
-      (sub: any) =>
-        sub.absentTeacherId === teacher.id ||
-        sub.substituteTeacherId === teacher.id
-    )
+    const matchedSub = activeSubstitutions.find((sub: any) => {
+      if (sub.absentTeacherId !== teacher.id && sub.substituteTeacherId !== teacher.id) {
+        return false
+      }
+      if (sub.slotId && sub.slotId !== s.id) return false
+      if (sub.day && String(sub.day).toLowerCase() !== dayName.toLowerCase()) return false
+      if (sub.period != null && Number(sub.period) !== period) return false
+      const coveredDays = getDayNamesInDateRange(sub.fromDate, sub.toDate)
+      if (coveredDays && !coveredDays.has(dayName)) return false
+      return true
+    })
     const isCovering = matchedSub?.substituteTeacherId === teacher.id
     const isAbsent = matchedSub?.absentTeacherId === teacher.id
 
@@ -1834,16 +2656,21 @@ export async function getWeeklyTimetable(
       teacherId: teacher.id,
       day: dayName,
       period,
-      startTime: s.startTime,
-      endTime: s.endTime,
-      subjectCode: s.subject?.code ?? s.subjects?.code ?? "MATH-10",
-      subject: s.subject?.name ?? s.subjects?.name ?? "Mathematics",
+      periodNumberRecorded: s.periodConfig?.periodNumber != null || periodNumberByTimeKey.has(timeKey),
+      startTime: s.startTime || s.periodConfig?.startTime || "",
+      endTime: s.endTime || s.periodConfig?.endTime || "",
+      subjectCode: s.subject?.code ?? s.subjects?.code ?? undefined,
+      subject: s.subject?.name ?? s.subjects?.name ?? "Subject not recorded",
       classId,
       className,
       sectionId,
-      section: s.section,
-      room: s.roomNumber,
+      section: s.sectionRel?.name || s.section || "Section not recorded",
+      room: s.roomNumber || "",
       isSubstituted: Boolean(matchedSub),
+      status: String(s.status || "ACTIVE").toLowerCase() as TimetableSlot["status"],
+      isBreak: Boolean(s.periodConfig?.isBreak || String(s.periodConfig?.type || "").toUpperCase() === "BREAK"),
+      periodName: s.periodConfig?.name || undefined,
+      periodType: s.periodConfig?.type ? String(s.periodConfig.type).toLowerCase() as TimetableSlot["periodType"] : undefined,
       substitutedFor: isCovering
         ? `${matchedSub.absentTeacherName || "Faculty"} (On Leave)`
         : isAbsent
@@ -1859,7 +2686,7 @@ export async function getWeeklyTimetable(
 }
 
 export async function getTimetable(
-  day?: DayOfWeek,
+  day?: TimetableDay,
   teacherId?: string
 ): Promise<TimetableSlot[]> {
   return getWeeklyTimetable(teacherId, day)
@@ -1983,54 +2810,71 @@ export async function getSectionStudents(
       // TSEC-21: Least privilege - guardian account data is strictly opt-in
       const shouldIncludeGuardians = options?.includeGuardians === true
 
-      // Query live students with multi-tenant institutionId constraint
+      // Query live students with multi-tenant institutionId constraint (or reuse shared section pool when unsearched)
       let dbStudents: any[] = []
-      try {
-        dbStudents = await prisma.students.findMany({
-          where: {
-            institutionId: activeTenantId,
-            currentSemester: semester,
-            currentSection: section,
-            status: "ACTIVE",
-            ...(q
-              ? {
-                  OR: [
-                    { firstName: { contains: q, mode: "insensitive" } },
-                    { lastName: { contains: q, mode: "insensitive" } },
-                    { rollNumber: { contains: q, mode: "insensitive" } },
-                    { admissionNumber: { contains: q, mode: "insensitive" } },
-                  ],
-                }
-              : {}),
-          },
-          select: {
-            id: true,
-            rollNumber: true,
-            admissionNumber: true,
-            firstName: true,
-            lastName: true,
-            emergencyContact: true,
-            ...(shouldIncludeGuardians
-              ? {
-                  guardianLinks: {
-                    select: {
-                      isPrimary: true,
-                      relationship: true,
-                      guardianAccount: {
-                        select: {
-                          fullName: true,
-                          phone: true,
+      let pooledAttendanceRecords: any[] | null = null
+      const pool =
+        !q && !shouldIncludeGuardians && activeScope?.resolved.institutionId === activeTenantId
+          ? activeScope.sectionAttendancePool ??
+            (activeScope.sectionAttendancePoolPromise
+              ? await activeScope.sectionAttendancePoolPromise.catch(() => null)
+              : null)
+          : null
+
+      if (pool?.pairs?.has(`${semester}-${section}`)) {
+        dbStudents = pool.students.filter(
+          (s) => Number(s.currentSemester) === semester && String(s.currentSection || "") === section
+        )
+        const secIds = new Set(dbStudents.map((s) => s.id))
+        pooledAttendanceRecords = pool.records.filter((r) => secIds.has(r.studentId))
+      } else {
+        try {
+          dbStudents = await prisma.students.findMany({
+            where: {
+              institutionId: activeTenantId,
+              currentSemester: semester,
+              currentSection: section,
+              status: "ACTIVE",
+              ...(q
+                ? {
+                    OR: [
+                      { firstName: { contains: q, mode: "insensitive" } },
+                      { lastName: { contains: q, mode: "insensitive" } },
+                      { rollNumber: { contains: q, mode: "insensitive" } },
+                      { admissionNumber: { contains: q, mode: "insensitive" } },
+                    ],
+                  }
+                : {}),
+            },
+            select: {
+              id: true,
+              rollNumber: true,
+              admissionNumber: true,
+              firstName: true,
+              lastName: true,
+              emergencyContact: true,
+              ...(shouldIncludeGuardians
+                ? {
+                    guardianLinks: {
+                      select: {
+                        isPrimary: true,
+                        relationship: true,
+                        guardianAccount: {
+                          select: {
+                            fullName: true,
+                            phone: true,
+                          },
                         },
                       },
                     },
-                  },
-                }
-              : {}),
-          },
-          orderBy: { rollNumber: "asc" },
-        })
-      } catch (err) {
-        console.warn("[getSectionStudents] DB query error:", err)
+                  }
+                : {}),
+            },
+            orderBy: { rollNumber: "asc" },
+          })
+        } catch (err) {
+          console.warn("[getSectionStudents] DB query error:", err)
+        }
       }
 
       let studentAttendanceRecords: any[] = []
@@ -2039,23 +2883,25 @@ export async function getSectionStudents(
       if (dbStudents.length > 0) {
         try {
           const studentIds = dbStudents.map((s: any) => s.id)
-          const currentAY = await getScopedCurrentAcademicYear(activeTenantId)
+          const currentAY = pooledAttendanceRecords ? null : await getScopedCurrentAcademicYear(activeTenantId)
           const prismaAttendance =
             (prisma as any).attendance_records ?? (prisma as any).attendanceRecord
           const [attRecs, iaRecs, standingReqs] = await Promise.all([
-            prismaAttendance.findMany({
-              where: {
-                studentId: { in: studentIds },
-                institutionId: activeTenantId,
-                date: { gte: currentAY.startDate },
-              },
-              select: {
-                studentId: true,
-                status: true,
-                date: true,
-                subjectId: true,
-              },
-            }),
+            pooledAttendanceRecords
+              ? Promise.resolve(pooledAttendanceRecords)
+              : prismaAttendance.findMany({
+                  where: {
+                    studentId: { in: studentIds },
+                    institutionId: activeTenantId,
+                    date: { gte: currentAY!.startDate },
+                  },
+                  select: {
+                    studentId: true,
+                    status: true,
+                    date: true,
+                    subjectId: true,
+                  },
+                }),
             prisma.assessment_records.findMany({
               where: {
                 studentId: { in: studentIds },
@@ -2800,6 +3646,7 @@ export async function getInternalAssessments(filters?: {
         select: {
           id: true,
           status: true,
+          userId: true,
           adminRemarks: true,
           title: true,
           requestedDataJson: true,
@@ -2815,26 +3662,36 @@ export async function getInternalAssessments(filters?: {
   }
 
   const approvalMap = new Map<string, any>()
+  const approvalBySection = new Map<string, any>()
+  const approvalSectionKey = (subjectId: string, title: string, sectionId: string) =>
+    `${subjectId}:::${title.toLowerCase().trim()}:::${sectionId}`
   for (const apr of dbApprovalRequests) {
-    approvalMap.set(apr.id.replace("apr-ia-", ""), apr)
+    const setLatest = (key: string, value: any) => {
+      if (!approvalMap.has(key)) approvalMap.set(key, value)
+    }
+    setLatest(apr.id.replace("apr-ia-", ""), apr)
     if (apr.requestedDataJson) {
       try {
         const parsed = JSON.parse(apr.requestedDataJson)
-        if (parsed?.assessmentId) approvalMap.set(String(parsed.assessmentId), apr)
+        if (parsed?.assessmentId) setLatest(String(parsed.assessmentId), apr)
       } catch {}
     }
     if (apr.title) {
       const lowerTitle = apr.title.toLowerCase().trim()
-      approvalMap.set(lowerTitle, apr)
+      setLatest(lowerTitle, apr)
       const stripped = lowerTitle.replace(/^ia(\s*(approval|published))?:\s*/i, "").trim()
-      if (stripped) approvalMap.set(stripped, apr)
+      if (stripped) setLatest(stripped, apr)
     }
     try {
       const parsed = JSON.parse(apr.requestedDataJson || "{}")
-      if (parsed.assessmentId) approvalMap.set(parsed.assessmentId, apr)
-      if (parsed.canonicalId) approvalMap.set(parsed.canonicalId, apr)
+      if (parsed.assessmentId) setLatest(parsed.assessmentId, apr)
+      if (parsed.canonicalId) setLatest(parsed.canonicalId, apr)
       if (parsed.title && parsed.subjectId) {
-        approvalMap.set(`${parsed.subjectId}:::${String(parsed.title).toLowerCase().trim()}`, apr)
+        setLatest(`${parsed.subjectId}:::${String(parsed.title).toLowerCase().trim()}`, apr)
+      }
+      if (parsed.title && parsed.subjectId && parsed.sectionId) {
+        const sectionKey = approvalSectionKey(String(parsed.subjectId), String(parsed.title), String(parsed.sectionId))
+        if (!approvalBySection.has(sectionKey)) approvalBySection.set(sectionKey, apr)
       }
     } catch {}
   }
@@ -2843,7 +3700,9 @@ export async function getInternalAssessments(filters?: {
   if (dbAssessmentRecords.length > 0) {
     const groups = new Map<string, typeof dbAssessmentRecords>()
     for (const r of dbAssessmentRecords) {
-      const key = `${r.assessmentName}:::${r.subjectId}`
+      const student = r.student ?? r.students
+      const sectionKey = `${student?.currentSemester ?? "unknown"}-${String(student?.currentSection ?? "unknown").toLowerCase()}`
+      const key = `${r.assessmentName}:::${r.subjectId}:::${sectionKey}`
       if (!groups.has(key)) groups.set(key, [])
       groups.get(key)!.push(r)
     }
@@ -2854,17 +3713,17 @@ export async function getInternalAssessments(filters?: {
     const liveAssessments: InternalAssessment[] = Array.from(groups.entries()).map(
       ([, records]) => {
         const first = records[0]
-        const id = `ia-${first.subjectId}-${encodeURIComponent(first.assessmentName).replace(/%/g, "_")}`
         const sub = first.subject ?? first.subjects
         const course = sub?.course ?? sub?.courses
         const firstSt = first.student ?? first.students
         const grade = (firstSt?.currentSemester ?? 1) === 1 ? "10" : "11"
         const section = firstSt?.currentSection || (filters?.sectionId ? parseSectionId(filters.sectionId).section : "A")
-        const sectionId = filters?.sectionId || (firstSt?.currentSection ? `sec-${grade}${firstSt.currentSection.toLowerCase()}` : `sec-${grade}a`)
+        const inferredSectionId = filters?.sectionId || (firstSt?.currentSection ? `sec-${grade}${firstSt.currentSection.toLowerCase()}` : `sec-${grade}a`)
 
         const matchingApr =
-          approvalMap.get(id) ||
+          approvalBySection.get(approvalSectionKey(first.subjectId, first.assessmentName, inferredSectionId)) ||
           approvalMap.get(`${first.subjectId}:::${first.assessmentName.toLowerCase().trim()}`) ||
+          approvalMap.get(`ia-${first.subjectId}-${encodeURIComponent(first.assessmentName).replace(/%/g, "_")}`) ||
           approvalMap.get(first.assessmentName.toLowerCase().trim()) ||
           approvalMap.get(`ia: ${first.assessmentName.toLowerCase().trim()}`)
 
@@ -2874,7 +3733,10 @@ export async function getInternalAssessments(filters?: {
             parsedMeta = JSON.parse(matchingApr.requestedDataJson)
           } catch {}
         }
+        const sectionId = parsedMeta?.sectionId || inferredSectionId
+        const id = parsedMeta?.assessmentId || parsedMeta?.canonicalId || `ia-${first.subjectId}-${encodeURIComponent(first.assessmentName).replace(/%/g, "_")}-${encodeURIComponent(sectionId)}`
 
+        /* legacy metadata keys are retained for older assessments */
         let status: ApprovalStatus = "draft"
         let correctionNote: string | undefined = undefined
         if (matchingApr) {
@@ -2893,10 +3755,17 @@ export async function getInternalAssessments(filters?: {
 
         const componentName = parsedMeta?.componentName || "Theory / Written Test"
         const passingMarks = Number(parsedMeta?.passingMarks ?? Math.round(first.maxMarks * 0.4))
+        const hasExplicitEnteredList = Array.isArray(parsedMeta?.enteredStudentIds)
+        const enteredSet = hasExplicitEnteredList
+          ? new Set<string>(parsedMeta.enteredStudentIds.map((item: unknown) => String(item)))
+          : null
 
         const marks = records.map((r: any, idx: number) => {
           const st = r.student ?? r.students
           const isAbsent = r.remarks === "ABSENT"
+          const isUnentered = enteredSet
+            ? !enteredSet.has(r.studentId) && !isAbsent
+            : status === "draft" && r.marksObtained === 0 && r.remarks === null
           return {
             id: `${id}-m-${idx + 1}`,
             assessmentId: id,
@@ -2905,15 +3774,15 @@ export async function getInternalAssessments(filters?: {
             studentName: st ? `${st.firstName} ${st.lastName}`.trim() : "Student",
             componentName,
             maxMarks: r.maxMarks,
-            obtainedMarks: isAbsent ? null : r.marksObtained,
+            obtainedMarks: isAbsent || isUnentered ? null : r.marksObtained,
             isAbsent,
             remarks: r.remarks ?? undefined,
             status,
           }
         })
 
-        const marksEntered = records.filter(
-          (r: any) => r.marksObtained > 0 || r.remarks !== null
+        const marksEntered = marks.filter(
+          (m) => Boolean(m.isAbsent) || m.obtainedMarks !== null
         ).length
 
         const isPublishedStatus = status === "approved" || status === "locked"
@@ -2941,6 +3810,8 @@ export async function getInternalAssessments(filters?: {
           scheduledTime: parsedMeta?.scheduledTime || undefined,
           status,
           correctionNote,
+          correctionRequested: Boolean(parsedMeta?.correctionRequested),
+          correctionRequestNote: parsedMeta?.correctionRequestNote || undefined,
           publishedToStudents: isPublishedStatus,
           totalStudents: records.length,
           marksEnteredCount: marksEntered,
@@ -2949,13 +3820,162 @@ export async function getInternalAssessments(filters?: {
       }
     )
 
-    const filteredIA = liveAssessments.filter((ia) => {
+    // Also include IA definitions whose section currently has 0 assessment_records
+    const matchedIds = new Set(liveAssessments.map((a) => a.id))
+    const matchedKeys = new Set(
+      liveAssessments.map((a) => `${a.subjectId}:::${a.title.toLowerCase().trim()}:::${a.sectionId}`)
+    )
+    for (const apr of dbApprovalRequests) {
+      let parsedMeta: any = {}
+      try {
+        parsedMeta = apr.requestedDataJson ? JSON.parse(apr.requestedDataJson) : {}
+      } catch {}
+      const aprAssessmentId = String(parsedMeta?.assessmentId || parsedMeta?.canonicalId || apr.id.replace("apr-ia-", ""))
+      const subjId = String(parsedMeta?.subjectId || "")
+      const secId = String(parsedMeta?.sectionId || filters?.sectionId || "sec-10a")
+      const metaTitle = String(parsedMeta?.title || apr.title?.replace(/^IA(\s*(Approval|Published|Correction))?:\s*/i, "") || "")
+      if (!subjId || !metaTitle) continue
+      if (filters?.subjectId && subjId !== filters.subjectId) continue
+      if (allowedSubjectIds && !allowedSubjectIds.includes(subjId)) continue
+      const secKey = `${subjId}:::${metaTitle.toLowerCase().trim()}:::${secId}`
+      if (matchedIds.has(aprAssessmentId) || matchedKeys.has(secKey)) continue
+      matchedIds.add(aprAssessmentId)
+      matchedKeys.add(secKey)
+
+      const aprStatus = String(apr.status || "").toUpperCase()
+      let status: ApprovalStatus = "draft"
+      if (aprStatus === "LOCKED") status = "locked"
+      else if (aprStatus === "APPROVED" || aprStatus === "PUBLISHED") status = "approved"
+      else if (aprStatus === "RETURNED" || aprStatus === "REJECTED") status = "returned"
+      else if (aprStatus === "PENDING" || aprStatus === "SUBMITTED") status = "submitted"
+
+      const parsedSec = parseSectionId(secId)
+      const secIdent = formatSectionIdentifiers(parsedSec.semester, parsedSec.section)
+      liveAssessments.push({
+        id: aprAssessmentId,
+        institutionId: activeTenantId,
+        academicYearId: activeAYId,
+        teacherId: activeTeacher?.id || "faculty",
+        classId: parsedMeta?.classId || secIdent.classId,
+        className: parsedMeta?.className || secIdent.className,
+        sectionId: secId,
+        section: parsedMeta?.section || secIdent.cleanSection,
+        subjectId: subjId,
+        subjectName: parsedMeta?.subjectName || "Subject",
+        title: metaTitle,
+        componentName: parsedMeta?.componentName || "IA Component",
+        maxMarks: Number(parsedMeta?.maxMarks ?? 40),
+        passingMarks: Number(parsedMeta?.passingMarks ?? 14),
+        weightagePercent: Number(parsedMeta?.weightagePercent ?? 20),
+        conductedDate: String(parsedMeta?.conductedDate || todayStr),
+        mode: parsedMeta?.mode || "OFFLINE",
+        venue: parsedMeta?.venue || undefined,
+        syllabus: parsedMeta?.syllabus || undefined,
+        scheduledTime: parsedMeta?.scheduledTime || undefined,
+        status,
+        correctionNote: status === "returned" ? (apr.adminRemarks ?? undefined) : undefined,
+        correctionRequested: Boolean(parsedMeta?.correctionRequested),
+        correctionRequestNote: parsedMeta?.correctionRequestNote || undefined,
+        publishedToStudents: status === "approved" || status === "locked",
+        totalStudents: 0,
+        marksEnteredCount: 0,
+        marks: [],
+      })
+    }
+
+    const filteredByScope = await Promise.all(liveAssessments.map(async (ia) => {
+      if (resolved.isAdmin || resolved.activeRole === "hod") return ia
+      const approval = approvalMap.get(ia.id)
+      if (approval?.userId === resolved.user.id) return ia
+      const [sectionAllowed, subjectAllowed] = await Promise.all([
+        checkTeacherSectionAllocation(resolved, ia.sectionId),
+        checkTeacherSubjectAllocation(resolved, ia.subjectId),
+      ])
+      return sectionAllowed && subjectAllowed ? ia : null
+    }))
+    const filteredIA = filteredByScope.filter((ia): ia is InternalAssessment => ia !== null).filter((ia) => {
       if (filters?.sectionId && ia.sectionId !== filters.sectionId) return false
       if (filters?.subjectId && ia.subjectId !== filters.subjectId) return false
       return true
     })
     setBoundedMap(assessmentsCache, iaCacheKey, { data: filteredIA, timestamp: Date.now() }, 1000, (v, now) => now - v.timestamp >= SERVICE_CACHE_TTL_MS)
     return filteredIA
+  }
+
+  // When 0 assessment_records exist, still surface IA approval_requests (e.g. 0-enrollment sections)
+  if (dbApprovalRequests.length > 0) {
+    const todayStr = new Date().toISOString().slice(0, 10)
+    const activeAYId = await resolveCurrentAcademicYearId(activeTenantId)
+    const synthesized: InternalAssessment[] = []
+    const seenIds = new Set<string>()
+    for (const apr of dbApprovalRequests) {
+      let parsedMeta: any = {}
+      try {
+        parsedMeta = apr.requestedDataJson ? JSON.parse(apr.requestedDataJson) : {}
+      } catch {}
+      const aprAssessmentId = String(parsedMeta?.assessmentId || parsedMeta?.canonicalId || apr.id.replace("apr-ia-", ""))
+      const subjId = String(parsedMeta?.subjectId || "")
+      const secId = String(parsedMeta?.sectionId || filters?.sectionId || "sec-10a")
+      const metaTitle = String(parsedMeta?.title || apr.title?.replace(/^IA(\s*(Approval|Published|Correction))?:\s*/i, "") || "")
+      if (!subjId || !metaTitle || seenIds.has(aprAssessmentId)) continue
+      if (filters?.subjectId && subjId !== filters.subjectId) continue
+      if (filters?.sectionId && secId !== filters.sectionId) continue
+      if (allowedSubjectIds && !allowedSubjectIds.includes(subjId)) continue
+      seenIds.add(aprAssessmentId)
+
+      const aprStatus = String(apr.status || "").toUpperCase()
+      let status: ApprovalStatus = "draft"
+      if (aprStatus === "LOCKED") status = "locked"
+      else if (aprStatus === "APPROVED" || aprStatus === "PUBLISHED") status = "approved"
+      else if (aprStatus === "RETURNED" || aprStatus === "REJECTED") status = "returned"
+      else if (aprStatus === "PENDING" || aprStatus === "SUBMITTED") status = "submitted"
+
+      const parsedSec = parseSectionId(secId)
+      const secIdent = formatSectionIdentifiers(parsedSec.semester, parsedSec.section)
+      synthesized.push({
+        id: aprAssessmentId,
+        institutionId: activeTenantId,
+        academicYearId: activeAYId,
+        teacherId: activeTeacher?.id || "faculty",
+        classId: parsedMeta?.classId || secIdent.classId,
+        className: parsedMeta?.className || secIdent.className,
+        sectionId: secId,
+        section: parsedMeta?.section || secIdent.cleanSection,
+        subjectId: subjId,
+        subjectName: parsedMeta?.subjectName || "Subject",
+        title: metaTitle,
+        componentName: parsedMeta?.componentName || "IA Component",
+        maxMarks: Number(parsedMeta?.maxMarks ?? 40),
+        passingMarks: Number(parsedMeta?.passingMarks ?? 14),
+        weightagePercent: Number(parsedMeta?.weightagePercent ?? 20),
+        conductedDate: String(parsedMeta?.conductedDate || todayStr),
+        mode: parsedMeta?.mode || "OFFLINE",
+        venue: parsedMeta?.venue || undefined,
+        syllabus: parsedMeta?.syllabus || undefined,
+        scheduledTime: parsedMeta?.scheduledTime || undefined,
+        status,
+        correctionNote: status === "returned" ? (apr.adminRemarks ?? undefined) : undefined,
+        correctionRequested: Boolean(parsedMeta?.correctionRequested),
+        correctionRequestNote: parsedMeta?.correctionRequestNote || undefined,
+        publishedToStudents: status === "approved" || status === "locked",
+        totalStudents: 0,
+        marksEnteredCount: 0,
+        marks: [],
+      })
+    }
+    const scopedSyn = await Promise.all(synthesized.map(async (ia) => {
+      if (resolved.isAdmin || resolved.activeRole === "hod") return ia
+      const approval = approvalMap.get(ia.id)
+      if (approval?.userId === resolved.user.id) return ia
+      const [sectionAllowed, subjectAllowed] = await Promise.all([
+        checkTeacherSectionAllocation(resolved, ia.sectionId),
+        checkTeacherSubjectAllocation(resolved, ia.subjectId),
+      ])
+      return sectionAllowed && subjectAllowed ? ia : null
+    }))
+    const filteredSyn = scopedSyn.filter((ia): ia is InternalAssessment => ia !== null)
+    setBoundedMap(assessmentsCache, iaCacheKey, { data: filteredSyn, timestamp: Date.now() }, 1000, (v, now) => now - v.timestamp >= SERVICE_CACHE_TTL_MS)
+    return filteredSyn
   }
 
   setBoundedMap(assessmentsCache, iaCacheKey, { data: [], timestamp: Date.now() }, 1000, (v, now) => now - v.timestamp >= SERVICE_CACHE_TTL_MS)
@@ -2967,6 +3987,47 @@ export async function getInternalAssessments(filters?: {
 
   inFlightAssessments.set(iaCacheKey, computeIA)
   return clone(await computeIA)
+}
+
+async function findIAApprovalRequest(
+  client: any,
+  institutionId: string,
+  assessmentId: string,
+  title: string,
+  context?: { subjectId?: string; sectionId?: string }
+) {
+  const baseWhere = { institutionId, requestType: "INTERNAL_ASSESSMENT" }
+  const canonical = await client.approval_requests.findFirst({ where: { ...baseWhere, id: `apr-ia-${assessmentId}` } })
+  if (canonical) return canonical
+  const byAssessmentId = await client.approval_requests.findFirst({
+    where: { ...baseWhere, requestedDataJson: { contains: assessmentId } },
+    orderBy: { createdAt: "desc" },
+  })
+  if (byAssessmentId) return byAssessmentId
+
+  // Older workflow rows sometimes predate assessmentId metadata. Reuse one only
+  // when its stored section/subject identifies this assessment unambiguously.
+  const legacy = await client.approval_requests.findMany({
+    where: {
+      ...baseWhere,
+      OR: [
+        { title: { equals: `IA: ${title}`, mode: "insensitive" } },
+        { title: { equals: `IA Approval: ${title}`, mode: "insensitive" } },
+        { title: { equals: `IA Correction: ${title}`, mode: "insensitive" } },
+        { title: { equals: `IA Published: ${title}`, mode: "insensitive" } },
+      ],
+    },
+    orderBy: { createdAt: "desc" },
+  })
+  if (legacy.length === 1) return legacy[0]
+  return legacy.find((row: any) => {
+    try {
+      const data = JSON.parse(row.requestedDataJson || "{}")
+      return (!context?.subjectId || data.subjectId === context.subjectId) &&
+        (!context?.sectionId || data.sectionId === context.sectionId) &&
+        Boolean(data.subjectId && data.sectionId)
+    } catch { return false }
+  }) ?? null
 }
 
 export async function saveIAMarks(
@@ -2987,6 +4048,11 @@ export async function saveIAMarks(
   if (!assessment) {
     throw new TeacherAuthError(`Internal assessment "${input.assessmentId}" not found.`, "NOT_FOUND", 404)
   }
+  const nextStatus: ApprovalStatus = input.nextStatus ?? assessment.status
+
+  if (!input.nextStatus || !["draft", "submitted"].includes(input.nextStatus)) {
+    throw new TeacherAuthError("Marks may only be saved as draft or submitted for approval.", "BAD_REQUEST", 400)
+  }
 
   // TSEC-16: Verify caller is allocated to teach the subject for this assessment
   const isAllocated = await checkTeacherSubjectAllocation(resolved, assessment.subjectId)
@@ -2994,15 +4060,15 @@ export async function saveIAMarks(
     throw new TeacherAuthError("Forbidden: You are not assigned to teach the subject for this assessment.", "FORBIDDEN", 403)
   }
 
-  // Prevent modifying approved/locked assessments unless HoD/Admin
-  if ((assessment.status === "approved" || (assessment.status as string) === "locked") && !resolved.isAdmin && resolved.activeRole !== "hod") {
+  // Approved sheets must go through the correction-request workflow before edits.
+  if (assessment.status === "approved" || assessment.status === "locked") {
     throw new TeacherAuthError("Cannot modify internal assessment marks that are already approved or locked.", "FORBIDDEN", 403)
   }
 
   // Validate obtained marks against maximum marks
   for (const mark of input.marks) {
     if (mark.obtainedMarks !== null && mark.obtainedMarks !== undefined && !mark.isAbsent) {
-      if (mark.obtainedMarks < 0 || mark.obtainedMarks > assessment.maxMarks) {
+      if (!Number.isFinite(mark.obtainedMarks) || mark.obtainedMarks < 0 || mark.obtainedMarks > assessment.maxMarks) {
         throw new Error(
           `Validation error: Obtained marks (${mark.obtainedMarks}) cannot exceed maximum marks (${assessment.maxMarks}) or be negative.`
         )
@@ -3010,7 +4076,15 @@ export async function saveIAMarks(
     }
   }
 
-  const nextStatus: ApprovalStatus = input.nextStatus ?? assessment.status
+  const sectionRoster = await getSectionStudents(assessment.sectionId)
+  const allowedStudentIds = new Set(sectionRoster.map((student) => student.studentId))
+  if (input.marks.some((mark) => !allowedStudentIds.has(mark.studentId)) || new Set(input.marks.map((mark) => mark.studentId)).size !== input.marks.length) {
+    throw new TeacherAuthError("Marks contain a student outside this assessment section.", "FORBIDDEN", 403)
+  }
+  if (nextStatus === "submitted" && (input.marks.length !== allowedStudentIds.size || input.marks.some((mark) => !mark.isAbsent && (mark.obtainedMarks === null || mark.obtainedMarks === undefined)))) {
+    throw new TeacherAuthError("Enter marks for every student or mark them absent before submitting for approval.", "BAD_REQUEST", 400)
+  }
+
   const markUpdates = new Map(input.marks.map((m) => [m.studentId, m]))
 
   // 1. Transaction: batch upsert assessment_records & approval request
@@ -3118,53 +4192,81 @@ export async function saveIAMarks(
       )
     }
 
-    // Update approval requests workflow state
-    if (nextStatus === "submitted") {
-      await tx.approval_requests.upsert({
-        where: { id: deterministicApprovalUuid("apr-ia", input.assessmentId) },
-        update: {
-          status: "PENDING",
-          requestedDataJson: JSON.stringify({
-            assessmentId: input.assessmentId,
-            canonicalId: input.assessmentId,
-            subjectId: assessment.subjectId,
-            title: assessment.title,
-            sectionId: assessment.sectionId,
-            componentName: assessment.componentName,
-            passingMarks: assessment.passingMarks,
-            mode: assessment.mode,
-            venue: assessment.venue,
-            syllabus: assessment.syllabus,
-            status: "submitted",
-            marksCount: input.marks.length,
-            updatedAt: new Date().toISOString(),
-          }),
-        },
-        create: {
-          id: deterministicApprovalUuid("apr-ia", input.assessmentId),
+    const existingApproval = await findIAApprovalRequest(tx, activeTenantId, input.assessmentId, assessment.title, { subjectId: assessment.subjectId, sectionId: assessment.sectionId })
+    const enteredStudentIds = input.marks
+      .filter((m) => !m.isAbsent && m.obtainedMarks !== null && m.obtainedMarks !== undefined)
+      .map((m) => m.studentId)
+    const workflowStatus =
+      nextStatus === "submitted"
+        ? "PENDING"
+        : assessment.status === "returned"
+          ? "RETURNED"
+          : "DRAFT"
+    let priorMeta: any = {}
+    try { priorMeta = existingApproval?.requestedDataJson ? JSON.parse(existingApproval.requestedDataJson) : {} } catch {}
+    const requestedDataJson = JSON.stringify({
+      ...priorMeta,
+      assessmentId: input.assessmentId,
+      canonicalId: input.assessmentId,
+      subjectId: assessment.subjectId,
+      title: assessment.title,
+      classId: assessment.classId,
+      className: assessment.className,
+      section: assessment.section,
+      sectionId: assessment.sectionId,
+      subjectName: assessment.subjectName,
+      componentName: assessment.componentName,
+      maxMarks: assessment.maxMarks,
+      passingMarks: assessment.passingMarks,
+      weightagePercent: assessment.weightagePercent,
+      conductedDate: assessment.conductedDate,
+      mode: assessment.mode,
+      venue: assessment.venue,
+      syllabus: assessment.syllabus,
+      scheduledTime: assessment.scheduledTime,
+      status: nextStatus === "submitted" ? "submitted" : assessment.status === "returned" ? "returned" : "draft",
+      correctionRequested: false,
+      enteredStudentIds,
+      marksCount: input.marks.length,
+      updatedAt: new Date().toISOString(),
+    })
+    if (existingApproval) {
+      await tx.approval_requests.update({
+        where: { id: existingApproval.id },
+        data: { status: workflowStatus, requestedDataJson },
+      })
+    } else {
+      await tx.approval_requests.create({
+        data: {
+          id: `apr-ia-${input.assessmentId}`,
           institutionId: activeTenantId,
           userId: user.id,
           requestType: "INTERNAL_ASSESSMENT",
-          title: `IA Approval: ${assessment.title}`,
-          status: "PENDING",
-          requestedDataJson: JSON.stringify({
-            assessmentId: input.assessmentId,
-            canonicalId: input.assessmentId,
-            subjectId: assessment.subjectId,
-            title: assessment.title,
-            sectionId: assessment.sectionId,
-            componentName: assessment.componentName,
-            passingMarks: assessment.passingMarks,
-            mode: assessment.mode,
-            venue: assessment.venue,
-            syllabus: assessment.syllabus,
-            status: "submitted",
-            marksCount: input.marks.length,
-            createdAt: new Date().toISOString(),
-          }),
+          title: nextStatus === "submitted" ? `IA Approval: ${assessment.title}` : `IA: ${assessment.title}`,
+          status: workflowStatus,
+          requestedDataJson,
         },
       })
     }
+
+    const eventContext = {
+      assessmentId: assessment.id,
+      title: assessment.title,
+      className: assessment.className,
+      section: assessment.section,
+      subjectName: assessment.subjectName,
+      status: nextStatus,
+      marksCount: input.marks.length,
+    }
+    await tx.audit_logs.create({
+      data: {
+        id: crypto.randomUUID(), institutionId: activeTenantId, userId: user.id,
+        actorUserId: user.id,
+        action: nextStatus === "submitted" ? "SUBMIT_INTERNAL_ASSESSMENT" : "EVALUATE_INTERNAL_ASSESSMENT_DRAFT",
+        entityType: "INTERNAL_ASSESSMENT", entityId: assessment.id,
+        newValuesJson: JSON.stringify({ ...eventContext, summary: `${input.marks.length} student marks saved` }),
+      },
+    })
   })
 
   if (nextStatus === "submitted") {
@@ -3207,14 +4309,19 @@ export async function saveIAMarks(
       ...mark,
       obtainedMarks: update.isAbsent ? null : update.obtainedMarks,
       isAbsent: update.isAbsent ?? false,
-      remarks: update.remarks ?? mark.remarks,
+      remarks: update.isAbsent ? "ABSENT" : (update.remarks ?? mark.remarks),
       status: nextStatus,
     }
   })
 
+  const marksEnteredCount = updatedMarks.filter(
+    (m) => Boolean(m.isAbsent) || m.obtainedMarks !== null
+  ).length
+
   const updatedAssessment: InternalAssessment = {
     ...assessment,
     status: nextStatus,
+    marksEnteredCount,
     marks: updatedMarks,
   }
 
@@ -3224,24 +4331,33 @@ export async function saveIAMarks(
 export async function createInternalAssessment(
   input: CreateInternalAssessmentInput
 ): Promise<InternalAssessment> {
-  const { teacher, user, institutionId } = await resolveActiveTeacher()
+  const resolved = await resolveActiveTeacher()
+  const { teacher, user, institutionId } = resolved
   const activeTenantId = institutionId
 
-  const [dbSub, roster, currentAY] = await Promise.all([
+  if (!input.title.trim() || !input.componentName.trim() || !Number.isFinite(input.maxMarks) || input.maxMarks <= 0 || input.maxMarks > 200 || !Number.isFinite(input.passingMarks) || input.passingMarks < 0 || input.passingMarks > input.maxMarks || !Number.isFinite(input.weightagePercent) || input.weightagePercent < 0 || input.weightagePercent > 100) {
+    throw new TeacherAuthError("Assessment title, component, and valid marks and weightage are required.", "BAD_REQUEST", 400)
+  }
+  const [isSectionAlloc, isSubjAlloc, dbSub, currentAY] = await Promise.all([
+    checkTeacherSectionAllocation(resolved, input.sectionId),
+    checkTeacherSubjectAllocation(resolved, input.subjectId),
     prisma.subjects.findFirst({
       where: { id: input.subjectId, institutionId: activeTenantId },
     }),
-    getSectionStudents(input.sectionId),
     getScopedCurrentAcademicYear(activeTenantId),
   ])
-  const fallbackSub = !dbSub
-    ? await prisma.subjects.findFirst({
-        where: { institutionId: activeTenantId },
-        orderBy: { createdAt: "asc" },
-      })
-    : null
-  const validSubjectId = dbSub?.id || fallbackSub?.id || input.subjectId
-  const id = `ia-${validSubjectId}-${encodeURIComponent(input.title).replace(/%/g, "_")}`
+  if (!isSectionAlloc || !isSubjAlloc) {
+    throw new TeacherAuthError("You are not assigned to this class section and subject.", "FORBIDDEN", 403)
+  }
+  if (!dbSub) throw new TeacherAuthError("Subject not found in this institution.", "BAD_REQUEST", 400)
+  const validSubjectId = dbSub.id
+  const roster = await getSectionStudents(input.sectionId)
+  const id = `ia-${validSubjectId}-${encodeURIComponent(input.title).replace(/%/g, "_")}-${encodeURIComponent(input.sectionId)}`
+  const existingAssessment = await prisma.approval_requests.findFirst({
+    where: { id: `apr-ia-${id}`, institutionId: activeTenantId, requestType: "INTERNAL_ASSESSMENT" },
+    select: { id: true },
+  })
+  if (existingAssessment) throw new TeacherAuthError("An assessment with this title already exists for the subject.", "BAD_REQUEST", 400)
 
   await prisma.$transaction(async (tx: any) => {
     const studentIds = roster.map((s) => s.studentId)
@@ -3290,15 +4406,21 @@ export async function createInternalAssessment(
           canonicalId: id,
           title: input.title,
           subjectId: validSubjectId,
+          subjectName: dbSub.name,
+          classId: input.classId,
+          className: input.className,
+          section: input.section,
           sectionId: input.sectionId,
           componentName: input.componentName,
           passingMarks: input.passingMarks,
           maxMarks: input.maxMarks,
           weightagePercent: input.weightagePercent,
+          conductedDate: input.conductedDate,
           mode: input.mode || "OFFLINE",
           venue: input.venue || undefined,
           syllabus: input.syllabus || undefined,
           scheduledTime: input.scheduledTime || undefined,
+          enteredStudentIds: [],
           studentCount: enrolledRoster.length,
         }),
       },
@@ -3314,16 +4436,33 @@ export async function createInternalAssessment(
           canonicalId: id,
           title: input.title,
           subjectId: validSubjectId,
+          subjectName: dbSub.name,
+          classId: input.classId,
+          className: input.className,
+          section: input.section,
           sectionId: input.sectionId,
           componentName: input.componentName,
           passingMarks: input.passingMarks,
           maxMarks: input.maxMarks,
           weightagePercent: input.weightagePercent,
+          conductedDate: input.conductedDate,
           mode: input.mode || "OFFLINE",
           venue: input.venue || undefined,
           syllabus: input.syllabus || undefined,
           scheduledTime: input.scheduledTime || undefined,
+          enteredStudentIds: [],
           studentCount: enrolledRoster.length,
+        }),
+      },
+    })
+    await tx.audit_logs.create({
+      data: {
+        id: crypto.randomUUID(), institutionId: activeTenantId, userId: user.id,
+        actorUserId: user.id, action: "CREATE_INTERNAL_ASSESSMENT", entityType: "INTERNAL_ASSESSMENT", entityId: id,
+        newValuesJson: JSON.stringify({
+          assessmentId: id, title: input.title, className: input.className,
+          section: input.section, subjectName: dbSub.name, componentName: input.componentName,
+          maxMarks: input.maxMarks, status: "draft", summary: "Assessment component defined",
         }),
       },
     })
@@ -3404,10 +4543,161 @@ export async function createInternalAssessment(
   return clone(created)
 }
 
+export async function updateInternalAssessment(
+  assessmentId: string,
+  input: UpdateInternalAssessmentInput
+): Promise<InternalAssessment> {
+  const resolved = await resolveActiveTeacher()
+  const { user, institutionId } = resolved
+  const activeTenantId = institutionId
+
+  if (
+    !input.title.trim() ||
+    !input.componentName.trim() ||
+    !Number.isFinite(input.maxMarks) ||
+    input.maxMarks < 5 ||
+    input.maxMarks > 200 ||
+    !Number.isFinite(input.passingMarks) ||
+    input.passingMarks < 1 ||
+    input.passingMarks > input.maxMarks ||
+    !Number.isFinite(input.weightagePercent) ||
+    input.weightagePercent < 1 ||
+    input.weightagePercent > 100
+  ) {
+    throw new TeacherAuthError("Provide valid IA title, component name, marks, and weightage.", "BAD_REQUEST", 400)
+  }
+
+  const liveAssessments = await getInternalAssessments({ institutionId: activeTenantId })
+  const current = liveAssessments.find((ia) => ia.id === assessmentId)
+  if (!current) {
+    throw new TeacherAuthError(`Internal assessment "${assessmentId}" not found.`, "NOT_FOUND", 404)
+  }
+  if (!["draft", "returned"].includes(current.status)) {
+    throw new TeacherAuthError("Only draft or returned IA components can be edited.", "BAD_REQUEST", 400)
+  }
+  if (!(await checkTeacherSubjectAllocation(resolved, current.subjectId)) || !(await checkTeacherSectionAllocation(resolved, current.sectionId))) {
+    throw new TeacherAuthError("You are not assigned to this assessment subject and section.", "FORBIDDEN", 403)
+  }
+
+  const cleanTitle = input.title.trim()
+  const cleanComponent = input.componentName.trim()
+  const conductedDateObj = new Date(input.conductedDate)
+  if (Number.isNaN(conductedDateObj.getTime())) {
+    throw new TeacherAuthError("A valid conducted date is required.", "BAD_REQUEST", 400)
+  }
+
+  await prisma.$transaction(async (tx: any) => {
+    const studentIds = current.marks.map((m) => m.studentId)
+    if (studentIds.length > 0) {
+      await tx.assessment_records.updateMany({
+        where: {
+          institutionId: activeTenantId,
+          subjectId: current.subjectId,
+          assessmentName: current.title,
+          studentId: { in: studentIds },
+        },
+        data: {
+          assessmentName: cleanTitle,
+          maxMarks: input.maxMarks,
+          weightage: input.weightagePercent,
+          conductedDate: conductedDateObj,
+        },
+      })
+    }
+
+    const existingApproval = await findIAApprovalRequest(tx, activeTenantId, assessmentId, current.title, {
+      subjectId: current.subjectId,
+      sectionId: current.sectionId,
+    })
+    let priorMeta: any = {}
+    try {
+      priorMeta = existingApproval?.requestedDataJson ? JSON.parse(existingApproval.requestedDataJson) : {}
+    } catch {}
+    const nextMeta = JSON.stringify({
+      ...priorMeta,
+      assessmentId,
+      canonicalId: assessmentId,
+      subjectId: current.subjectId,
+      subjectName: current.subjectName,
+      classId: current.classId,
+      className: current.className,
+      section: current.section,
+      sectionId: current.sectionId,
+      title: cleanTitle,
+      componentName: cleanComponent,
+      maxMarks: input.maxMarks,
+      passingMarks: input.passingMarks,
+      weightagePercent: input.weightagePercent,
+      conductedDate: input.conductedDate,
+      mode: input.mode || current.mode || "OFFLINE",
+      venue: input.venue?.trim() || undefined,
+      syllabus: input.syllabus?.trim() || undefined,
+      scheduledTime: input.scheduledTime?.trim() || undefined,
+      updatedAt: new Date().toISOString(),
+    })
+    if (existingApproval) {
+      await tx.approval_requests.update({
+        where: { id: existingApproval.id },
+        data: { title: `IA: ${cleanTitle}`, requestedDataJson: nextMeta },
+      })
+    } else {
+      await tx.approval_requests.create({
+        data: {
+          id: `apr-ia-${assessmentId}`,
+          institutionId: activeTenantId,
+          userId: user.id,
+          requestType: "INTERNAL_ASSESSMENT",
+          title: `IA: ${cleanTitle}`,
+          status: current.status === "returned" ? "RETURNED" : "DRAFT",
+          requestedDataJson: nextMeta,
+        },
+      })
+    }
+
+    await tx.audit_logs.create({
+      data: {
+        id: crypto.randomUUID(),
+        institutionId: activeTenantId,
+        userId: user.id,
+        actorUserId: user.id,
+        action: "EDIT_INTERNAL_ASSESSMENT",
+        entityType: "INTERNAL_ASSESSMENT",
+        entityId: assessmentId,
+        oldValuesJson: JSON.stringify({
+          title: current.title,
+          componentName: current.componentName,
+          maxMarks: current.maxMarks,
+          passingMarks: current.passingMarks,
+        }),
+        newValuesJson: JSON.stringify({
+          assessmentId,
+          title: cleanTitle,
+          className: current.className,
+          section: current.section,
+          subjectName: current.subjectName,
+          componentName: cleanComponent,
+          maxMarks: input.maxMarks,
+          summary: "IA component details updated",
+        }),
+      },
+    })
+  })
+
+  clearCacheForInst(assessmentsCache, activeTenantId)
+  clearCacheForInst(overviewCache, activeTenantId)
+  clearCacheForInst(dashboardCache, activeTenantId)
+
+  const refreshed = await getInternalAssessments({ institutionId: activeTenantId })
+  const updated = refreshed.find((ia) => ia.id === assessmentId || (ia.title === cleanTitle && ia.sectionId === current.sectionId && ia.subjectId === current.subjectId))
+  if (!updated) throw new Error("IA component updated but could not be reloaded.")
+  return clone(updated)
+}
+
 export async function publishInternalAssessment(
   assessmentId: string
 ): Promise<InternalAssessment> {
-  const { user, institutionId } = await resolveActiveTeacher()
+  const resolved = await resolveActiveTeacher()
+  const { user, institutionId } = resolved
   const activeTenantId = institutionId
 
   const liveAssessments = await getInternalAssessments({ institutionId: activeTenantId })
@@ -3415,45 +4705,55 @@ export async function publishInternalAssessment(
   if (!current) {
     throw new Error(`Internal assessment "${assessmentId}" not found.`)
   }
+  if (current.status !== "approved") {
+    throw new TeacherAuthError("An assessment must be approved by the HoD before it can be published.", "BAD_REQUEST", 400)
+  }
+  if (!(await checkTeacherSubjectAllocation(resolved, current.subjectId)) || !(await checkTeacherSectionAllocation(resolved, current.sectionId))) {
+    throw new TeacherAuthError("You are not assigned to this assessment subject and section.", "FORBIDDEN", 403)
+  }
 
   // Persist publication and audit log inside transaction
   await prisma.$transaction(async (tx: any) => {
-    await tx.approval_requests.upsert({
-      where: { id: deterministicApprovalUuid("apr-ia", assessmentId) },
-      update: {
-        status: "APPROVED",
-        adminRemarks: "Published to students by faculty.",
-        reviewedAt: new Date(),
-      },
-      create: {
-        id: deterministicApprovalUuid("apr-ia", assessmentId),
+    const existing = await findIAApprovalRequest(tx, activeTenantId, assessmentId, current.title, { subjectId: current.subjectId, sectionId: current.sectionId })
+    const publicationData = {
+      status: "LOCKED",
+      adminRemarks: "Published to students by faculty.",
+      reviewedAt: new Date(),
+      requestedDataJson: JSON.stringify({ assessmentId, canonicalId: assessmentId, subjectId: current.subjectId, title: current.title, sectionId: current.sectionId, status: "locked", publishedAt: new Date().toISOString() }),
+    }
+    if (existing) {
+      await tx.approval_requests.update({ where: { id: existing.id }, data: publicationData })
+    } else {
+      await tx.approval_requests.create({
+        data: {
+        id: `apr-ia-${assessmentId}`,
         institutionId: activeTenantId,
         userId: user.id,
         requestType: "INTERNAL_ASSESSMENT",
         title: `IA Published: ${current.title}`,
-        status: "APPROVED",
-        adminRemarks: "Published to students by faculty.",
-        reviewedAt: new Date(),
-        requestedDataJson: JSON.stringify({
-          assessmentId,
-          status: "published",
-          publishedAt: new Date().toISOString(),
-        }),
-      },
-    })
+        ...publicationData,
+        },
+      })
+    }
 
     await tx.audit_logs.create({
       data: {
         id: crypto.randomUUID(),
         institutionId: activeTenantId,
+        userId: user.id,
         actorUserId: user.id,
         action: "PUBLISH_INTERNAL_ASSESSMENT",
         entityType: "INTERNAL_ASSESSMENT",
         entityId: assessmentId,
         newValuesJson: JSON.stringify({
           assessmentId,
+          title: current.title,
+          className: current.className,
+          section: current.section,
+          subjectName: current.subjectName,
           status: "locked",
           publishedToStudents: true,
+          summary: "Approved assessment published to students",
         }),
       },
     })
@@ -3481,6 +4781,7 @@ export async function publishInternalAssessment(
 
   clearCacheForInst(assessmentsCache, activeTenantId)
   clearCacheForInst(overviewCache, activeTenantId)
+  clearCacheForInst(dashboardCache, activeTenantId)
   return clone(updated)
 }
 
@@ -3488,67 +4789,131 @@ export async function requestIACorrection(
   assessmentId: string,
   correctionNote: string
 ): Promise<InternalAssessment> {
-  const { user, institutionId } = await resolveActiveTeacher()
+  const resolved = await resolveActiveTeacher()
+  const { user, institutionId } = resolved
   const activeTenantId = institutionId
+
+  const cleanNote = correctionNote.trim()
+  if (!cleanNote || cleanNote.length > 2000) {
+    throw new TeacherAuthError("Provide a correction reason of 1 to 2000 characters.", "BAD_REQUEST", 400)
+  }
 
   const liveAssessments = await getInternalAssessments({ institutionId: activeTenantId })
   const current = liveAssessments.find((ia) => ia.id === assessmentId)
   if (!current) {
     throw new Error(`Internal assessment "${assessmentId}" not found.`)
   }
+  if (!["approved", "locked"].includes(current.status)) {
+    throw new TeacherAuthError("Correction requests are available only after approval or publication.", "BAD_REQUEST", 400)
+  }
+  if (!(await checkTeacherSubjectAllocation(resolved, current.subjectId)) || !(await checkTeacherSectionAllocation(resolved, current.sectionId))) {
+    throw new TeacherAuthError("You are not assigned to this assessment subject and section.", "FORBIDDEN", 403)
+  }
 
-  // Persist correction request and audit log inside transaction
+  // Record pending correction request for HoD review instead of bypassing HoD approval
   await prisma.$transaction(async (tx: any) => {
+    const existing = await findIAApprovalRequest(tx, activeTenantId, assessmentId, current.title, { subjectId: current.subjectId, sectionId: current.sectionId })
+    let priorMeta: any = {}
+    try {
+      priorMeta = existing?.requestedDataJson ? JSON.parse(existing.requestedDataJson) : {}
+    } catch {}
+    const payload = JSON.stringify({
+      ...priorMeta,
+      assessmentId,
+      canonicalId: assessmentId,
+      subjectId: current.subjectId,
+      subjectName: current.subjectName,
+      classId: current.classId,
+      className: current.className,
+      section: current.section,
+      title: current.title,
+      sectionId: current.sectionId,
+      componentName: current.componentName,
+      maxMarks: current.maxMarks,
+      passingMarks: current.passingMarks,
+      weightagePercent: current.weightagePercent,
+      conductedDate: current.conductedDate,
+      status: current.status,
+      correctionRequested: true,
+      correctionRequestNote: cleanNote,
+      correctionRequestedBy: user.fullName || "Faculty",
+      correctionRequestedAt: new Date().toISOString(),
+    })
+    const workflowWrite = existing
+      ? tx.approval_requests.update({
+          where: { id: existing.id },
+          data: { adminRemarks: cleanNote, requestedDataJson: payload },
+        })
+      : tx.approval_requests.create({
+          data: {
+            id: `apr-ia-${assessmentId}`,
+            institutionId: activeTenantId,
+            userId: user.id,
+            requestType: "INTERNAL_ASSESSMENT",
+            title: `IA Correction Request: ${current.title}`,
+            status: current.status === "locked" ? "LOCKED" : "APPROVED",
+            adminRemarks: cleanNote,
+            requestedDataJson: payload,
+          },
+        })
     await Promise.all([
-      tx.approval_requests.upsert({
-        where: { id: deterministicApprovalUuid("apr-ia", assessmentId) },
-        update: {
-          status: "RETURNED",
-          adminRemarks: correctionNote,
-          reviewedAt: new Date(),
-        },
-        create: {
-          id: deterministicApprovalUuid("apr-ia", assessmentId),
-          institutionId: activeTenantId,
-          userId: user.id,
-          requestType: "INTERNAL_ASSESSMENT",
-          title: `IA Correction: ${current.title}`,
-          status: "RETURNED",
-          adminRemarks: correctionNote,
-          reviewedAt: new Date(),
-          requestedDataJson: JSON.stringify({
-            assessmentId,
-            status: "returned",
-            correctionNote,
-          }),
-        },
-      }),
+      workflowWrite,
       tx.audit_logs.create({
         data: {
           id: crypto.randomUUID(),
           institutionId: activeTenantId,
+          userId: user.id,
           actorUserId: user.id,
           action: "REQUEST_CORRECTION_INTERNAL_ASSESSMENT",
           entityType: "INTERNAL_ASSESSMENT",
           entityId: assessmentId,
           newValuesJson: JSON.stringify({
             assessmentId,
-            status: "returned",
-            correctionNote,
+            title: current.title,
+            className: current.className,
+            section: current.section,
+            subjectName: current.subjectName,
+            status: current.status,
+            correctionNote: cleanNote,
+            summary: "Correction request submitted for HoD review",
           }),
         },
       }),
     ])
   })
 
+  runInBackground("requestIACorrection:notifyHod", async () => {
+    const hods = await prisma.teachers.findMany({
+      where: {
+        institutionId: activeTenantId,
+        OR: [
+          { designation: { contains: "HoD", mode: "insensitive" } },
+          { designation: { contains: "Head of Department", mode: "insensitive" } },
+        ],
+      },
+      select: { userId: true },
+    })
+    const hodUserIds = Array.from(new Set(hods.map((h: any) => h.userId).filter(Boolean) as string[]))
+    if (hodUserIds.length > 0) {
+      await sendNotification({
+        institutionId: activeTenantId,
+        title: `IA Correction Requested: ${current.title}`,
+        message: `${user.fullName || "Faculty"} requested to re-open "${current.title}" (${current.className}-${current.section}): ${cleanNote}`,
+        category: "ACADEMIC",
+        audienceRole: "TEACHER",
+        recipientUserIds: hodUserIds,
+      })
+    }
+  })
+
   const updated: InternalAssessment = {
     ...current,
-    status: "returned",
-    correctionNote,
-    marks: current.marks.map((m) => ({ ...m, status: "returned" })),
+    correctionRequested: true,
+    correctionRequestNote: cleanNote,
   }
   clearCacheForInst(assessmentsCache, activeTenantId)
   clearCacheForInst(overviewCache, activeTenantId)
+  clearCacheForInst(dashboardCache, activeTenantId)
   return clone(updated)
 }
 
@@ -3594,6 +4959,33 @@ function mapMaterialType(raw?: string | null): LearningMaterialType {
 // ---------------------------------------------------------------------------
 // Assignments & Submissions
 // ---------------------------------------------------------------------------
+async function getAssignmentMetaRecord(assignmentId: string, institutionId: string) {
+  return prisma.approval_requests.findFirst({
+    where: { id: `asg-meta-${assignmentId}`, institutionId, requestType: "ASSIGNMENT_META" },
+    select: { userId: true, requestedDataJson: true },
+  })
+}
+
+async function teacherCanAccessAssignment(
+  resolved: ResolvedTeacher,
+  assignmentId: string,
+  subjectId: string,
+  ownerOnly = false
+): Promise<boolean> {
+  const metaRecord = await getAssignmentMetaRecord(assignmentId, resolved.institutionId).catch(() => null)
+  if (metaRecord?.userId === resolved.user.id) return true
+  if (ownerOnly) return resolved.isAdmin || resolved.activeRole === "hod"
+  if (resolved.isAdmin || resolved.activeRole === "hod") return true
+  let meta: any = {}
+  try { meta = metaRecord?.requestedDataJson ? JSON.parse(metaRecord.requestedDataJson) : {} } catch {}
+  if (typeof meta.sectionId !== "string") return false
+  const [sectionAllowed, subjectAllowed] = await Promise.all([
+    checkTeacherSectionAllocation(resolved, meta.sectionId),
+    checkTeacherSubjectAllocation(resolved, subjectId),
+  ])
+  return sectionAllowed && subjectAllowed
+}
+
 export async function getAssignments(sectionId?: string): Promise<Assignment[]> {
   const resolved = await resolveActiveTeacher()
   const activeTenantId = resolved.institutionId
@@ -3678,7 +5070,7 @@ export async function getAssignments(sectionId?: string): Promise<Assignment[]> 
       }),
       prisma.approval_requests.findMany({
         where: { institutionId: activeTenantId, requestType: "ASSIGNMENT_META" },
-        select: { id: true, requestedDataJson: true },
+        select: { id: true, userId: true, requestedDataJson: true },
         take: 200,
       }),
     ])
@@ -3695,10 +5087,14 @@ export async function getAssignments(sectionId?: string): Promise<Assignment[]> 
   }
 
   const metaMap = new Map<string, any>()
+  const metaOwnerMap = new Map<string, string | null>()
   for (const m of dbAssignmentMetas) {
     try {
       const parsed = JSON.parse(m.requestedDataJson)
-      if (parsed?.assignmentId) metaMap.set(parsed.assignmentId, parsed)
+      if (parsed?.assignmentId) {
+        metaMap.set(parsed.assignmentId, parsed)
+        metaOwnerMap.set(parsed.assignmentId, m.userId ?? null)
+      }
     } catch {}
   }
 
@@ -3745,6 +5141,7 @@ export async function getAssignments(sectionId?: string): Promise<Assignment[]> 
         ? decodeURIComponent(dbAsg.attachmentUrl.split("/").pop() || "").replace(/^\d+_/, "")
         : undefined,
       status,
+      canEdit: (metaOwnerMap.get(dbAsg.id) === resolved.user.id || resolved.isAdmin || resolved.activeRole === "hod") && status !== "closed",
       totalStudents: matchingStudentsCount,
       submittedCount,
       gradedCount,
@@ -3752,9 +5149,19 @@ export async function getAssignments(sectionId?: string): Promise<Assignment[]> 
     }
   })
 
-  const filtered = sectionId
+  const sectionFiltered = sectionId
     ? liveAssignments.filter((a) => a.sectionId === sectionId)
     : liveAssignments
+  const filtered = await Promise.all(sectionFiltered.map(async (assignment) => {
+    const meta = metaMap.get(assignment.id)
+    const owner = metaOwnerMap.get(assignment.id)
+    const visible = owner === resolved.user.id || resolved.isAdmin || resolved.activeRole === "hod"
+      ? true
+      : typeof meta?.sectionId === "string" &&
+        await checkTeacherSectionAllocation(resolved, meta.sectionId) &&
+        await checkTeacherSubjectAllocation(resolved, assignment.subjectId)
+    return visible ? assignment : null
+  })).then((items) => items.filter((item): item is Assignment => item !== null))
 
   setBoundedMap(assignmentsCache, asgCacheKey, { data: filtered, timestamp: Date.now() }, 1000, (v, now) => now - v.timestamp >= SERVICE_CACHE_TTL_MS)
   return filtered
@@ -3785,9 +5192,9 @@ export async function getAssignmentSubmissions(
     throw new TeacherAuthError("Assignment not found in this institution.", "NOT_FOUND", 404)
   }
 
-  const isAllocated = await checkTeacherSubjectAllocation(resolved, assignment.subjectId)
-  if (!isAllocated) {
-    throw new TeacherAuthError("Forbidden: You are not assigned to teach the subject for this assignment.", "FORBIDDEN", 403)
+  const canAccess = await teacherCanAccessAssignment(resolved, assignmentId, assignment.subjectId)
+  if (!canAccess) {
+    throw new TeacherAuthError("Forbidden: This assignment is outside your authorized classes or subjects.", "FORBIDDEN", 403)
   }
 
   let dbSubmissions: any[] = []
@@ -3854,6 +5261,19 @@ export async function createAssignment(
   const resolved = await resolveActiveTeacher()
   const activeTenantId = resolved.institutionId
   const { teacher } = resolved
+
+  if (!input.title.trim() || !input.description.trim() || !Number.isFinite(input.maxMarks) || input.maxMarks < 1 || input.maxMarks > 200) {
+    throw new TeacherAuthError("Assignment title, instructions, and valid maximum marks are required.", "BAD_REQUEST", 400)
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.dueDate) || Number.isNaN(new Date(`${input.dueDate}T00:00:00.000Z`).getTime())) {
+    throw new TeacherAuthError("A valid assignment due date is required.", "BAD_REQUEST", 400)
+  }
+  if (new Date(`${input.dueDate}T23:59:59.000Z`) < new Date()) {
+    throw new TeacherAuthError("Assignment due date cannot be in the past.", "BAD_REQUEST", 400)
+  }
+  if (input.status && !["draft", "published"].includes(input.status)) {
+    throw new TeacherAuthError("Invalid assignment status.", "BAD_REQUEST", 400)
+  }
 
   // TSEC-11: Verify teacher allocation, subject existence, and AY concurrently
   const [isSectionAlloc, isSubjAlloc, dbSubject, activeAYId] = await Promise.all([
@@ -3950,6 +5370,33 @@ export async function createAssignment(
       })
     }
 
+    const auditContext = {
+      assignmentId: id,
+      title: input.title,
+      className: input.className,
+      section: input.section,
+      subjectName: input.subjectName,
+      dueDate: input.dueDate,
+      maxMarks: input.maxMarks,
+      status: input.status ?? "published",
+    }
+    await tx.audit_logs.create({
+      data: {
+        id: crypto.randomUUID(), institutionId: activeTenantId, userId: resolved.user.id,
+        actorUserId: resolved.user.id, action: "CREATE_ASSIGNMENT", entityType: "ASSIGNMENT", entityId: id,
+        newValuesJson: JSON.stringify(auditContext),
+      },
+    })
+    if ((input.status ?? "published") === "published") {
+      await tx.audit_logs.create({
+        data: {
+          id: crypto.randomUUID(), institutionId: activeTenantId, userId: resolved.user.id,
+          actorUserId: resolved.user.id, action: "PUBLISH_ASSIGNMENT", entityType: "ASSIGNMENT", entityId: id,
+          newValuesJson: JSON.stringify(auditContext),
+        },
+      })
+    }
+
     return secStudents.map((st: any) => st.id as string)
   })
 
@@ -3990,6 +5437,7 @@ export async function createAssignment(
     attachmentName: input.attachmentName,
     attachmentUrl,
     status: input.status ?? "published",
+    canEdit: true,
     totalStudents: rosterCount,
     submittedCount: 0,
     gradedCount: 0,
@@ -3999,6 +5447,102 @@ export async function createAssignment(
   return clone(created)
 }
 
+export async function updateAssignment(
+  assignmentId: string,
+  input: UpdateAssignmentInput
+): Promise<Assignment> {
+  const resolved = await resolveActiveTeacher()
+  const institutionId = resolved.institutionId
+  if (!await teacherCanAccessAssignment(resolved, assignmentId, "", true)) {
+    throw new TeacherAuthError("Only the assignment owner or HoD may edit this assignment.", "FORBIDDEN", 403)
+  }
+  const [current, metaRecord] = await Promise.all([
+    prisma.assignments.findFirst({ where: { id: assignmentId, institutionId }, include: { subject: { select: { name: true } } } }),
+    getAssignmentMetaRecord(assignmentId, institutionId),
+  ])
+  if (!current || !metaRecord) throw new TeacherAuthError("Assignment not found.", "NOT_FOUND", 404)
+  if (new Date() > new Date(current.dueDate)) throw new TeacherAuthError("Closed assignments cannot be edited.", "BAD_REQUEST", 400)
+  if (!input.title.trim() || !input.description.trim() || !Number.isFinite(input.maxMarks) || input.maxMarks < 1 || input.maxMarks > 200) {
+    throw new TeacherAuthError("Assignment title, instructions, and valid maximum marks are required.", "BAD_REQUEST", 400)
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.dueDate) || Number.isNaN(new Date(`${input.dueDate}T00:00:00.000Z`).getTime())) {
+    throw new TeacherAuthError("A valid due date is required.", "BAD_REQUEST", 400)
+  }
+  if (new Date(`${input.dueDate}T23:59:59.000Z`) < new Date()) {
+    throw new TeacherAuthError("Assignment due date cannot be in the past.", "BAD_REQUEST", 400)
+  }
+  let oldMeta: any = {}
+  try { oldMeta = metaRecord.requestedDataJson ? JSON.parse(metaRecord.requestedDataJson) : {} } catch {}
+  const newMeta = {
+    ...oldMeta,
+    unit: input.unit?.trim() || oldMeta.unit,
+    allowLateSubmission: input.allowLateSubmission ?? oldMeta.allowLateSubmission ?? true,
+    updatedAt: new Date().toISOString(),
+  }
+  const attachmentUrl = input.clearAttachment
+    ? null
+    : input.attachmentUrl || current.attachmentUrl || undefined
+  const dueDate = new Date(`${input.dueDate}T23:59:59.000Z`)
+
+  await prisma.$transaction(async (tx: any) => {
+    await tx.assignments.update({
+      where: { id: assignmentId },
+      data: { title: input.title.trim(), description: input.description.trim(), dueDate, totalPoints: input.maxMarks, attachmentUrl },
+    })
+    await tx.approval_requests.update({
+      where: { id: `asg-meta-${assignmentId}` },
+      data: { title: input.title.trim(), requestedDataJson: JSON.stringify(newMeta) },
+    })
+    await tx.audit_logs.create({
+      data: {
+        id: crypto.randomUUID(), institutionId, userId: resolved.user.id, actorUserId: resolved.user.id,
+        action: "EDIT_ASSIGNMENT", entityType: "ASSIGNMENT", entityId: assignmentId,
+        oldValuesJson: JSON.stringify({ title: current.title, dueDate: current.dueDate, maxMarks: current.totalPoints }),
+        newValuesJson: JSON.stringify({ assignmentId, title: input.title, className: oldMeta.className, section: oldMeta.section, subjectName: (current as any).subject?.name, dueDate: input.dueDate, maxMarks: input.maxMarks, status: oldMeta.status, summary: "Assignment details updated" }),
+      },
+    })
+  })
+  clearCacheForInst(assignmentsCache, institutionId)
+  const updated = (await getAssignments()).find((item) => item.id === assignmentId)
+  if (!updated) throw new Error("Assignment was updated but could not be reloaded.")
+  return updated
+}
+
+export async function publishAssignment(assignmentId: string): Promise<Assignment> {
+  const resolved = await resolveActiveTeacher()
+  const institutionId = resolved.institutionId
+  if (!await teacherCanAccessAssignment(resolved, assignmentId, "", true)) {
+    throw new TeacherAuthError("Only the assignment owner or HoD may publish this assignment.", "FORBIDDEN", 403)
+  }
+  const [assignment, metaRecord] = await Promise.all([
+    prisma.assignments.findFirst({ where: { id: assignmentId, institutionId }, include: { subject: { select: { name: true } } } }),
+    getAssignmentMetaRecord(assignmentId, institutionId),
+  ])
+  if (!assignment || !metaRecord) throw new TeacherAuthError("Assignment not found.", "NOT_FOUND", 404)
+  let meta: any = {}
+  try { meta = metaRecord.requestedDataJson ? JSON.parse(metaRecord.requestedDataJson) : {} } catch {}
+  if (meta.status !== "draft") throw new TeacherAuthError("Only draft assignments can be published.", "BAD_REQUEST", 400)
+  if (new Date() > new Date(assignment.dueDate)) throw new TeacherAuthError("The due date has passed; this draft cannot be published.", "BAD_REQUEST", 400)
+  const publishedMeta = { ...meta, status: "published", publishedAt: new Date().toISOString() }
+  await prisma.$transaction(async (tx: any) => {
+    await tx.approval_requests.update({ where: { id: `asg-meta-${assignmentId}` }, data: { status: "PUBLISHED", requestedDataJson: JSON.stringify(publishedMeta) } })
+    await tx.audit_logs.create({
+      data: {
+        id: crypto.randomUUID(), institutionId, userId: resolved.user.id, actorUserId: resolved.user.id,
+        action: "PUBLISH_ASSIGNMENT", entityType: "ASSIGNMENT", entityId: assignmentId,
+        newValuesJson: JSON.stringify({ assignmentId, title: assignment.title, className: meta.className, section: meta.section, subjectName: assignment.subject?.name, dueDate: assignment.dueDate, status: "published", summary: "Draft assignment published to students" }),
+      },
+    })
+  })
+  const studentIds = await resolveTargetStudentIdsForLms(institutionId, { sectionId: meta.sectionId, subjectId: assignment.subjectId })
+  if (studentIds.length) runInBackground("publishAssignment:notify", () => notifyStudentAndParents({ institutionId, studentIds, title: `New Assignment: ${assignment.title}`, message: `A new assignment for ${assignment.subject?.name || "your subject"} is available. Due ${new Date(assignment.dueDate).toISOString().slice(0, 10)}.`, category: "ACADEMIC" }))
+  clearCacheForInst(assignmentsCache, institutionId)
+  clearCacheForInst(dashboardCache, institutionId)
+  const updated = (await getAssignments()).find((item) => item.id === assignmentId)
+  if (!updated) throw new Error("Assignment was published but could not be reloaded.")
+  return updated
+}
+
 export async function gradeAssignmentSubmission(
   submissionId: string,
   obtainedMarks: number,
@@ -4006,6 +5550,10 @@ export async function gradeAssignmentSubmission(
 ): Promise<AssignmentSubmission> {
   const resolved = await resolveActiveTeacher()
   const activeTenantId = resolved.institutionId
+
+  if (!Number.isFinite(obtainedMarks) || (feedback?.length ?? 0) > 5000) {
+    throw new TeacherAuthError("Enter a valid grade and feedback of at most 5000 characters.", "BAD_REQUEST", 400)
+  }
 
   // Multi-tenant update in database
   const existingSub = await prisma.assignment_submissions.findFirst({
@@ -4023,34 +5571,72 @@ export async function gradeAssignmentSubmission(
     throw new TeacherAuthError("Submission not found in this institution.", "NOT_FOUND", 404)
   }
 
-  // TSEC-12: Verify caller is authorized to teach the assignment's subject
-  const isAllocated = await checkTeacherSubjectAllocation(resolved, (existingSub as any).assignment?.subjectId)
-  if (!isAllocated) {
-    throw new TeacherAuthError("Forbidden: You are not assigned to teach the subject for this assignment.", "FORBIDDEN", 403)
+  // Scope grading access to the creator or a teacher assigned to both this subject and section.
+  const canAccess = await teacherCanAccessAssignment(
+    resolved,
+    existingSub.assignmentId,
+    (existingSub as any).assignment?.subjectId
+  )
+  if (!canAccess) {
+    throw new TeacherAuthError("Forbidden: This submission is outside your authorized assignment scope.", "FORBIDDEN", 403)
+  }
+
+  if (!["SUBMITTED", "LATE", "GRADED", "RETURNED"].includes(String(existingSub.status).toUpperCase())) {
+    throw new TeacherAuthError("Only submitted assignment work can be graded.", "BAD_REQUEST", 400)
   }
 
   if (existingSub) {
     const maxPoints =
-      (existingSub as any).assignment?.totalPoints ??
-      (existingSub as any).assignments?.totalPoints ??
-      100
-    if (obtainedMarks < 0 || obtainedMarks > maxPoints) {
+      Number((existingSub as any).assignment?.totalPoints ?? (existingSub as any).assignments?.totalPoints)
+    if (!Number.isFinite(maxPoints) || maxPoints <= 0 || obtainedMarks < 0 || obtainedMarks > maxPoints) {
       throw new Error(
         `Validation error: Obtained score (${obtainedMarks}) cannot exceed maximum assignment points (${maxPoints}) or be negative.`
       )
     }
 
-    const updatedDb = await prisma.assignment_submissions.update({
-      where: { id: submissionId },
-      data: {
-        score: obtainedMarks,
-        feedback: feedback ?? existingSub.feedback,
-        status: "GRADED",
-      },
-      include: {
-        student: true,
-        assignment: true,
-      },
+    const metaRecord = await getAssignmentMetaRecord(existingSub.assignmentId, activeTenantId)
+    let assignmentMeta: any = {}
+    try { assignmentMeta = metaRecord?.requestedDataJson ? JSON.parse(metaRecord.requestedDataJson) : {} } catch {}
+    const updatedDb = await prisma.$transaction(async (tx: any) => {
+      const updated = await tx.assignment_submissions.update({
+        where: { id: submissionId },
+        data: {
+          score: obtainedMarks,
+          feedback: feedback ?? existingSub.feedback,
+          status: "GRADED",
+        },
+        include: { student: true, assignment: true },
+      })
+      const assignment = (existingSub as any).assignment ?? (existingSub as any).assignments
+      const eventContext = {
+        assignmentId: existingSub.assignmentId,
+        submissionId,
+        title: assignment?.title || "Assignment",
+        className: assignmentMeta.className,
+        section: assignmentMeta.section,
+        subjectName: assignment?.subject?.name || assignment?.subjects?.name,
+        studentId: existingSub.studentId,
+        marks: obtainedMarks,
+        maxMarks: maxPoints,
+        status: "graded",
+      }
+      await tx.audit_logs.create({
+        data: {
+          id: crypto.randomUUID(), institutionId: activeTenantId, userId: resolved.user.id,
+          actorUserId: resolved.user.id, action: "EVALUATE_ASSIGNMENT_SUBMISSION", entityType: "ASSIGNMENT", entityId: existingSub.assignmentId,
+          newValuesJson: JSON.stringify({ ...eventContext, summary: `Submission ${submissionId} graded ${obtainedMarks}/${maxPoints}` }),
+        },
+      })
+      if (feedback !== undefined && feedback !== existingSub.feedback) {
+        await tx.audit_logs.create({
+          data: {
+            id: crypto.randomUUID(), institutionId: activeTenantId, userId: resolved.user.id,
+            actorUserId: resolved.user.id, action: "UPDATE_ASSIGNMENT_FEEDBACK", entityType: "ASSIGNMENT", entityId: existingSub.assignmentId,
+            newValuesJson: JSON.stringify({ ...eventContext, summary: `Feedback updated for submission ${submissionId}` }),
+          },
+        })
+      }
+      return updated
     })
 
     const st = updatedDb.student ?? updatedDb.students
@@ -4140,12 +5726,31 @@ export async function getLearningMaterials(filters?: {
   subjectId?: string
   unit?: string
 }): Promise<LearningMaterial[]> {
-  const { teacher, institutionId } = await resolveActiveTeacher()
+  const resolved = await resolveActiveTeacher()
+  const { teacher, institutionId } = resolved
   const activeTenantId = institutionId
-  const lmsKey = `${activeTenantId}|${filters?.subjectId || ""}|${filters?.unit || ""}`
+  const lmsKey = `${activeTenantId}|${teacher.id}|${resolved.activeRole || "teacher"}|${filters?.subjectId || ""}|${filters?.unit || ""}`
   const cachedLms = lmsCache.get(lmsKey)
   if (cachedLms && Date.now() - cachedLms.timestamp < SERVICE_CACHE_TTL_MS) {
     return clone(cachedLms.data)
+  }
+
+  let allowedSubjectIds: string[] | undefined = undefined
+  if (
+    !resolved.isAdmin &&
+    resolved.activeRole !== "hod" &&
+    resolved.activeRole !== "class_teacher" &&
+    !resolved.availableRoles?.includes("hod") &&
+    !resolved.availableRoles?.includes("class_teacher")
+  ) {
+    try {
+      const slots = await getScopedTeacherSlots(teacher.id, activeTenantId)
+      const ids = Array.from(new Set(slots.map((s: any) => s.subjectId).filter(Boolean) as string[]))
+      if (ids.length > 0) allowedSubjectIds = ids
+    } catch {}
+    if (filters?.subjectId && allowedSubjectIds && !allowedSubjectIds.includes(filters.subjectId)) {
+      return []
+    }
   }
 
   let dbMaterials: any[] = []
@@ -4155,7 +5760,11 @@ export async function getLearningMaterials(filters?: {
       prisma.lms_course_materials.findMany({
         where: {
           institutionId: activeTenantId,
-          ...(filters?.subjectId ? { subjectId: filters.subjectId } : {}),
+          ...(filters?.subjectId
+            ? { subjectId: filters.subjectId }
+            : allowedSubjectIds
+              ? { subjectId: { in: allowedSubjectIds } }
+              : {}),
         },
         select: {
           id: true,
@@ -4246,6 +5855,9 @@ export async function createLearningMaterial(
   const { teacher, user, institutionId } = resolved
   const activeTenantId = institutionId
 
+  if (!(await checkTeacherSubjectAllocation(resolved, input.subjectId))) {
+    throw new TeacherAuthError(`Forbidden: You are not assigned to teach subject ${input.subjectId}.`, "FORBIDDEN", 403)
+  }
   const dbSubject = await prisma.subjects.findFirst({
     where: {
       id: input.subjectId,
@@ -4295,6 +5907,28 @@ export async function createLearningMaterial(
         }),
       },
     })
+
+    await tx.audit_logs.create({
+      data: {
+        id: crypto.randomUUID(),
+        institutionId: activeTenantId,
+        userId: user.id,
+        actorUserId: user.id,
+        action: isPublished ? "PUBLISH_LMS_MATERIAL" : "CREATE_LMS_MATERIAL",
+        entityType: "LMS_MATERIAL",
+        entityId: id,
+        newValuesJson: JSON.stringify({
+          materialId: id,
+          title: input.title,
+          className: input.className,
+          section: input.section,
+          subjectName: input.subjectName,
+          unit: input.unit,
+          isPublished,
+          summary: isPublished ? "Study material uploaded & published" : "Study material saved as draft",
+        }),
+      },
+    })
   })
 
   const created: LearningMaterial = {
@@ -4341,15 +5975,222 @@ export async function createLearningMaterial(
   return clone(created)
 }
 
-export async function deleteLearningMaterial(materialId: string): Promise<void> {
-  const { institutionId } = await resolveActiveTeacher()
+export async function updateLearningMaterial(
+  materialId: string,
+  input: UpdateLearningMaterialInput
+): Promise<LearningMaterial> {
+  const resolved = await resolveActiveTeacher()
+  const { teacher, user, institutionId } = resolved
   const activeTenantId = institutionId
 
-  await prisma.lms_course_materials.deleteMany({
-    where: {
-      id: materialId,
-      institutionId: activeTenantId,
-    },
+  const [existingMat, existingMeta] = await Promise.all([
+    prisma.lms_course_materials.findFirst({
+      where: { id: materialId, institutionId: activeTenantId },
+      include: { subject: { select: { name: true, courseId: true, course: { select: { name: true } } } } },
+    }),
+    prisma.approval_requests.findFirst({
+      where: { id: `lms-meta-${materialId}`, institutionId: activeTenantId, requestType: "LMS_MATERIAL_META" },
+    }),
+  ])
+  if (!existingMat) {
+    throw new TeacherAuthError("Study material not found in this institution.", "NOT_FOUND", 404)
+  }
+  const isAllocated =
+    existingMeta?.userId === user.id ||
+    (await checkTeacherSubjectAllocation(resolved, existingMat.subjectId))
+  if (!isAllocated) {
+    throw new TeacherAuthError("Forbidden: You are not assigned to manage this material.", "FORBIDDEN", 403)
+  }
+
+  let oldMeta: any = {}
+  try {
+    oldMeta = existingMeta?.requestedDataJson ? JSON.parse(existingMeta.requestedDataJson) : {}
+  } catch {}
+  const wasPublished = Boolean(oldMeta?.isPublished ?? true)
+  const nextPublished = input.isPublished ?? wasPublished
+  const unitNumber = parseUnitNumber(input.unit) ?? existingMat.unitNumber ?? 1
+  const nextFileUrl = input.fileUrl?.trim() || existingMat.fileUrl
+  const nextFileSizeBytes = input.fileSizeLabel
+    ? parseFileSizeLabel(input.fileSizeLabel)
+    : existingMat.fileSizeBytes
+
+  await prisma.$transaction(async (tx: any) => {
+    await tx.lms_course_materials.update({
+      where: { id: materialId },
+      data: {
+        title: input.title.trim(),
+        description: input.description?.trim() || null,
+        fileType: input.type,
+        fileUrl: nextFileUrl,
+        fileSizeBytes: nextFileSizeBytes,
+        unitNumber,
+      },
+    })
+    await tx.approval_requests.upsert({
+      where: { id: `lms-meta-${materialId}` },
+      update: {
+        title: input.title.trim(),
+        status: nextPublished ? "PUBLISHED" : "DRAFT",
+        requestedDataJson: JSON.stringify({
+          ...oldMeta,
+          materialId,
+          unit: input.unit.trim(),
+          isPublished: nextPublished,
+        }),
+      },
+      create: {
+        id: `lms-meta-${materialId}`,
+        institutionId: activeTenantId,
+        userId: user.id,
+        requestType: "LMS_MATERIAL_META",
+        title: input.title.trim(),
+        status: nextPublished ? "PUBLISHED" : "DRAFT",
+        requestedDataJson: JSON.stringify({
+          materialId,
+          section: oldMeta?.section || "A",
+          className: oldMeta?.className || existingMat.subject?.course?.name || "Class 10",
+          unit: input.unit.trim(),
+          isPublished: nextPublished,
+        }),
+      },
+    })
+    const action =
+      !wasPublished && nextPublished
+        ? "PUBLISH_LMS_MATERIAL"
+        : wasPublished && !nextPublished
+          ? "UNPUBLISH_LMS_MATERIAL"
+          : "EDIT_LMS_MATERIAL"
+    await tx.audit_logs.create({
+      data: {
+        id: crypto.randomUUID(),
+        institutionId: activeTenantId,
+        userId: user.id,
+        actorUserId: user.id,
+        action,
+        entityType: "LMS_MATERIAL",
+        entityId: materialId,
+        newValuesJson: JSON.stringify({
+          materialId,
+          title: input.title.trim(),
+          className: oldMeta?.className || existingMat.subject?.course?.name,
+          section: oldMeta?.section,
+          subjectName: existingMat.subject?.name,
+          unit: input.unit.trim(),
+          isPublished: nextPublished,
+          summary:
+            !wasPublished && nextPublished
+              ? "Draft material published to students"
+              : wasPublished && !nextPublished
+                ? "Material moved back to draft"
+                : "Study material updated",
+        }),
+      },
+    })
+  })
+
+  if (!wasPublished && nextPublished) {
+    runInBackground("updateLearningMaterial:notify", async () => {
+      const targetStudentIds = await resolveTargetStudentIdsForLms(activeTenantId, {
+        section: oldMeta?.section,
+        subjectId: existingMat.subjectId,
+      })
+      if (targetStudentIds.length > 0) {
+        await notifyStudentAndParents({
+          institutionId: activeTenantId,
+          studentIds: targetStudentIds,
+          includeParents: false,
+          title: `New Study Material: ${input.title.trim()}`,
+          message: `New ${input.type} study material for ${existingMat.subject?.name || "your subject"} ("${input.title.trim()}", ${input.unit.trim()}) is now available in LMS.`,
+          category: "ACADEMIC",
+        })
+      }
+    })
+  }
+
+  clearCacheForInst(lmsCache, activeTenantId)
+  clearCacheForInst(deptFacultyCache, activeTenantId)
+
+  return {
+    id: materialId,
+    institutionId: activeTenantId,
+    academicYearId: await resolveCurrentAcademicYearId(activeTenantId),
+    teacherId: teacher.id,
+    classId: existingMat.subject?.courseId ?? "cls-10",
+    className: oldMeta?.className || existingMat.subject?.course?.name || "Class 10",
+    section: oldMeta?.section || "A",
+    subjectId: existingMat.subjectId,
+    subjectName: existingMat.subject?.name ?? "Subject",
+    unit: input.unit.trim(),
+    title: input.title.trim(),
+    description: input.description?.trim() || undefined,
+    type: input.type,
+    fileUrl: nextFileUrl,
+    fileSizeLabel: formatFileSizeLabel(nextFileSizeBytes),
+    isPublished: nextPublished,
+    uploadedAt: existingMat.uploadedAt ? new Date(existingMat.uploadedAt).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10),
+  }
+}
+
+export async function deleteLearningMaterial(materialId: string): Promise<void> {
+  const resolved = await resolveActiveTeacher()
+  const { user, institutionId } = resolved
+  const activeTenantId = institutionId
+
+  const [existingMat, existingMeta] = await Promise.all([
+    prisma.lms_course_materials.findFirst({
+      where: { id: materialId, institutionId: activeTenantId },
+      include: { subject: { select: { name: true } } },
+    }),
+    prisma.approval_requests.findFirst({
+      where: { id: `lms-meta-${materialId}`, institutionId: activeTenantId, requestType: "LMS_MATERIAL_META" },
+    }),
+  ])
+  if (!existingMat) {
+    throw new TeacherAuthError("Study material not found in this institution.", "NOT_FOUND", 404)
+  }
+  const isAllocated =
+    existingMeta?.userId === user.id ||
+    (await checkTeacherSubjectAllocation(resolved, existingMat.subjectId))
+  if (!isAllocated) {
+    throw new TeacherAuthError("Forbidden: You are not assigned to delete this material.", "FORBIDDEN", 403)
+  }
+  let meta: any = {}
+  try {
+    meta = existingMeta?.requestedDataJson ? JSON.parse(existingMeta.requestedDataJson) : {}
+  } catch {}
+
+  await prisma.$transaction(async (tx: any) => {
+    await tx.lms_course_materials.deleteMany({
+      where: {
+        id: materialId,
+        institutionId: activeTenantId,
+      },
+    })
+    await tx.approval_requests.deleteMany({
+      where: {
+        id: `lms-meta-${materialId}`,
+        institutionId: activeTenantId,
+      },
+    })
+    await tx.audit_logs.create({
+      data: {
+        id: crypto.randomUUID(),
+        institutionId: activeTenantId,
+        userId: user.id,
+        actorUserId: user.id,
+        action: "DELETE_LMS_MATERIAL",
+        entityType: "LMS_MATERIAL",
+        entityId: materialId,
+        newValuesJson: JSON.stringify({
+          materialId,
+          title: existingMat.title,
+          className: meta?.className,
+          section: meta?.section,
+          subjectName: existingMat.subject?.name,
+          summary: "Study material deleted",
+        }),
+      },
+    })
   })
   clearCacheForInst(lmsCache, activeTenantId)
   clearCacheForInst(deptFacultyCache, activeTenantId)
@@ -4359,9 +6200,10 @@ export async function deleteLearningMaterial(materialId: string): Promise<void> 
 // Quizzes
 // ---------------------------------------------------------------------------
 export async function getQuizzes(sectionId?: string): Promise<Quiz[]> {
-  const { teacher, institutionId } = await resolveActiveTeacher()
+  const resolved = await resolveActiveTeacher()
+  const { teacher, institutionId } = resolved
   const activeTenantId = institutionId
-  const qzKey = `${activeTenantId}|${sectionId || ""}`
+  const qzKey = `${activeTenantId}|${teacher.id}|${resolved.activeRole || "teacher"}|${sectionId || ""}`
 
   const cachedQz = quizzesCache.get(qzKey)
   if (cachedQz && Date.now() - cachedQz.timestamp < SERVICE_CACHE_TTL_MS) {
@@ -4374,6 +6216,21 @@ export async function getQuizzes(sectionId?: string): Promise<Quiz[]> {
 
   const computeQz = (async (): Promise<Quiz[]> => {
   try {
+  let allowedSubjectIds: string[] | undefined = undefined
+  if (
+    !resolved.isAdmin &&
+    resolved.activeRole !== "hod" &&
+    resolved.activeRole !== "class_teacher" &&
+    !resolved.availableRoles?.includes("hod") &&
+    !resolved.availableRoles?.includes("class_teacher")
+  ) {
+    try {
+      const slots = await getScopedTeacherSlots(teacher.id, activeTenantId)
+      const ids = Array.from(new Set(slots.map((s: any) => s.subjectId).filter(Boolean) as string[]))
+      if (ids.length > 0) allowedSubjectIds = ids
+    } catch {}
+  }
+
   let dbQuizzes: any[] = []
   let dbQuizConfigs: any[] = []
   const questionsByQuizId = new Map<string, any[]>()
@@ -4384,6 +6241,7 @@ export async function getQuizzes(sectionId?: string): Promise<Quiz[]> {
       prisma.quizzes.findMany({
         where: {
           institutionId: activeTenantId,
+          ...(allowedSubjectIds ? { subjectId: { in: allowedSubjectIds } } : {}),
         },
         select: {
           id: true,
@@ -4546,26 +6404,42 @@ export async function getQuizSubmissions(
   const activeTenantId = institutionId
 
   let dbAttempts: any[] = []
+  let cfgMeta: any = {}
   try {
-    dbAttempts = await prisma.quiz_attempts.findMany({
-      where: {
-        quizId,
-        institutionId: activeTenantId,
-      },
-      include: {
-        student: true,
-        quiz: true,
-      },
-      orderBy: { submittedAt: "desc" },
-    })
+    const [attemptsRes, cfgRes] = await Promise.all([
+      prisma.quiz_attempts.findMany({
+        where: {
+          quizId,
+          institutionId: activeTenantId,
+        },
+        include: {
+          student: true,
+          quiz: true,
+        },
+        orderBy: { submittedAt: "desc" },
+      }),
+      prisma.approval_requests.findFirst({
+        where: { id: `quiz-cfg-${quizId}`, institutionId: activeTenantId, requestType: "QUIZ_CONFIG" },
+        select: { requestedDataJson: true },
+      }),
+    ])
+    dbAttempts = attemptsRes
+    if (cfgRes?.requestedDataJson) {
+      try { cfgMeta = JSON.parse(cfgRes.requestedDataJson) } catch {}
+    }
   } catch (err) {
     console.warn("[getQuizSubmissions] DB query error:", err)
   }
+
+  const hasShortAnswer = Object.values(cfgMeta?.questionMeta || {}).some(
+    (q: any) => q?.questionType === "short_answer"
+  )
 
   if (dbAttempts.length > 0) {
     const liveSubs: QuizSubmission[] = dbAttempts.map((att: any) => {
       let answers: Record<string, string> = {}
       let feedback: string | undefined = undefined
+      let evaluated = false
 
       try {
         const parsed = JSON.parse(att.answersJson)
@@ -4573,6 +6447,7 @@ export async function getQuizSubmissions(
           if ("answers" in parsed && typeof parsed.answers === "object") {
             answers = parsed.answers
             feedback = parsed.feedback
+            evaluated = Boolean(parsed.evaluated)
           } else {
             answers = parsed
           }
@@ -4592,7 +6467,7 @@ export async function getQuizSubmissions(
         submittedAt: att.submittedAt ? new Date(att.submittedAt).toISOString() : new Date().toISOString(),
         score: att.score ?? 0,
         totalMarks: Math.round(qz?.totalPoints ?? 20),
-        status: "graded",
+        status: hasShortAnswer && !evaluated ? "submitted" : "graded",
         answers,
         feedback,
       }
@@ -4605,8 +6480,23 @@ export async function getQuizSubmissions(
 }
 
 export async function createQuiz(input: CreateQuizInput): Promise<Quiz> {
-  const { teacher, user, institutionId } = await resolveActiveTeacher()
+  const resolved = await resolveActiveTeacher()
+  const { teacher, user, institutionId } = resolved
   const activeTenantId = institutionId
+
+  const [isSectionAlloc, isSubjAlloc, dbSubject] = await Promise.all([
+    checkTeacherSectionAllocation(resolved, input.sectionId),
+    checkTeacherSubjectAllocation(resolved, input.subjectId),
+    prisma.subjects.findFirst({
+      where: { id: input.subjectId, institutionId: activeTenantId },
+    }),
+  ])
+  if (!isSectionAlloc || !isSubjAlloc) {
+    throw new TeacherAuthError("Forbidden: You are not assigned to this class section and subject.", "FORBIDDEN", 403)
+  }
+  if (!dbSubject) {
+    throw new TeacherAuthError(`Subject '${input.subjectId}' not found in this institution.`, "BAD_REQUEST", 400)
+  }
 
   const quizId = `quiz-${input.sectionId}-${Date.now()}`
   const questions: QuizQuestion[] = input.questions.map((q, idx) => {
@@ -4631,13 +6521,6 @@ export async function createQuiz(input: CreateQuizInput): Promise<Quiz> {
     }
   })
   const totalMarks = questions.reduce((sum, q) => sum + q.marks, 0)
-
-  const dbSubject = await prisma.subjects.findFirst({
-    where: { id: input.subjectId, institutionId: activeTenantId },
-  })
-  if (!dbSubject) {
-    throw new TeacherAuthError(`Subject '${input.subjectId}' not found in this institution.`, "BAD_REQUEST", 400)
-  }
   const validSubjectId = dbSubject.id
   const initialStatus: Quiz["status"] = input.status ?? "published"
 
@@ -4711,6 +6594,28 @@ export async function createQuiz(input: CreateQuizInput): Promise<Quiz> {
         }),
       },
     })
+
+    await tx.audit_logs.create({
+      data: {
+        id: crypto.randomUUID(),
+        institutionId: activeTenantId,
+        userId: user.id,
+        actorUserId: user.id,
+        action: initialStatus === "published" ? "PUBLISH_QUIZ" : "CREATE_QUIZ",
+        entityType: "QUIZ",
+        entityId: quizId,
+        newValuesJson: JSON.stringify({
+          quizId,
+          title: input.title,
+          className: input.className,
+          section: input.section,
+          subjectName: input.subjectName,
+          totalMarks,
+          status: initialStatus,
+          summary: initialStatus === "published" ? `Quiz published (${totalMarks} marks)` : "Quiz saved as draft",
+        }),
+      },
+    })
   })
 
   if (initialStatus === "published") {
@@ -4764,11 +6669,179 @@ export async function createQuiz(input: CreateQuizInput): Promise<Quiz> {
   return clone(created)
 }
 
+export async function updateQuiz(
+  quizId: string,
+  input: UpdateQuizInput
+): Promise<Quiz> {
+  const resolved = await resolveActiveTeacher()
+  const { teacher, user, institutionId } = resolved
+  const activeTenantId = institutionId
+
+  const [dbQuiz, existingCfg] = await Promise.all([
+    prisma.quizzes.findFirst({
+      where: { id: quizId, institutionId: activeTenantId },
+      include: {
+        subject: { include: { course: true } },
+        questions: { orderBy: { id: "asc" } },
+        attempts: { select: { id: true } },
+      },
+    }),
+    prisma.approval_requests.findFirst({
+      where: { id: `quiz-cfg-${quizId}`, institutionId: activeTenantId, requestType: "QUIZ_CONFIG" },
+    }),
+  ])
+  if (!dbQuiz) {
+    throw new TeacherAuthError("Quiz not found in this institution.", "NOT_FOUND", 404)
+  }
+  const isAllowed =
+    existingCfg?.userId === user.id ||
+    (await checkTeacherSubjectAllocation(resolved, dbQuiz.subjectId))
+  if (!isAllowed) {
+    throw new TeacherAuthError("Forbidden: You are not assigned to edit this quiz.", "FORBIDDEN", 403)
+  }
+  const attempts = dbQuiz.attempts ?? dbQuiz.quiz_attempts ?? []
+  if (attempts.length > 0 && input.questions) {
+    throw new TeacherAuthError("Quiz questions cannot be modified after students have submitted attempts.", "BAD_REQUEST", 400)
+  }
+
+  let parsedCfg: any = {}
+  try {
+    parsedCfg = existingCfg?.requestedDataJson ? JSON.parse(existingCfg.requestedDataJson) : {}
+  } catch {}
+  const nextStatus: Quiz["status"] = input.status || (String(parsedCfg?.status || "draft").toLowerCase() as Quiz["status"])
+
+  let normalizedQuestions: QuizQuestion[] = []
+  let questionMeta: Record<string, { questionType: string }> = parsedCfg?.questionMeta || {}
+  let totalMarks = Math.round(dbQuiz.totalPoints || 0)
+
+  if (input.questions && input.questions.length > 0) {
+    questionMeta = {}
+    normalizedQuestions = input.questions.map((q, idx) => {
+      let normalizedCorrect = q.correctAnswer
+      if (q.questionType === "mcq") {
+        const opts = q.options || []
+        const letterMatch = q.correctAnswer.match(/^(?:Option\s+)?([A-D])$/i)
+        if (letterMatch) {
+          normalizedCorrect = letterMatch[1].toUpperCase()
+        } else {
+          const optIdx = opts.findIndex((o) => o.trim() === q.correctAnswer.trim())
+          if (optIdx >= 0 && optIdx < 4) normalizedCorrect = ["A", "B", "C", "D"][optIdx]
+        }
+      }
+      const qId = `${quizId}-q-${idx + 1}-${Date.now()}`
+      questionMeta[qId] = { questionType: q.questionType }
+      return {
+        ...q,
+        correctAnswer: normalizedCorrect,
+        id: qId,
+        quizId,
+      }
+    })
+    totalMarks = normalizedQuestions.reduce((sum, q) => sum + q.marks, 0)
+  }
+
+  await prisma.$transaction(async (tx: any) => {
+    await tx.quizzes.update({
+      where: { id: quizId },
+      data: {
+        title: input.title.trim(),
+        durationMinutes: input.durationMinutes,
+        totalPoints: totalMarks,
+      },
+    })
+
+    if (normalizedQuestions.length > 0) {
+      await tx.quiz_questions.deleteMany({ where: { quizId } })
+      await tx.quiz_questions.createMany({
+        data: normalizedQuestions.map((q) => {
+          const opts = q.options || []
+          return {
+            id: q.id,
+            quizId,
+            questionText: q.prompt,
+            optionA: opts[0] || "",
+            optionB: opts[1] || "",
+            optionC: opts[2] || "",
+            optionD: opts[3] || "",
+            correctOption: q.correctAnswer,
+            points: q.marks,
+          }
+        }),
+      })
+    }
+
+    await tx.approval_requests.upsert({
+      where: { id: `quiz-cfg-${quizId}` },
+      update: {
+        title: input.title.trim(),
+        status: nextStatus.toUpperCase(),
+        requestedDataJson: JSON.stringify({
+          ...parsedCfg,
+          quizId,
+          description: input.description,
+          scheduledAt: input.scheduledAt,
+          closesAt: input.closesAt,
+          status: nextStatus,
+          questionMeta,
+        }),
+      },
+      create: {
+        id: `quiz-cfg-${quizId}`,
+        institutionId: activeTenantId,
+        userId: user.id,
+        requestType: "QUIZ_CONFIG",
+        title: input.title.trim(),
+        status: nextStatus.toUpperCase(),
+        requestedDataJson: JSON.stringify({
+          ...parsedCfg,
+          quizId,
+          description: input.description,
+          scheduledAt: input.scheduledAt,
+          closesAt: input.closesAt,
+          status: nextStatus,
+          questionMeta,
+        }),
+      },
+    })
+
+    await tx.audit_logs.create({
+      data: {
+        id: crypto.randomUUID(),
+        institutionId: activeTenantId,
+        userId: user.id,
+        actorUserId: user.id,
+        action: "EDIT_QUIZ",
+        entityType: "QUIZ",
+        entityId: quizId,
+        newValuesJson: JSON.stringify({
+          quizId,
+          title: input.title.trim(),
+          className: parsedCfg?.className,
+          section: parsedCfg?.section,
+          subjectName: dbQuiz.subject?.name,
+          totalMarks,
+          status: nextStatus,
+          summary: "Quiz details updated",
+        }),
+      },
+    })
+  })
+
+  clearCacheForInst(quizzesCache, activeTenantId)
+  clearCacheForInst(dashboardCache, activeTenantId)
+
+  const refreshed = await getQuizzes()
+  const updated = refreshed.find((q) => q.id === quizId)
+  if (!updated) throw new Error("Quiz updated but could not be reloaded.")
+  return clone(updated)
+}
+
 export async function updateQuizStatus(
   quizId: string,
   status: Quiz["status"]
 ): Promise<Quiz> {
-  const { user, institutionId } = await resolveActiveTeacher()
+  const resolved = await resolveActiveTeacher()
+  const { user, institutionId } = resolved
   const activeTenantId = institutionId
 
   const [dbQuiz, existingCfg] = await Promise.all([
@@ -4788,6 +6861,12 @@ export async function updateQuizStatus(
   if (!dbQuiz) {
     throw new Error(`Quiz "${quizId}" not found in this institution.`)
   }
+  const isAllowed =
+    existingCfg?.userId === user.id ||
+    (await checkTeacherSubjectAllocation(resolved, dbQuiz.subjectId))
+  if (!isAllowed) {
+    throw new TeacherAuthError("Forbidden: You are not assigned to manage this quiz.", "FORBIDDEN", 403)
+  }
 
   let parsedCfg: any = {}
   if (existingCfg?.requestedDataJson) {
@@ -4795,6 +6874,9 @@ export async function updateQuizStatus(
       parsedCfg = JSON.parse(existingCfg.requestedDataJson)
     } catch {}
   }
+
+  const sub = dbQuiz.subject ?? dbQuiz.subjects
+  const course = sub?.course ?? sub?.courses
 
   await prisma.$transaction(async (tx: any) => {
     await Promise.all([
@@ -4818,11 +6900,20 @@ export async function updateQuizStatus(
         data: {
           id: crypto.randomUUID(),
           institutionId: activeTenantId,
+          userId: user.id,
           actorUserId: user.id,
           action: `UPDATE_QUIZ_STATUS_${status.toUpperCase()}`,
           entityType: "QUIZ",
           entityId: quizId,
-          newValuesJson: JSON.stringify({ status }),
+          newValuesJson: JSON.stringify({
+            quizId,
+            title: dbQuiz.title,
+            className: parsedCfg?.className || course?.name,
+            section: parsedCfg?.section || "A",
+            subjectName: sub?.name,
+            status,
+            summary: status === "published" ? "Quiz published to students" : status === "closed" ? "Quiz closed" : "Quiz moved to draft",
+          }),
           createdAt: new Date(),
         },
       }),
@@ -4849,14 +6940,22 @@ export async function updateQuizStatus(
   const totalMarks = Math.round(
     dbQuiz.totalPoints || questions.reduce((sum: number, item: any) => sum + item.marks, 0)
   )
-  const sub = dbQuiz.subject ?? dbQuiz.subjects
-  const course = sub?.course ?? sub?.courses
   const rawAttempts = dbQuiz.attempts ?? dbQuiz.quiz_attempts ?? []
+  const sectionStudentsCount = parsedCfg?.section
+    ? await prisma.students.count({
+        where: {
+          institutionId: activeTenantId,
+          currentSection: String(parsedCfg.section),
+          status: "ACTIVE",
+        },
+      }).catch(() => rawAttempts.length)
+    : rawAttempts.length
 
   if (status === "published") {
     runInBackground("updateQuizStatus:notify", async () => {
       const targetStudentIds = await resolveTargetStudentIdsForLms(activeTenantId, {
-        sectionId: (dbQuiz as any)?.sectionId || undefined,
+        sectionId: parsedCfg?.sectionId || undefined,
+        section: parsedCfg?.section || undefined,
         subjectId: dbQuiz.subjectId,
       })
       if (targetStudentIds.length > 0) {
@@ -4872,6 +6971,7 @@ export async function updateQuizStatus(
   }
 
   clearCacheForInst(quizzesCache, activeTenantId)
+  clearCacheForInst(dashboardCache, activeTenantId)
 
   return {
     id: dbQuiz.id,
@@ -4893,7 +6993,7 @@ export async function updateQuizStatus(
     status,
     questions,
     attemptCount: rawAttempts.length,
-    totalStudents: rawAttempts.length,
+    totalStudents: Math.max(sectionStudentsCount, rawAttempts.length),
   }
 }
 
@@ -4902,7 +7002,8 @@ export async function evaluateQuizSubmission(
   score: number,
   feedback?: string
 ): Promise<QuizSubmission> {
-  const { institutionId } = await resolveActiveTeacher()
+  const resolved = await resolveActiveTeacher()
+  const { user, institutionId } = resolved
   const activeTenantId = institutionId
 
   const dbAttempt = await prisma.quiz_attempts.findFirst({
@@ -4912,11 +7013,25 @@ export async function evaluateQuizSubmission(
     },
     include: {
       student: true,
-      quiz: true,
+      quiz: { include: { subject: { select: { name: true } } } },
     },
   })
 
   if (dbAttempt) {
+    const qz = dbAttempt.quiz ?? dbAttempt.quizzes
+    const maxPoints = Math.round(qz?.totalPoints ?? 20)
+    if (!Number.isFinite(score) || score < 0 || score > maxPoints) {
+      throw new TeacherAuthError(
+        `Validation error: Score (${score}) must be between 0 and ${maxPoints}.`,
+        "BAD_REQUEST",
+        400
+      )
+    }
+    const isAllowed = await checkTeacherSubjectAllocation(resolved, qz.subjectId)
+    if (!isAllowed) {
+      throw new TeacherAuthError("Forbidden: You are not assigned to grade this quiz.", "FORBIDDEN", 403)
+    }
+
     let currentAnswers: Record<string, string> = {}
     try {
       const parsed = JSON.parse(dbAttempt.answersJson)
@@ -4928,22 +7043,46 @@ export async function evaluateQuizSubmission(
     const updatedAnswersJson = JSON.stringify({
       answers: currentAnswers,
       feedback: feedback ?? undefined,
+      evaluated: true,
     })
 
-    const updatedAttempt = await prisma.quiz_attempts.update({
-      where: { id: submissionId },
-      data: {
-        score,
-        answersJson: updatedAnswersJson,
-      },
-      include: {
-        student: true,
-        quiz: true,
-      },
+    const updatedAttempt = await prisma.$transaction(async (tx: any) => {
+      const updated = await tx.quiz_attempts.update({
+        where: { id: submissionId },
+        data: {
+          score,
+          answersJson: updatedAnswersJson,
+        },
+        include: {
+          student: true,
+          quiz: true,
+        },
+      })
+      await tx.audit_logs.create({
+        data: {
+          id: crypto.randomUUID(),
+          institutionId: activeTenantId,
+          userId: user.id,
+          actorUserId: user.id,
+          action: "EVALUATE_QUIZ_SUBMISSION",
+          entityType: "QUIZ",
+          entityId: dbAttempt.quizId,
+          newValuesJson: JSON.stringify({
+            quizId: dbAttempt.quizId,
+            submissionId,
+            title: qz?.title || "Quiz",
+            subjectName: qz?.subject?.name,
+            score,
+            maxMarks: maxPoints,
+            summary: `Evaluated submission ${score}/${maxPoints}`,
+          }),
+        },
+      })
+      return updated
     })
 
     const st = updatedAttempt.student ?? updatedAttempt.students
-    const qz = updatedAttempt.quiz ?? updatedAttempt.quizzes
+    const updatedQz = updatedAttempt.quiz ?? updatedAttempt.quizzes
     const updated: QuizSubmission = {
       id: updatedAttempt.id,
       quizId: updatedAttempt.quizId,
@@ -4953,7 +7092,7 @@ export async function evaluateQuizSubmission(
       startedAt: updatedAttempt.submittedAt ? new Date(updatedAttempt.submittedAt).toISOString() : new Date().toISOString(),
       submittedAt: updatedAttempt.submittedAt ? new Date(updatedAttempt.submittedAt).toISOString() : new Date().toISOString(),
       score: updatedAttempt.score ?? 0,
-      totalMarks: Math.round(qz?.totalPoints ?? 20),
+      totalMarks: Math.round(updatedQz?.totalPoints ?? maxPoints),
       status: "graded",
       answers: currentAnswers,
       feedback,
@@ -5155,6 +7294,7 @@ export async function getExamDuties(): Promise<ExamDuty[]> {
       orderBy: {
         examDate: "asc",
       },
+      take: 50,
     })
   } catch (err) {
     console.warn("[getExamDuties] DB query error:", err)
@@ -5208,6 +7348,7 @@ export async function getExamSchedule(): Promise<ExamScheduleItem[]> {
       orderBy: {
         examDate: "asc",
       },
+      take: 50,
     })
   } catch (err) {
     console.warn("[getExamSchedule] DB query error:", err)
@@ -7544,6 +9685,7 @@ export async function getAnnouncements(): Promise<Announcement[]> {
         category: "ANNOUNCEMENT",
       },
       orderBy: { createdAt: "desc" },
+      take: 50,
     })
   } catch (err) {
     console.warn("[getAnnouncements] DB query error:", err)
@@ -7969,56 +10111,60 @@ export async function updateInternalAssessmentStatus(
   if (!current) {
     throw new TeacherAuthError(`Internal assessment "${assessmentId}" not found in this institution.`, "NOT_FOUND", 404)
   }
+  const canReviewTransition =
+    (current.status === "submitted" && (status === "approved" || status === "returned")) ||
+    (current.status === "approved" && status === "locked") ||
+    (Boolean(current.correctionRequested) && ["approved", "locked"].includes(current.status) && status === "returned")
+  if (!canReviewTransition) {
+    throw new TeacherAuthError(`Cannot change assessment from ${current.status} to ${status}.`, "BAD_REQUEST", 400)
+  }
+  if (status === "returned" && !correctionNote?.trim()) {
+    throw new TeacherAuthError("A return reason is required.", "BAD_REQUEST", 400)
+  }
 
-  const existingApr = await prisma.approval_requests.findFirst({
-    where: {
-      institutionId: activeTenantId,
-      requestType: "INTERNAL_ASSESSMENT",
-      OR: [
-        { id: `apr-ia-${assessmentId}` },
-        { requestedDataJson: { contains: assessmentId } },
-        { title: { equals: `IA: ${current.title}`, mode: "insensitive" } },
-      ],
-    },
+  const existingApr = await findIAApprovalRequest(prisma, activeTenantId, assessmentId, current.title, { subjectId: current.subjectId, sectionId: current.sectionId })
+  let priorMeta: any = {}
+  try {
+    priorMeta = existingApr?.requestedDataJson ? JSON.parse(existingApr.requestedDataJson) : {}
+  } catch {}
+  const updatedMetaJson = JSON.stringify({
+    ...priorMeta,
+    assessmentId,
+    canonicalId: assessmentId,
+    subjectId: current.subjectId,
+    title: current.title,
+    sectionId: current.sectionId,
+    status,
+    correctionRequested: false,
+    updatedAt: new Date().toISOString(),
   })
 
-  if (existingApr) {
-    await prisma.approval_requests.update({
-      where: { id: existingApr.id },
+  await prisma.$transaction(async (tx: any) => {
+    if (existingApr) {
+      await tx.approval_requests.update({
+        where: { id: existingApr.id },
+        data: { status: status.toUpperCase(), adminRemarks: correctionNote, reviewedByUserId: user.id, reviewedAt: new Date(), requestedDataJson: updatedMetaJson },
+      })
+    } else {
+      await tx.approval_requests.create({
+        data: {
+          id: `apr-ia-${assessmentId}`, institutionId: activeTenantId, userId: existingApr?.userId || user.id,
+          requestType: "INTERNAL_ASSESSMENT", title: `IA: ${current.title}`, status: status.toUpperCase(),
+          adminRemarks: correctionNote, reviewedByUserId: user.id, reviewedAt: new Date(),
+          requestedDataJson: updatedMetaJson,
+        },
+      })
+    }
+    const action = status === "approved" ? "APPROVE_INTERNAL_ASSESSMENT" : status === "returned" ? "RETURN_INTERNAL_ASSESSMENT" : "LOCK_INTERNAL_ASSESSMENT"
+    await tx.audit_logs.create({
       data: {
-        status: status.toUpperCase(),
-        adminRemarks: correctionNote,
-        reviewedByUserId: user.id,
-        reviewedAt: new Date(),
+        id: crypto.randomUUID(), institutionId: activeTenantId, userId: user.id, actorUserId: user.id,
+        action, entityType: "INTERNAL_ASSESSMENT", entityId: assessmentId,
+        oldValuesJson: JSON.stringify({ status: current.status }),
+        newValuesJson: JSON.stringify({ assessmentId, title: current.title, className: current.className, section: current.section, subjectName: current.subjectName, status, correctionNote, summary: `HoD changed status from ${current.status} to ${status}` }),
       },
     })
-  } else {
-    await prisma.approval_requests.create({
-      data: {
-        id: `apr-ia-${assessmentId}`,
-        institutionId: activeTenantId,
-        userId: user.id,
-        requestType: "INTERNAL_ASSESSMENT",
-        title: `IA: ${current.title}`,
-        status: status.toUpperCase(),
-        adminRemarks: correctionNote,
-        reviewedByUserId: user.id,
-        reviewedAt: new Date(),
-        requestedDataJson: JSON.stringify({
-          assessmentId,
-          canonicalId: assessmentId,
-          subjectId: current.subjectId,
-          title: current.title,
-          sectionId: current.sectionId,
-          componentName: current.componentName,
-          passingMarks: current.passingMarks,
-          mode: current.mode,
-          venue: current.venue,
-          syllabus: current.syllabus,
-        }),
-      },
-    })
-  }
+  })
 
   if (existingApr?.userId && existingApr.userId !== user.id) {
     runInBackground("updateInternalAssessmentStatus:notifyHod", () =>
@@ -8048,12 +10194,14 @@ export async function updateInternalAssessmentStatus(
   const updated: InternalAssessment = {
     ...current,
     status,
+    correctionRequested: false,
     correctionNote:
       correctionNote !== undefined ? correctionNote : current.correctionNote,
     publishedToStudents:
-      status === "locked" || status === "approved" ? true : current.publishedToStudents,
+      status === "locked" || status === "approved" ? true : false,
     marks: current.marks.map((m) => ({ ...m, status })),
   }
+  clearCacheForInst(assessmentsCache, activeTenantId)
   await invalidateTeacherDashboardCache(activeTenantId)
   return clone(updated)
 }
@@ -8067,8 +10215,72 @@ export async function getLmsPageData(slug?: string) {
       getLearningMaterials(),
       getSubjectAllocations(),
     ])
-    return { materials, subjectAllocs }
+    const activity = await getTeacherActivityEvents("LMS_MATERIAL", materials.map((item) => ({
+      id: item.id, title: item.title, className: item.className, section: item.section, subjectName: item.subjectName,
+    })))
+    return { materials, subjectAllocs, activity }
   })
+}
+
+async function getTeacherActivityEvents(
+  entityType: "ASSIGNMENT" | "INTERNAL_ASSESSMENT" | "QUIZ" | "LMS_MATERIAL",
+  records: Array<{ id: string; title: string; className: string; section: string; subjectName: string }>
+): Promise<TeacherActivityEvent[]> {
+  if (records.length === 0) return []
+  const resolved = await resolveActiveTeacher()
+  const recordMap = new Map(records.map((record) => [record.id, record]))
+  const auditRows = await prisma.audit_logs.findMany({
+    where: {
+      institutionId: resolved.institutionId,
+      entityType,
+      entityId: { in: records.map((record) => record.id) },
+    },
+    include: { actorUser: { select: { fullName: true, name: true } } },
+    orderBy: { createdAt: "desc" },
+    take: 200,
+  }).catch(() => [])
+
+  const events: TeacherActivityEvent[] = auditRows.map((row: any) => {
+    const context = recordMap.get(row.entityId)
+    let meta: any = {}
+    try { meta = row.newValuesJson ? JSON.parse(row.newValuesJson) : {} } catch {}
+    return {
+      id: row.id,
+      action: row.action,
+      actorName: row.actorUser?.fullName || row.actorUser?.name || "Former or unavailable user",
+      occurredAt: new Date(row.createdAt).toISOString(),
+      className: meta.className || context?.className,
+      section: meta.section || context?.section,
+      subjectName: meta.subjectName || context?.subjectName,
+      relatedRecord: meta.title || context?.title || row.entityId,
+      summary: meta.summary || meta.status || undefined,
+    }
+  })
+  if (entityType === "ASSIGNMENT") {
+    const submissionRows = await prisma.assignmentSubmission.findMany({
+      where: { institutionId: resolved.institutionId, assignmentId: { in: records.map((record) => record.id) }, status: { not: "PENDING" } },
+      include: { student: { select: { fullName: true, firstName: true, lastName: true } }, assignment: { select: { dueDate: true } } },
+      orderBy: { submittedAt: "desc" },
+      take: 200,
+    }).catch(() => [])
+    for (const submission of submissionRows as any[]) {
+      const record = recordMap.get(submission.assignmentId)
+      const isLate = Boolean(submission.assignment?.dueDate && submission.submittedAt > submission.assignment.dueDate)
+      const student = submission.student
+      events.push({
+        id: `submission-${submission.id}`,
+        action: isLate ? "LATE_ASSIGNMENT_SUBMISSION" : "SUBMIT_ASSIGNMENT",
+        actorName: student?.fullName || [student?.firstName, student?.lastName].filter(Boolean).join(" ") || "Student",
+        occurredAt: new Date(submission.submittedAt).toISOString(),
+        className: record?.className,
+        section: record?.section,
+        subjectName: record?.subjectName,
+        relatedRecord: record?.title || submission.assignmentId,
+        summary: submission.status === "GRADED" ? "Submission graded" : isLate ? "Submitted after due date" : "Submitted",
+      })
+    }
+  }
+  return events.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)).slice(0, 200)
 }
 
 export async function getAssignmentsPageData(slug?: string) {
@@ -8077,7 +10289,10 @@ export async function getAssignmentsPageData(slug?: string) {
       getAssignments(),
       getSubjectAllocations(),
     ])
-    return { assignments, subjectAllocs }
+    const activity = await getTeacherActivityEvents("ASSIGNMENT", assignments.map((item) => ({
+      id: item.id, title: item.title, className: item.className, section: item.section, subjectName: item.subjectName,
+    })))
+    return { assignments, subjectAllocs, activity }
   })
 }
 
@@ -8088,8 +10303,13 @@ export async function getQuizzesPageData(slug?: string) {
       getSubjectAllocations(),
     ])
     const firstQuizId = quizzes[0]?.id ?? ""
-    const firstSubmissions = firstQuizId ? await getQuizSubmissions(firstQuizId) : []
-    return { quizzes, subjectAllocs, firstQuizId, firstSubmissions }
+    const [firstSubmissions, activity] = await Promise.all([
+      firstQuizId ? getQuizSubmissions(firstQuizId) : Promise.resolve([]),
+      getTeacherActivityEvents("QUIZ", quizzes.map((item) => ({
+        id: item.id, title: item.title, className: item.className, section: item.section, subjectName: item.subjectName,
+      }))),
+    ])
+    return { quizzes, subjectAllocs, firstQuizId, firstSubmissions, activity }
   })
 }
 
@@ -8099,19 +10319,35 @@ export async function getAssessmentsPageData(slug?: string) {
       getInternalAssessments(),
       getSubjectAllocations(),
     ])
-    return { assessments, subjectAllocs }
+    const activity = await getTeacherActivityEvents("INTERNAL_ASSESSMENT", assessments.map((item) => ({
+      id: item.id, title: item.title, className: item.className, section: item.section, subjectName: item.subjectName,
+    })))
+    return { assessments, subjectAllocs, activity }
   })
 }
 
-export async function getTimetablePageData(slug?: string, selectedDay?: DayOfWeek) {
+export async function getTimetablePageData(slug?: string, selectedDay?: TimetableDay) {
   return runInTeacherScope(slug, async (resolved) => {
     const isHod = resolved.activeRole === "hod"
-    const [slots, subjectAllocs, deptRes] = await Promise.all([
+    const [slots, subjectAllocs, deptRes, currentAY] = await Promise.all([
       getTimetable(),
       getSubjectAllocations(),
       isHod ? getDepartmentTimetableAndAttendance(selectedDay).catch(() => null) : Promise.resolve(null),
+      getScopedCurrentAcademicYear(resolved.institutionId).catch(() => null),
     ])
-    return { slots, subjectAllocs, deptSchedules: deptRes?.schedules ?? [] }
+    let periods: Array<{ periodNumber: number; name: string; startTime: string; endTime: string; isBreak: boolean; type: string }> = []
+    if (isUuid(resolved.institutionId) && currentAY?.id && isUuid(currentAY.id)) {
+      try {
+        periods = await prisma.periodConfig.findMany({
+          where: { institutionId: resolved.institutionId, academicYearId: currentAY.id, isActive: true },
+          select: { periodNumber: true, name: true, startTime: true, endTime: true, isBreak: true, type: true },
+          orderBy: { periodNumber: "asc" },
+        })
+      } catch (error) {
+        console.warn("[getTimetablePageData] Period configuration is unavailable; showing stored teacher slots only:", error)
+      }
+    }
+    return { slots, subjectAllocs, deptSchedules: deptRes?.schedules ?? [], periods }
   })
 }
 
@@ -8140,16 +10376,6 @@ export async function getAttendancePageData(slug?: string) {
       ? await getSectionStudents(initialSectionId)
       : []
     return { classes, subjects, tt, allSessions, initialRoster, initialSectionId }
-  })
-}
-
-export async function getAttendanceHistoryPageData(slug?: string) {
-  return runInTeacherScope(slug, async () => {
-    const [sessions, classAllocs] = await Promise.all([
-      getAttendanceSessions({ take: 3000 }),
-      getClassAllocations(),
-    ])
-    return { sessions, classAllocs }
   })
 }
 
@@ -8236,7 +10462,10 @@ export async function getClassTeacherLeavesPageData(slug?: string) {
 export async function getHodIaApprovalsPageData(slug?: string) {
   return runInTeacherScope(slug, async () => {
     const assessments = await getInternalAssessments()
-    return { assessments }
+    const activity = await getTeacherActivityEvents("INTERNAL_ASSESSMENT", assessments.map((item) => ({
+      id: item.id, title: item.title, className: item.className, section: item.section, subjectName: item.subjectName,
+    })))
+    return { assessments, activity }
   })
 }
 
@@ -8250,6 +10479,91 @@ export async function getHodFacultyLoadPageData(slug?: string) {
 export async function getHodFacultyAttendancePageData(slug?: string) {
   return runInTeacherScope(slug, async () => {
     return getDepartmentTimetableAndAttendance()
+  })
+}
+
+/** Returns only the current authenticated teacher's attendance for today's school-local date. */
+export async function getMyFacultyPresenceStatus(
+  slug?: string
+): Promise<TeacherOwnPresence> {
+  return runInTeacherScope(slug, async (resolved) => {
+    const date = getReportingDateString()
+    const dateValue = new Date(`${date}T00:00:00.000Z`)
+    const staffIdentity = [{ userId: resolved.user.id }]
+    if (resolved.teacher.employeeId) {
+      staffIdentity.push({ staffEmployeeId: resolved.teacher.employeeId } as any)
+    }
+    if (resolved.user.email) {
+      staffIdentity.push({ email: resolved.user.email } as any)
+    }
+    let staff: { id: string } | null = null
+    try {
+      staff = await prisma.staff.findFirst({
+        where: { institutionId: resolved.institutionId, OR: staffIdentity },
+        select: { id: true },
+      })
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      if (!/public\.Staff|table .*Staff.*does not exist/i.test(msg)) {
+        console.warn("[getMyFacultyPresenceStatus] Unable to resolve linked staff record:", error)
+      }
+    }
+
+    if (staff) {
+      let record: { status: string } | null = null
+      try {
+        record = await prisma.facultyAttendance.findFirst({
+          where: {
+            institutionId: resolved.institutionId,
+            staffId: staff.id,
+            date: dateValue,
+          },
+          select: { status: true },
+        })
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error)
+        if (!/public\.FacultyAttendance|table .*FacultyAttendance.*does not exist/i.test(msg)) {
+          console.warn("[getMyFacultyPresenceStatus] FacultyAttendance read failed; checking the HOD register:", error)
+        }
+      }
+
+      if (record?.status) {
+        const status = String(record.status).toLowerCase()
+        if (["present", "absent", "on_leave", "half_day", "late"].includes(status)) {
+          return { status: status as TeacherOwnPresence["status"], date, timeZone: FEE_REPORTING_TIMEZONE }
+        }
+      }
+    }
+
+    // The current HOD register persists manual entries in approved requests.
+    // Match only this session's Teacher ID and never return directory data.
+    const requests = await prisma.approval_requests.findMany({
+      where: {
+        institutionId: resolved.institutionId,
+        requestType: "FACULTY_ATTENDANCE",
+        status: "APPROVED",
+      },
+      select: { requestedDataJson: true },
+      orderBy: [{ reviewedAt: "desc" }, { createdAt: "desc" }],
+      take: 200,
+    })
+    for (const request of requests) {
+      try {
+        const data = request.requestedDataJson ? JSON.parse(request.requestedDataJson) : null
+        if (data?.date !== date || !Array.isArray(data.entries)) continue
+        const ownEntry = data.entries.find((entry: any) => entry?.teacherId === resolved.teacher.id)
+        const status = String(ownEntry?.status ?? "").toLowerCase()
+        if (["present", "absent", "on_leave", "half_day", "late"].includes(status)) {
+          return { status: status as TeacherOwnPresence["status"], date, timeZone: FEE_REPORTING_TIMEZONE }
+        }
+      } catch {
+        // Ignore malformed legacy requests and keep searching today's entries.
+      }
+    }
+
+    // Display-only default: a logged-in teacher shows Present unless explicitly marked
+    // Absent / On Leave / Half Day / Late in official faculty attendance records.
+    return { status: "present", date, timeZone: FEE_REPORTING_TIMEZONE }
   })
 }
 
@@ -8479,30 +10793,21 @@ export async function saveSectionStandingTags(input: {
 // Part 2: HoD Department Faculty Timetable (with Live Period) & Attendance
 // ---------------------------------------------------------------------------
 export async function getDepartmentTimetableAndAttendance(
-  selectedDay?: DayOfWeek
+  selectedDay?: TimetableDay
 ): Promise<{
   schedules: DepartmentFacultySchedule[]
   attendance: FacultyAttendanceEntry[]
   todayDate: string
-  activeDay: DayOfWeek
+  activeDay: TimetableDay
 }> {
   const resolved = await resolveActiveTeacher()
   const activeTenantId = resolved.institutionId
   const { teacher } = resolved
 
-  const DAY_NAMES: DayOfWeek[] = [
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-  ]
-  const jsDay = new Date().getDay()
-  const realTodayDay: DayOfWeek = jsDay >= 1 && jsDay <= 6 ? DAY_NAMES[jsDay - 1] : "Monday"
+  const { day: realTodayDay, minutes: nowMinutes } = getReportingDayAndMinutes()
   const activeDay = selectedDay || realTodayDay
   const activeDayUpper = activeDay.toUpperCase()
-  const todayIso = new Date().toLocaleDateString("en-CA")
+  const todayIso = getReportingDateString()
 
   const ttAttKey = `${activeTenantId}|att|${(teacher.department || "").toLowerCase()}|${activeDay}|${todayIso}`
   const cachedTtAtt = deptFacultyCache.get(ttAttKey)
@@ -8510,12 +10815,10 @@ export async function getDepartmentTimetableAndAttendance(
     return clone(cachedTtAtt.data)
   }
 
-  const now = new Date()
-  const nowMinutes = now.getHours() * 60 + now.getMinutes()
   const isViewingToday = activeDay === realTodayDay
 
   const ninetyDaysAgo = new Date(Date.now() - 90 * 86400 * 1000)
-  const [deptTeachers, controlRequests] = await Promise.all([
+  const [deptTeachers, controlRequests, staffRows] = await Promise.all([
     prisma.teachers.findMany({
       where: {
         institutionId: activeTenantId,
@@ -8525,6 +10828,8 @@ export async function getDepartmentTimetableAndAttendance(
       },
       select: {
         id: true,
+        userId: true,
+        employeeId: true,
         department: true,
         designation: true,
         user: { select: { fullName: true } },
@@ -8537,7 +10842,13 @@ export async function getDepartmentTimetableAndAttendance(
             semester: true,
             section: true,
             roomNumber: true,
-            subject: { select: { code: true, name: true } },
+            subject: {
+              select: {
+                code: true,
+                name: true,
+                course: { select: { name: true } },
+              },
+            },
           },
           orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
         },
@@ -8554,10 +10865,46 @@ export async function getDepartmentTimetableAndAttendance(
       orderBy: { createdAt: "desc" },
       take: 500,
     }),
+    prisma.staff.findMany({
+      where: { institutionId: activeTenantId },
+      select: { id: true, userId: true, staffEmployeeId: true },
+    }).catch(() => []),
   ])
 
+  const staffIdByTeacherId = new Map<string, string>()
+  for (const t of deptTeachers as any[]) {
+    const match = (staffRows as any[]).find(
+      (s) => (t.userId && s.userId === t.userId) || (t.employeeId && s.staffEmployeeId === t.employeeId)
+    )
+    if (match?.id) staffIdByTeacherId.set(t.id, match.id)
+  }
+  const linkedStaffIds = Array.from(new Set(staffIdByTeacherId.values()))
+  const staffSlots = linkedStaffIds.length > 0
+    ? await prisma.timetable_slots.findMany({
+        where: { institutionId: activeTenantId, staffId: { in: linkedStaffIds } },
+        select: {
+          id: true,
+          staffId: true,
+          dayOfWeek: true,
+          startTime: true,
+          endTime: true,
+          semester: true,
+          section: true,
+          roomNumber: true,
+          subject: {
+            select: {
+              code: true,
+              name: true,
+              course: { select: { name: true } },
+            },
+          },
+        },
+        orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+      }).catch(() => [])
+    : []
+
   const approvedLeaveByTeacher = new Map<string, string>()
-  const subByAbsentTeacher = new Map<string, string>()
+  const subByAbsentTeacher = new Map<string, { name: string; coveredDays: Set<TimetableDay> | null }>()
   const manualAttendanceByTeacher = new Map<
     string,
     { status: FacultyAttendanceStatus; remarks?: string }
@@ -8584,14 +10931,17 @@ export async function getDepartmentTimetableAndAttendance(
         (!meta.fromDate || todayIso >= meta.fromDate) &&
         (!meta.toDate || todayIso <= meta.toDate)
       ) {
-        subByAbsentTeacher.set(meta.absentTeacherId, meta.substituteTeacherName)
+        subByAbsentTeacher.set(meta.absentTeacherId, {
+          name: meta.substituteTeacherName,
+          coveredDays: getDayNamesInDateRange(meta.fromDate, meta.toDate),
+        })
       } else if (
         req.requestType === "FACULTY_ATTENDANCE" &&
         meta.date === todayIso &&
         Array.isArray(meta.entries)
       ) {
         for (const e of meta.entries) {
-          if (e?.teacherId && e?.status) {
+          if (e?.teacherId && e?.status && !manualAttendanceByTeacher.has(e.teacherId)) {
             manualAttendanceByTeacher.set(e.teacherId, {
               status: e.status,
               remarks: e.remarks,
@@ -8620,11 +10970,25 @@ export async function getDepartmentTimetableAndAttendance(
   const attendance: FacultyAttendanceEntry[] = []
 
   for (const t of deptTeachers as any[]) {
-    const allSlots = t.timetableSlots ?? t.timetable_slots ?? []
+    const teacherDirectSlots = t.timetableSlots ?? t.timetable_slots ?? []
+    const linkedStaffId = staffIdByTeacherId.get(t.id)
+    const extraStaffSlots = linkedStaffId
+      ? (staffSlots as any[]).filter((s) => s.staffId === linkedStaffId)
+      : []
+    const seenSlotIds = new Set<string>()
+    const allSlots = [...teacherDirectSlots, ...extraStaffSlots].filter((s) => {
+      if (seenSlotIds.has(s.id)) return false
+      seenSlotIds.add(s.id)
+      return true
+    })
     const dayRawSlots = allSlots.filter(
       (s: any) => String(s.dayOfWeek || "").toUpperCase() === activeDayUpper
     )
-    const substituteName = subByAbsentTeacher.get(t.id)
+    const subInfo = subByAbsentTeacher.get(t.id)
+    const substituteAppliesToday = Boolean(
+      subInfo && (!subInfo.coveredDays || subInfo.coveredDays.has(activeDay))
+    )
+    const substituteName = substituteAppliesToday ? subInfo?.name : undefined
     const leaveReason = approvedLeaveByTeacher.get(t.id)
     const manualAtt = manualAttendanceByTeacher.get(t.id)
 
@@ -8640,7 +11004,7 @@ export async function getDepartmentTimetableAndAttendance(
 
       const hhmm = String(s.startTime || "").slice(0, 5)
       const periodNum = PERIOD_START_MAP[hhmm] ?? idx + 1
-      const grade = (s.semester ?? 1) === 1 ? "10" : "11"
+      const fallbackClass = formatSectionIdentifiers(Number(s.semester ?? 1), String(s.section || "A")).className
 
       return {
         slotId: s.id,
@@ -8650,7 +11014,7 @@ export async function getDepartmentTimetableAndAttendance(
         endTime: s.endTime,
         subjectCode: s.subject?.code || "SUB",
         subjectName: s.subject?.name || "Subject",
-        className: `Class ${grade}`,
+        className: s.subject?.course?.name || fallbackClass,
         section: s.section || "A",
         roomNumber: s.roomNumber || "Room",
         isCurrentPeriod,
@@ -8717,9 +11081,13 @@ export async function saveFacultyAttendance(
   requireTeacherRole(resolved, ["hod"], "saveFacultyAttendance")
   const activeTenantId = resolved.institutionId
   const { user, department } = resolved
-  const targetDate = date || new Date().toLocaleDateString("en-CA")
+  const targetDate = date || getReportingDateString()
+  const deptKey = (department || "department")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "") || "department"
 
-  const reqId = `apr-fatt-${activeTenantId}-${targetDate}`
+  const reqId = `apr-fatt-${activeTenantId}-${targetDate}-${deptKey}`
   await prisma.approval_requests.upsert({
     where: { id: reqId },
     update: {
@@ -9570,30 +11938,32 @@ export async function getHodSectionResultApprovalsPageData(slug?: string): Promi
     ])
 
     const schedById = new Map((allSchedules as any[]).map((s) => [s.id, s]))
-    const compilations: SectionResultCompilation[] = []
+    const compiledResults = await Promise.all(
+      (sectionReqs as any[]).map(async (req) => {
+        try {
+          const meta = JSON.parse(req.requestedDataJson || "{}")
+          const schedule = schedById.get(meta.examScheduleId)
+          if (!schedule) return null
+          const semNum = Number(meta.semester ?? schedule.semester ?? 1)
+          const secIds = formatSectionIdentifiers(semNum, String(meta.section || "A"))
+          return await buildSectionResultCompilation({
+            institutionId: activeTenantId,
+            examSchedule: schedule,
+            semester: semNum,
+            section: secIds.cleanSection,
+            classId: meta.classId || secIds.classId,
+            className: meta.className || secIds.className,
+            sectionId: meta.sectionId || secIds.sectionId,
+            academicYearName: currentAY.name,
+          })
+        } catch (err) {
+          console.warn("[getHodSectionResultApprovalsPageData] compile error:", err)
+          return null
+        }
+      })
+    )
 
-    for (const req of sectionReqs as any[]) {
-      try {
-        const meta = JSON.parse(req.requestedDataJson || "{}")
-        const schedule = schedById.get(meta.examScheduleId)
-        if (!schedule) continue
-        const semNum = Number(meta.semester ?? schedule.semester ?? 1)
-        const secIds = formatSectionIdentifiers(semNum, String(meta.section || "A"))
-        const compiled = await buildSectionResultCompilation({
-          institutionId: activeTenantId,
-          examSchedule: schedule,
-          semester: semNum,
-          section: secIds.cleanSection,
-          classId: meta.classId || secIds.classId,
-          className: meta.className || secIds.className,
-          sectionId: meta.sectionId || secIds.sectionId,
-          academicYearName: currentAY.name,
-        })
-        compilations.push(compiled)
-      } catch (err) {
-        console.warn("[getHodSectionResultApprovalsPageData] compile error:", err)
-      }
-    }
+    const compilations = compiledResults.filter((c): c is SectionResultCompilation => Boolean(c))
 
     return { compilations }
   })

@@ -2,9 +2,23 @@ import { connection, NextRequest, NextResponse } from "next/server";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import { getDashboardSummary } from "@/lib/super-admin/dashboard";
 import { resolveDashboardDateRange } from "@/lib/super-admin/date-range";
+import {
+  finishSuperAdminRequestTimer,
+  startSuperAdminRequestTimer,
+} from "@/lib/super-admin/performance";
+import { randomUUID } from "node:crypto";
 
 export async function GET(req: NextRequest) {
-  await connection();
+  const correlationId = randomUUID();
+  const timer = startSuperAdminRequestTimer();
+  try {
+    await connection();
+  } catch (err) {
+    finishSuperAdminRequestTimer(correlationId, timer, 500);
+    throw err;
+  }
+
+  let responseStatus = 500;
   try {
     await requireSuperAdmin();
 
@@ -20,7 +34,7 @@ export async function GET(req: NextRequest) {
     });
 
     if (!resolved.valid) {
-      return NextResponse.json(
+      const response = NextResponse.json(
         {
           success: false,
           error: resolved.error,
@@ -31,6 +45,8 @@ export async function GET(req: NextRequest) {
           headers: { "Cache-Control": "private, no-store" },
         }
       );
+      responseStatus = response.status;
+      return response;
     }
 
     const summary = await getDashboardSummary({
@@ -39,9 +55,10 @@ export async function GET(req: NextRequest) {
       range: resolved.range,
       fromStr: resolved.fromStr,
       toStr: resolved.toStr,
+      correlationId,
     });
 
-    return NextResponse.json(
+    const response = NextResponse.json(
       {
         success: true,
         data: summary,
@@ -59,6 +76,8 @@ export async function GET(req: NextRequest) {
         },
       }
     );
+    responseStatus = response.status;
+    return response;
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "";
     const isRedirect =
@@ -74,7 +93,7 @@ export async function GET(req: NextRequest) {
       console.error("[SuperAdmin:DashboardAPI] Failed to load dashboard summary:", err);
     }
 
-    return NextResponse.json(
+    const response = NextResponse.json(
       {
         success: false,
         error:
@@ -89,5 +108,9 @@ export async function GET(req: NextRequest) {
         headers: { "Cache-Control": "private, no-store" },
       }
     );
+    responseStatus = response.status;
+    return response;
+  } finally {
+    finishSuperAdminRequestTimer(correlationId, timer, responseStatus);
   }
 }

@@ -1,6 +1,5 @@
 import { Suspense } from "react"
 import { connection } from "next/server"
-import { LoadingState } from "@/components/shared/StateViews"
 import { getHodSectionResultApprovalsPageData } from "@/lib/services/teacher.service"
 import { HodResultApprovalsClient } from "./result-approvals-client"
 
@@ -22,15 +21,7 @@ export default function HodResultApprovalsPage({
   params: Promise<{ slug: string }>
 }) {
   return (
-    <Suspense
-      fallback={
-        <LoadingState
-          title="Loading Section Result Approvals"
-          description="Fetching compiled section marksheets, Class Teacher remarks, and publication status..."
-          rows={4}
-        />
-      }
-    >
+    <Suspense fallback={null}>
       <HodResultApprovalsPageContent params={params} />
     </Suspense>
   )

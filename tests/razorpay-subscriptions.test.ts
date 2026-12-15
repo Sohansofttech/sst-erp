@@ -133,9 +133,26 @@ test("an unknown provider outcome is not retried or treated as a failed order", 
     lookup: async () => null,
     onOrderReceived: () => {},
   }), (error: unknown) => error instanceof BillingIntegrationError &&
-    error.code === "ORDER_OUTCOME_UNKNOWN" && error.message.includes("Do not retry"));
+    error.code === "ORDER_OUTCOME_UNKNOWN" && error.message.includes("Do not retry") &&
+    error.orderOutcome?.causeCode === "UNCLASSIFIED_ERROR" && !error.orderOutcome.recoveryAttempted);
   assert.equal(creates, 1);
   assert.equal(writes, 0);
+});
+
+test("recovers a provider order after a lost create response before returning unknown", async () => {
+  let recoveredOrderId = "";
+  let persisted = 0;
+  const recovered = await createAndPersistOrder({
+    invoiceNumber: "SST-RECOVER",
+    create: async () => { throw new BillingIntegrationError("Timeout", 503, "RAZORPAY_UNAVAILABLE"); },
+    persist: async () => { persisted++; return 0; },
+    lookup: async () => null,
+    recover: async () => ({ id: "order_recovered123", keyId: fakeCredentials.keyId }),
+    onOrderReceived: (orderId) => { recoveredOrderId = orderId; },
+  });
+  assert.equal(recovered.id, "order_recovered123");
+  assert.equal(recoveredOrderId, recovered.id);
+  assert.equal(persisted, 0);
 });
 
 test("known pre-request configuration errors remain distinguishable from unknown outcomes", async () => {
@@ -187,6 +204,33 @@ test("creates a server-side Razorpay order with the expected test API contract",
     () => createRazorpayOrder({ amount: 12500, currency: "INR", receipt: "SST-TEST-001", notes: {} }),
     (error: unknown) => error instanceof BillingIntegrationError && error.code === "RAZORPAY_BAD_ORDER",
   );
+});
+
+test("classifies provider credential, client, server, and transport errors without losing upstream context", async (t) => {
+  setTestCredentials();
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const input = { amount: 100, currency: "INR", receipt: "SST-ERROR-001", notes: {} };
+
+  globalThis.fetch = async () => Response.json({ error: { code: "BAD_REQUEST_ERROR", description: "Authentication failed" } }, { status: 401 });
+  await assert.rejects(() => createRazorpayOrder(input, { correlationId: "test-correlation" }), (error: unknown) =>
+    error instanceof BillingIntegrationError && error.code === "RAZORPAY_CREDENTIALS_REJECTED" &&
+    error.statusCode === 502 && error.providerFailure?.upstreamStatus === 401 &&
+    error.providerFailure.providerCode === "BAD_REQUEST_ERROR");
+
+  globalThis.fetch = async () => Response.json({ error: { code: "BAD_REQUEST_ERROR", description: "Invalid amount" } }, { status: 400 });
+  await assert.rejects(() => createRazorpayOrder(input), (error: unknown) =>
+    error instanceof BillingIntegrationError && error.code === "RAZORPAY_REQUEST_FAILED" &&
+    error.providerFailure?.upstreamStatus === 400);
+
+  globalThis.fetch = async () => Response.json({ error: { code: "SERVER_ERROR", description: "Unavailable" } }, { status: 500 });
+  await assert.rejects(() => createRazorpayOrder(input), (error: unknown) =>
+    error instanceof BillingIntegrationError && error.code === "RAZORPAY_REQUEST_FAILED" &&
+    error.statusCode === 503 && error.providerFailure?.upstreamStatus === 500);
+
+  globalThis.fetch = async () => { throw new DOMException("Timed out", "TimeoutError"); };
+  await assert.rejects(() => createRazorpayOrder(input), (error: unknown) =>
+    error instanceof BillingIntegrationError && error.code === "RAZORPAY_UNAVAILABLE" && error.statusCode === 503);
 });
 
 test("rejects live-mode credentials and malformed signatures", async () => {

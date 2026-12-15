@@ -853,6 +853,21 @@ model Staff {
   joiningDate     DateTime?
   gender          Gender?
   status          StaffStatus         @default(ACTIVE)
+  dateOfBirth     DateTime?
+  bloodGroup      String?
+  nationality     String?
+  maritalStatus   String?
+  personalEmail   String?
+  experienceYears Float?
+  previousInstitution String?
+  reportingManager String?
+  staffCategory   String?
+  presentAddress  String?
+  permanentAddress String?
+  emergencyContactName String?
+  emergencyContactRelationship String?
+  emergencyContactPhone String?
+  emergencyContactEmail String?
   createdAt       DateTime            @default(now())
   updatedAt       DateTime            @updatedAt
 
@@ -867,6 +882,10 @@ model Staff {
   timetableSlots           TimetableSlot[]
   markedStudentAttendances StudentAttendance[] @relation("StaffMarkedStudentAttendance")
   facultyAttendances       FacultyAttendance[] @relation("StaffFacultyAttendance")
+  teacherQualifications    TeacherQualification[]
+  teacherDocuments         TeacherDocument[]
+  teacherBankInformation   TeacherBankInformation?
+  profileCorrectionRequests TeacherProfileCorrectionRequest[]
 
   invigilatedExamSlots     ExamSubjectSlot[]   @relation("ExamSlotInvigilator")
   createdIAAssessments     IAAssessment[]      @relation("StaffCreatedIAAssessments")
@@ -877,6 +896,93 @@ model Staff {
   @@unique([id, institutionId])
   @@index([institutionId, status])
   @@index([departmentId, institutionId])
+}
+
+model TeacherQualification {
+  id              String   @id @default(uuid()) @db.Uuid
+  institutionId   String   @db.Uuid
+  staffId         String   @db.Uuid
+  degree          String?
+  specialization  String?
+  collegeOrUniversity String?
+  passingYear     Int?
+  grade           String?
+  certificateUrl  String?
+  previousRole    String?
+  subjectsTaught  String?
+  achievements    String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  staff Staff @relation(fields: [staffId, institutionId], references: [id, institutionId], onDelete: Cascade)
+
+  @@index([institutionId, staffId])
+  @@map("teacher_qualifications")
+}
+
+model TeacherDocument {
+  id              String   @id @default(uuid()) @db.Uuid
+  institutionId   String   @db.Uuid
+  staffId         String   @db.Uuid
+  documentType    String
+  title           String?
+  fileName        String?
+  fileUrl         String?
+  status          String   @default("PENDING")
+  verificationNote String?
+  uploadedAt      DateTime?
+  reviewedAt      DateTime?
+  reviewedByUserId String?  @db.Uuid
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  staff Staff @relation(fields: [staffId, institutionId], references: [id, institutionId], onDelete: Cascade)
+
+  @@index([institutionId, staffId, status])
+  @@map("teacher_documents")
+}
+
+// This table is intentionally never read by teacher-facing services.
+model TeacherBankInformation {
+  id              String   @id @default(uuid()) @db.Uuid
+  institutionId   String   @db.Uuid
+  staffId         String   @unique @db.Uuid
+  accountHolderName String?
+  bankName        String?
+  accountNumber   String?
+  ifscCode        String?
+  branch          String?
+  proofUrl        String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  staff Staff @relation(fields: [staffId, institutionId], references: [id, institutionId], onDelete: Cascade)
+
+  @@unique([institutionId, staffId])
+  @@unique([staffId, institutionId])
+  @@map("teacher_bank_information")
+}
+
+model TeacherProfileCorrectionRequest {
+  id              String   @id @default(uuid()) @db.Uuid
+  institutionId   String   @db.Uuid
+  staffId         String   @db.Uuid
+  requestedByUserId String @db.Uuid
+  fieldName       String
+  currentValue    String?
+  requestedValue  String
+  reason          String
+  status          String   @default("PENDING")
+  reviewNote      String?
+  reviewedByUserId String?  @db.Uuid
+  reviewedAt      DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  staff Staff @relation(fields: [staffId, institutionId], references: [id, institutionId], onDelete: Cascade)
+
+  @@index([institutionId, staffId, status, createdAt])
+  @@map("teacher_profile_correction_requests")
 }
 
 model Student {

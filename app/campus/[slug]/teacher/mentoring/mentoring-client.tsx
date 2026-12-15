@@ -470,6 +470,7 @@ export function TeacherMentoringClient({
                   <button
                     key={mentee.id}
                     type="button"
+                    data-button-style="preserve"
                     onClick={() => selectMentee(mentee)}
                     className={cn(
                       "w-full rounded-xl border p-3.5 text-left transition-all",

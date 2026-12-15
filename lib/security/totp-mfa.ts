@@ -515,14 +515,28 @@ async function safeMfaAudit(params: {
 }
 
 export async function getAdminMfaStatus(userId: string): Promise<{
+  statusAvailable: boolean;
   isEnrolled: boolean;
   enrolledAt: string | null;
   remainingBackupCodes: number;
   totalBackupCodes: number;
 }> {
-  const record = await getAdminMfaRecord(userId).catch(() => null);
+  let record: Awaited<ReturnType<typeof getAdminMfaRecord>>;
+  try {
+    record = await getAdminMfaRecord(userId, { failClosedOnDbError: true });
+  } catch (error) {
+    console.error("[MFA] Status lookup failed:", error instanceof Error ? error.message : "Unknown error");
+    return {
+      statusAvailable: false,
+      isEnrolled: false,
+      enrolledAt: null,
+      remainingBackupCodes: 0,
+      totalBackupCodes: 0,
+    };
+  }
   if (!record) {
     return {
+      statusAvailable: true,
       isEnrolled: false,
       enrolledAt: null,
       remainingBackupCodes: 0,
@@ -538,6 +552,7 @@ export async function getAdminMfaStatus(userId: string): Promise<{
     }
   }
   return {
+    statusAvailable: true,
     isEnrolled: Boolean(record.isEnrolled),
     enrolledAt: record.enrolledAt ? new Date(record.enrolledAt).toISOString() : null,
     remainingBackupCodes,

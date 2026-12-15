@@ -35,6 +35,50 @@ import { useTeacherRole } from "../teacher-role-context"
 
 export type DutiesInitialData = Awaited<ReturnType<typeof getDutiesPageData>>
 
+function parseTimeRangeHours(schedule: string): number | null {
+  const match = schedule.match(
+    /(\d{1,2}):(\d{2})\s*(AM|PM)?\s*[–-]\s*(\d{1,2}):(\d{2})\s*(AM|PM)?/i
+  )
+  if (!match) return null
+  const toMinutes = (hStr: string, mStr: string, meridiem?: string) => {
+    let h = Number(hStr)
+    const m = Number(mStr)
+    if (meridiem) {
+      const upper = meridiem.toUpperCase()
+      if (upper === "PM" && h < 12) h += 12
+      if (upper === "AM" && h === 12) h = 0
+    }
+    return h * 60 + m
+  }
+  const start = toMinutes(match[1], match[2], match[3] || match[6])
+  const end = toMinutes(match[4], match[5], match[6] || match[3])
+  if (end <= start) return null
+  const days =
+    /\b(mon|tue|wed|thu|fri|sat|sun)/gi.test(schedule)
+      ? Math.max(1, schedule.match(/\b(mon|tue|wed|thu|fri|sat|sun)\b/gi)?.length ?? 1)
+      : /\b(daily|mon–fri|weekdays)\b/i.test(schedule)
+        ? 5
+        : 1
+  return ((end - start) / 60) * days
+}
+
+function computeSupervisionHoursLabel(duties: CampusDuty[]): string {
+  const active = duties.filter((d) => d.status === "active")
+  if (active.length === 0) return "0 hrs"
+  let totalHours = 0
+  for (const duty of active) {
+    const explicit = duty.schedule.match(/(\d+(?:\.\d+)?)\s*(?:hr|hrs|hour|hours)\b/i)
+    if (explicit) {
+      totalHours += Number(explicit[1])
+      continue
+    }
+    const rangeHours = parseTimeRangeHours(duty.schedule)
+    totalHours += rangeHours ?? 1
+  }
+  const rounded = Math.round(totalHours * 10) / 10
+  return `${rounded} hrs`
+}
+
 function CampusDutiesInner({
   initialData = null,
 }: {
@@ -56,7 +100,7 @@ function CampusDutiesInner({
       })
       .catch((err) => {
         setError(
-          err instanceof Error ? err.message : "Failed to load assigned campus duties."
+          err instanceof Error ? err.message : "Failed to load assigned Campus records."
         )
       })
       .finally(() => {
@@ -72,7 +116,7 @@ function CampusDutiesInner({
   if (loading) {
     return (
       <LoadingState
-        title="Loading duty roster"
+        title="Loading Campus roster"
         description="Fetching assigned campus supervision and standing responsibilities..."
       />
     )
@@ -81,7 +125,7 @@ function CampusDutiesInner({
   if (error) {
     return (
       <ErrorState
-        title="Could not load duties"
+        title="Could not load Campus"
         description={error}
         onRetry={loadData}
       />
@@ -90,11 +134,12 @@ function CampusDutiesInner({
 
   const activeCampusCount = campusDuties.filter((d) => d.status === "active").length
   const completedTotal = campusDuties.filter((d) => d.status === "completed").length
+  const supervisionHoursLabel = computeSupervisionHoursLabel(campusDuties)
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Campus Duties"
+        title="Campus"
         subtitle="Consolidated roster of institutional responsibilities, morning assembly supervision, disciplinary rounds, and student club coordination."
         action={
           <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
@@ -108,7 +153,7 @@ function CampusDutiesInner({
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
-          label="Active Campus Duties"
+          label="Active Duties"
           value={activeCampusCount}
           icon={<Shield />}
           tone="neutral"
@@ -130,14 +175,14 @@ function CampusDutiesInner({
         />
         <StatCard
           label="Supervision Time"
-          value="4.5 hrs"
+          value={supervisionHoursLabel}
           icon={<Clock />}
           tone="brand"
-          description="Weekly allocated duty"
+          description="Weekly allocated supervision"
         />
       </div>
 
-      {/* Campus Duties Cards */}
+      {/* Campus assignment cards */}
       <Card className="bg-white rounded-2xl border-[#E5E9EF] shadow-xs">
         <CardHeader className="flex-col items-stretch gap-1 border-b border-[#E5E9EF] pb-4">
           <CardTitle className="text-lg font-bold text-[#202936]">
@@ -150,7 +195,7 @@ function CampusDutiesInner({
         <CardContent className="pt-5">
           {campusDuties.length === 0 ? (
             <EmptyState
-              title="No campus duties assigned"
+              title="No Campus responsibilities assigned"
               description="Standing campus supervision assignments will appear here."
             />
           ) : (
@@ -206,18 +251,5 @@ export function CampusDutiesClient({
 }: {
   initialData?: DutiesInitialData | null
 }) {
-  return (
-    <React.Suspense
-      fallback={
-        <div className="flex min-h-[400px] items-center justify-center p-6">
-          <LoadingState
-            title="Loading duty roster"
-            description="Fetching assigned campus supervision..."
-          />
-        </div>
-      }
-    >
-      <CampusDutiesInner initialData={initialData} />
-    </React.Suspense>
-  )
+  return <CampusDutiesInner initialData={initialData} />
 }

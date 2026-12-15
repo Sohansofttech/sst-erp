@@ -390,11 +390,10 @@ async function processReceiptSheet(
   for (const row of createRows) {
     const data = row.data;
 
-    // Find student by admission/roll/name+phone
-    let studentId = row.matchedStudentId;
+    // Never auto-create students for receipt rows.
+    const studentId = row.matchedStudentId;
     if (!studentId) {
-      const match = await findOrCreateStudent(tx, institutionId, data, undefined);
-      studentId = match.studentId;
+      continue;
     }
 
     // Find the relevant invoice for this student

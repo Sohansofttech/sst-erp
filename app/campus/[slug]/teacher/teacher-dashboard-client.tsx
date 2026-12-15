@@ -78,13 +78,15 @@ const ATTENDANCE_STATUS_OPTIONS: Array<{
 
 export function TeacherDashboardClient({
   initialOverview,
+  initialError = null,
 }: {
   initialOverview: TeacherDashboardOverview | null
+  initialError?: string | null
 }) {
   const { role, academicYear, slug, user } = useTeacherRole()
 
-  const [loading, setLoading] = React.useState(!initialOverview)
-  const [error, setError] = React.useState<string | null>(null)
+  const [loading, setLoading] = React.useState(!initialOverview && !initialError)
+  const [error, setError] = React.useState<string | null>(initialError)
   const [dashboard, setDashboard] = React.useState<TeacherDashboardData | null>(
     initialOverview?.data ?? null
   )
@@ -145,7 +147,7 @@ export function TeacherDashboardClient({
   }, [fetchDashboardData])
 
   React.useEffect(() => {
-    if (initialOverview) return
+    if (initialOverview || initialError) return
     let active = true
     fetchDashboardData()
       .then((result) => {
@@ -279,12 +281,7 @@ export function TeacherDashboardClient({
   }
 
   if (loading) {
-    return (
-      <LoadingState
-        title="Loading Teacher Dashboard"
-        description="Fetching today's schedule, attendance slots, and pending approvals..."
-      />
-    )
+    return null
   }
 
   if (error || !dashboard) {
@@ -1008,6 +1005,7 @@ export function TeacherDashboardClient({
                           <button
                             key={opt.value}
                             type="button"
+                            data-button-style="preserve"
                             onClick={() =>
                               setSlotStatuses((prev) => ({
                                 ...prev,

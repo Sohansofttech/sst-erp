@@ -1,7 +1,8 @@
+import { Suspense } from "react"
 import { redirect } from "next/navigation"
 import { requireTeacherSession } from "@/lib/auth/teacher-session"
 
-export default async function ClassTeacherLayout({
+async function ClassTeacherLayoutResolver({
   params,
   children,
 }: {
@@ -19,4 +20,20 @@ export default async function ClassTeacherLayout({
   }
 
   return <>{children}</>
+}
+
+export default function ClassTeacherLayout({
+  params,
+  children,
+}: {
+  params: Promise<{ slug: string }>
+  children: React.ReactNode
+}) {
+  return (
+    <Suspense fallback={null}>
+      <ClassTeacherLayoutResolver params={params}>
+        {children}
+      </ClassTeacherLayoutResolver>
+    </Suspense>
+  )
 }

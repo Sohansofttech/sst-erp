@@ -4,7 +4,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { resolveAdminGateViewState } from "../lib/admin/admin-layout-state";
 import { isAdminPathAllowed, isGatedAdminPath } from "../lib/institution-type-config";
-import { canAccessAdminPage, isAdminPortalRole, PERMISSIONS } from "../lib/security/rbac";
+import {
+  ADMIN_PORTAL_ROLES,
+  FULL_ADMIN_ROLES,
+  canAccessAdminPage,
+  isAdminPortalRole,
+  isAdminRouteRoleAllowed,
+  PERMISSIONS,
+} from "../lib/security/rbac";
 
 test("renders loading state while institution profile is loading on a gated path", () => {
   const state = resolveAdminGateViewState({
@@ -126,7 +133,12 @@ test("store.tsx fetches institution profile on both /admin and /admin/* and trac
   assert.match(storeSrc, /setProfileStatus\("ready"\)/);
 });
 
-test("GET /api/admin/settings allows departmental roles while POST stays full-admin only", () => {
+test("admin route role policy allows departmental settings reads and denies departmental writes", () => {
+  assert.equal(isAdminRouteRoleAllowed("HOSTEL_WARDEN", ["HOSTEL_WARDEN"], ADMIN_PORTAL_ROLES), true);
+  assert.equal(isAdminRouteRoleAllowed("HOSTEL_WARDEN", ["HOSTEL_WARDEN"], FULL_ADMIN_ROLES), false);
+  assert.equal(isAdminRouteRoleAllowed("INSTITUTION_ADMIN", ["INSTITUTION_ADMIN"], FULL_ADMIN_ROLES), true);
+  assert.equal(isAdminRouteRoleAllowed("ACCOUNTANT", ["ACCOUNTANT"], undefined), false);
+
   const settingsRoutePath = path.join(process.cwd(), "app/api/admin/settings/route.ts");
   const settingsSrc = fs.readFileSync(settingsRoutePath, "utf8");
   const getSection = settingsSrc.slice(
@@ -136,5 +148,5 @@ test("GET /api/admin/settings allows departmental roles while POST stays full-ad
   const postSection = settingsSrc.slice(settingsSrc.indexOf("export async function POST"));
 
   assert.match(getSection, /allowedRoles:\s*\[\.\.\.ADMIN_PORTAL_ROLES\]/);
-  assert.doesNotMatch(postSection, /allowedRoles/);
+  assert.match(postSection, /allowedRoles:\s*\[\.\.\.FULL_ADMIN_ROLES\]/);
 });

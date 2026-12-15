@@ -1,17 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireActiveSubscription, handleAdminApiError } from "@/lib/security/admin-auth";
+import { requireActiveSubscription } from "@/lib/security/admin-auth";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import { requireReadReq } from "@/lib/security/support-access";
 import { generateFeeImportPreview } from "@/lib/services/fee-import/preview";
+import { loadReceiptCandidateFeeStats } from "@/lib/services/fee-import/receipt-import";
 import db from "@/lib/db";
 
 export async function POST(req: NextRequest) {
+  let phase = "authorization";
   try {
     const { institutionId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.FEES_IMPORT,
     });
     await requireReadReq(req, institutionId);
 
+    phase = "request validation";
     const contentType = req.headers.get("content-type") || "";
     if (!contentType.includes("multipart/form-data")) {
       return NextResponse.json(
@@ -41,26 +44,88 @@ export async function POST(req: NextRequest) {
     const arrayBuf = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuf);
 
-    // Fetch existing students for duplicate detection
-    const existingStudents = await db.student.findMany({
-      where: { institutionId },
-      select: {
-        id: true,
-        admissionNumber: true,
-        rollNumber: true,
-        studentUniqueId: true,
-        fullName: true,
-        phone: true,
-      },
-    });
+    // Fetch existing students, receipts, and current academic year for matching & idempotency
+    phase = "student and receipt lookup";
+    const [existingStudents, existingReceipts, academicYears] = await Promise.all([
+      db.student.findMany({
+        where: { institutionId },
+        select: {
+          id: true,
+          admissionNumber: true,
+          rollNumber: true,
+          studentUniqueId: true,
+          fullName: true,
+          firstName: true,
+          lastName: true,
+          phone: true,
+          status: true,
+          createdAt: true,
+          currentDivisionId: true,
+          currentDivision: { select: { name: true } },
+          currentClass: { select: { name: true, code: true } },
+          currentSectionRel: { select: { name: true } },
+          currentCourse: { select: { name: true, code: true } },
+          currentAcademicYear: { select: { name: true } },
+        },
+      }),
+      db.feeReceipt.findMany({
+        where: { institutionId },
+        select: { receiptNumber: true },
+      }),
+      db.academicYear.findMany({
+        where: { institutionId },
+        select: { name: true, isCurrent: true },
+      }),
+    ]);
 
-    const preview = await generateFeeImportPreview(institutionId, buffer, fileName, existingStudents);
+    phase = "grouped candidate fee-history query";
+    const candidateFeeStats = await loadReceiptCandidateFeeStats(db, institutionId);
+    const studentsWithFeeStats = existingStudents.map((student) => ({
+      ...student,
+      feeInvoiceCount: candidateFeeStats.get(student.id)?.invoiceCount ?? 0,
+      feePaymentCount: candidateFeeStats.get(student.id)?.paymentCount ?? 0,
+      totalPaid: candidateFeeStats.get(student.id)?.totalPaid ?? 0,
+    }));
+
+    const existingReceiptNumbers = new Set(
+      existingReceipts
+        .map((r) => (r.receiptNumber || "").trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const currentAcademicYearName =
+      academicYears.find((a) => a.isCurrent)?.name || academicYears[0]?.name || null;
+
+    phase = "workbook preview calculation";
+    const preview = await generateFeeImportPreview(
+      institutionId,
+      buffer,
+      fileName,
+      studentsWithFeeStats,
+      undefined,
+      {
+        existingReceiptNumbers,
+        currentAcademicYearName,
+      }
+    );
 
     return NextResponse.json({
       success: true,
       data: preview,
     });
   } catch (error) {
-    return handleAdminApiError(error);
+    const errorInfo = error as { message?: unknown; code?: unknown; status?: unknown; statusCode?: unknown };
+    const reason = typeof errorInfo?.message === "string" && errorInfo.message.trim()
+      ? errorInfo.message.trim()
+      : String(error || "Unknown error");
+    const code = errorInfo?.code ? ` (${String(errorInfo.code)})` : "";
+    console.error(`Receipt import preview failed during ${phase}:`, error);
+    const requestedStatus = Number(errorInfo?.statusCode ?? errorInfo?.status ?? 500);
+    const status = Number.isInteger(requestedStatus) && requestedStatus >= 400 && requestedStatus <= 599
+      ? requestedStatus
+      : 500;
+    return NextResponse.json(
+      { success: false, error: `Receipt preview failed during ${phase}${code}: ${reason}` },
+      { status }
+    );
   }
 }

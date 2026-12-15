@@ -150,7 +150,7 @@ export default function ExaminationsPage() {
               {reportCards.map((rc: StudentReportCard) => (
                 <div
                   key={rc.id}
-                  className="p-4 rounded-xl border border-[#E2E8F0] bg-white shadow-xs flex flex-col justify-between gap-4"
+                  className={`p-4 rounded-xl border border-[#E2E8F0] bg-white shadow-xs flex flex-col justify-between gap-4 ${reportCards.length === 1 ? "md:col-span-2" : ""}`}
                 >
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">

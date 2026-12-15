@@ -42,6 +42,61 @@ type ExcelValidation = {
     errors: number;
   };
 };
+type UnmatchedReceiptRow = {
+  rowNumber: number;
+  sheetName: string;
+  studentName: string;
+  year: string;
+  program: string;
+  amount: number | null;
+  paymentMode: string;
+  refDate: string;
+  receiptNumber: string;
+  reason: string;
+  candidates?: Array<{
+    studentId: string;
+    rollNumber: string | null;
+    admissionNumber: string | null;
+    createdAt: string | null;
+    status: string;
+    className: string | null;
+    section: string | null;
+    division: string | null;
+    academicYear: string | null;
+    invoiceCount: number;
+    paymentCount: number;
+  }>;
+};
+type ReceiptImportPreview = {
+  totalRows: number;
+  validPayments: number;
+  voidedSkipped: number;
+  blankSkipped: number;
+  invalidRows: number;
+  matchedStudents: number;
+  matchedUniqueStudents: number;
+  resolvedByDuplicateRuleCount: number;
+  unmatchedCount: number;
+  alreadyImportedCount: number;
+  duplicateInFileCount: number;
+  readyToImportCount: number;
+  readyReceiptNumbers?: string[];
+  totalAmount: number;
+  readyAmount: number;
+  uniqueStudentsInFile: number;
+  unmatchedRows: UnmatchedReceiptRow[];
+};
+type ReceiptImportResult = {
+  importedCount: number;
+  skippedAlreadyImported: number;
+  voidedSkipped: number;
+  blankSkipped: number;
+  invalidRows: number;
+  duplicateInFileCount: number;
+  unmatchedCount: number;
+  totalImportedAmount: number;
+  unmatchedRows: UnmatchedReceiptRow[];
+};
 
 const STUDENT_COLUMNS: Array<{ key: keyof PdfStudentRow; label: string }> = [
   { key: "page", label: "Page" },
@@ -100,6 +155,9 @@ export function StudentPdfImport() {
   const [importBlockReason, setImportBlockReason] = useState<string | null>(null);
   const [excel, setExcel] = useState<ExcelValidation | null>(null);
   const [excelSummary, setExcelSummary] = useState<Summary | null>(null);
+  const [uploadedExcelFile, setUploadedExcelFile] = useState<File | null>(null);
+  const [receiptPreview, setReceiptPreview] = useState<ReceiptImportPreview | null>(null);
+  const [receiptResult, setReceiptResult] = useState<ReceiptImportResult | null>(null);
   const [importProgress, setImportProgress] = useState<{ processed: number; total: number } | null>(null);
   const [importResults, setImportResults] = useState<ImportResult[]>([]);
   const pending = useRef(false);
@@ -115,9 +173,11 @@ export function StudentPdfImport() {
     setImportBlockReason(null);
     setExcel(null);
     setExcelSummary(null);
+    setUploadedExcelFile(null);
+    setReceiptPreview(null);
+    setReceiptResult(null);
     setImportResults([]);
     setImportProgress(null);
-    setImportResults([]);
     setError("");
   }
 
@@ -161,10 +221,14 @@ export function StudentPdfImport() {
     setImportBlockReason(null);
     setExcel(null);
     setExcelSummary(null);
+    setUploadedExcelFile(null);
+    setReceiptPreview(null);
+    setReceiptResult(null);
     try {
       const body = new FormData();
       body.append("file", file);
       if (excelFile) {
+        setUploadedExcelFile(file);
         const response = await fetch("/api/admin/students/import/validate", {
           method: "POST",
           credentials: "include",
@@ -175,6 +239,23 @@ export function StudentPdfImport() {
           throw new Error(json.error || "Could not validate the Excel workbook.");
         }
         setExcel(json.data);
+        const hasReceiptsSheet =
+          Array.isArray(json.data?.worksheetSummaries) &&
+          json.data.worksheetSummaries.some((sheet: { purpose?: string }) => sheet.purpose === "RECEIPTS");
+        if (hasReceiptsSheet) {
+          const previewBody = new FormData();
+          previewBody.append("file", file);
+          const previewRes = await fetch("/api/admin/fees/import/preview", {
+            method: "POST",
+            credentials: "include",
+            body: previewBody,
+          });
+          const previewJson = await previewRes.json();
+          if (!previewRes.ok || !previewJson.success) {
+            throw new Error(previewJson.error || "Could not preview receipts for payment import.");
+          }
+          setReceiptPreview(previewJson.data?.receiptImport ?? null);
+        }
         return;
       }
       const json = await send(body);
@@ -185,6 +266,37 @@ export function StudentPdfImport() {
       setImportBlockReason(json.importBlockReason);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not read the selected student file.");
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+
+  async function confirmReceiptImport() {
+    if (pending.current || !uploadedExcelFile) return;
+    pending.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const total = receiptPreview?.readyToImportCount ?? 0;
+      const aggregate: ReceiptImportResult = { importedCount: 0, skippedAlreadyImported: receiptPreview?.alreadyImportedCount ?? 0, voidedSkipped: 0, blankSkipped: 0, invalidRows: 0, duplicateInFileCount: 0, unmatchedCount: receiptPreview?.unmatchedCount ?? 0, totalImportedAmount: 0, unmatchedRows: receiptPreview?.unmatchedRows ?? [] };
+      setImportProgress({ processed: 0, total });
+      for (let offset = 0; offset < total; offset += 10) {
+        const body = new FormData(); body.append("file", uploadedExcelFile); body.append("receiptOffset", String(offset));
+        const response = await fetch("/api/admin/fees/import/execute", { method: "POST", credentials: "include", body });
+        const json = await response.json();
+        if (!response.ok || !json.success) throw new Error(json.error || `Failed importing receipt batch ${offset + 1}-${Math.min(offset + 10, total)}.`);
+        const executed: ReceiptImportResult | undefined = json.data?.receiptImport;
+        if (executed) { aggregate.importedCount += executed.importedCount; aggregate.totalImportedAmount += executed.totalImportedAmount; aggregate.voidedSkipped = executed.voidedSkipped; aggregate.blankSkipped = executed.blankSkipped; aggregate.invalidRows = executed.invalidRows; aggregate.duplicateInFileCount = executed.duplicateInFileCount; }
+        setImportProgress({ processed: Math.min(offset + 10, total), total });
+      }
+      setReceiptResult(aggregate);
+      setImportProgress(null);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("sst:fee-import-complete"));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Receipt payment import failed.");
     } finally {
       pending.current = false;
       setBusy(false);
@@ -314,6 +426,12 @@ export function StudentPdfImport() {
     }
   }
 
+  const hasReceiptSheet = Boolean(
+    excel?.worksheetSummaries?.some((sheet) => sheet.purpose === "RECEIPTS")
+  );
+  const hasStudentRosterRows = Boolean(excel && excel.results.length > 0);
+  const isPureReceiptWorkbook = Boolean(excel && hasReceiptSheet && !hasStudentRosterRows);
+
   const valid = results.filter((result) => result.status === "valid").length;
   const skipped = results.filter((result) => result.status === "skipped").length;
   const failed = results.filter((result) => result.status === "failed").length;
@@ -329,7 +447,23 @@ export function StudentPdfImport() {
     <>
       <Button size="sm" variant="outline" onClick={() => setOpen(true)}><Upload /> Import Students</Button>
       <Modal isOpen={open} onClose={close} title="Import Students" maxWidth="2xl" fitViewport
-        footer={excel ? (
+        footer={isPureReceiptWorkbook ? (
+          <div className="flex w-full flex-wrap items-center justify-end gap-2 text-xs">
+            {error && <p role="alert" className="max-h-12 overflow-auto text-xs text-red-700">{error}</p>}
+            {receiptResult ? (
+              <p role="status">
+                Imported payments: {receiptResult.importedCount} · Already imported skipped: {receiptResult.skippedAlreadyImported} · Unmatched: {receiptResult.unmatchedCount}
+              </p>
+            ) : (
+              <Button
+                disabled={busy || !receiptPreview || receiptPreview.validPayments === 0}
+                onClick={() => void confirmReceiptImport()}
+              >
+                {busy ? "Importing payments..." : "Import as Payments"}
+              </Button>
+            )}
+          </div>
+        ) : excel ? (
           <div className="flex w-full flex-wrap items-center justify-end gap-2 text-xs">
             {error && <p role="alert" className="max-h-12 overflow-auto text-xs text-red-700">{error}</p>}
             {excelSummary ? (
@@ -374,13 +508,17 @@ export function StudentPdfImport() {
             />
           </label>
           <p className="text-xs text-slate-500">PDF: up to 10 MB. Excel XLSX/XLS: up to 4 MB. Every workbook worksheet is inspected.</p>
-          {busy && <p role="status">Processing students. Please keep this window open.</p>}
+          {busy && (
+            <p role="status">
+              {hasReceiptSheet ? "Processing receipt payments. Please keep this window open." : "Processing students. Please keep this window open."}
+            </p>
+          )}
           {importProgress && busy && (
             <div role="progressbar" aria-valuemin={0} aria-valuemax={importProgress.total} aria-valuenow={importProgress.processed} className="space-y-1">
               <div className="h-2 overflow-hidden rounded-full bg-slate-200">
                 <div className="h-full bg-emerald-600 transition-all" style={{ width: `${importProgress.total ? Math.round((importProgress.processed / importProgress.total) * 100) : 0}%` }} />
               </div>
-              <p className="text-xs text-slate-600">Import progress: {importProgress.processed} / {importProgress.total} rows staged</p>
+              <p className="text-xs text-slate-600">{receiptPreview ? "Payment import progress" : "Import progress"}: {importProgress.processed} / {importProgress.total} {receiptPreview ? "payments" : "rows staged"}</p>
             </div>
           )}
           {error && !results.length && !excel && <p role="alert" className="text-red-700">{error}</p>}
@@ -413,6 +551,179 @@ export function StudentPdfImport() {
                   </table>
                 </div>
               )}
+              {hasReceiptSheet && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-semibold text-amber-950">
+                      This is a receipts file. It will be imported as payments, not students.
+                    </p>
+                    {!receiptResult && (
+                      <Button
+                        size="sm"
+                        disabled={busy || !receiptPreview || receiptPreview.validPayments === 0}
+                        onClick={() => void confirmReceiptImport()}
+                      >
+                        {busy ? "Importing payments..." : "Import as Payments"}
+                      </Button>
+                    )}
+                  </div>
+                  {receiptPreview && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                      <div className="rounded border border-amber-200 bg-white p-2">
+                        <p className="text-slate-500">Total rows</p>
+                        <p className="font-bold text-slate-900">{receiptPreview.totalRows}</p>
+                      </div>
+                      <div className="rounded border border-amber-200 bg-white p-2">
+                        <p className="text-slate-500">Valid payments</p>
+                        <p className="font-bold text-emerald-700">{receiptPreview.validPayments}</p>
+                      </div>
+                      <div className="rounded border border-amber-200 bg-white p-2">
+                        <p className="text-slate-500">Voided skipped</p>
+                        <p className="font-bold text-slate-900">{receiptPreview.voidedSkipped}</p>
+                      </div>
+                      <div className="rounded border border-amber-200 bg-white p-2">
+                        <p className="text-slate-500">Blank skipped</p>
+                        <p className="font-bold text-slate-900">{receiptPreview.blankSkipped}</p>
+                      </div>
+                      <div className="rounded border border-amber-200 bg-white p-2">
+                        <p className="text-slate-500">Matched students</p>
+                        <p className="font-bold text-emerald-700">
+                          {receiptPreview.matchedStudents} ({receiptPreview.matchedUniqueStudents} unique)
+                        </p>
+                      </div>
+                      <div className="rounded border border-amber-200 bg-white p-2">
+                        <p className="text-slate-500">Unmatched</p>
+                        <p className="font-bold text-amber-800">{receiptPreview.unmatchedCount}</p>
+                      </div>
+                      <div className="rounded border border-amber-200 bg-white p-2">
+                        <p className="text-slate-500">Resolved by duplicate rule</p>
+                        <p className="font-bold text-emerald-700">{receiptPreview.resolvedByDuplicateRuleCount} rows</p>
+                      </div>
+                      <div className="rounded border border-amber-200 bg-white p-2">
+                        <p className="text-slate-500">Total amount</p>
+                        <p className="font-bold text-slate-900">
+                          ₹{receiptPreview.totalAmount.toLocaleString("en-IN")}
+                        </p>
+                      </div>
+                      <div className="rounded border border-amber-200 bg-white p-2">
+                        <p className="text-slate-500">Already imported</p>
+                        <p className="font-bold text-slate-700">{receiptPreview.alreadyImportedCount}</p>
+                      </div>
+                    </div>
+                  )}
+                  {receiptResult && (
+                    <div role="status" className="rounded border border-emerald-300 bg-emerald-50 p-2.5 text-emerald-950 font-medium space-y-1">
+                      <p>
+                        Imported {receiptResult.importedCount} payment(s) totalling ₹
+                        {receiptResult.totalImportedAmount.toLocaleString("en-IN")} · Already imported skipped:{" "}
+                        {receiptResult.skippedAlreadyImported} · Voided skipped: {receiptResult.voidedSkipped} · Blank skipped:{" "}
+                        {receiptResult.blankSkipped} · Unmatched: {receiptResult.unmatchedCount}.
+                      </p>
+                      <p>
+                        <Link href="/admin/fees?tab=receipts" className="underline font-semibold">
+                          View in Payments &amp; Receipts
+                        </Link>
+                      </p>
+                    </div>
+                  )}
+                  {(receiptResult?.unmatchedRows ?? receiptPreview?.unmatchedRows ?? []).length > 0 && (
+                    <div className="space-y-2 rounded border border-amber-200 bg-white p-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="font-semibold text-amber-950">
+                          Unmatched / Needs review ({(receiptResult?.unmatchedRows ?? receiptPreview?.unmatchedRows ?? []).length})
+                        </p>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            const rows = receiptResult?.unmatchedRows ?? receiptPreview?.unmatchedRows ?? [];
+                            const candidateFields: Array<[keyof NonNullable<UnmatchedReceiptRow["candidates"]>[number], string]> = [
+                              ["studentId", "student_id"],
+                              ["rollNumber", "roll_number"],
+                              ["admissionNumber", "admission_number"],
+                              ["createdAt", "created_at"],
+                              ["status", "status"],
+                              ["className", "class"],
+                              ["section", "section"],
+                              ["division", "division"],
+                              ["academicYear", "academic_year"],
+                              ["invoiceCount", "invoice_count"],
+                              ["paymentCount", "payment_count"],
+                            ];
+                            const candidateCount = Math.max(0, ...rows.map((row) => row.candidates?.length ?? 0));
+                            downloadCsv("unmatched-receipts.csv", [
+                              [
+                                "Row", "Worksheet", "Student Name", "Year", "Program (Fee Head)", "Amount", "Payment Mode", "Ref Date", "Receipt No", "Reason",
+                                ...Array.from({ length: candidateCount }, (_, index) => candidateFields.map(([, label]) => `candidate_${index + 1}_${label}`)).flat(),
+                              ],
+                              ...rows.map((r) => [
+                                r.rowNumber,
+                                r.sheetName,
+                                r.studentName,
+                                r.year,
+                                r.program,
+                                r.amount ?? "",
+                                r.paymentMode,
+                                r.refDate,
+                                r.receiptNumber,
+                                r.reason,
+                                ...Array.from({ length: candidateCount }, (_, index) => {
+                                  const candidate = r.candidates?.[index];
+                                  return candidateFields.map(([key]) => candidate?.[key] ?? "");
+                                }).flat(),
+                              ]),
+                            ]);
+                          }}
+                        >
+                          <Download /> Download Unmatched CSV
+                        </Button>
+                      </div>
+                      <div className="overflow-auto max-h-48 border rounded">
+                        <table className="w-full text-xs text-left">
+                          <thead>
+                            <tr>
+                              <th className="p-1.5">Row</th>
+                              <th className="p-1.5">Student Name</th>
+                              <th className="p-1.5">Year</th>
+                              <th className="p-1.5">Fee Head</th>
+                              <th className="p-1.5">Amount</th>
+                              <th className="p-1.5">Receipt No</th>
+                              <th className="p-1.5">Reason</th>
+                              <th className="p-1.5">Candidates</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {(receiptResult?.unmatchedRows ?? receiptPreview?.unmatchedRows ?? []).map((u) => (
+                              <tr key={`${u.sheetName}-${u.rowNumber}-${u.receiptNumber}`} className="border-t align-top">
+                                <td className="p-1.5">{u.rowNumber}</td>
+                                <td className="p-1.5 font-medium">{u.studentName}</td>
+                                <td className="p-1.5">{u.year || "—"}</td>
+                                <td className="p-1.5">{u.program || "—"}</td>
+                                <td className="p-1.5">{u.amount !== null ? `₹${u.amount.toLocaleString("en-IN")}` : "—"}</td>
+                                <td className="p-1.5 font-mono">{u.receiptNumber}</td>
+                                <td className="p-1.5 text-amber-900">{u.reason}</td>
+                                <td className="p-1.5 min-w-72">
+                                  {u.candidates?.length ? u.candidates.map((candidate) => (
+                                    <div key={candidate.studentId} className="mb-1 border-b pb-1 last:mb-0 last:border-0">
+                                      <div className="font-mono">{candidate.studentId}</div>
+                                      <div>Roll / admission: {candidate.rollNumber || "—"} / {candidate.admissionNumber || "—"}</div>
+                                      <div>Created: {candidate.createdAt || "—"} · Status: {candidate.status}</div>
+                                      <div>Class / section: {candidate.className || "—"} / {candidate.section || "—"}</div>
+                                      <div>Academic year: {candidate.academicYear || "—"} · Invoices: {candidate.invoiceCount} · Payments: {candidate.paymentCount}</div>
+                                    </div>
+                                  )) : "—"}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+              {!isPureReceiptWorkbook && (
+                <>
               {excelSummary ? (
                 <>
                   <p role="status" className="font-semibold">
@@ -466,6 +777,8 @@ export function StudentPdfImport() {
                   </tbody>
                 </table>
               </div>
+                </>
+              )}
             </>
           )}
           {results.length > 0 && (

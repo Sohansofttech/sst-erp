@@ -27,6 +27,7 @@ import {
 } from "@/lib/subscriptions/management-data";
 import type { ActionResult } from "@/lib/subscriptions/management-types";
 import { describeInstitutionType, isPlanCompatible } from "@/lib/institution-type-config";
+import { availablePlanCodeFilter } from "@/lib/subscriptions/plan-availability";
 
 const optionalLimit = z.number().int().min(1).max(100000000).nullable();
 const renewalConfigSchema = z
@@ -406,7 +407,7 @@ export async function manageInstitutionSubscription(input: unknown): Promise<Act
           if (!command.planId) throw new ManagementError("Select an active plan.");
           await tx.$queryRaw`SELECT id FROM "SubscriptionPlan" WHERE id = ${command.planId}::uuid FOR UPDATE`;
           const plan = await tx.subscriptionPlan.findFirst({
-            where: { id: command.planId, isActive: true, archivedAt: null },
+            where: { id: command.planId, isActive: true, archivedAt: null, ...availablePlanCodeFilter() },
             select: {
               id: true,
               code: true,

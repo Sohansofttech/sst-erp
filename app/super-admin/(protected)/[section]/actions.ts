@@ -16,6 +16,8 @@ import { getInitialSubscriptionStatus, optionalPlanLimit } from "@/lib/billing/s
 import { manageInstitutionSubscription } from "@/app/subscriptions/actions";
 import { describeInstitutionType, isPlanCompatible } from "@/lib/institution-type-config";
 import { SUPPORT_READ, SUPPORT_WRITE, validateDurationMinutes } from "@/lib/security/support-access";
+import { availablePlanCodeFilter } from "@/lib/subscriptions/plan-availability";
+import { invalidatePlanCatalogueCache } from "@/lib/subscriptions/management-data";
 
 async function audited(actorId: string | null, action: string, entity: string, entityId: string | null, change: (tx: Prisma.TransactionClient) => Promise<unknown>) {
   await prisma.$transaction(async (tx) => {
@@ -59,6 +61,7 @@ export async function updatePlan(formData: FormData) {
     await tx.subscriptionPlan.update({ where: { id: prior.id }, data: { code: input.data.code, name: input.data.name, institutionTypes, description: input.data.description || null, price: input.data.price, currency: input.data.currency, billingCycle: input.data.billingCycle, customCycleDays: input.data.billingCycle === "CUSTOM" ? input.data.customCycleDays : null, studentLimit: input.data.studentLimit ?? null, storageLimitMb: input.data.storageLimitMb ? BigInt(input.data.storageLimitMb) : null } });
     await tx.platformAuditLog.create({ data: { userId: actor.id, action: "SUBSCRIPTION_PLAN_UPDATED", entity: "SubscriptionPlan", entityId: prior.id, result: "SUCCESS" } });
   });
+  invalidatePlanCatalogueCache();
   revalidatePath("/super-admin/subscription-plans");
   revalidatePath("/subscriptions");
 }
@@ -74,6 +77,7 @@ export async function archivePlan(formData: FormData) {
     const plan = await tx.subscriptionPlan.update({ where: { id: id.data, archivedAt: null }, data: { isActive: false, archivedAt: new Date() } });
     await tx.platformAuditLog.create({ data: { userId: actor.id, action: "SUBSCRIPTION_PLAN_ARCHIVED", entity: "SubscriptionPlan", entityId: plan.id, result: "SUCCESS" } });
   });
+  invalidatePlanCatalogueCache();
   revalidatePath("/super-admin/subscription-plans");
   revalidatePath("/subscriptions");
 }
@@ -91,6 +95,7 @@ export async function setPlanActive(formData: FormData) {
     await tx.subscriptionPlan.update({ where: { id: input.data.id, archivedAt: null }, data: { isActive: input.data.active === "true" } });
     await tx.platformAuditLog.create({ data: { userId: actor.id, action: "SUBSCRIPTION_PLAN_STATUS_CHANGED", entity: "SubscriptionPlan", entityId: input.data.id, result: "SUCCESS", metadata: { active: input.data.active === "true" } } });
   });
+  invalidatePlanCatalogueCache();
   revalidatePath("/super-admin/subscription-plans");
   revalidatePath("/subscriptions");
 }
@@ -110,7 +115,7 @@ export async function createInstitutionSubscription(formData: FormData) {
     if (!institutions.length) throw new Error("The institution does not exist or is archived.");
     await tx.$queryRaw`SELECT id FROM "SubscriptionPlan" WHERE id = ${input.data.planId}::uuid FOR UPDATE`;
     const plan = await tx.subscriptionPlan.findFirst({
-      where: { id: input.data.planId, isActive: true, archivedAt: null },
+      where: { id: input.data.planId, isActive: true, archivedAt: null, ...availablePlanCodeFilter() },
       select: { id: true, code: true, price: true, institutionTypes: true },
     });
     if (!plan) throw new Error("The selected plan is not active.");
@@ -525,6 +530,7 @@ export async function updatePlatformUser(formData: FormData) {
     await tx.platformAuditLog.create({ data: { userId: actor.id, action: "PLATFORM_USER_UPDATED", entity: "User", entityId: user.id, result: "SUCCESS", metadata: { previousRole: current.platformRole, platformRole: user.platformRole, previousStatus: current.status, status: user.status } } });
   }, { isolationLevel: "Serializable" });
   revalidatePath("/super-admin/users");
+  revalidatePath("/super-admin/platform-users");
 }
 
 export async function savePlatformSetting(formData: FormData) {

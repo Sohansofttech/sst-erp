@@ -400,6 +400,7 @@ export async function parseImportFileBuffer(
     let purpose = classifyWorksheet(worksheetName);
     if (purpose === "OTHER") {
       let fallbackHeaderScore = 0;
+      let hasReceiptHeader = false;
       let examinedRows = 0;
       for (let r = 0; r < matrix.length && examinedRows < 50; r++) {
         if (!sourceRowHasValues[r]) continue;
@@ -408,13 +409,29 @@ export async function parseImportFileBuffer(
         if (normalized.some((h) => h.includes("studentname") || h === "name" || h === "fullname")) fallbackHeaderScore += 4;
         if (normalized.some((h) => h.includes("admission") || h.includes("sats"))) fallbackHeaderScore += 3;
         if (normalized.some((h) => h.includes("roll") || h.includes("register"))) fallbackHeaderScore += 2;
+        if (
+          normalized.some((h) => h === "receiptno" || h === "receiptnumber") &&
+          normalized.some((h) => h === "amount" || h === "paidamount") &&
+          normalized.some((h) => h.includes("studentname") || h === "fullname")
+        ) {
+          hasReceiptHeader = true;
+        }
       }
-      if (fallbackHeaderScore >= 5) purpose = "STUDENT_ROSTER";
+      if (hasReceiptHeader) purpose = "RECEIPTS";
+      else if (fallbackHeaderScore >= 5) purpose = "STUDENT_ROSTER";
     }
     if (purpose !== "STUDENT_ROSTER") {
+      // Exclude the header row (first non-empty row) from inspected data count.
+      let headerIdx = -1;
       let nonStudentCount = 0;
-      for (const values of matrix) {
-        if (values.some((value) => normalizeImportCellValue(value).length > 0)) nonStudentCount++;
+      for (let r = 0; r < matrix.length; r++) {
+        const hasRowValues = matrix[r].some((value) => normalizeImportCellValue(value).length > 0);
+        if (!hasRowValues) continue;
+        if (headerIdx === -1) {
+          headerIdx = r;
+          continue;
+        }
+        nonStudentCount++;
       }
       const exclusionReasons: Record<WorksheetSummary["purpose"], string> = {
         STUDENT_ROSTER: "Student roster.",

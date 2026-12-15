@@ -122,6 +122,7 @@ declare global {
 }
 
 export function InstitutionSubscriptions({
+  institutionName,
   plans,
   subscriptions,
   invoices,
@@ -130,6 +131,7 @@ export function InstitutionSubscriptions({
   transactionPagination,
   paymentConfiguration,
 }: {
+  institutionName: string;
   plans: Plan[];
   subscriptions: Subscription[];
   invoices: Invoice[];
@@ -158,6 +160,33 @@ export function InstitutionSubscriptions({
   const [pendingPlanId, setPendingPlanId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
+  const [checkoutReview, setCheckoutReview] = useState<{ plan: Plan; renewalSubscriptionId: string | null } | null>(null);
+  const [invoiceHistory, setInvoiceHistory] = useState(invoices);
+  const [invoiceHistoryLoading, setInvoiceHistoryLoading] = useState(false);
+  const [invoiceHistoryLoaded, setInvoiceHistoryLoaded] = useState(false);
+  const [invoiceHistoryError, setInvoiceHistoryError] = useState("");
+  const invoiceHistoryRequestRef = useRef(false);
+
+  const loadInvoiceHistory = async () => {
+    if (invoiceHistoryRequestRef.current || invoiceHistoryLoaded) return;
+    invoiceHistoryRequestRef.current = true;
+    setInvoiceHistoryLoading(true);
+    setInvoiceHistoryError("");
+    try {
+      const response = await fetch("/api/admin/subscriptions/history", { cache: "no-store", credentials: "same-origin" });
+      const result = await response.json() as { success?: boolean; data?: { invoices?: Invoice[] }; error?: string };
+      if (!response.ok || !result.success || !Array.isArray(result.data?.invoices)) {
+        throw new Error(result.error || "Invoice history could not be loaded.");
+      }
+      setInvoiceHistory(result.data.invoices);
+      setInvoiceHistoryLoaded(true);
+    } catch (error) {
+      setInvoiceHistoryError(error instanceof Error ? error.message : "Invoice history could not be loaded.");
+      invoiceHistoryRequestRef.current = false;
+    } finally {
+      setInvoiceHistoryLoading(false);
+    }
+  };
 
   const releaseCheckoutLock = () => {
     submitLockRef.current = false;
@@ -244,16 +273,23 @@ export function InstitutionSubscriptions({
         throw new Error("Razorpay Checkout did not load. Reload this page and try again.");
       }
 
+      let verificationStarted = false;
       const checkout = new window.Razorpay({
         key: checkoutData.keyId,
         order_id: checkoutData.orderId,
         amount: checkoutData.amount,
         currency: checkoutData.currency,
-        name: "SST ERP",
+        name: institutionName,
         description: checkoutData.description || plan.name,
         theme: { color: "#123B5A" },
-        modal: { ondismiss: releaseCheckoutLock },
+        modal: {
+          ondismiss: () => {
+            releaseCheckoutLock();
+            if (!verificationStarted) setErrorMessage("Checkout was closed. No subscription was activated.");
+          },
+        },
         handler: async (payment) => {
+          verificationStarted = true;
           submitLockRef.current = true;
           setPendingPlanId(plan.id);
           try {
@@ -407,7 +443,7 @@ export function InstitutionSubscriptions({
                     className="mt-5 rounded-md bg-[#123B5A] px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
                     type="button"
                     disabled={!canStartCheckout || (plan.price > 0 && !paymentConfiguration.mode)}
-                    onClick={() => startCheckout(plan, active?.id)}
+                    onClick={() => setCheckoutReview({ plan, renewalSubscriptionId: active?.id ?? null })}
                   >
                     {pendingPlanId === plan.id
                       ? "Processing..."
@@ -452,11 +488,19 @@ export function InstitutionSubscriptions({
 
       <section aria-labelledby="invoice-history" className="space-y-3">
         <h2 id="invoice-history" className="text-lg font-semibold text-slate-900">Invoices &amp; payment history</h2>
-        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+        {!invoiceHistoryLoaded && (
+          <div>
+            <button type="button" className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700" onClick={() => void loadInvoiceHistory()} disabled={invoiceHistoryLoading}>
+              {invoiceHistoryLoading ? "Loading invoice history…" : "Load invoice history"}
+            </button>
+            {invoiceHistoryError && <p className="mt-2 text-sm text-red-700" role="alert">{invoiceHistoryError}</p>}
+          </div>
+        )}
+        {invoiceHistoryLoaded && <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
           <table className="min-w-full text-left text-sm">
             <thead className="bg-slate-50 text-slate-600"><tr><th className="px-4 py-3">Invoice</th><th className="px-4 py-3">Description</th><th className="px-4 py-3">Amount</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Payments</th><th className="px-4 py-3">Document</th></tr></thead>
             <tbody>
-              {invoices.length ? invoices.map((invoice) => (
+              {invoiceHistory.length ? invoiceHistory.map((invoice) => (
                 <tr key={invoice.id} className="border-t border-slate-100 align-top">
                   <td className="px-4 py-3 font-medium text-slate-900">{invoice.invoiceNumber}</td>
                   <td className="px-4 py-3">{invoice.description || "Subscription charges"}</td>
@@ -472,13 +516,13 @@ export function InstitutionSubscriptions({
                       : "No payment recorded"}
                   </td>
                   <td className="px-4 py-3">
-                    <a className="font-medium text-blue-700 underline" href={`/admin/subscriptions/invoices/${invoice.id}`}>View / print / save as PDF</a>
+                    <Link className="font-medium text-blue-700 underline" href={`/subscriptions/invoices/${invoice.id}`}>View invoice</Link>
                   </td>
                 </tr>
               )) : <tr><td className="px-4 py-4 text-slate-600" colSpan={6}>No invoices have been issued.</td></tr>}
             </tbody>
           </table>
-        </div>
+        </div>}
       </section>
 
       {transactions && transactionPagination && (
@@ -540,7 +584,7 @@ export function InstitutionSubscriptions({
                       <small className="block">Payment: {transaction.providerReference ?? "—"}</small>
                     </td>
                     <td className="px-4 py-3">{new Date(transaction.paidAt ?? transaction.createdAt).toLocaleString("en-IN")}</td>
-                    <td className="px-4 py-3"><Link className="font-medium text-blue-700 underline" href={`/admin/subscriptions/invoices/${transaction.invoiceId}`}>View invoice</Link></td>
+                    <td className="px-4 py-3"><Link className="font-medium text-blue-700 underline" href={`/subscriptions/invoices/${transaction.invoiceId}`}>View invoice</Link></td>
                   </tr>
                 )) : <tr><td className="px-4 py-4 text-slate-600" colSpan={7}>No payment transactions match these filters.</td></tr>}
               </tbody>
@@ -554,6 +598,45 @@ export function InstitutionSubscriptions({
             </div>
           </div>
         </section>
+      )}
+
+      {checkoutReview && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" role="presentation">
+          <section
+            aria-labelledby="subscription-order-summary-title"
+            aria-modal="true"
+            className="w-full max-w-lg rounded-xl bg-white p-6 shadow-xl"
+            role="dialog"
+          >
+            <h2 className="text-xl font-semibold text-slate-900" id="subscription-order-summary-title">Review your order</h2>
+            <p className="mt-1 text-sm text-slate-600">Confirm the subscription details for {institutionName} before opening secure checkout.</p>
+            <dl className="mt-5 space-y-3 text-sm">
+              <div className="flex justify-between gap-4"><dt className="text-slate-600">Institution</dt><dd className="text-right font-medium text-slate-900">{institutionName}</dd></div>
+              <div className="flex justify-between gap-4"><dt className="text-slate-600">Plan</dt><dd className="text-right font-medium text-slate-900">{checkoutReview.plan.name}</dd></div>
+              <div className="flex justify-between gap-4"><dt className="text-slate-600">Billing duration</dt><dd className="text-right font-medium text-slate-900">{checkoutReview.plan.billingCycle === "CUSTOM" ? `${checkoutReview.plan.customCycleDays ?? "Custom"} days` : checkoutReview.plan.billingCycle.toLowerCase()}</dd></div>
+              <div className="grid gap-1"><dt className="text-slate-600">Included features</dt><dd className="text-slate-900">{checkoutReview.plan.features.length ? checkoutReview.plan.features.join(", ") : "No feature list configured"}</dd></div>
+              <div className="flex justify-between gap-4 border-t border-slate-200 pt-3"><dt className="text-slate-600">Plan amount</dt><dd className="font-medium text-slate-900">{money(checkoutReview.plan.price, checkoutReview.plan.currency)}</dd></div>
+              <div className="flex justify-between gap-4"><dt className="text-slate-600">Taxes</dt><dd className="font-medium text-slate-900">{money(0, checkoutReview.plan.currency)} <span className="font-normal text-slate-500">(not configured)</span></dd></div>
+              <div className="flex justify-between gap-4 border-t border-slate-200 pt-3 text-base"><dt className="font-semibold text-slate-900">Total payable</dt><dd className="font-bold text-slate-900">{money(checkoutReview.plan.price, checkoutReview.plan.currency)}</dd></div>
+            </dl>
+            <p className="mt-4 text-xs text-slate-500">The server rechecks the selected plan and calculates the final order amount before payment.</p>
+            <div className="mt-6 flex flex-wrap justify-end gap-3">
+              <button className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700" onClick={() => setCheckoutReview(null)} type="button">Cancel</button>
+              <button
+                className="rounded-md bg-[#123B5A] px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                disabled={pendingPlanId !== null}
+                onClick={() => {
+                  const review = checkoutReview;
+                  setCheckoutReview(null);
+                  void startCheckout(review.plan, review.renewalSubscriptionId ?? undefined);
+                }}
+                type="button"
+              >
+                {checkoutReview.plan.price === 0 ? "Activate free plan" : "Proceed to payment"}
+              </button>
+            </div>
+          </section>
+        </div>
       )}
     </div>
   );

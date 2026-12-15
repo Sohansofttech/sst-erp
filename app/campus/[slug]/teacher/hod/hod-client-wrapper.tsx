@@ -1,22 +1,23 @@
 "use client"
 
-import { Suspense } from "react"
-import dynamic from "next/dynamic"
-import { LoadingState } from "@/components/shared/StateViews"
-
-const HodDashboardClientDynamic = dynamic(
-  () => import("./hod-client").then((mod) => mod.HodDashboardClient),
-  { ssr: false, loading: () => <LoadingState title="Loading Department" description="Preparing department data..." /> }
-)
+import {
+  HodDashboardClient,
+  type HodDashboardInitialData,
+} from "./hod-client"
 
 interface HodDashboardClientWrapperProps {
-  initialData: any
+  initialData: HodDashboardInitialData | null
+  initialError?: string | null
 }
 
-export function HodDashboardClientWrapper({ initialData }: HodDashboardClientWrapperProps) {
+export function HodDashboardClientWrapper({
+  initialData,
+  initialError = null,
+}: HodDashboardClientWrapperProps) {
   return (
-    <Suspense fallback={<LoadingState title="Loading Department" description="Preparing department data..." />}>
-      <HodDashboardClientDynamic initialData={initialData} />
-    </Suspense>
+    <HodDashboardClient
+      initialData={initialData}
+      initialError={initialError}
+    />
   )
 }

@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import db from "@/lib/db";
 import { prisma as superAdminDb } from "@/lib/super-admin/prisma";
 import { setBoundedMap } from "@/lib/cache/bounded-cache";
+import { measureSecurityTiming } from "@/lib/security/security-timing";
 
 export const SESSION_SETTING_PREFIX = "security.sessions:";
 const MAX_SESSIONS_PER_USER = 25;
@@ -119,7 +120,9 @@ export function evaluateSessionRevocation(
 
 async function readUserSessionStore(userId: string, useSuperAdminPool = false): Promise<UserSessionStore> {
   const client = useSuperAdminPool ? superAdminDb : db;
-  const findUnique = (client as unknown as { platformSetting?: { findUnique?: Function } })?.platformSetting?.findUnique;
+  const findUnique = (client as unknown as {
+    platformSetting?: { findUnique?: (...args: never[]) => unknown };
+  })?.platformSetting?.findUnique;
   if (typeof findUnique !== "function") {
     return { sessions: [], revokedBefore: null };
   }
@@ -278,12 +281,12 @@ export async function listActiveSecuritySessions(params: {
   const pageSize = Math.min(100, Math.max(1, params.pageSize ?? 20));
 
   const [sessionSettings, teacherSessions, supportSessions] = await Promise.all([
-    superAdminDb.platformSetting.findMany({
+    measureSecurityTiming("sessions.settingStores.findMany", () => superAdminDb.platformSetting.findMany({
       where: { key: { startsWith: SESSION_SETTING_PREFIX } },
       select: { key: true, value: true },
       take: 500,
-    }),
-    superAdminDb.teacherPortalSession.findMany({
+    })),
+    measureSecurityTiming("sessions.teacher.findMany", () => superAdminDb.teacherPortalSession.findMany({
       where: {
         revokedAt: null,
         expiresAt: { gt: now },
@@ -291,21 +294,37 @@ export async function listActiveSecuritySessions(params: {
       },
       orderBy: { createdAt: "desc" },
       take: 200,
-    }),
-    superAdminDb.supportAccessSession.findMany({
+      select: {
+        id: true,
+        userId: true,
+        institutionId: true,
+        activeRole: true,
+        createdAt: true,
+        updatedAt: true,
+        expiresAt: true,
+      },
+    })),
+    measureSecurityTiming("sessions.support.findMany", () => superAdminDb.supportAccessSession.findMany({
       where: {
         status: { in: ["APPROVED", "ACTIVE"] },
         endedAt: null,
         expiresAt: { gt: now },
         ...(institutionId ? { institutionId } : {}),
       },
-      include: {
+      select: {
+        id: true,
+        requestedById: true,
+        institutionId: true,
+        allowedActions: true,
+        startsAt: true,
+        createdAt: true,
+        expiresAt: true,
         institution: { select: { name: true } },
         requestedBy: { select: { id: true, email: true, name: true } },
       },
       orderBy: { createdAt: "desc" },
       take: 100,
-    }),
+    })),
   ]);
 
   const items: ListedSecuritySession[] = [];
@@ -341,10 +360,10 @@ export async function listActiveSecuritySessions(params: {
   // Enrich TeacherPortalSession user emails in one batch query (no N+1)
   const teacherUserIds = Array.from(new Set(teacherSessions.map((t) => t.userId)));
   const teacherUsers = teacherUserIds.length
-    ? await superAdminDb.user.findMany({
+    ? await measureSecurityTiming("sessions.teacherUsers.findMany", () => superAdminDb.user.findMany({
         where: { id: { in: teacherUserIds } },
         select: { id: true, email: true, fullName: true, institution: { select: { name: true } } },
-      })
+      }))
     : [];
   const teacherUserMap = new Map(teacherUsers.map((u) => [u.id, u]));
 

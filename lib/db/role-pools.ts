@@ -3,6 +3,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { Pool, type ClientBase } from "pg";
 import type { BiometricPrismaModels } from "@/lib/db";
 import { wrapWithMapping } from "@/lib/prisma";
+import { getPoolDiagnostics, type PoolDiagnostics } from "./pool-diagnostics";
 
 export type RolePrismaClient = PrismaClient & BiometricPrismaModels;
 
@@ -55,6 +56,10 @@ function getConnectionString(role: PrivilegedDbRole): string {
 
 export function hasRoleDatabaseConfig(role: PrivilegedDbRole): boolean {
   return Boolean(resolveRoleUrl(role).url);
+}
+
+export function getRolePoolStats(role: PrivilegedDbRole): PoolDiagnostics | null {
+  return getPoolDiagnostics(global.rolePgPools?.[role]);
 }
 
 async function prepareSuperAdminConnection(client: ClientBase, shared: boolean) {

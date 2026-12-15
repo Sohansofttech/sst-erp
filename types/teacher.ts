@@ -14,16 +14,114 @@ export interface TeacherProfile {
   designation: string
   departmentId: string
   departmentName: string
-  qualification: string
-  specialization?: string
-  experienceYears: number
-  joiningDate: string
+  qualification: string | null
+  specialization?: string | null
+  officeRoom?: string | null
+  bio?: string | null
+  experienceYears: number | null
+  joiningDate: string | null
+  employmentType?: string | null
+  employmentStatus?: string | null
+  gender?: string | null
+  dateOfBirth?: string | null
+  bloodGroup?: string | null
+  nationality?: string | null
+  maritalStatus?: string | null
+  personalEmail?: string | null
+  previousInstitution?: string | null
+  reportingManager?: string | null
+  staffCategory?: string | null
+  presentAddress?: string | null
+  permanentAddress?: string | null
+  emergencyContactName?: string | null
+  emergencyContactRelationship?: string | null
+  emergencyContactPhone?: string | null
+  emergencyContactEmail?: string | null
+  extendedProfileFieldsAvailable?: boolean
+  qualifications?: TeacherQualificationRecord[]
+  documents?: TeacherDocumentRecord[]
+  correctionRequests?: TeacherProfileCorrectionRequest[]
   isClassTeacher: boolean
   classTeacherOf?: string
   subjectsHandled: string[]
-  officeRoom?: string
-  bio?: string
-  status: "active" | "on_leave" | "inactive"
+  academicResponsibilities?: TeacherAcademicResponsibility[]
+  status: "active" | "on_leave" | "inactive" | "not_recorded"
+}
+
+export interface TeacherQualificationRecord {
+  id: string
+  degree: string | null
+  specialization: string | null
+  collegeOrUniversity: string | null
+  passingYear: number | null
+  grade: string | null
+  certificateUrl: string | null
+  previousRole: string | null
+  subjectsTaught: string | null
+  achievements: string | null
+}
+
+export interface TeacherDocumentRecord {
+  id: string
+  documentType: string
+  title: string | null
+  fileName: string | null
+  fileUrl: string | null
+  status: "pending" | "approved" | "rejected"
+  verificationNote: string | null
+  uploadedAt: string | null
+  reviewedAt: string | null
+}
+
+export interface UploadTeacherDocumentInput {
+  documentType: string
+  title: string
+  fileName: string
+  fileUrl: string
+}
+
+export interface TeacherProfileCorrectionRequest {
+  id: string
+  fieldName: string
+  currentValue: string | null
+  requestedValue: string
+  reason: string
+  status: string
+  reviewNote: string | null
+  createdAt: string
+  reviewedAt: string | null
+}
+
+export interface TeacherAcademicResponsibility {
+  id: string
+  academicYear: string | null
+  className: string | null
+  section: string | null
+  semester: number | null
+  subjects: string[]
+  studentCount: number | null
+  isClassTeacher: boolean
+  timetable: Array<{
+    day: string
+    period: number | null
+    startTime: string | null
+    endTime: string | null
+    room: string | null
+  }>
+}
+
+export type TeacherOwnPresenceStatus =
+  | "present"
+  | "absent"
+  | "not_yet"
+  | "on_leave"
+  | "half_day"
+  | "late"
+
+export interface TeacherOwnPresence {
+  status: TeacherOwnPresenceStatus
+  date: string
+  timeZone: string
 }
 
 // ---------------------------------------------------------------------------
@@ -94,13 +192,16 @@ export interface StudentRosterItem {
 // ---------------------------------------------------------------------------
 // 4. Weekly Timetable (teacher_timetable)
 // ---------------------------------------------------------------------------
+export type TimetableDay = DayOfWeek | "Sunday"
+
 export interface TimetableSlot {
   id: string
   institutionId: string
   academicYearId: string
   teacherId: string
-  day: DayOfWeek
+  day: TimetableDay
   period: number
+  periodNumberRecorded?: boolean
   startTime: string
   endTime: string
   subjectCode?: string
@@ -111,9 +212,22 @@ export interface TimetableSlot {
   section: string
   room: string
   isSubstituted: boolean
+  status?: "active" | "cancelled" | "rescheduled"
+  isBreak?: boolean
+  periodName?: string
+  periodType?: "teaching" | "break" | "assembly" | "lab"
   substitutedFor?: string
   isLab?: boolean
   notes?: string
+}
+
+export interface TeacherTimetablePeriod {
+  periodNumber: number
+  name: string
+  startTime: string
+  endTime: string
+  isBreak: boolean
+  type: "teaching" | "break" | "assembly" | "lab"
 }
 
 // ---------------------------------------------------------------------------
@@ -231,9 +345,24 @@ export interface InternalAssessment {
   status: ApprovalStatus
   publishedToStudents?: boolean
   correctionNote?: string
+  correctionRequested?: boolean
+  correctionRequestNote?: string
   totalStudents?: number
   marksEnteredCount?: number
   marks: AssessmentMark[]
+}
+
+export interface UpdateInternalAssessmentInput {
+  title: string
+  componentName: string
+  maxMarks: number
+  passingMarks: number
+  weightagePercent: number
+  conductedDate: string
+  mode?: "ONLINE" | "OFFLINE"
+  venue?: string
+  syllabus?: string
+  scheduledTime?: string
 }
 
 export interface CreateInternalAssessmentInput {
@@ -289,6 +418,7 @@ export interface Assignment {
   attachmentUrl?: string
   attachmentName?: string
   status: "draft" | "published" | "closed"
+  canEdit?: boolean
   totalStudents: number
   submittedCount: number
   gradedCount: number
@@ -329,6 +459,30 @@ export interface CreateAssignmentInput {
   status?: "draft" | "published"
 }
 
+export interface UpdateAssignmentInput {
+  title: string
+  description: string
+  unit?: string
+  dueDate: string
+  maxMarks: number
+  allowLateSubmission?: boolean
+  attachmentName?: string
+  attachmentUrl?: string
+  clearAttachment?: boolean
+}
+
+export interface TeacherActivityEvent {
+  id: string
+  action: string
+  actorName: string
+  occurredAt: string
+  className?: string
+  section?: string
+  subjectName?: string
+  relatedRecord: string
+  summary?: string
+}
+
 // ---------------------------------------------------------------------------
 // 8. Learning Materials (learning_materials)
 // ---------------------------------------------------------------------------
@@ -352,6 +506,26 @@ export interface LearningMaterial {
   fileSizeLabel?: string
   isPublished: boolean
   uploadedAt: string
+}
+
+export interface UpdateLearningMaterialInput {
+  unit: string
+  title: string
+  description?: string
+  type: LearningMaterialType
+  fileUrl?: string
+  fileSizeLabel?: string
+  isPublished?: boolean
+}
+
+export interface UpdateQuizInput {
+  title: string
+  description?: string
+  durationMinutes: number
+  scheduledAt: string
+  closesAt: string
+  status?: "draft" | "published" | "closed"
+  questions?: Array<Omit<QuizQuestion, "id" | "quizId">>
 }
 
 export interface CreateLearningMaterialInput {

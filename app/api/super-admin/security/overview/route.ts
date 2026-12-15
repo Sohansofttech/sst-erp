@@ -3,11 +3,12 @@ import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import { getSecurityOverview } from "@/lib/security/security-centre.service";
 import { resolveDashboardDateRange } from "@/lib/super-admin/date-range";
 import { handleSuperAdminApiError, PRIVATE_NO_STORE_HEADERS } from "@/lib/super-admin/api-response";
+import { measureSecurityTiming } from "@/lib/security/security-timing";
 
 export async function GET(req: NextRequest) {
   await connection();
   try {
-    await requireSuperAdmin();
+    await measureSecurityTiming("route.requireSuperAdmin", () => requireSuperAdmin());
 
     const { searchParams } = new URL(req.url);
     const institutionId = searchParams.get("institutionId")?.trim() || null;
@@ -25,12 +26,12 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const overview = await getSecurityOverview({
+    const overview = await measureSecurityTiming("route.getSecurityOverview.total", () => getSecurityOverview({
       institutionId,
       range,
       from,
       to,
-    });
+    }));
 
     return NextResponse.json(
       { success: true, data: overview },

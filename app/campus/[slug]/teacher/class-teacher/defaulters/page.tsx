@@ -1,6 +1,5 @@
 import { Suspense } from "react"
 import { connection } from "next/server"
-import { LoadingState } from "@/components/shared/StateViews"
 import { getClassTeacherStudentsPageData } from "@/lib/services/teacher.service"
 import { AttendanceDefaultersClient } from "./defaulters-client"
 
@@ -22,14 +21,7 @@ export default function AttendanceDefaultersPage({
   params: Promise<{ slug: string }>
 }) {
   return (
-    <Suspense
-      fallback={
-        <LoadingState
-          title="Loading Workspace"
-          description="Preparing your classes, schedules, and academic data..."
-        />
-      }
-    >
+    <Suspense fallback={null}>
       <AttendanceDefaultersPageContent params={params} />
     </Suspense>
   )

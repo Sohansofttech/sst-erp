@@ -7,13 +7,14 @@ import {
   isTrialPlanCode,
 } from "@/lib/billing/subscription-period";
 import { getInitialSubscriptionStatus } from "@/lib/billing/subscription-plan";
+import { availablePlanCodeFilter } from "@/lib/subscriptions/plan-availability";
 
 export async function createInitialInstitutionSubscription(
   tx: Prisma.TransactionClient,
   input: { institutionId: string; planId: string; actorId: string | null },
 ) {
   const plan = await tx.subscriptionPlan.findFirst({
-    where: { id: input.planId, isActive: true, archivedAt: null },
+    where: { id: input.planId, isActive: true, archivedAt: null, ...availablePlanCodeFilter() },
     select: { id: true, code: true, price: true, billingCycle: true, customCycleDays: true },
   });
   if (!plan) throw new Error("Select an active subscription plan.");

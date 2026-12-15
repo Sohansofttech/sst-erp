@@ -14,6 +14,7 @@ import {
 import { toast } from "sonner"
 
 import { cn } from "@/lib/utils"
+import { TeacherActivityLog } from "@/components/teacher/TeacherActivityLog"
 import {
   EmptyState,
   ErrorState,
@@ -70,6 +71,7 @@ export function HodIaApprovalsClient({
   const [assessments, setAssessments] = React.useState<InternalAssessment[]>(
     initialData?.assessments ?? []
   )
+  const [activity, setActivity] = React.useState(initialData?.activity ?? [])
   const [loading, setLoading] = React.useState(!initialData)
   const [error, setError] = React.useState<string | null>(null)
 
@@ -83,8 +85,9 @@ export function HodIaApprovalsClient({
     setLoading(true)
     setError(null)
     try {
-      const { assessments: data } = await getHodIaApprovalsPageData(slug)
+      const { assessments: data, activity: events } = await getHodIaApprovalsPageData(slug)
       setAssessments(data)
+      setActivity(events)
     } catch (err: any) {
       setError(err?.message || "Failed to load internal assessment queue.")
     } finally {
@@ -105,7 +108,9 @@ export function HodIaApprovalsClient({
         ? "Verified and approved by Head of Department."
         : action === "locked"
           ? "Final marks locked for CBSE report card compilation."
-          : "Returned for marks correction. Please verify student absent entries."
+          : ia.correctionRequestNote
+            ? `Correction approved by HoD: ${ia.correctionRequestNote}`
+            : "Returned for marks correction. Please verify student absent entries."
     )
   }
 
@@ -115,6 +120,9 @@ export function HodIaApprovalsClient({
     try {
       const updated = await updateInternalAssessmentStatus(targetIA.id, actionType, actionNotes)
       setAssessments((prev) => prev.map((ia) => (ia.id === updated.id ? updated : ia)))
+      const refreshed = await getHodIaApprovalsPageData(slug)
+      setAssessments(refreshed.assessments)
+      setActivity(refreshed.activity)
       toast.success(
         actionType === "approved"
           ? `Marks approved for ${targetIA.title} (${targetIA.className}-${targetIA.section}).`
@@ -229,7 +237,9 @@ export function HodIaApprovalsClient({
                   {assessments.map((ia) => {
                     const isLocked = ia.status === "locked"
                     const isApproved = ia.status === "approved"
-                    const isPending = !isLocked && !isApproved
+                    const isPending =
+                      ia.status === "submitted" || ia.status === "in_review"
+                    const hasCorrectionRequest = Boolean(ia.correctionRequested)
 
                     return (
                       <TableRow key={ia.id} className="hover:bg-[#EEF1F5]/50">
@@ -254,19 +264,34 @@ export function HodIaApprovalsClient({
                         {ia.conductedDate}
                       </TableCell>
                       <TableCell>
-                        <Badge
-                          variant="outline"
-                          className={cn(
-                            "rounded-full text-xs font-bold",
-                            isLocked
-                              ? "border-[#123B5A] bg-[#123B5A]/10 text-[#123B5A]"
-                              : isApproved
-                                ? "border-emerald-300 bg-emerald-50 text-emerald-700"
-                                : "border-amber-300 bg-amber-50 text-amber-700"
+                        <div className="flex flex-col items-start gap-1">
+                          <Badge
+                            variant="outline"
+                            className={cn(
+                              "rounded-full text-xs font-bold",
+                              isLocked
+                                ? "border-[#123B5A] bg-[#123B5A]/10 text-[#123B5A]"
+                                : isApproved
+                                  ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                                  : ia.status === "returned"
+                                    ? "border-rose-300 bg-rose-50 text-rose-700"
+                                    : ia.status === "draft"
+                                      ? "border-slate-300 bg-slate-50 text-slate-600"
+                                      : "border-amber-300 bg-amber-50 text-amber-700"
+                            )}
+                          >
+                            {isLocked ? "Locked" : isApproved ? "Approved" : ia.status === "returned" ? "Returned" : ia.status === "draft" ? "Draft" : "Pending HoD"}
+                          </Badge>
+                          {hasCorrectionRequest && (
+                            <Badge
+                              variant="outline"
+                              title={ia.correctionRequestNote}
+                              className="rounded-full border-amber-300 bg-amber-50 text-[10px] font-semibold text-amber-800"
+                            >
+                              Correction Requested
+                            </Badge>
                           )}
-                        >
-                          {isLocked ? "Locked" : isApproved ? "Approved" : "Pending HoD"}
-                        </Badge>
+                        </div>
                       </TableCell>
                       <TableCell className="text-right">
                         {isPending ? (
@@ -287,6 +312,27 @@ export function HodIaApprovalsClient({
                               Return
                             </Button>
                           </div>
+                        ) : hasCorrectionRequest ? (
+                          <div className="flex items-center justify-end gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => openActionModal(ia, "returned")}
+                              className="h-8 rounded-lg border-rose-200 px-2.5 text-xs text-rose-600 hover:bg-rose-50"
+                            >
+                              Return for Correction
+                            </Button>
+                            {isApproved && (
+                              <Button
+                                size="sm"
+                                onClick={() => openActionModal(ia, "locked")}
+                                className="h-8 rounded-lg bg-[#123B5A] px-2.5 text-xs font-bold text-white hover:bg-[#1B4D70]"
+                              >
+                                <Lock className="mr-1 size-3" />
+                                Lock Marks
+                              </Button>
+                            )}
+                          </div>
                         ) : isApproved ? (
                           <Button
                             size="sm"
@@ -296,10 +342,18 @@ export function HodIaApprovalsClient({
                             <Lock className="mr-1 size-3" />
                             Lock Marks
                           </Button>
-                        ) : (
+                        ) : isLocked ? (
                           <span className="text-xs text-[#788391] flex items-center justify-end gap-1">
                             <Lock className="size-3 text-[#123B5A]" />
                             Permanent Lock
+                          </span>
+                        ) : ia.status === "returned" ? (
+                          <span className="text-xs text-rose-600">
+                            Returned to Faculty
+                          </span>
+                        ) : (
+                          <span className="text-xs text-[#788391]">
+                            Awaiting Marks Entry
                           </span>
                         )}
                       </TableCell>
@@ -312,6 +366,8 @@ export function HodIaApprovalsClient({
           )}
         </CardContent>
       </Card>
+
+      <TeacherActivityLog events={activity} title="IA Approval Activity" />
 
       {/* Action Dialog */}
       <Dialog open={!!targetIA} onOpenChange={(open) => !open && setTargetIA(null)}>
@@ -368,7 +424,7 @@ export function HodIaApprovalsClient({
               />
             </div>
           </div>
-          <DialogFooter className="flex-col-reverse sm:flex-row gap-2">
+          <DialogFooter className="flex-col-reverse sm:flex-row sm:justify-end gap-2">
             <Button
               variant="outline"
               disabled={submitting}

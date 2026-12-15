@@ -2,6 +2,8 @@ import "server-only";
 import { Prisma, SupportTicketPriority, SupportTicketStatus } from "@prisma/client";
 import { prisma } from "@/lib/super-admin/prisma";
 import { parseTicketDescription } from "@/lib/services/support-ticket.service";
+import { randomUUID } from "node:crypto";
+import { measureSuperAdminDb } from "@/lib/super-admin/performance";
 
 export const supportCategories = [
   "Login & Authentication", "Student Management", "Faculty Management", "Academic Configuration",
@@ -35,17 +37,43 @@ export function ticketCategory(description: string): string {
 export type SupportFilters = {
   search: string;
   status?: SupportTicketStatus;
-  priority?: SupportTicketPriority;
+  priority?: SupportTicketPriority | "HIGH_PRIORITY";
   category?: string;
   page: number;
 };
 
+export function supportKpiHref(filters: SupportFilters, key: string): string {
+  const query = new URLSearchParams();
+  if (filters.search) query.set("q", filters.search);
+  if (filters.category) query.set("category", filters.category);
+  if (key === "open") query.set("status", "OPEN");
+  else if (key === "in-progress") query.set("status", "IN_PROGRESS");
+  else if (key === "resolved") query.set("status", "RESOLVED");
+  else if (key === "high-priority") {
+    if (filters.status) query.set("status", filters.status);
+    query.set("priority", "HIGH_PRIORITY");
+  }
+  if (key !== "all" && key !== "high-priority" && filters.priority) {
+    query.set("priority", filters.priority);
+  }
+  const suffix = query.toString();
+  return suffix ? `/super-admin/support?${suffix}` : "/super-admin/support";
+}
+
 const pageSize = 20;
 
-export async function getSupportDashboard(filters: SupportFilters) {
+export async function getSupportDashboard(filters: SupportFilters, correlationId = randomUUID()) {
+  const measureDb = <T>(operation: string, run: () => Promise<T>) =>
+    measureSuperAdminDb(correlationId, operation, run);
   const where: Prisma.SupportTicketWhereInput = {
     ...(filters.status ? { status: filters.status } : {}),
-    ...(filters.priority ? { priority: filters.priority } : {}),
+    ...(filters.priority
+      ? {
+          priority: filters.priority === "HIGH_PRIORITY"
+            ? { in: ["HIGH", "URGENT"] }
+            : filters.priority,
+        }
+      : {}),
     ...(filters.search ? {
       OR: [
         { ticketNumber: { contains: filters.search, mode: "insensitive" } },
@@ -54,13 +82,22 @@ export async function getSupportDashboard(filters: SupportFilters) {
       ],
     } : {}),
   };
-  const [all, open, inProgress, resolved, highPriority] = await Promise.all([
-    prisma.supportTicket.count(),
-    prisma.supportTicket.count({ where: { status: "OPEN" } }),
-    prisma.supportTicket.count({ where: { status: "IN_PROGRESS" } }),
-    prisma.supportTicket.count({ where: { status: "RESOLVED" } }),
-    prisma.supportTicket.count({ where: { priority: { in: ["HIGH", "URGENT"] } } }),
-  ]);
+  const globalCounts = await measureDb("support.global_counts.group_by", () => prisma.supportTicket.groupBy({
+    by: ["status", "priority"],
+    _count: { _all: true },
+  }));
+  const counts = globalCounts.reduce(
+    (result, item) => {
+      const amount = item._count._all;
+      result.all += amount;
+      if (item.status === "OPEN") result.open += amount;
+      if (item.status === "IN_PROGRESS") result.inProgress += amount;
+      if (item.status === "RESOLVED") result.resolved += amount;
+      if (item.priority === "HIGH" || item.priority === "URGENT") result.highPriority += amount;
+      return result;
+    },
+    { all: 0, open: 0, inProgress: 0, resolved: 0, highPriority: 0 },
+  );
   const orderBy: Prisma.SupportTicketOrderByWithRelationInput[] = [{ createdAt: "desc" }, { id: "desc" }];
   let total: number;
   let pageIds: string[] | undefined;
@@ -70,10 +107,10 @@ export async function getSupportDashboard(filters: SupportFilters) {
     pageIds = [];
     let cursor: string | undefined;
     while (true) {
-      const batch = await prisma.supportTicket.findMany({
+      const batch = await measureDb("support.category_scan.batch", () => prisma.supportTicket.findMany({
         where, select: { id: true, description: true }, orderBy, take: 500,
         ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-      });
+      }));
       for (const ticket of batch) {
         if (ticketCategory(ticket.description) !== filters.category) continue;
         if (total >= (filters.page - 1) * pageSize && total < filters.page * pageSize) pageIds.push(ticket.id);
@@ -83,10 +120,10 @@ export async function getSupportDashboard(filters: SupportFilters) {
       cursor = batch[batch.length - 1].id;
     }
   } else {
-    total = await prisma.supportTicket.count({ where });
+    total = await measureDb("support.filtered_count", () => prisma.supportTicket.count({ where }));
   }
 
-  const tickets = await prisma.supportTicket.findMany({
+  const tickets = await measureDb("support.page_records", () => prisma.supportTicket.findMany({
     where: pageIds ? { ...where, id: { in: pageIds } } : where,
     select: {
       id: true, ticketNumber: true, subject: true, description: true, priority: true, status: true, createdAt: true,
@@ -94,6 +131,6 @@ export async function getSupportDashboard(filters: SupportFilters) {
     },
     orderBy,
     ...(pageIds ? {} : { skip: (filters.page - 1) * pageSize, take: pageSize }),
-  });
-  return { tickets, total, pageSize, counts: { all, open, inProgress, resolved, highPriority } };
+  }));
+  return { tickets, total, pageSize, counts };
 }

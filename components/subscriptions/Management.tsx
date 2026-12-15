@@ -10,8 +10,10 @@ import {
   reconcileLegacyInstitution,
   saveSubscriptionPlan,
 } from "@/app/subscriptions/actions";
+import { setPlanActive } from "@/app/super-admin/(protected)/[section]/actions";
 import type { ManagedPlan, PlanCatalogue } from "@/lib/subscriptions/management-types";
 import type { PortalInstitutionRecord } from "@/lib/subscriptions/portal-data";
+import { getInstitutionSubscriptionActionAvailability } from "@/lib/subscriptions/institution-subscription-actions";
 import { describeInstitutionType, isPlanCompatible } from "@/lib/institution-type-config";
 import {
   formatPlanCategoryLabel,
@@ -117,6 +119,23 @@ export function PlanManagement({ catalogue, readOnly = false }: { catalogue: Pla
     });
   }
 
+  function toggleAvailability(item: ManagedPlan) {
+    if (item.isActive && !window.confirm(`Disable ${item.name} for new assignments? Existing subscriptions will remain unchanged.`)) return;
+    setMessage("");
+    startTransition(async () => {
+      const formData = new FormData();
+      formData.set("id", item.id);
+      formData.set("active", String(!item.isActive));
+      try {
+        await setPlanActive(formData);
+        setMessage(`${item.name} ${item.isActive ? "disabled" : "enabled"}.`);
+        router.refresh();
+      } catch (error) {
+        setMessage(error instanceof Error ? error.message : "Plan availability could not be changed.");
+      }
+    });
+  }
+
   const plan = editing && editing !== "new" ? editing : null;
   const visiblePlans = catalogue.plans.filter(
     (item) => categoryFilter === "ALL" || item.planCategory === categoryFilter
@@ -148,7 +167,7 @@ export function PlanManagement({ catalogue, readOnly = false }: { catalogue: Pla
         )}
       </div>
 
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }} role="group" aria-label="Filter plans by type">
+      <div className="sc-plan-filters" role="group" aria-label="Filter plans by type">
         {(
           [
             ["ALL", "All plans"],
@@ -160,7 +179,7 @@ export function PlanManagement({ catalogue, readOnly = false }: { catalogue: Pla
           <button
             key={val}
             type="button"
-            className={`sc-button ${categoryFilter === val ? "sc-button-primary" : ""}`}
+            className={`sc-button sc-plan-filter ${categoryFilter === val ? "sc-button-primary" : ""}`}
             onClick={() => setCategoryFilter(val)}
           >
             {label}
@@ -191,10 +210,10 @@ export function PlanManagement({ catalogue, readOnly = false }: { catalogue: Pla
                     {item.code} · {item.billingCycle === "CUSTOM" ? `${item.customCycleDays} days` : item.billingCycle.toLowerCase()}
                   </p>
                 </div>
-                <span className="sc-status">{item.isActive ? "Enabled" : "Disabled"}</span>
+                <span className={`sc-plan-status ${item.isActive ? "is-enabled" : "is-disabled"}`}>{item.isActive ? "Enabled" : "Disabled"}</span>
               </div>
               <p className="sc-plan-description">{item.description || "No description"}</p>
-              <div className="sc-plan-price">{money(item.price, item.currency)}</div>
+              <div className="sc-plan-price"><strong>{money(item.price, item.currency)}</strong><span>/ {item.billingCycle === "CUSTOM" ? `${item.customCycleDays ?? "Custom"} days` : item.billingCycle.toLowerCase()}</span></div>
               <div className="sc-plan-limit">
                 <span>Student capacity</span>
                 <strong>{catalogue.studentLimitAvailable ? item.studentLimit ?? "Unlimited" : "Unavailable"}</strong>
@@ -204,8 +223,8 @@ export function PlanManagement({ catalogue, readOnly = false }: { catalogue: Pla
                 <strong>{item.institutionCapacity ?? "Unlimited"}</strong>
               </div>
               <div className="sc-plan-limit">
-                <span>Storage MB</span>
-                <strong>{item.storageLimitMb ?? "Unlimited"}</strong>
+                  <span>Storage quota</span>
+                  <strong>{item.storageLimitMb === null ? "Unlimited" : `${item.storageLimitMb.toLocaleString("en-IN")} MB`}</strong>
               </div>
               {item.planCategory === "TRIAL" && (
                 <div className="sc-plan-limit">
@@ -216,7 +235,7 @@ export function PlanManagement({ catalogue, readOnly = false }: { catalogue: Pla
               <div className="sc-plan-limit">
                 <span>Renewal</span>
                 <strong>
-                  {item.renewalConfig.autoRenew ? "Auto-renew" : "Manual"} · {item.renewalConfig.gracePeriodDays}d grace
+                  {item.renewalConfig.autoRenew ? "Auto-renew" : "Manual renewal"} · {item.renewalConfig.gracePeriodDays}d grace · reminder {item.renewalConfig.reminderDaysBeforeExpiry}d before
                 </strong>
               </div>
               <ul className="sc-feature-list">
@@ -231,10 +250,13 @@ export function PlanManagement({ catalogue, readOnly = false }: { catalogue: Pla
               </ul>
               {!readOnly && (
                 <div className="sc-plan-actions">
-                  <button className="sc-button" type="button" onClick={() => openEditor(item)}>
-                    Edit / enable / disable
+                  <button className="sc-button" disabled={pending} type="button" onClick={() => openEditor(item)}>
+                    Edit
                   </button>
-                  <a className="sc-button" href={`/subscriptions/institutions?assignPlan=${encodeURIComponent(item.id)}`}>
+                  <button className="sc-button" disabled={pending} type="button" onClick={() => toggleAvailability(item)}>
+                    {pending ? "Saving…" : item.isActive ? "Disable" : "Enable"}
+                  </button>
+                  <a className="sc-button sc-button-primary" href={`/subscriptions/institutions?assignPlan=${encodeURIComponent(item.id)}`}>
                     Assign to institution
                   </a>
                 </div>
@@ -392,7 +414,7 @@ export function PlanManagement({ catalogue, readOnly = false }: { catalogue: Pla
   );
 }
 
-export function InstitutionActions({ institution, catalogue }: { institution: PortalInstitutionRecord; catalogue: PlanCatalogue }) {
+export function InstitutionActions({ institution, catalogue, onView }: { institution: PortalInstitutionRecord; catalogue: PlanCatalogue; onView?: () => void }) {
   const [mode, setMode] = useState<"assign" | "change" | "extend" | "history" | null>(null);
   const [changeKind, setChangeKind] = useState<"upgrade" | "downgrade" | "convert_trial">("upgrade");
   const [planId, setPlanId] = useState("");
@@ -453,102 +475,27 @@ export function InstitutionActions({ institution, catalogue }: { institution: Po
   }
 
   const selected = catalogue.plans.find((plan) => plan.id === planId);
-  const isTrialStatus = institution.subscriptionStatus === "TRIALING" || institution.plan.toLowerCase().includes("trial");
+  const {
+    canAssign, canChangePlan, canConvertTrial, canRenew, canExtend,
+    canActivate, canSuspend, canExpire, canCancel,
+  } = getInstitutionSubscriptionActionAvailability(institution);
 
   return (
-    <div>
-      <details>
-        <summary className="sc-button">Actions</summary>
-        <div className="sc-plan-actions">
-          <button
-            className="sc-button"
-            disabled={pending || institution.archived}
-            type="button"
-            onClick={() => {
-              setMessage("");
-              setPlanId("");
-              setMode("assign");
-            }}
-          >
-            Assign plan
-          </button>
-          {institution.subscriptionId && (
-            <>
-              {isTrialStatus ? (
-                <button
-                  className="sc-button"
-                  disabled={pending || institution.archived}
-                  type="button"
-                  onClick={() => {
-                    setMessage("");
-                    setPlanId("");
-                    setChangeKind("convert_trial");
-                    setMode("change");
-                  }}
-                >
-                  Convert trial
-                </button>
-              ) : (
-                <>
-                  <button
-                    className="sc-button"
-                    disabled={pending || institution.archived}
-                    type="button"
-                    onClick={() => {
-                      setMessage("");
-                      setPlanId("");
-                      setChangeKind("upgrade");
-                      setMode("change");
-                    }}
-                  >
-                    Upgrade plan
-                  </button>
-                  <button
-                    className="sc-button"
-                    disabled={pending || institution.archived}
-                    type="button"
-                    onClick={() => {
-                      setMessage("");
-                      setPlanId("");
-                      setChangeKind("downgrade");
-                      setMode("change");
-                    }}
-                  >
-                    Downgrade plan
-                  </button>
-                </>
-              )}
-              <button className="sc-button" disabled={pending} type="button" onClick={() => run("renew")}>
-                Renew
-              </button>
-              <button
-                className="sc-button"
-                disabled={pending}
-                type="button"
-                onClick={() => {
-                  setMessage("");
-                  setMode("extend");
-                }}
-              >
-                Extend
-              </button>
-              <button className="sc-button" disabled={pending} type="button" onClick={() => run("activate")}>
-                Activate
-              </button>
-              <button className="sc-button" disabled={pending} type="button" onClick={() => run("expire")}>
-                Mark expired
-              </button>
-              <button className="sc-button" disabled={pending} type="button" onClick={() => run("suspend")}>
-                Suspend
-              </button>
-              <button className="sc-button" disabled={pending} type="button" onClick={() => run("cancel")}>
-                Cancel subscription
-              </button>
-            </>
-          )}
-          <button className="sc-button" type="button" onClick={showHistory}>
-            Subscription, payments &amp; invoices
-          </button>
+    <div className="sc-row-action-wrap">
+      <details className="sc-row-actions">
+        <summary className="sc-button" aria-label={`Manage subscription for ${institution.institution}`}>Actions</summary>
+        <div className="sc-row-actions-menu">
+          {onView && <button disabled={pending} type="button" onClick={onView}>View</button>}
+          {canAssign && <button disabled={pending || institution.archived} type="button" onClick={() => { setMessage(""); setPlanId(""); setMode("assign"); }}>Assign plan</button>}
+          {canConvertTrial && <button disabled={pending} type="button" onClick={() => { setMessage(""); setPlanId(""); setChangeKind("convert_trial"); setMode("change"); }}>Convert trial</button>}
+          {canChangePlan && <><button disabled={pending} type="button" onClick={() => { setMessage(""); setPlanId(""); setChangeKind("upgrade"); setMode("change"); }}>Upgrade plan</button><button disabled={pending} type="button" onClick={() => { setMessage(""); setPlanId(""); setChangeKind("downgrade"); setMode("change"); }}>Downgrade plan</button></>}
+          {canRenew && <button disabled={pending} type="button" onClick={() => run("renew")}>Renew</button>}
+          {canExtend && <button disabled={pending} type="button" onClick={() => { setMessage(""); setMode("extend"); }}>Extend</button>}
+          {canActivate && <button disabled={pending} type="button" onClick={() => run("activate")}>Activate</button>}
+          {canSuspend && <button disabled={pending} type="button" onClick={() => run("suspend")}>Suspend</button>}
+          {canExpire && <button disabled={pending} type="button" onClick={() => run("expire")}>Mark expired</button>}
+          {canCancel && <button className="is-danger" disabled={pending} type="button" onClick={() => run("cancel")}>Cancel subscription</button>}
+          <button disabled={pending} type="button" onClick={showHistory}>Subscription, payments &amp; invoices</button>
         </div>
       </details>
       {message && !mode && (

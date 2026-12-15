@@ -154,15 +154,30 @@ test("Mocked timetable POST /api/admin/timetable validates conflicts and saves v
               ? { id: "tch-1", institutionId: "inst-1" }
               : null,
         },
+        section: {
+          findFirst: async () => null,
+        },
         timetableSlot: {
           findFirst: async ({ where }: any) => {
+            const matchesTime = (s: any) => {
+              if (typeof where.startTime === "string") {
+                return s.startTime === where.startTime;
+              }
+              if (where.startTime && typeof where.startTime === "object") {
+                return (
+                  (!where.startTime.lt || s.startTime < where.startTime.lt) &&
+                  (!where.endTime?.gt || s.endTime > where.endTime.gt)
+                );
+              }
+              return true;
+            };
             if (where.teacherId) {
               return savedSlots.find(
                 (s) =>
                   s.institutionId === where.institutionId &&
                   s.teacherId === where.teacherId &&
                   s.dayOfWeek === where.dayOfWeek &&
-                  s.startTime === where.startTime
+                  matchesTime(s)
               ) || null;
             }
             if (where.roomNumber) {
@@ -171,7 +186,16 @@ test("Mocked timetable POST /api/admin/timetable validates conflicts and saves v
                   s.institutionId === where.institutionId &&
                   s.roomNumber === where.roomNumber &&
                   s.dayOfWeek === where.dayOfWeek &&
-                  s.startTime === where.startTime
+                  matchesTime(s)
+              ) || null;
+            }
+            if (where.sectionId) {
+              return savedSlots.find(
+                (s) =>
+                  s.institutionId === where.institutionId &&
+                  s.sectionId === where.sectionId &&
+                  s.dayOfWeek === where.dayOfWeek &&
+                  matchesTime(s)
               ) || null;
             }
             return null;

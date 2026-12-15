@@ -1,6 +1,5 @@
 import { Suspense } from "react"
 import { connection } from "next/server"
-import { LoadingState } from "@/components/shared/StateViews"
 import { getClassesPageData } from "@/lib/services/teacher.service"
 import { TeacherClassesClient } from "./classes-client"
 
@@ -22,14 +21,7 @@ export default function TeacherClassesPage({
   params: Promise<{ slug: string }>
 }) {
   return (
-    <Suspense
-      fallback={
-        <LoadingState
-          title="Loading Classes"
-          description="Preparing your classes..."
-        />
-      }
-    >
+    <Suspense fallback={null}>
       <TeacherClassesPageContent params={params} />
     </Suspense>
   )

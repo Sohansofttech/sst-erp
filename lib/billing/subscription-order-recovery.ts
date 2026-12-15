@@ -1,7 +1,7 @@
 import "server-only";
 import { z } from "zod";
 import db from "@/lib/db";
-import { fetchRazorpayOrdersByReceipt, getRazorpayProvider } from "@/lib/billing/razorpay";
+import { fetchRazorpayOrdersByReceipt, getRazorpayProvider, type ProviderOperationContext } from "@/lib/billing/razorpay";
 
 const notesSchema = z.object({
   invoice_id: z.string().uuid(),
@@ -103,6 +103,7 @@ export async function attachKnownSubscriptionOrder(input: {
 export async function reconcileSubscriptionOrderByReceipt(input: {
   invoiceId: string;
   institutionId: string;
+  correlationId?: string;
 }) {
   const request = await db.subscriptionCheckoutRequest.findFirst({
     where: {
@@ -114,31 +115,47 @@ export async function reconcileSubscriptionOrderByReceipt(input: {
   });
   if (!request) return null;
 
-  const orders = await fetchRazorpayOrdersByReceipt(request.invoice.invoiceNumber);
-  const matches = orders.filter((candidate) => candidate.receipt === request.invoice.invoiceNumber);
-  if (matches.length === 0) return null;
-  if (matches.length !== 1) return null;
+  let context: ProviderOperationContext = {
+    correlationId: input.correlationId,
+    operation: "razorpay.order.reconcile_by_receipt",
+  };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 200 * attempt));
+    const orders = await fetchRazorpayOrdersByReceipt(request.invoice.invoiceNumber, context);
+    context = { ...context, startedAt: undefined };
+    const matches = orders.filter((candidate) => candidate.receipt === request.invoice.invoiceNumber);
+    if (matches.length === 0) {
+      console.info("[SubscriptionBilling] Provider order is not visible for receipt yet", {
+        correlationId: input.correlationId,
+        operation: "razorpay.order.reconcile_by_receipt",
+        attempt: attempt + 1,
+      });
+      continue;
+    }
+    if (matches.length !== 1) return null;
 
-  const order = matches[0];
-  if (
-    typeof order.id !== "string" ||
-    !/^order_[A-Za-z0-9]+$/.test(order.id) ||
-    !["created", "attempted"].includes(String(order.status)) ||
-    Number(order.amount) !== Math.round(Number(request.invoice.total) * 100) ||
-    typeof order.currency !== "string" ||
-    order.currency.trim().toUpperCase() !== request.invoice.currency.trim().toUpperCase()
-  ) {
-    return null;
+    const order = matches[0];
+    if (
+      typeof order.id !== "string" ||
+      !/^order_[A-Za-z0-9]+$/.test(order.id) ||
+      !["created", "attempted"].includes(String(order.status)) ||
+      Number(order.amount) !== Math.round(Number(request.invoice.total) * 100) ||
+      typeof order.currency !== "string" ||
+      order.currency.trim().toUpperCase() !== request.invoice.currency.trim().toUpperCase()
+    ) {
+      return null;
+    }
+
+    const attached = await attachKnownSubscriptionOrder({
+      orderId: order.id,
+      invoiceId: input.invoiceId,
+      institutionId: input.institutionId,
+      amount: Number(order.amount),
+      currency: order.currency,
+      notes: order.notes,
+      receipt: typeof order.receipt === "string" ? order.receipt : undefined,
+    });
+    return attached ? order.id : null;
   }
-
-  const attached = await attachKnownSubscriptionOrder({
-    orderId: order.id,
-    invoiceId: input.invoiceId,
-    institutionId: input.institutionId,
-    amount: Number(order.amount),
-    currency: order.currency,
-    notes: order.notes,
-    receipt: typeof order.receipt === "string" ? order.receipt : undefined,
-  });
-  return attached ? order.id : null;
+  return null;
 }
