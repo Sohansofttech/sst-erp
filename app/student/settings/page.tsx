@@ -119,6 +119,7 @@ export default function StudentSettingsPage() {
     priority: "NORMAL",
   });
   const [submittingTicket, setSubmittingTicket] = useState(false);
+  const [showRequiredFieldsAlert, setShowRequiredFieldsAlert] = useState(false);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -207,9 +208,10 @@ export default function StudentSettingsPage() {
   const handleSubmitTicket = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ticketForm.subject.trim() || !ticketForm.description.trim()) {
-      setBanner({ type: "error", text: "Please enter a subject and description for your ticket." });
+      setShowRequiredFieldsAlert(true);
       return;
     }
+    setShowRequiredFieldsAlert(false);
     setSubmittingTicket(true);
     setBanner(null);
     try {
@@ -856,6 +858,11 @@ export default function StudentSettingsPage() {
 
             <Card title="Raise Support Ticket / Technical Issue" subtitle="Submitted directly to your institution administration">
               <form onSubmit={handleSubmitTicket} className="space-y-3 text-xs">
+                {showRequiredFieldsAlert && (
+                  <div className="rounded-2xl border border-[#FDE68A] border-l-4 border-l-[#F5A000] bg-[#FFFBEB] text-[#92400E] px-4 py-3 text-xs font-medium">
+                    Please fill out all required fields before submitting.
+                  </div>
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="font-semibold text-[#1E293B] block mb-1">Category</label>
@@ -888,7 +895,7 @@ export default function StudentSettingsPage() {
                   <input
                     type="text"
                     value={ticketForm.subject}
-                    onChange={(e) => setTicketForm((p) => ({ ...p, subject: e.target.value }))}
+                    onChange={(e) => { setTicketForm((p) => ({ ...p, subject: e.target.value })); setShowRequiredFieldsAlert(false); }}
                     placeholder="Brief summary of the issue"
                     className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs"
                   />
@@ -898,7 +905,7 @@ export default function StudentSettingsPage() {
                   <textarea
                     rows={3}
                     value={ticketForm.description}
-                    onChange={(e) => setTicketForm((p) => ({ ...p, description: e.target.value }))}
+                    onChange={(e) => { setTicketForm((p) => ({ ...p, description: e.target.value })); setShowRequiredFieldsAlert(false); }}
                     placeholder="Describe what happened and any steps to reproduce..."
                     className="w-full rounded-xl border border-slate-200 bg-white p-3 text-xs"
                   />
