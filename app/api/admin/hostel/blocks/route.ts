@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import {
+  detectHostelSchemaCapabilities,
   getHostelBlocks,
   createHostelBlock,
 } from "@/lib/services/institution-admin.service";
@@ -15,6 +16,17 @@ export async function GET(req: NextRequest) {
       requiredPermission: PERMISSIONS.HOSTEL_READ,
     });
     await requireReadReq(req, institutionId);
+
+    const caps = await detectHostelSchemaCapabilities();
+    if (!caps.hostelInfrastructureTables) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Hostel building, room, and bed tables are not installed on this database.",
+        },
+        { status: 503 },
+      );
+    }
 
     const { page, take, skip } = parsePaginationParams(req.nextUrl.searchParams, {
       defaultTake: 50,

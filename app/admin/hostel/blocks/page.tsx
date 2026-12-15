@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import { verifyAdminPageAccess } from "@/lib/security/admin-page-guard";
-import { getHostelBlocks, getHostelBlockOccupancy } from "@/lib/services/institution-admin.service";
+import { detectHostelSchemaCapabilities, getHostelBlocks, getHostelBlockOccupancy } from "@/lib/services/institution-admin.service";
 import { getScopedWardenUserId } from "@/lib/hostel/warden-scope";
 import BuildingsContent from "./BuildingsContent";
 
@@ -15,10 +15,15 @@ async function getBuildingsData() {
   }
   const wardenUserId = getScopedWardenUserId(auth.role, auth.userId);
 
-  const [rawBlocks, blockOccupancy] = await Promise.all([
+  const [caps, rawBlocks, blockOccupancy] = await Promise.all([
+    detectHostelSchemaCapabilities(),
     getHostelBlocks(institutionId, wardenUserId),
     getHostelBlockOccupancy(institutionId, wardenUserId),
   ]);
+
+  const initialError = !caps.hostelInfrastructureTables
+    ? "Hostel building, room, and bed tables are not installed on this database."
+    : null;
 
   const blocks = rawBlocks.map((b) => ({
     ...b,
@@ -34,7 +39,7 @@ async function getBuildingsData() {
     institutionName: auth.institutionName || auth.branding?.displayName || "",
   };
 
-  return { auth: contentAuth, blocks, blockOccupancy };
+  return { auth: contentAuth, blocks, blockOccupancy, initialError };
 }
 
 export default async function BuildingsPage() {

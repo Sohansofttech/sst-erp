@@ -28,11 +28,13 @@ import {
 } from "lucide-react";
 import { useDebounce } from "@/hooks/useDebounce";
 import { format } from "date-fns";
-import { LatestRequestTracker, readApiCollection, readApiError } from "@/lib/hostel/api-collections";
+import { LatestRequestTracker, readApiCollection, readApiError, readApiRecord } from "@/lib/hostel/api-collections";
 import { SummaryMetricCard } from "@/components/shared/InteractiveSummaryCard";
+import { HostelUnavailableState } from "@/components/hostel/HostelUnavailableState";
 
 interface LeaveContentProps {
   embedded?: boolean;
+  initialError?: string | null;
   auth: {
     userId: string;
     role: string;
@@ -88,7 +90,7 @@ interface LeaveContentProps {
 
 const LEAVE_TYPES = ["SHORT_LEAVE", "LONG_LEAVE", "MEDICAL", "EMERGENCY", "VACATION"] as const;
 
-export default function LeaveContent({ embedded = false, auth, blocks, leaveRequests: initialRequests }: LeaveContentProps) {
+export default function LeaveContent({ embedded = false, initialError = null, auth, blocks, leaveRequests: initialRequests }: LeaveContentProps) {
   const [requests, setRequests] = useState<LeaveContentProps["leaveRequests"]>(Array.isArray(initialRequests) ? initialRequests : []);
   const [statusFilter, setStatusFilter] = useState<string>("PENDING");
   const [typeFilter, setTypeFilter] = useState<string>("all");
@@ -97,8 +99,15 @@ export default function LeaveContent({ embedded = false, auth, blocks, leaveRequ
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [isLoading, setIsLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(Array.isArray(initialRequests) ? null : "Initial leave data was invalid. Retrying from the server.");
+  const [loadError, setLoadError] = useState<string | null>(
+    initialError ?? (Array.isArray(initialRequests) ? null : "Initial leave data was invalid. Retrying from the server."),
+  );
+  const [schemaUnavailable, setSchemaUnavailable] = useState<boolean>(
+    Boolean(initialError && /not installed|migration/i.test(initialError)),
+  );
+  const [isSubmittingReview, setIsSubmittingReview] = useState(false);
   const requestTracker = useRef(new LatestRequestTracker());
+  const loadedFilterKeyRef = useRef<string | null>(null);
   const hasMountedRef = useRef(false);
   const [selectedRequest, setSelectedRequest] = useState<typeof requests[0] | null>(null);
   const [reviewAction, setReviewAction] = useState<"approve" | "reject" | null>(null);
@@ -142,9 +151,15 @@ export default function LeaveContent({ embedded = false, auth, blocks, leaveRequ
         reason: request?.reason || "",
         documents: Array.isArray(request?.documents) ? request.documents : [],
       })));
+      setSchemaUnavailable(false);
       setLoadError(null);
     } catch (error) {
       if (!requestTracker.current.isCurrent(requestId) || (error instanceof DOMException && error.name === "AbortError")) return;
+      const errStatus = (error as { status?: number })?.status;
+      if (errStatus === 503) {
+        setSchemaUnavailable(true);
+        setRequests([]);
+      }
       const message = error instanceof Error ? error.message : "Unable to load hostel leave requests.";
       setLoadError(message);
       console.error("Failed to load leave requests:", error);
@@ -156,6 +171,7 @@ export default function LeaveContent({ embedded = false, auth, blocks, leaveRequ
   // Load requests when filters change (skip redundant initial mount fetch when valid SSR data exists)
   useEffect(() => {
     const tracker = requestTracker.current;
+    const filterKey = `${statusFilter}|${typeFilter}|${blockFilter}|${dateFrom}|${dateTo}`;
     if (!hasMountedRef.current) {
       hasMountedRef.current = true;
       const onInitialDefaults =
@@ -165,9 +181,12 @@ export default function LeaveContent({ embedded = false, auth, blocks, leaveRequ
         !dateFrom &&
         !dateTo;
       if (Array.isArray(initialRequests) && onInitialDefaults) {
+        loadedFilterKeyRef.current = filterKey;
         return;
       }
     }
+    if (loadedFilterKeyRef.current === filterKey) return;
+    loadedFilterKeyRef.current = filterKey;
     const controller = new AbortController();
     void loadRequests(controller.signal);
     return () => {
@@ -177,24 +196,70 @@ export default function LeaveContent({ embedded = false, auth, blocks, leaveRequ
   }, [loadRequests, initialRequests, statusFilter, typeFilter, blockFilter, dateFrom, dateTo]);
 
   const handleReview = async (requestId: string, action: "approve" | "reject", notes: string) => {
+    setIsSubmittingReview(true);
     try {
-      const response = await fetch(`/api/admin/hostel/leave-requests/${requestId}/review`, {
-        method: "POST",
+      const nextStatus = action === "approve" ? "APPROVED" : "REJECTED";
+      const response = await fetch("/api/admin/hostel/leave-requests", {
+        method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, notes }),
+        body: JSON.stringify({
+          leaveRequestId: requestId,
+          status: nextStatus,
+          adminRemarks: notes.trim() || undefined,
+        }),
       });
-      if (response.ok) {
-        const updated = await response.json();
-        const updatedRequest = updated.data ?? updated.leaveRequest;
-        if (!updatedRequest || typeof updatedRequest.id !== "string") throw new Error("Leave review response did not include a valid request.");
-        setRequests(prev => prev.map(r => r.id === requestId ? { ...r, ...updatedRequest } : r));
-        setSelectedRequest(null);
-        setReviewAction(null);
-        setReviewNotes("");
+      if (!response.ok) {
+        throw await readApiError(response, "Unable to update the hostel leave request.");
       }
+      const updated = await response.json();
+      const updatedRequest = readApiRecord<Record<string, any>>(updated, ["data", "leaveRequest"], "Hostel leave request");
+      setRequests((prev) =>
+        prev.flatMap((r) => {
+          if (r.id !== requestId) return [r];
+          const updatedStatus = typeof updatedRequest.status === "string" ? updatedRequest.status : nextStatus;
+          if (statusFilter !== "all" && updatedStatus !== statusFilter) return [];
+          return [{
+            ...r,
+            status: updatedStatus,
+            reviewedAt: updatedRequest.reviewedAt || new Date().toISOString(),
+            reviewNotes: notes.trim() || r.reviewNotes,
+          }];
+        }),
+      );
+      setLoadError(null);
+      setSelectedRequest(null);
+      setReviewAction(null);
+      setReviewNotes("");
     } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Unable to update the hostel leave request.");
       console.error("Failed to review request:", error);
+    } finally {
+      setIsSubmittingReview(false);
     }
+  };
+
+  const exportLeaveCsv = () => {
+    const header = ["Student Name", "Student ID", "Leave Type", "Start Date", "End Date", "Days", "Status", "Reason"];
+    const rows = filteredRequests.map((r) => [
+      r.student.fullName,
+      r.student.studentId,
+      r.leaveType,
+      String(r.startDate),
+      String(r.endDate),
+      String(r.totalDays),
+      r.status,
+      r.reason,
+    ]);
+    const csv = [header, ...rows]
+      .map((cols) => cols.map((c) => `"${String(c).replaceAll('"', '""')}"`).join(","))
+      .join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `hostel-leave-requests.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
   };
 
   const openReviewDialog = (request: typeof requests[0], action: "approve" | "reject") => {
@@ -291,7 +356,13 @@ export default function LeaveContent({ embedded = false, auth, blocks, leaveRequ
               <RefreshCw className={`w-4 h-4 ${isLoading ? "animate-spin" : ""}`} />
               <span>{isLoading ? "Refreshing…" : "Refresh"}</span>
             </Button>
-            <Button variant="outline" size="sm" className="h-9 px-3.5 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 px-3.5 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5"
+              onClick={exportLeaveCsv}
+              disabled={filteredRequests.length === 0}
+            >
               <Download className="w-4 h-4" />
               <span>Export</span>
             </Button>
@@ -303,29 +374,29 @@ export default function LeaveContent({ embedded = false, auth, blocks, leaveRequ
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 lg:gap-4">
         <SummaryMetricCard
           label="Total Requests"
-          value={stats.total}
-          description="Matching current filters"
+          value={schemaUnavailable || (loadError && requests.length === 0) ? "—" : stats.total}
+          description={schemaUnavailable ? "Leave table unavailable" : loadError && requests.length === 0 ? "Data unavailable" : "Matching current filters"}
           icon={<FileText className="h-5 w-5" />}
           accent="navy"
         />
         <SummaryMetricCard
           label="Pending"
-          value={stats.pending}
-          description="Awaiting decision"
+          value={schemaUnavailable || (loadError && requests.length === 0) ? "—" : stats.pending}
+          description={schemaUnavailable || (loadError && requests.length === 0) ? "Data unavailable" : "Awaiting decision"}
           icon={<Clock className="h-5 w-5" />}
           accent="amber"
         />
         <SummaryMetricCard
           label="Approved"
-          value={stats.approved}
-          description="Authorized leave"
+          value={schemaUnavailable || (loadError && requests.length === 0) ? "—" : stats.approved}
+          description={schemaUnavailable || (loadError && requests.length === 0) ? "Data unavailable" : "Authorized leave"}
           icon={<CheckCircle className="h-5 w-5" />}
           accent="green"
         />
         <SummaryMetricCard
           label="Rejected"
-          value={stats.rejected}
-          description="Declined requests"
+          value={schemaUnavailable || (loadError && requests.length === 0) ? "—" : stats.rejected}
+          description={schemaUnavailable || (loadError && requests.length === 0) ? "Data unavailable" : "Declined requests"}
           icon={<XCircle className="h-5 w-5" />}
           accent="red"
         />
@@ -395,7 +466,7 @@ export default function LeaveContent({ embedded = false, auth, blocks, leaveRequ
         </CardContent>
       </Card>
 
-      {loadError && (
+      {loadError && !schemaUnavailable && requests.length > 0 && (
         <div role="alert" className="flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-sm text-[#B91C1C]">
           <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
           <span className="flex-1">{loadError}</span>
@@ -415,10 +486,19 @@ export default function LeaveContent({ embedded = false, auth, blocks, leaveRequ
         <CardContent className="p-0">
           {isLoading && filteredRequests.length === 0 ? (
             <div role="status" className="p-12 text-center text-sm text-[#64748B]"><RefreshCw className="mx-auto mb-3 h-6 w-6 animate-spin text-[#123B5A]" />Loading leave requests...</div>
+          ) : schemaUnavailable || (loadError && filteredRequests.length === 0) ? (
+            <HostelUnavailableState
+              insideCard
+              variant={schemaUnavailable ? "database" : "error"}
+              title={schemaUnavailable ? "Hostel Leave Management Unavailable" : "Unable to Load Leave Requests"}
+              description={loadError || "Hostel leave requests could not be retrieved right now."}
+              onRetry={() => void loadRequests()}
+              isRetrying={isLoading}
+            />
           ) : filteredRequests.length === 0 ? (
             <div className="p-12 text-center text-[#64748B]">
               <FileText className="w-10 h-10 mx-auto mb-3 text-[#CBD5E1]" />
-              <p className="text-sm font-medium text-[#1E293B]">{loadError ? "Leave requests could not be loaded" : debouncedSearch ? "No requests match your search" : `No ${statusFilter !== "all" ? statusFilter.toLowerCase() : ""} leave requests found`}</p>
+              <p className="text-sm font-medium text-[#1E293B]">{debouncedSearch ? "No requests match your search" : `No ${statusFilter !== "all" ? statusFilter.toLowerCase() : ""} leave requests found`}</p>
               <Button variant="outline" size="sm" className="mt-4" disabled={isLoading} onClick={() => void loadRequests()}>
                 <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${isLoading ? "animate-spin" : ""}`} />
                 Refresh
@@ -662,10 +742,10 @@ export default function LeaveContent({ embedded = false, auth, blocks, leaveRequ
                       </Button>
                       <Button
                         variant={reviewAction === "approve" ? "primary" : "destructive"}
-                        onClick={() => handleReview(selectedRequest.id, reviewAction, reviewNotes)}
-                        disabled={reviewAction === "reject" && !reviewNotes.trim()}
+                        onClick={() => void handleReview(selectedRequest.id, reviewAction, reviewNotes)}
+                        disabled={isSubmittingReview || (reviewAction === "reject" && !reviewNotes.trim())}
                       >
-                        {reviewAction === "approve" ? "Approve" : "Reject"} Request
+                        {isSubmittingReview ? "Submitting…" : `${reviewAction === "approve" ? "Approve" : "Reject"} Request`}
                       </Button>
                     </div>
                   </div>

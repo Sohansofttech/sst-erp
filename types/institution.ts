@@ -79,6 +79,7 @@ export interface Course {
   degreeType: DegreeType;
   departmentId: string;
   departmentName?: string;
+  divisionId?: string | null;
   durationYears: number;
   totalSemesters: number;
   totalCredits: number;
@@ -94,6 +95,7 @@ export interface ClassItem {
   courseName?: string;
   academicYearId: string;
   academicYearName?: string;
+  divisionId?: string | null;
   stream: string; // e.g. "Core", "Artificial Intelligence", "Data Science"
   semester: number;
   sectionsCount: number;
@@ -294,6 +296,7 @@ export interface StudentItem {
   className: string;
   sectionId?: string;
   sectionName?: string;
+  currentSemester?: number;
   batch: string; // e.g. "2024-2028"
 
   admissionDate: string;
@@ -602,7 +605,7 @@ export interface ExamSubjectSlot {
   invigilatorEmployeeId?: string;
   invigilatorDepartment?: string;
   instructions?: string;
-  status: "Scheduled" | "Completed" | "Cancelled";
+  status: ExamStatus;
 }
 
 export interface ExaminationItem {

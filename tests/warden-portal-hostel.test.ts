@@ -164,6 +164,7 @@ let blocksRoute: any;
 let bedsRoute: any;
 let leaveRequestsRoute: any;
 let maintenanceRoute: any;
+let attendanceRoute: any;
 
 const originalLoad = Reflect.get(Module, "_load");
 
@@ -232,6 +233,7 @@ before(async () => {
   bedsRoute = await import("../app/api/admin/hostel/beds/route");
   leaveRequestsRoute = await import("../app/api/admin/hostel/leave-requests/route");
   maintenanceRoute = await import("../app/api/admin/hostel/maintenance/route");
+  attendanceRoute = await import("../app/api/admin/hostel/attendance/route");
 });
 
 after(() => {
@@ -396,6 +398,16 @@ test("hostel list APIs report missing feature tables instead of returning succes
   const maintenanceResponse = await maintenanceRoute.GET(new NextRequest("http://localhost/api/admin/hostel/maintenance"));
   assert.equal(maintenanceResponse.status, 503);
   assert.equal((await maintenanceResponse.json()).success, false);
+
+  serviceMod.resetHostelSchemaCapabilitiesForTests();
+  const attendanceResponse = await attendanceRoute.GET(new NextRequest("http://localhost/api/admin/hostel/attendance"));
+  assert.equal(attendanceResponse.status, 503);
+  assert.equal((await attendanceResponse.json()).success, false);
+
+  serviceMod.resetHostelSchemaCapabilitiesForTests();
+  const blocksResponse = await blocksRoute.GET(new NextRequest("http://localhost/api/admin/hostel/blocks"));
+  assert.equal(blocksResponse.status, 503);
+  assert.equal((await blocksResponse.json()).success, false);
 });
 
 test("HOSTEL_WARDEN APIs and dashboard stats strictly scope reads and writes to assigned blocks", async () => {

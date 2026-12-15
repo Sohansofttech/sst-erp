@@ -8,6 +8,8 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableHeader, TableBody, TableRow, TableCell, TableHead } from "@/components/ui/table";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
 import {
   CalendarCheck,
   Clock,
@@ -15,7 +17,6 @@ import {
   Building2,
   Search,
   Download,
-  Upload,
   Edit,
   ChevronLeft,
   ChevronRight,
@@ -28,9 +29,11 @@ import { useDebounce } from "@/hooks/useDebounce";
 import { format, addDays, subDays } from "date-fns";
 import { LatestRequestTracker, readApiCollection, readApiError } from "@/lib/hostel/api-collections";
 import { SummaryMetricCard } from "@/components/shared/InteractiveSummaryCard";
+import { HostelUnavailableState } from "@/components/hostel/HostelUnavailableState";
 
 interface AttendanceContentProps {
   embedded?: boolean;
+  initialError?: string | null;
   auth: {
     userId: string;
     role: string;
@@ -72,16 +75,24 @@ interface AttendanceContentProps {
 
 const STATUS_OPTIONS = ["PRESENT", "ABSENT", "ON_LEAVE", "LATE"] as const;
 
-export default function AttendanceContent({ embedded = false, auth, blocks, attendance: initialAttendance }: AttendanceContentProps) {
+export default function AttendanceContent({ embedded = false, initialError = null, auth, blocks, attendance: initialAttendance }: AttendanceContentProps) {
   const [attendance, setAttendance] = useState(Array.isArray(initialAttendance) ? initialAttendance : []);
   const [selectedDate, setSelectedDate] = useState(() => new Date());
   const [selectedBlockId, setSelectedBlockId] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [isLoading, setIsLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(initialError ?? null);
+  const [schemaUnavailable, setSchemaUnavailable] = useState<boolean>(
+    Boolean(initialError && /not installed|migration/i.test(initialError)),
+  );
+  const [editingRecord, setEditingRecord] = useState<AttendanceContentProps["attendance"][number] | null>(null);
+  const [editStatus, setEditStatus] = useState<string>("PRESENT");
+  const [editNotes, setEditNotes] = useState<string>("");
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
   const requestTracker = useRef(new LatestRequestTracker());
   const initialFilterKeyRef = useRef(`${format(selectedDate, "yyyy-MM-dd")}:all`);
+  const loadedFilterKeyRef = useRef<string | null>(null);
   const hasMountedRef = useRef(false);
 
   const debouncedSearch = useDebounce(searchQuery, 300);
@@ -114,9 +125,15 @@ export default function AttendanceContent({ embedded = false, auth, blocks, atte
       );
       if (!requestTracker.current.isCurrent(requestId)) return;
       setAttendance(records);
+      setSchemaUnavailable(false);
       setLoadError(null);
     } catch (error) {
       if (!requestTracker.current.isCurrent(requestId) || (error instanceof DOMException && error.name === "AbortError")) return;
+      const errStatus = (error as { status?: number })?.status;
+      if (errStatus === 503) {
+        setSchemaUnavailable(true);
+        setAttendance([]);
+      }
       setLoadError(error instanceof Error ? error.message : "Failed to load hostel attendance.");
     } finally {
       if (requestTracker.current.isCurrent(requestId)) setIsLoading(false);
@@ -129,9 +146,12 @@ export default function AttendanceContent({ embedded = false, auth, blocks, atte
     if (!hasMountedRef.current) {
       hasMountedRef.current = true;
       if (Array.isArray(initialAttendance) && filterKey === initialFilterKeyRef.current) {
+        loadedFilterKeyRef.current = filterKey;
         return;
       }
     }
+    if (loadedFilterKeyRef.current === filterKey) return;
+    loadedFilterKeyRef.current = filterKey;
     const controller = new AbortController();
     void loadAttendance(controller.signal);
     return () => {
@@ -155,6 +175,54 @@ export default function AttendanceContent({ embedded = false, auth, blocks, atte
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : "Unable to update attendance record.");
     }
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingRecord) return;
+    setIsSavingEdit(true);
+    try {
+      const response = await fetch(`/api/admin/hostel/attendance/${editingRecord.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: editStatus, notes: editNotes }),
+      });
+      if (!response.ok) {
+        throw await readApiError(response, "Unable to update attendance record.");
+      }
+      setAttendance((prev) =>
+        prev.map((r) => (r.id === editingRecord.id ? { ...r, status: editStatus, notes: editNotes.trim() || null } : r)),
+      );
+      setLoadError(null);
+      setEditingRecord(null);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Unable to update attendance record.");
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
+
+  const exportAttendanceCsv = () => {
+    const header = ["Student Name", "Student ID", "Block", "Room", "Bed", "Status", "Notes"];
+    const rows = filteredAttendance.map((r) => [
+      r.student.fullName || "",
+      r.student.studentId || "",
+      r.block?.name || "",
+      r.room?.roomNumber || "",
+      r.bed?.bedNumber || "",
+      r.status,
+      r.notes || "",
+    ]);
+    const csv = [header, ...rows]
+      .map((cols) => cols.map((c) => `"${String(c).replaceAll('"', '""')}"`).join(","))
+      .join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `hostel-attendance-${format(selectedDate, "yyyy-MM-dd")}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleBulkMark = async (status: typeof STATUS_OPTIONS[number]) => {
@@ -249,13 +317,15 @@ export default function AttendanceContent({ embedded = false, auth, blocks, atte
               <RefreshCw className={`w-4 h-4 ${isLoading ? "animate-spin" : ""}`} />
               <span>{isLoading ? "Refreshing…" : "Refresh"}</span>
             </Button>
-            <Button variant="outline" size="sm" className="h-9 px-3.5 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 px-3.5 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5"
+              onClick={exportAttendanceCsv}
+              disabled={filteredAttendance.length === 0}
+            >
               <Download className="w-4 h-4" />
               <span>Export</span>
-            </Button>
-            <Button variant="outline" size="sm" className="h-9 px-3.5 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5">
-              <Upload className="w-4 h-4" />
-              <span>Import</span>
             </Button>
           </div>
         </div>
@@ -341,7 +411,7 @@ export default function AttendanceContent({ embedded = false, auth, blocks, atte
         </CardContent>
       </Card>
 
-      {loadError && (
+      {loadError && !schemaUnavailable && attendance.length > 0 && (
         <div role="alert" className="flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-sm text-[#B91C1C]">
           <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
           <span className="flex-1">{loadError}</span>
@@ -360,43 +430,43 @@ export default function AttendanceContent({ embedded = false, auth, blocks, atte
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5 lg:gap-4">
         <SummaryMetricCard
           label="Total Residents"
-          value={stats.total}
-          description="Daily roster count"
+          value={schemaUnavailable || (loadError && attendance.length === 0) ? "—" : stats.total}
+          description={schemaUnavailable ? "Attendance table unavailable" : loadError && attendance.length === 0 ? "Data unavailable" : "Daily roster count"}
           icon={<Users className="h-5 w-5" />}
           accent="navy"
         />
         <SummaryMetricCard
           label="Present"
-          value={stats.present}
-          description={`${stats.total > 0 ? Math.round((stats.present / stats.total) * 100) : 0}% attendance`}
+          value={schemaUnavailable || (loadError && attendance.length === 0) ? "—" : stats.present}
+          description={schemaUnavailable || (loadError && attendance.length === 0) ? "Data unavailable" : `${stats.total > 0 ? Math.round((stats.present / stats.total) * 100) : 0}% attendance`}
           icon={<CheckCircle className="h-5 w-5" />}
           accent="green"
         />
         <SummaryMetricCard
           label="Absent"
-          value={stats.absent}
-          description={`${stats.total > 0 ? Math.round((stats.absent / stats.total) * 100) : 0}% of roster`}
+          value={schemaUnavailable || (loadError && attendance.length === 0) ? "—" : stats.absent}
+          description={schemaUnavailable || (loadError && attendance.length === 0) ? "Data unavailable" : `${stats.total > 0 ? Math.round((stats.absent / stats.total) * 100) : 0}% of roster`}
           icon={<XCircle className="h-5 w-5" />}
           accent="red"
         />
         <SummaryMetricCard
           label="On Leave"
-          value={stats.onLeave}
-          description={`${stats.total > 0 ? Math.round((stats.onLeave / stats.total) * 100) : 0}% approved leave`}
+          value={schemaUnavailable || (loadError && attendance.length === 0) ? "—" : stats.onLeave}
+          description={schemaUnavailable || (loadError && attendance.length === 0) ? "Data unavailable" : `${stats.total > 0 ? Math.round((stats.onLeave / stats.total) * 100) : 0}% approved leave`}
           icon={<Clock className="h-5 w-5" />}
           accent="amber"
         />
         <SummaryMetricCard
           label="Late"
-          value={stats.late}
-          description={`${stats.total > 0 ? Math.round((stats.late / stats.total) * 100) : 0}% late check-in`}
+          value={schemaUnavailable || (loadError && attendance.length === 0) ? "—" : stats.late}
+          description={schemaUnavailable || (loadError && attendance.length === 0) ? "Data unavailable" : `${stats.total > 0 ? Math.round((stats.late / stats.total) * 100) : 0}% late check-in`}
           icon={<AlertCircle className="h-5 w-5" />}
           accent="purple"
         />
       </div>
 
       {/* Bulk Actions */}
-      {filteredAttendance.length > 0 && (
+      {filteredAttendance.length > 0 && !schemaUnavailable && (
         <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-[#F8FAFC]">
           <CardContent className="p-3 flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs font-semibold text-[#1E293B]">
@@ -425,7 +495,16 @@ export default function AttendanceContent({ embedded = false, auth, blocks, atte
       {/* Attendance Table */}
       <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white overflow-hidden">
         <CardContent className="p-0">
-          {filteredAttendance.length === 0 ? (
+          {schemaUnavailable || (loadError && filteredAttendance.length === 0) ? (
+            <HostelUnavailableState
+              insideCard
+              variant={schemaUnavailable ? "database" : "error"}
+              title={schemaUnavailable ? "Hostel Attendance Unavailable" : "Unable to Load Attendance"}
+              description={loadError || "Hostel attendance records could not be retrieved right now."}
+              onRetry={() => void loadAttendance()}
+              isRetrying={isLoading}
+            />
+          ) : filteredAttendance.length === 0 ? (
             <div className="p-12 text-center text-[#64748B]">
               <CalendarCheck className="w-10 h-10 mx-auto mb-3 text-[#CBD5E1]" />
               <p className="text-sm font-medium text-[#1E293B]">
@@ -475,7 +554,9 @@ export default function AttendanceContent({ embedded = false, auth, blocks, atte
                         </div>
                       </TableCell>
                       <TableCell className="text-sm text-[#64748B]">
-                        {record.student.program?.name} / {record.student.batch?.name}
+                        {record.student.program?.name || record.student.batch?.name
+                          ? `${record.student.program?.name || "—"} / ${record.student.batch?.name || "—"}`
+                          : "—"}
                       </TableCell>
                       <TableCell>
                         <Badge variant="secondary" className={`${getStatusColor(record.status)} font-medium`}>
@@ -505,7 +586,18 @@ export default function AttendanceContent({ embedded = false, auth, blocks, atte
                               {getStatusIcon(status)}
                             </Button>
                           ))}
-                          <Button variant="ghost" size="icon" className="h-7 w-7 text-[#64748B] hover:text-[#123B5A]">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 text-[#64748B] hover:text-[#123B5A]"
+                            title="Edit attendance notes and status"
+                            aria-label={`Edit attendance for ${record.student.fullName || "student"}`}
+                            onClick={() => {
+                              setEditingRecord(record);
+                              setEditStatus(record.status);
+                              setEditNotes(record.notes || "");
+                            }}
+                          >
                             <Edit className="w-3.5 h-3.5" />
                           </Button>
                         </div>
@@ -518,6 +610,52 @@ export default function AttendanceContent({ embedded = false, auth, blocks, atte
           )}
         </CardContent>
       </Card>
+
+      <Dialog open={Boolean(editingRecord)} onOpenChange={(open) => { if (!open) setEditingRecord(null); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Update Hostel Attendance</DialogTitle>
+          </DialogHeader>
+          {editingRecord && (
+            <form onSubmit={handleSaveEdit} className="space-y-4 py-2">
+              <div>
+                <p className="text-sm font-semibold text-[#1E293B]">{editingRecord.student.fullName}</p>
+                <p className="text-xs text-[#64748B]">{editingRecord.student.studentId}</p>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="attendance-status">Status</Label>
+                <Select value={editStatus} onValueChange={setEditStatus}>
+                  <SelectTrigger id="attendance-status">
+                    <SelectValue placeholder="Select status" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {STATUS_OPTIONS.map((status) => (
+                      <SelectItem key={status} value={status}>{status.replace("_", " ")}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="attendance-notes">Notes</Label>
+                <Input
+                  id="attendance-notes"
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  placeholder="Optional remark"
+                />
+              </div>
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={() => setEditingRecord(null)}>
+                  Cancel
+                </Button>
+                <Button type="submit" disabled={isSavingEdit}>
+                  {isSavingEdit ? "Saving…" : "Save Changes"}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

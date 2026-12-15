@@ -72,6 +72,44 @@ const EXAM_TYPES: ExamType[] = [
 
 const EXAM_MODES: ExamMode[] = ["Theory", "Practical", "Both"];
 
+function normalizeExamStatus(status: unknown): ExamStatus {
+  switch (String(status || "").trim().toUpperCase()) {
+    case "DRAFT":
+      return "Draft";
+    case "SCHEDULED":
+    case "PUBLISHED":
+      return "Scheduled";
+    case "ONGOING":
+      return "Ongoing";
+    case "COMPLETED":
+      return "Completed";
+    case "CANCELLED":
+      return "Cancelled";
+    default:
+      return "Draft";
+  }
+}
+
+function normalizeExamSlotStatus(status: unknown): ExamStatus {
+  switch (String(status || "").trim().toUpperCase()) {
+    case "DRAFT":
+      return "Draft";
+    case "ONGOING":
+      return "Ongoing";
+    case "COMPLETED":
+      return "Completed";
+    case "CANCELLED":
+      return "Cancelled";
+    default:
+      return "Scheduled";
+  }
+}
+
+function getTodayDateKey(): string {
+  const today = new Date();
+  return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+}
+
 export default function ExaminationsPage() {
   const [examinations, setExaminations] = useState<ExaminationItem[]>([]);
   const [examHalls, setExamHalls] = useState<ExamHall[]>([]);
@@ -98,29 +136,30 @@ export default function ExaminationsPage() {
             code: e.code || `EX-${e.id.slice(0, 6).toUpperCase()}`,
             type: e.type || "Semester Examination",
             academicYearId: e.academicYearId || "",
-            academicYearName: e.academicYear?.name || "2026-27",
+            academicYearName: e.academicYear?.name || "—",
             courseId: e.courseId || "",
-            courseName: e.course?.name || "General Studies",
+            courseName: e.course?.name || "—",
             classId: e.classId || "",
-            className: e.class?.name || "All Classes",
+            className: e.class?.name || "—",
             startDate: e.startDate ? new Date(e.startDate).toISOString().split("T")[0] : new Date().toISOString().split("T")[0],
             endDate: e.endDate ? new Date(e.endDate).toISOString().split("T")[0] : new Date().toISOString().split("T")[0],
-            status: e.status || "Scheduled",
-            slots: (e.slots || []).map((s: any) => ({
+            status: normalizeExamStatus(e.status),
+            slots: (Array.isArray(e.examSubjectSlots) ? e.examSubjectSlots : e.slots || []).map((s: any) => ({
               id: s.id,
               examinationId: e.id,
-              subjectId: s.subjectId || s.subjectCode,
-              subjectName: s.subjectName || "Subject",
-              subjectCode: s.subjectCode || "SUBJ",
+              subjectId: s.subjectId || s.subject?.id || s.subjectCode || "",
+              subjectName: s.subjectName || s.subject?.name || "Subject",
+              subjectCode: s.subjectCode || s.subject?.code || "SUBJ",
               examDate: s.examDate ? new Date(s.examDate).toISOString().split("T")[0] : new Date().toISOString().split("T")[0],
               startTime: s.startTime || "10:00",
               endTime: s.endTime || "13:00",
-              durationMinutes: 180,
-              hallId: s.roomNumber || "",
-              hallName: s.roomNumber || "Main Hall",
-              maxMarks: 100,
-              passingMarks: 40,
-              mode: "Theory",
+              durationMinutes: Number(s.durationMinutes) || 180,
+              hallId: s.examHallId || s.examHall?.id || s.roomNumber || "",
+              hallName: s.examHall?.name || s.roomNumber || "Unassigned Hall",
+              maxMarks: Number(s.maxMarks) || 100,
+              passingMarks: Number(s.passingMarks) || 40,
+              mode: s.mode || "Theory",
+              status: normalizeExamSlotStatus(s.status),
             })),
           }))
         );
@@ -193,7 +232,10 @@ export default function ExaminationsPage() {
   );
   const [selectedCourseId, setSelectedCourseId] = useState<string>("all");
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
+  const [selectedUpcomingOnly, setSelectedUpcomingOnly] = useState(false);
+  const [scheduledPapersOnly, setScheduledPapersOnly] = useState(false);
   const [searchKeyword, setSearchKeyword] = useState<string>("");
+  const todayDateKey = getTodayDateKey();
 
   // Target examination for schedule management
   const [activeExamId, setActiveExamId] = useState<string>(
@@ -204,12 +246,18 @@ export default function ExaminationsPage() {
     return examinations.find((e) => e.id === activeExamId) || examinations[0] || null;
   }, [examinations, activeExamId]);
 
+  const visibleExamSlots = useMemo(
+    () => (selectedExam?.slots || []).filter((slot) => !scheduledPapersOnly || slot.status === "Scheduled"),
+    [selectedExam, scheduledPapersOnly]
+  );
+
   // Filtered examinations list
   const filteredExaminations = useMemo(() => {
     return examinations.filter((exam) => {
       if (selectedAYId !== "all" && exam.academicYearId !== selectedAYId) return false;
       if (selectedCourseId !== "all" && exam.courseId !== selectedCourseId) return false;
       if (selectedStatus !== "all" && exam.status !== selectedStatus) return false;
+      if (selectedUpcomingOnly && (exam.status !== "Scheduled" || exam.startDate < todayDateKey)) return false;
       if (searchKeyword.trim()) {
         const q = searchKeyword.toLowerCase();
         const matchesName = exam.name.toLowerCase().includes(q);
@@ -219,16 +267,19 @@ export default function ExaminationsPage() {
       }
       return true;
     });
-  }, [examinations, selectedAYId, selectedCourseId, selectedStatus, searchKeyword]);
+  }, [examinations, selectedAYId, selectedCourseId, selectedStatus, selectedUpcomingOnly, searchKeyword, todayDateKey]);
 
   // Overall metrics
   const metrics = useMemo(() => {
     const totalExams = examinations.length;
     const ongoing = examinations.filter((e) => e.status === "Ongoing").length;
     const completed = examinations.filter((e) => e.status === "Completed").length;
-    const scheduled = examinations.filter((e) => e.status === "Scheduled").length;
+    const scheduled = examinations.filter((e) => e.status === "Scheduled" && e.startDate >= todayDateKey).length;
     const totalHalls = examHalls.length;
-    const totalSlots = examinations.reduce((acc, e) => acc + (e.slots ? e.slots.length : 0), 0);
+    const totalSlots = examinations.reduce(
+      (acc, e) => acc + e.slots.filter((slot) => slot.status === "Scheduled").length,
+      0
+    );
     return {
       totalExams,
       totalExaminations: totalExams,
@@ -244,7 +295,35 @@ export default function ExaminationsPage() {
       scheduledSubjects: totalSlots,
       conflictCount: 0,
     };
-  }, [examinations, examHalls]);
+  }, [examinations, examHalls, todayDateKey]);
+
+  const dashboardExaminations = useMemo(
+    () => examinations
+      .filter((exam) =>
+        exam.status === "Ongoing" ||
+        (exam.status === "Scheduled" && exam.startDate >= todayDateKey)
+      )
+      .sort((a, b) => a.startDate.localeCompare(b.startDate)),
+    [examinations, todayDateKey]
+  );
+
+  const openCycleView = (status: "all" | "Scheduled" | "Ongoing" | "Completed", upcomingOnly = false) => {
+    setSelectedAYId("all");
+    setSelectedCourseId("all");
+    setSelectedStatus(status);
+    setSelectedUpcomingOnly(upcomingOnly);
+    setSearchKeyword("");
+    setActiveTab("examinations");
+  };
+
+  const openScheduledPapers = () => {
+    const examWithScheduledPapers = examinations.find((exam) =>
+      exam.slots.some((slot) => slot.status === "Scheduled")
+    );
+    setActiveExamId(examWithScheduledPapers?.id || examinations[0]?.id || "");
+    setScheduledPapersOnly(true);
+    setActiveTab("scheduling");
+  };
 
   // -------------------------------------------------------------
   // Modal: Create / Edit Examination
@@ -861,10 +940,19 @@ export default function ExaminationsPage() {
     downloadCSV(csv, "Invigilator_Duty_Roster.csv");
   };
 
+  const summaryCards = [
+    { label: "Total Exams", value: metrics.totalExams, detail: "All examination cycles", accent: "border-l-[#F5A000]", color: "text-[#F5A000]", icon: Layers, onClick: () => openCycleView("all") },
+    { label: "Upcoming", value: metrics.upcomingExams, detail: "Scheduled from today", accent: "border-l-[#14B8A6]", color: "text-[#0D9488]", icon: Calendar, onClick: () => openCycleView("Scheduled", true) },
+    { label: "Ongoing", value: metrics.ongoingExams, detail: "Currently in progress", accent: "border-l-[#F59E0B]", color: "text-[#D97706]", icon: Clock, onClick: () => openCycleView("Ongoing") },
+    { label: "Completed", value: metrics.completedExams, detail: "Concluded cycles", accent: "border-l-[#10B981]", color: "text-[#059669]", icon: CheckCircle2, onClick: () => openCycleView("Completed") },
+    { label: "Papers Scheduled", value: metrics.scheduledSubjects, detail: "Scheduled subject slots", accent: "border-l-[#14B8A6]", color: "text-[#0D9488]", icon: BookOpen, onClick: openScheduledPapers },
+    { label: "Exam Halls", value: metrics.totalVenues, detail: "Configured halls", accent: "border-l-[#94A3B8]", color: "text-[#475569]", icon: DoorOpen, onClick: () => setActiveTab("halls") },
+  ];
+
   return (
     <div className="space-y-6 pb-12">
       {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
+        <div className="flex flex-col gap-4 border-b border-[#E2E8F0] pb-2 md:flex-row md:items-center md:justify-between">
         <div>
           <div className="flex items-center gap-3">
             <h1 className="text-2xl font-bold text-[#1E293B] flex items-center gap-2.5">
@@ -878,12 +966,12 @@ export default function ExaminationsPage() {
         </div>
 
         {/* Global Action Buttons */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 md:justify-end">
           <Button
             variant="outline"
             size="sm"
             onClick={openCreateHallModal}
-            className="text-xs font-medium border-[#CBD5E1]"
+            className="h-9 text-xs font-medium border-[#CBD5E1]"
           >
             <DoorOpen className="w-3.5 h-3.5 mr-1 text-[#F5A000]" />
             Add Hall
@@ -892,7 +980,7 @@ export default function ExaminationsPage() {
             variant="outline"
             size="sm"
             onClick={openCreateSlotModal}
-            className="text-xs font-medium border-[#CBD5E1]"
+            className="h-9 text-xs font-medium border-[#CBD5E1]"
           >
             <Calendar className="w-3.5 h-3.5 mr-1 text-[#14B8A6]" />
             Schedule Paper
@@ -901,7 +989,7 @@ export default function ExaminationsPage() {
             variant="primary"
             size="sm"
             onClick={openCreateExamModal}
-            className="text-xs font-semibold shadow-xs"
+            className="h-9 text-xs font-semibold shadow-xs"
           >
             <Plus className="w-3.5 h-3.5 mr-1" />
             New Examination
@@ -941,7 +1029,7 @@ export default function ExaminationsPage() {
       )}
 
       {/* Primary Navigation Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-[#E2E8F0]">
+      <div role="tablist" aria-label="Examination sections" className="flex flex-wrap items-center gap-1.5 border-b border-[#E2E8F0] pb-2">
         {[
           { id: "dashboard", label: "Overview & Dashboard", icon: Layers },
           { id: "examinations", label: "Examination Cycles", icon: BookOpen },
@@ -956,8 +1044,14 @@ export default function ExaminationsPage() {
           return (
             <button
               key={tab.id}
-              onClick={() => setActiveTab(tab.id as ActiveTab)}
-              className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              onClick={() => {
+                setActiveTab(tab.id as ActiveTab);
+                if (tab.id === "scheduling") setScheduledPapersOnly(false);
+              }}
+              className={`flex min-h-9 items-center gap-2 rounded-md px-3 py-2 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
                 isActive
                   ? "bg-[#F5A000] text-white shadow-xs"
                   : "text-[#475569] hover:bg-[#F1F5F9] hover:text-[#1E293B]"
@@ -971,7 +1065,7 @@ export default function ExaminationsPage() {
                     isActive ? "bg-white/20 text-white" : "bg-[#F1F5F9] text-[#F5A000]"
                   }`}
                 >
-                  {selectedExam.slots.length}
+                  {visibleExamSlots.length}
                 </span>
               )}
             </button>
@@ -984,145 +1078,57 @@ export default function ExaminationsPage() {
       ===================================================================== */}
       {activeTab === "dashboard" && (
         <div className="space-y-6">
-          {/* KPI Cards Row */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
-            <Card className="border-l-4 border-l-[#F5A000]">
-              <CardContent className="p-4">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
-                  Total Exams
-                </span>
-                <p className="text-2xl font-black text-[#1E293B] mt-1">{metrics.totalExams}</p>
-                <span className="text-[10px] text-[#F5A000] font-medium">Configured Cycles</span>
-              </CardContent>
-            </Card>
-
-            <Card className="border-l-4 border-l-[#14B8A6]">
-              <CardContent className="p-4">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
-                  Upcoming
-                </span>
-                <p className="text-2xl font-black text-[#0D9488] mt-1">{metrics.upcomingExams}</p>
-                <span className="text-[10px] text-[#64748B] font-medium">Draft & Scheduled</span>
-              </CardContent>
-            </Card>
-
-            <Card className="border-l-4 border-l-[#F59E0B]">
-              <CardContent className="p-4">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
-                  Ongoing
-                </span>
-                <p className="text-2xl font-black text-[#D97706] mt-1">{metrics.ongoingExams}</p>
-                <span className="text-[10px] text-[#D97706] font-medium">Active Session</span>
-              </CardContent>
-            </Card>
-
-            <Card className="border-l-4 border-l-[#10B981]">
-              <CardContent className="p-4">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
-                  Completed
-                </span>
-                <p className="text-2xl font-black text-[#059669] mt-1">{metrics.completedExams}</p>
-                <span className="text-[10px] text-[#64748B] font-medium">Concluded</span>
-              </CardContent>
-            </Card>
-
-            <Card className="border-l-4 border-l-[#14B8A6]">
-              <CardContent className="p-4">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
-                  Papers Scheduled
-                </span>
-                <p className="text-2xl font-black text-[#0D9488] mt-1">
-                  {metrics.scheduledSubjects}
-                </p>
-                <span className="text-[10px] text-[#64748B] font-medium">Subject Slots</span>
-              </CardContent>
-            </Card>
-
-            <Card className="border-l-4 border-l-[#94A3B8]">
-              <CardContent className="p-4">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
-                  Exam Halls
-                </span>
-                <p className="text-2xl font-black text-[#475569] mt-1">
-                  {metrics.availableHalls} / {examHalls.length}
-                </p>
-                <span className="text-[10px] text-[#64748B] font-medium">Halls Ready</span>
-              </CardContent>
-            </Card>
+          {/* Interactive examination summary cards */}
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+            {summaryCards.map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={item.onClick}
+                  aria-label={`${item.label}: ${item.value}. Open details`}
+                  className="h-full w-full rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A] focus-visible:ring-offset-2"
+                >
+                  <Card className={`h-full gap-0 rounded-md border-l-4 py-0 shadow-xs transition-shadow hover:shadow-md ${item.accent}`}>
+                    <CardContent className="flex h-full min-h-[104px] flex-col p-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold uppercase tracking-wide text-[#64748B]">{item.label}</span>
+                        <Icon className={`h-4 w-4 shrink-0 ${item.color}`} aria-hidden="true" />
+                      </div>
+                      <p className={`mt-1 text-2xl font-black tabular-nums ${item.color}`}>{item.value}</p>
+                      <span className="mt-auto pt-1 text-[10px] font-medium text-[#64748B]">{item.detail}</span>
+                    </CardContent>
+                  </Card>
+                </button>
+              );
+            })}
           </div>
 
-          {/* Quick Actions Panel */}
-          <Card className="bg-[#F8FAFC] border-[#E2E8F0]">
-            <CardContent className="p-4">
-              <div className="flex flex-col md:flex-row items-center justify-between gap-4">
-                <div>
-                  <h3 className="text-sm font-bold text-[#1E293B]">
-                    Examination Operational Workflow
-                  </h3>
-                  <p className="text-xs text-[#64748B] mt-0.5">
-                    Configure cycles, schedule paper slots, allocate halls, check student eligibility,
-                    and dispatch invigilator duty rosters.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setActiveTab("examinations")}
-                    className="text-xs"
-                  >
-                    <BookOpen className="w-3.5 h-3.5 mr-1.5 text-[#F5A000]" />
-                    View All Cycles
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setActiveTab("scheduling")}
-                    className="text-xs"
-                  >
-                    <Clock className="w-3.5 h-3.5 mr-1.5 text-[#14B8A6]" />
-                    Manage Timetable
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setActiveTab("eligibility")}
-                    className="text-xs"
-                  >
-                    <ShieldAlert className="w-3.5 h-3.5 mr-1.5 text-[#D97706]" />
-                    Check Eligibility
-                  </Button>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={openCreateExamModal}
-                    className="text-xs"
-                  >
-                    <Plus className="w-3.5 h-3.5 mr-1" />
-                    New Examination
-                  </Button>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* Upcoming Examinations Grid */}
+          {/* Active and upcoming examination cycles */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-[#1E293B] flex items-center gap-2">
                 <Calendar className="w-4 h-4 text-[#F5A000]" />
                 Active & Upcoming Examinations
               </h3>
-              <span className="text-xs text-[#64748B]">
-                {examinations.length} total cycles registered
+              <span className="rounded-md bg-[#F1F5F9] px-2 py-1 text-xs font-semibold text-[#64748B] tabular-nums">
+                {dashboardExaminations.length} cycle{dashboardExaminations.length === 1 ? "" : "s"}
               </span>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {examinations.map((exam) => (
+            {dashboardExaminations.length === 0 ? (
+              <Card className="rounded-md border-dashed shadow-none">
+                <CardContent className="p-5 text-center text-sm text-[#64748B]">
+                  No ongoing or upcoming examination cycles are scheduled.
+                </CardContent>
+              </Card>
+            ) : (
+            <div className="grid auto-rows-fr grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+              {dashboardExaminations.map((exam) => (
                 <Card
                   key={exam.id}
-                  className={`transition-all hover:shadow-md cursor-pointer border-t-4 ${
+                  className={`h-full cursor-pointer rounded-md border-t-4 transition-all hover:shadow-md ${
                     exam.status === "Ongoing"
                       ? "border-t-[#F59E0B]"
                       : exam.status === "Scheduled"
@@ -1135,7 +1141,7 @@ export default function ExaminationsPage() {
                     setActiveExamId(exam.id);
                   }}
                 >
-                  <CardContent className="p-4 space-y-3">
+                  <CardContent className="flex h-full flex-col gap-3 p-4">
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-[#F1F5F9] text-[#F5A000] border border-[#E2E8F0]">
@@ -1168,11 +1174,11 @@ export default function ExaminationsPage() {
                       </div>
                       <div className="flex items-center justify-between">
                         <span>Course:</span>
-                        <span className="font-semibold text-[#1E293B]">{exam.courseName || "B.Tech"}</span>
+                          <span className="font-semibold text-[#1E293B]">{exam.courseName || "—"}</span>
                       </div>
                       <div className="flex items-center justify-between">
                         <span>Cohort:</span>
-                        <span className="font-semibold text-[#1E293B]">{exam.className || "Class Cohort"}</span>
+                          <span className="font-semibold text-[#1E293B]">{exam.className || "—"}</span>
                       </div>
                       <div className="flex items-center justify-between">
                         <span>Duration:</span>
@@ -1195,6 +1201,7 @@ export default function ExaminationsPage() {
                         onClick={(e) => {
                           e.stopPropagation();
                           setActiveExamId(exam.id);
+                          setScheduledPapersOnly(false);
                           setActiveTab("scheduling");
                         }}
                         className="text-[11px]"
@@ -1219,6 +1226,7 @@ export default function ExaminationsPage() {
                 </Card>
               ))}
             </div>
+            )}
           </div>
 
           {/* Recent Audit Activities Stream */}
@@ -1310,7 +1318,10 @@ export default function ExaminationsPage() {
                 <select
                   aria-label="Filter by Status"
                   value={selectedStatus}
-                  onChange={(e) => setSelectedStatus(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedUpcomingOnly(false);
+                    setSelectedStatus(e.target.value);
+                  }}
                   className="text-xs bg-[#F8FAFC] border border-[#CBD5E1] rounded-md px-2.5 py-1.5 text-[#1E293B]"
                 >
                   <option value="all">All Statuses</option>
@@ -1374,9 +1385,9 @@ export default function ExaminationsPage() {
                           <p className="font-semibold text-[#1E293B]">{exam.type}</p>
                         </td>
                         <td className="px-4 py-3">
-                          <p className="font-semibold text-[#1E293B]">{exam.courseName || "B.Tech"}</p>
+                          <p className="font-semibold text-[#1E293B]">{exam.courseName || "—"}</p>
                           <p className="text-[11px] text-[#64748B]">
-                            {exam.className || "All Cohorts"}
+                            {exam.className || "—"}
                           </p>
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
@@ -1413,6 +1424,7 @@ export default function ExaminationsPage() {
                             size="xs"
                             onClick={() => {
                               setActiveExamId(exam.id);
+                              setScheduledPapersOnly(false);
                               setActiveTab("scheduling");
                             }}
                             className="text-[11px]"
@@ -1479,10 +1491,10 @@ export default function ExaminationsPage() {
                 {selectedExam && (
                   <div className="sm:border-l border-[#CBD5E1] sm:pl-3 space-y-0.5 text-xs text-[#64748B]">
                     <p>
-                      <strong className="text-[#1E293B]">Course:</strong> {selectedExam.courseName || "B.Tech"}
+                      <strong className="text-[#1E293B]">Course:</strong> {selectedExam.courseName || "—"}
                     </p>
                     <p>
-                      <strong className="text-[#1E293B]">Cohort:</strong> {selectedExam.className || "Class"}
+                      <strong className="text-[#1E293B]">Cohort:</strong> {selectedExam.className || "—"}
                     </p>
                     <p>
                       <strong className="text-[#1E293B]">Dates:</strong> {selectedExam.startDate}{" "}
@@ -1520,7 +1532,7 @@ export default function ExaminationsPage() {
             <CardHeader className="py-3 px-4 border-b border-[#E2E8F0] flex flex-row items-center justify-between">
               <CardTitle className="text-sm font-bold text-[#1E293B] flex items-center gap-2">
                 <Clock className="w-4 h-4 text-[#F5A000]" />
-                Scheduled Examination Papers ({selectedExam ? selectedExam.slots.length : 0})
+                Scheduled Examination Papers ({visibleExamSlots.length})
               </CardTitle>
               <Badge variant="teal" size="sm">
                 No Timing Clashes Detected
@@ -1541,7 +1553,7 @@ export default function ExaminationsPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F1F5F9]">
-                  {!selectedExam || selectedExam.slots.length === 0 ? (
+                  {!selectedExam || visibleExamSlots.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="px-4 py-10 text-center text-[#64748B]">
                         <Clock className="w-8 h-8 text-[#94A3B8] mx-auto mb-2 opacity-50" />
@@ -1552,7 +1564,7 @@ export default function ExaminationsPage() {
                       </td>
                     </tr>
                   ) : (
-                    selectedExam.slots.map((slot) => (
+                    visibleExamSlots.map((slot) => (
                       <tr key={slot.id} className="hover:bg-[#F8FAFC] transition-colors">
                         <td className="px-4 py-3 font-medium text-[#1E293B]">
                           <div className="flex items-center gap-1.5 font-bold">

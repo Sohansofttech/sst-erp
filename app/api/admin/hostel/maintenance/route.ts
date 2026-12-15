@@ -5,6 +5,7 @@ import {
   createMaintenanceTicket,
   updateMaintenanceTicket,
   getMaintenanceTickets,
+  getHostelAssignableStaff,
   detectHostelSchemaCapabilities,
 } from "@/lib/services/institution-admin.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
@@ -17,6 +18,11 @@ export async function GET(req: NextRequest) {
       requiredPermission: PERMISSIONS.HOSTEL_READ,
     });
     await requireReadReq(req, institutionId);
+
+    if (req.nextUrl.searchParams.get("resource") === "assignees") {
+      const assignees = await getHostelAssignableStaff(institutionId);
+      return NextResponse.json({ success: true, data: assignees });
+    }
 
     const schema = await detectHostelSchemaCapabilities();
     if (!schema.hostelMaintenanceTables) {

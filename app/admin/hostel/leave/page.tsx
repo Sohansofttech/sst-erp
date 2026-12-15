@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import { verifyAdminPageAccess } from "@/lib/security/admin-page-guard";
-import { getHostelLeaveRequests, getHostelBlocks } from "@/lib/services/institution-admin.service";
+import { detectHostelSchemaCapabilities, getHostelLeaveRequests, getHostelBlocks } from "@/lib/services/institution-admin.service";
 import { getScopedWardenUserId } from "@/lib/hostel/warden-scope";
 import LeaveContent from "./LeaveContent";
 
@@ -15,10 +15,15 @@ async function getLeaveData() {
   }
   const wardenUserId = getScopedWardenUserId(auth.role, auth.userId);
 
-  const [blocks, leaveRequestsResult] = await Promise.all([
+  const [caps, blocks, leaveRequestsResult] = await Promise.all([
+    detectHostelSchemaCapabilities(),
     getHostelBlocks(institutionId, wardenUserId),
     getHostelLeaveRequests(institutionId, { status: "PENDING", wardenUserId }),
   ]);
+
+  const initialError = !caps.hostelLeaveTables
+    ? "Hostel leave data is unavailable because the required database tables are not installed."
+    : null;
 
   const contentAuth = {
     userId: auth.userId,
@@ -55,7 +60,7 @@ async function getLeaveData() {
     };
   });
 
-  return { auth: contentAuth, blocks, leaveRequests };
+  return { auth: contentAuth, blocks, leaveRequests, initialError };
 }
 
 export default async function LeavePage() {

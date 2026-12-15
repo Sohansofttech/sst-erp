@@ -29,3 +29,26 @@ test("brand orange and status colours are preserved", () => {
   assert.match(page, /#16A34A/, "success green retained");
   assert.match(page, /#DC2626/, "danger red retained");
 });
+
+test("examination summary cards open their corresponding filtered views", () => {
+  for (const label of ["Total Exams", "Upcoming", "Ongoing", "Completed", "Papers Scheduled", "Exam Halls"]) {
+    assert.match(page, new RegExp(`label: "${label}"`), `${label} summary card exists`);
+  }
+  assert.match(page, /openCycleView\("all"\)/);
+  assert.match(page, /openCycleView\("Scheduled", true\)/);
+  assert.match(page, /openCycleView\("Ongoing"\)/);
+  assert.match(page, /openCycleView\("Completed"\)/);
+  assert.match(page, /onClick: openScheduledPapers/);
+  assert.match(page, /onClick: \(\) => setActiveTab\("halls"\)/);
+  assert.match(page, /selectedUpcomingOnly && \(exam\.status !== "Scheduled" \|\| exam\.startDate < todayDateKey\)/);
+  assert.match(page, /setSelectedStatus\(status\)/);
+});
+
+test("duplicate dashboard workflow is removed and real exam API fields feed the cards", () => {
+  assert.doesNotMatch(page, /Examination Operational Workflow|View All Cycles|Manage Timetable|Check Eligibility/);
+  assert.match(page, /normalizeExamStatus\(e\.status\)/);
+  assert.match(page, /Array\.isArray\(e\.examSubjectSlots\) \? e\.examSubjectSlots : e\.slots/);
+  assert.match(page, /slot\.status === "Scheduled"/);
+  assert.match(page, /setScheduledPapersOnly\(true\)/);
+  assert.match(page, /visibleExamSlots\.map\(\(slot\) =>/);
+});

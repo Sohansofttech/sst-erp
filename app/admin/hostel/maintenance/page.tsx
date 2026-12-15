@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import { verifyAdminPageAccess } from "@/lib/security/admin-page-guard";
-import { getHostelMaintenanceTickets, getHostelBlocks } from "@/lib/services/institution-admin.service";
+import { detectHostelSchemaCapabilities, getHostelMaintenanceTickets, getHostelBlocks } from "@/lib/services/institution-admin.service";
 import { getScopedWardenUserId } from "@/lib/hostel/warden-scope";
 import MaintenanceContent from "./MaintenanceContent";
 
@@ -15,10 +15,15 @@ async function getMaintenanceData() {
   }
   const wardenUserId = getScopedWardenUserId(auth.role, auth.userId);
 
-  const [blocks, ticketsResult] = await Promise.all([
+  const [caps, blocks, ticketsResult] = await Promise.all([
+    detectHostelSchemaCapabilities(),
     getHostelBlocks(institutionId, wardenUserId),
     getHostelMaintenanceTickets(institutionId, { status: "OPEN", wardenUserId }),
   ]);
+
+  const initialError = !caps.hostelMaintenanceTables
+    ? "Hostel maintenance data is unavailable because the required database tables are not installed."
+    : null;
 
   const contentAuth = {
     userId: auth.userId,
@@ -37,7 +42,7 @@ async function getMaintenanceData() {
     },
   }));
 
-  return { auth: contentAuth, blocks, tickets };
+  return { auth: contentAuth, blocks, tickets, initialError };
 }
 
 export default async function MaintenancePage() {

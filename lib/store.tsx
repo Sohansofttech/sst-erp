@@ -679,6 +679,7 @@ function mapDbStudentToItem(s: any): StudentItem {
     className: s.currentClass?.name || s.className || "Class",
     sectionId: s.currentSectionId || s.sectionId || "",
     sectionName: s.currentSectionRel?.name || s.currentSection || s.sectionName || "",
+    currentSemester: typeof s.currentSemester === "number" ? s.currentSemester : undefined,
     batch: s.batch || "2026-2030",
     admissionDate: s.admissionDate ? String(s.admissionDate).split("T")[0] : (s.createdAt ? String(s.createdAt).split("T")[0] : "2026-01-01"),
     status: (s.isArchived ? "Archived" : s.status === "ACTIVE" ? "Active" : s.status === "INACTIVE" ? "Inactive" : s.status === "SUSPENDED" ? "Suspended" : s.status === "ALUMNI" ? "Alumni" : "Active") as StudentStatus,
@@ -827,6 +828,7 @@ function mapDbCourseToItem(c: any): Course {
     degreeType: (c.degreeType ? (c.degreeType.charAt(0).toUpperCase() + c.degreeType.slice(1).toLowerCase()) : "Undergraduate") as any,
     departmentId: c.departmentId || "",
     departmentName: c.departmentName || c.department || undefined,
+    divisionId: c.divisionId || null,
     durationYears: c.durationYears || 4,
     totalSemesters: c.totalSemesters || 8,
     totalCredits: c.totalCredits || 160,
@@ -844,10 +846,24 @@ function mapDbClassToItem(cl: any): ClassItem {
     courseName: cl.courseName || cl.course?.name || undefined,
     academicYearId: cl.academicYearId,
     academicYearName: cl.academicYearName || cl.academicYear?.name || undefined,
+    divisionId: cl.divisionId || cl.course?.divisionId || null,
     stream: cl.stream || "Core",
     semester: cl.semester || 1,
     sectionsCount: cl.sectionsCount || (Array.isArray(cl.sections) ? cl.sections.length : 0),
     totalStudents: cl.totalStudents || 0,
+  };
+}
+
+function mapDbSectionToItem(sec: any, cl?: any): SectionItem {
+  return {
+    id: sec.id,
+    classId: sec.classId || cl?.id || "",
+    name: sec.name || "Section A",
+    batchName: sec.batchName || cl?.academicYear?.name || cl?.academicYearName || "",
+    maxCapacity: typeof sec.maxCapacity === "number" ? sec.maxCapacity : 60,
+    currentEnrollment: typeof sec.currentEnrollment === "number" ? sec.currentEnrollment : 0,
+    roomNumber: sec.roomNumber || "TBA",
+    classTeacherName: sec.classTeacherName || sec.classTeacher?.user?.fullName || "Unassigned",
   };
 }
 
@@ -1093,6 +1109,10 @@ export function InstitutionProvider({
 
   const pathname = usePathname() || "";
   const hasAttemptedProfileRefresh = useRef(false);
+  const hasResolvedProfileRef = useRef(false);
+  const profileFetchInFlightRef = useRef<Promise<void> | null>(null);
+  const lastProfileFetchAtRef = useRef(0);
+  const PROFILE_REFRESH_COOLDOWN_MS = 15_000;
   const shouldFetchProfile = useMemo(
     () => pathname === "/admin" || pathname.startsWith("/admin/"),
     [pathname],
@@ -1136,6 +1156,18 @@ export function InstitutionProvider({
       hasAttemptedProfileRefresh.current = false;
     }
 
+    if (profileFetchInFlightRef.current) {
+      return profileFetchInFlightRef.current;
+    }
+
+    if (
+      !force &&
+      hasResolvedProfileRef.current &&
+      Date.now() - lastProfileFetchAtRef.current < PROFILE_REFRESH_COOLDOWN_MS
+    ) {
+      return;
+    }
+
     // Prevent repeated fetch attempts after a 401/error unless explicitly retried.
     // The component remounts (via provider key change) when a new session is established,
     // which resets this ref and allows a fresh attempt.
@@ -1144,85 +1176,102 @@ export function InstitutionProvider({
       return;
     }
 
-    try {
-      setIsProfileLoading(true);
-      setProfileStatus("loading");
-      setProfileError(null);
-      setProfileErrorStatus(null);
-      const res = await fetch("/api/admin/settings", { cache: "no-store", credentials: "include" });
+    let request!: Promise<void>;
+    request = (async () => {
+      try {
+        // Keep previously rendered portal workspace mounted during background revalidations
+        // so gated routes such as /admin/hostel do not unmount/flash loading states on focus.
+        if (!hasResolvedProfileRef.current || force) {
+          setIsProfileLoading(true);
+          setProfileStatus("loading");
+        }
+        setProfileError(null);
+        setProfileErrorStatus(null);
+        const res = await fetch("/api/admin/settings", { cache: "no-store", credentials: "include" });
 
-      if (res.status === 401) {
+        if (res.status === 401) {
+          hasAttemptedProfileRefresh.current = true;
+          hasResolvedProfileRef.current = false;
+          setProfileStatus("unauthenticated");
+          setProfileErrorStatus(401);
+          setProfileError("Your session has expired or is not authenticated. Please log in again.");
+          return;
+        }
+
+        const json = await res.json().catch(() => null);
+        if (res.status === 403) {
+          hasAttemptedProfileRefresh.current = true;
+          hasResolvedProfileRef.current = false;
+          setProfileStatus("forbidden");
+          setProfileErrorStatus(403);
+          setProfileError(
+            json?.error || "You do not have permission to load institution settings.",
+          );
+          return;
+        }
+
+        if (!res.ok || !json?.success || !json?.data) {
+          setProfileStatus("error");
+          setProfileErrorStatus(res.status || 500);
+          setProfileError(json?.error || "Failed to load institution settings from server.");
+          hasAttemptedProfileRefresh.current = true;
+          return;
+        }
+
+        const serverProfile = json.data as InstitutionProfile;
+        // Verification check: tenant must match
+        if (
+          json.institutionId &&
+          serverProfile.id &&
+          serverProfile.id.trim().toLowerCase() !== json.institutionId.trim().toLowerCase()
+        ) {
+          setProfileStatus("error");
+          setProfileErrorStatus(403);
+          setProfileError("Security mismatch: Retrieved institution profile does not match authenticated tenant.");
+          hasAttemptedProfileRefresh.current = true;
+          return;
+        }
+
+        setProfile((prev) => {
+          // Never carry fields over from a cached profile of a different institution.
+          const sameTenant = !prev.id || !serverProfile.id || prev.id === serverProfile.id;
+          const merged = sameTenant
+            ? {
+                ...prev,
+                ...serverProfile,
+                id: serverProfile.id || prev.id,
+                name: serverProfile.name || prev.name,
+                code: serverProfile.code || prev.code,
+              }
+            : { ...initialInstitutionProfile, ...serverProfile };
+          saveState("profile", merged);
+          return merged;
+        });
+
+        if (serverProfile.themeConfig) {
+          setTheme(serverProfile.themeConfig);
+        }
+        hasResolvedProfileRef.current = true;
+        lastProfileFetchAtRef.current = Date.now();
+        setProfileStatus("ready");
+        setProfileError(null);
+        setProfileErrorStatus(null);
+      } catch (err: any) {
         hasAttemptedProfileRefresh.current = true;
-        setProfileStatus("unauthenticated");
-        setProfileErrorStatus(401);
-        setProfileError("Your session has expired or is not authenticated. Please log in again.");
-        return;
-      }
-
-      const json = await res.json().catch(() => null);
-      if (res.status === 403) {
-        hasAttemptedProfileRefresh.current = true;
-        setProfileStatus("forbidden");
-        setProfileErrorStatus(403);
-        setProfileError(
-          json?.error || "You do not have permission to load institution settings.",
-        );
-        return;
-      }
-
-      if (!res.ok || !json?.success || !json?.data) {
+        console.warn("Could not refresh institution profile from /api/admin/settings:", err);
         setProfileStatus("error");
-        setProfileErrorStatus(res.status || 500);
-        setProfileError(json?.error || "Failed to load institution settings from server.");
-        hasAttemptedProfileRefresh.current = true;
-        return;
+        setProfileErrorStatus(null);
+        setProfileError(err?.message || "Failed to load institution profile from database.");
+      } finally {
+        setIsProfileLoading(false);
+        if (profileFetchInFlightRef.current === request) {
+          profileFetchInFlightRef.current = null;
+        }
       }
+    })();
 
-      const serverProfile = json.data as InstitutionProfile;
-      // Verification check: tenant must match
-      if (
-        json.institutionId &&
-        serverProfile.id &&
-        serverProfile.id.trim().toLowerCase() !== json.institutionId.trim().toLowerCase()
-      ) {
-        setProfileStatus("error");
-        setProfileErrorStatus(403);
-        setProfileError("Security mismatch: Retrieved institution profile does not match authenticated tenant.");
-        hasAttemptedProfileRefresh.current = true;
-        return;
-      }
-
-      setProfile((prev) => {
-        // Never carry fields over from a cached profile of a different institution.
-        const sameTenant = !prev.id || !serverProfile.id || prev.id === serverProfile.id;
-        const merged = sameTenant
-          ? {
-              ...prev,
-              ...serverProfile,
-              id: serverProfile.id || prev.id,
-              name: serverProfile.name || prev.name,
-              code: serverProfile.code || prev.code,
-            }
-          : { ...initialInstitutionProfile, ...serverProfile };
-        saveState("profile", merged);
-        return merged;
-      });
-
-      if (serverProfile.themeConfig) {
-        setTheme(serverProfile.themeConfig);
-      }
-      setProfileStatus("ready");
-      setProfileError(null);
-      setProfileErrorStatus(null);
-    } catch (err: any) {
-      hasAttemptedProfileRefresh.current = true;
-      console.warn("Could not refresh institution profile from /api/admin/settings:", err);
-      setProfileStatus("error");
-      setProfileErrorStatus(null);
-      setProfileError(err?.message || "Failed to load institution profile from database.");
-    } finally {
-      setIsProfileLoading(false);
-    }
+    profileFetchInFlightRef.current = request;
+    return request;
   }, [saveState, shouldFetchProfile]);
 
   // Hydrate authenticated institution profile and settings from backend on mount
@@ -1305,7 +1354,7 @@ export function InstitutionProvider({
     try {
       setIsAcademicYearsLoading(true);
       setAcademicYearsError(null);
-      const res = await fetch("/api/admin/academics/academic-years", { credentials: "include" });
+      const res = await fetch("/api/admin/academics/academic-years", { credentials: "include", cache: "no-store" });
       const json = await res.json();
       if (!res.ok || !json.success || !Array.isArray(json.data)) {
         throw new Error(json.error || "Failed to load academic years.");
@@ -1362,7 +1411,7 @@ export function InstitutionProvider({
     try {
       setIsCoursesLoading(true);
       setCoursesError(null);
-      const res = await fetch("/api/admin/academics/courses", { credentials: "include" });
+      const res = await fetch("/api/admin/academics/courses", { credentials: "include", cache: "no-store" });
       const json = await res.json();
       if (!res.ok || !json.success || !Array.isArray(json.data)) {
         throw new Error(json.error || "Failed to load courses.");
@@ -1383,13 +1432,27 @@ export function InstitutionProvider({
     try {
       setIsClassesLoading(true);
       setClassesError(null);
-      const res = await fetch("/api/admin/academics/classes", { credentials: "include" });
+      const res = await fetch("/api/admin/academics/classes", { credentials: "include", cache: "no-store" });
       const json = await res.json();
       if (!res.ok || !json.success || !Array.isArray(json.data)) {
         throw new Error(json.error || "Failed to load classes.");
       }
       const mapped = json.data.map(mapDbClassToItem);
       setClasses(mapped);
+
+      const extractedSections: SectionItem[] = [];
+      const seenSectionIds = new Set<string>();
+      for (const cl of json.data) {
+        if (Array.isArray(cl.sections)) {
+          for (const sec of cl.sections) {
+            if (sec?.id && sec?.status !== "INACTIVE" && !seenSectionIds.has(sec.id)) {
+              seenSectionIds.add(sec.id);
+              extractedSections.push(mapDbSectionToItem(sec, cl));
+            }
+          }
+        }
+      }
+      setSections(extractedSections);
       return mapped;
     } catch (err: any) {
       console.warn("Could not load classes:", err);

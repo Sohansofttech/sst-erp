@@ -34,6 +34,8 @@ export async function GET(req: NextRequest) {
     const studentId = req.nextUrl.searchParams.get("studentId") || undefined;
     const status = req.nextUrl.searchParams.get("status") || undefined;
     const leaveType = req.nextUrl.searchParams.get("leaveType") || undefined;
+    const blockParam = req.nextUrl.searchParams.get("blockId");
+    const blockId = blockParam && blockParam !== "all" ? blockParam : undefined;
     const startDate = req.nextUrl.searchParams.get("startDate") ? new Date(req.nextUrl.searchParams.get("startDate")!) : undefined;
     const endDate = req.nextUrl.searchParams.get("endDate") ? new Date(req.nextUrl.searchParams.get("endDate")!) : undefined;
 
@@ -42,6 +44,7 @@ export async function GET(req: NextRequest) {
       studentId,
       status,
       leaveType,
+      ...(blockId ? { blockId } : {}),
       startDate,
       endDate,
       wardenUserId,

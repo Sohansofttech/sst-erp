@@ -4,7 +4,6 @@ import React from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
   Building2,
@@ -16,9 +15,9 @@ import {
   TrendingUp,
   Building,
   DoorOpen,
-  ArrowRight,
   ChevronRight,
   Activity,
+  LayoutDashboard,
 } from "lucide-react";
 import { WardenAssignmentPanel } from "@/components/admin/WardenAssignmentPanel";
 
@@ -142,7 +141,7 @@ export default function HostelDashboardContent({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Link
             href="/admin/hostel/blocks"
             className="btn btn-outline btn-sm gap-2"
@@ -151,27 +150,26 @@ export default function HostelDashboardContent({
             Buildings & Rooms
           </Link>
           <Link
-            href="/admin/hostel?tab=allocations"
-            className="btn btn-outline btn-sm gap-2"
-          >
-            <Users className="w-4 h-4" />
-            Allocations
-          </Link>
-          <Link
-            href="/admin/hostel?tab=attendance"
+            href="/admin/hostel/attendance"
             className="btn btn-outline btn-sm gap-2"
           >
             <CalendarCheck className="w-4 h-4" />
             Attendance
           </Link>
-          <Button
-            variant="primary"
-            size="sm"
-            leftIcon={<Bed className="w-4 h-4" />}
-            onClick={() => selectTab("overview")}
+          <Link
+            href="/admin/hostel/leave"
+            className="btn btn-outline btn-sm gap-2"
           >
-            Allocate Bed
-          </Button>
+            <Clock className="w-4 h-4" />
+            Leave Requests
+          </Link>
+          <Link
+            href="/admin/hostel/maintenance"
+            className="btn btn-primary btn-sm gap-2"
+          >
+            <Wrench className="w-4 h-4" />
+            Maintenance
+          </Link>
         </div>
       </div>
 
@@ -181,6 +179,7 @@ export default function HostelDashboardContent({
           <span className="text-[#64748B]">Role: <strong className="text-[#1E293B]">{auth.role}</strong></span>
           <span className="text-[#64748B]">Institution: <strong className="text-[#1E293B]">{auth.institutionName}</strong></span>
           <span className="text-[#64748B]">User: <strong className="text-[#1E293B]">{auth.fullName}</strong></span>
+          <span className="text-[#64748B]">Scoped Allocations: <strong className="text-[#1E293B]">{totalAllocations}</strong></span>
         </div>
       </div>
 
@@ -204,7 +203,7 @@ export default function HostelDashboardContent({
             {tab === "leave" && <Clock className="w-4 h-4" />}
             {tab === "maintenance" && <Wrench className="w-4 h-4" />}
             {tab === "team" && <Building className="w-4 h-4" />}
-            <span>{tab.charAt(0).toUpperCase() + tab.slice(1)}</span>
+            <span>{tab === "team" ? "Department Team" : tab.charAt(0).toUpperCase() + tab.slice(1)}</span>
           </button>
         ))}
       </div>
@@ -398,10 +397,10 @@ export default function HostelDashboardContent({
                         key={activity.id || index}
                         href={
                           activity.type === "ALLOCATION"
-                            ? "/admin/hostel?tab=allocations"
+                            ? "/admin/hostel/blocks"
                             : activity.type === "LEAVE_REQUEST"
-                            ? "/admin/hostel?tab=leave"
-                            : "/admin/hostel?tab=maintenance"
+                            ? "/admin/hostel/leave"
+                            : "/admin/hostel/maintenance"
                         }
                         className="flex items-center gap-3 p-3 rounded-lg border border-[#E2E8F0] hover:bg-[#F8FAFC] transition-colors group"
                       >
@@ -449,17 +448,17 @@ export default function HostelDashboardContent({
             <CardContent className="p-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <Link
-                  href="/admin/hostel?tab=allocations"
+                  href="/admin/hostel/blocks"
                   className="p-4 rounded-xl border border-[#E2E8F0] bg-white hover:border-[#123B5A] hover:bg-[#123B5A]/5 transition-all group"
                 >
                   <div className="w-10 h-10 rounded-lg bg-[#123B5A]/10 flex items-center justify-center text-[#123B5A] group-hover:bg-[#123B5A] group-hover:text-white transition-colors">
                     <Bed className="w-5 h-5" />
                   </div>
-                  <p className="text-sm font-bold text-[#1E293B] mt-3">Allocate Bed</p>
-                  <p className="text-xs text-[#64748B] mt-1">Assign student to available bed</p>
+                  <p className="text-sm font-bold text-[#1E293B] mt-3">Rooms &amp; Beds</p>
+                  <p className="text-xs text-[#64748B] mt-1">Inspect assigned block rooms &amp; beds</p>
                 </Link>
                 <Link
-                  href="/admin/hostel?tab=attendance"
+                  href="/admin/hostel/attendance"
                   className="p-4 rounded-xl border border-[#E2E8F0] bg-white hover:border-[#16A34A] hover:bg-[#16A34A]/5 transition-all group"
                 >
                   <div className="w-10 h-10 rounded-lg bg-[#16A34A]/10 flex items-center justify-center text-[#16A34A] group-hover:bg-[#16A34A] group-hover:text-white transition-colors">
@@ -469,17 +468,17 @@ export default function HostelDashboardContent({
                   <p className="text-xs text-[#64748B] mt-1">Record daily hostel attendance</p>
                 </Link>
                 <Link
-                  href="/admin/hostel?tab=inout"
+                  href="/admin/hostel/inout"
                   className="p-4 rounded-xl border border-[#E2E8F0] bg-white hover:border-[#F5A000] hover:bg-[#F5A000]/5 transition-all group"
                 >
                   <div className="w-10 h-10 rounded-lg bg-[#F5A000]/10 flex items-center justify-center text-[#F5A000] group-hover:bg-[#F5A000] group-hover:text-white transition-colors">
                     <DoorOpen className="w-5 h-5" />
                   </div>
                   <p className="text-sm font-bold text-[#1E293B] mt-3">Student In/Out</p>
-                  <p className="text-xs text-[#64748B] mt-1">Record entry/exit movements</p>
+                  <p className="text-xs text-[#64748B] mt-1">Review entry/exit movements</p>
                 </Link>
                 <Link
-                  href="/admin/hostel?tab=leave"
+                  href="/admin/hostel/leave"
                   className="p-4 rounded-xl border border-[#E2E8F0] bg-white hover:border-[#8B5CF6] hover:bg-[#8B5CF6]/5 transition-all group"
                 >
                   <div className="w-10 h-10 rounded-lg bg-[#8B5CF6]/10 flex items-center justify-center text-[#8B5CF6] group-hover:bg-[#8B5CF6] group-hover:text-white transition-colors">
@@ -496,50 +495,50 @@ export default function HostelDashboardContent({
 
       {activeTab === "team" && canManageHostelTeam && <WardenAssignmentPanel />}
 
-      {/* Placeholder for other tabs - they will be implemented as separate pages */}
+      {/* Direct links to dedicated Warden-scoped pages */}
       {activeTab !== "overview" && activeTab !== "team" && (
         <Card className="border-[#E2E8F0]">
-          <CardContent className="p-12 text-center">
-            <Building2 className="w-16 h-16 mx-auto mb-4 text-[#CBD5E1]" />
+          <CardContent className="p-10 text-center">
+            <Building2 className="w-14 h-14 mx-auto mb-3 text-[#123B5A]/70" />
             <h3 className="text-lg font-bold text-[#1E293B] mb-2">
-              {activeTab.charAt(0).toUpperCase() + activeTab.slice(1)} Module
+              Open {activeTab.charAt(0).toUpperCase() + activeTab.slice(1)} Workspace
             </h3>
-            <p className="text-sm text-[#64748B] mb-4">
-              This module is being implemented. Navigate to the dedicated page for full functionality.
+            <p className="text-sm text-[#64748B] mb-5">
+              Access your assigned hostel block records directly in the dedicated workspace.
             </p>
             <div className="flex items-center justify-center gap-4">
               {activeTab === "blocks" && (
                 <Link href="/admin/hostel/blocks" className="btn btn-primary">
                   <Building2 className="w-4 h-4 mr-2" />
-                  Go to Buildings & Rooms
+                  Go to Buildings &amp; Rooms
                 </Link>
               )}
               {activeTab === "allocations" && (
-                <Link href="/admin/hostel?tab=allocations" className="btn btn-primary">
+                <Link href="/admin/hostel/blocks" className="btn btn-primary">
                   <Users className="w-4 h-4 mr-2" />
-                  Go to Allocations
+                  Inspect Block Room Allocations
                 </Link>
               )}
               {activeTab === "attendance" && (
-                <Link href="/admin/hostel?tab=attendance" className="btn btn-primary">
+                <Link href="/admin/hostel/attendance" className="btn btn-primary">
                   <CalendarCheck className="w-4 h-4 mr-2" />
                   Go to Attendance
                 </Link>
               )}
               {activeTab === "inout" && (
-                <Link href="/admin/hostel?tab=inout" className="btn btn-primary">
+                <Link href="/admin/hostel/inout" className="btn btn-primary">
                   <DoorOpen className="w-4 h-4 mr-2" />
                   Go to Student In/Out
                 </Link>
               )}
               {activeTab === "leave" && (
-                <Link href="/admin/hostel?tab=leave" className="btn btn-primary">
+                <Link href="/admin/hostel/leave" className="btn btn-primary">
                   <Clock className="w-4 h-4 mr-2" />
                   Go to Leave Requests
                 </Link>
               )}
               {activeTab === "maintenance" && (
-                <Link href="/admin/hostel?tab=maintenance" className="btn btn-primary">
+                <Link href="/admin/hostel/maintenance" className="btn btn-primary">
                   <Wrench className="w-4 h-4 mr-2" />
                   Go to Maintenance
                 </Link>
@@ -551,6 +550,3 @@ export default function HostelDashboardContent({
     </div>
   );
 }
-
-// Need to import LayoutDashboard
-import { LayoutDashboard } from "lucide-react";

@@ -20,17 +20,21 @@ export function readApiCollection<T>(
   throw new Error(`${resourceName} response did not include a valid ${keys.join(" or ")} collection.`);
 }
 
-export async function readApiError(response: Response, fallback: string): Promise<Error> {
+export type ApiResponseError = Error & { status?: number };
+
+export async function readApiError(response: Response, fallback: string): Promise<ApiResponseError> {
   try {
     const payload: unknown = await response.json();
     if (payload && typeof payload === "object" && !Array.isArray(payload)) {
       const message = (payload as Record<string, unknown>).error;
-      if (typeof message === "string" && message.trim()) return new Error(message);
+      if (typeof message === "string" && message.trim()) {
+        return Object.assign(new Error(message), { status: response.status });
+      }
     }
   } catch {
     // Keep the endpoint-specific fallback when an error response has no JSON body.
   }
-  return new Error(fallback);
+  return Object.assign(new Error(fallback), { status: response.status });
 }
 
 /**

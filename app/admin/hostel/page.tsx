@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import {
+  detectHostelSchemaCapabilities,
   getHostelDashboardStats,
   getHostelBlockOccupancy,
   getRecentHostelActivity,
@@ -63,7 +64,8 @@ async function getInstitutionManagementData(auth: VerifiedAdminAuth) {
   today.setHours(0, 0, 0, 0);
   const tomorrow = new Date(today);
   tomorrow.setDate(tomorrow.getDate() + 1);
-  const [stats, rawBlocks, blockOccupancy, allocations, attendanceResult, leaveResult, openMaintenanceResult, assignedMaintenanceResult, inProgressMaintenanceResult, inOutRaw] = await Promise.all([
+  const [caps, stats, rawBlocks, blockOccupancy, allocations, attendanceResult, leaveResult, openMaintenanceResult, assignedMaintenanceResult, inProgressMaintenanceResult, inOutRaw] = await Promise.all([
+    detectHostelSchemaCapabilities(),
     getHostelDashboardStats(institutionId),
     getHostelBlocks(institutionId),
     getHostelBlockOccupancy(institutionId),
@@ -76,6 +78,21 @@ async function getInstitutionManagementData(auth: VerifiedAdminAuth) {
     getCampusInOutLogs(institutionId, 10, 0),
   ]);
 
+  const schemaErrors = {
+    infrastructure: !caps.hostelInfrastructureTables
+      ? "Hostel building, room, and bed tables are not installed on this database."
+      : null,
+    attendance: !caps.hostelAttendanceTables
+      ? "Hostel attendance data is unavailable because the required database tables are not installed."
+      : null,
+    leave: !caps.hostelLeaveTables
+      ? "Hostel leave data is unavailable because the required database tables are not installed."
+      : null,
+    maintenance: !caps.hostelMaintenanceTables
+      ? "Hostel maintenance data is unavailable because the required database tables are not installed."
+      : null,
+  };
+
   const contentAuth = {
     userId: auth.userId,
     role: auth.role,
@@ -85,19 +102,30 @@ async function getInstitutionManagementData(auth: VerifiedAdminAuth) {
     institutionName: auth.institutionName || auth.branding?.displayName || "",
   };
   const blocks = rawBlocks.map((block) => ({ ...block, _count: { rooms: block.rooms?.length ?? 0 } }));
-  const attendance = attendanceResult.logs.map((log) => ({
-    id: log.id,
-    studentId: log.studentId,
-    student: {
-      id: log.student?.id || log.studentId,
-      fullName: log.student?.fullName || "Unknown Student",
-      studentId: log.student?.rollNumber || log.student?.admissionNumber || log.studentId,
-    },
-    status: log.status,
-    markedBy: log.markedBy?.fullName ? { fullName: log.markedBy.fullName } : null,
-    markedAt: log.updatedAt || log.createdAt || log.date,
-    notes: log.notes || null,
-  }));
+  const attendance = attendanceResult.logs.map((log: any) => {
+    const allocationBed = log.student?.hostelAllocation?.bed;
+    const allocationRoom = allocationBed?.room;
+    const allocationBlock = allocationRoom?.block;
+    return {
+      id: log.id,
+      studentId: log.studentId,
+      student: {
+        id: log.student?.id || log.studentId,
+        fullName: log.student?.fullName || "Unknown Student",
+        studentId: log.student?.rollNumber || log.student?.admissionNumber || log.studentId,
+      },
+      blockId: allocationBlock?.id || null,
+      block: allocationBlock ? { name: allocationBlock.name, type: allocationBlock.type } : null,
+      roomId: allocationRoom?.id || null,
+      room: allocationRoom ? { roomNumber: allocationRoom.roomNumber, floor: allocationRoom.floor ?? null } : null,
+      bedId: allocationBed?.id || null,
+      bed: allocationBed ? { bedNumber: allocationBed.bedNumber } : null,
+      status: log.status,
+      markedBy: log.markedBy?.fullName ? { fullName: log.markedBy.fullName } : null,
+      markedAt: log.updatedAt || log.createdAt || log.date,
+      notes: log.notes || null,
+    };
+  });
   const leaveRequests = leaveResult.requests.map((request) => ({
     id: request.id,
     studentId: request.studentId,
@@ -156,6 +184,7 @@ async function getInstitutionManagementData(auth: VerifiedAdminAuth) {
     leaveRequests,
     tickets,
     logs,
+    schemaErrors,
   };
 }
 

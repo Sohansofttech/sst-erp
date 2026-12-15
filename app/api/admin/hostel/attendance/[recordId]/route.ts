@@ -25,6 +25,9 @@ export async function PUT(
     const { recordId } = await params;
     const body = await req.json().catch(() => null);
     const status = body && typeof body === "object" && !Array.isArray(body) ? body.status : undefined;
+    const notes = body && typeof body === "object" && !Array.isArray(body) && typeof body.notes === "string"
+      ? body.notes.trim()
+      : undefined;
     if (typeof status !== "string" || !VALID_STATUSES.includes(status)) {
       return NextResponse.json(
         { success: false, error: "A valid attendance status is required." },
@@ -36,6 +39,7 @@ export async function PUT(
     const updated = await updateHostelAttendanceRecord(institutionId, recordId, {
       status,
       markedById: userId,
+      ...(notes !== undefined ? { notes } : {}),
       wardenUserId,
     });
 

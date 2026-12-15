@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Building2, Loader2, Plus, RefreshCw, ShieldCheck, UserRound } from "lucide-react";
+import { HostelUnavailableState } from "@/components/hostel/HostelUnavailableState";
 
 type WardenMember = { id: string; fullName: string | null; email: string; role: string; status?: string; isActive?: boolean };
 type WardenBlock = {
@@ -169,10 +170,10 @@ export function WardenAssignmentPanel() {
         <CardHeader className="flex flex-row items-center justify-between border-b border-[#E2E8F0] p-4">
           <div className="min-w-0">
             <CardTitle className="flex items-center gap-2 text-sm font-bold text-[#1E293B]">
-              <ShieldCheck className="h-4 w-4 text-[#123B5A]" /> Department &amp; Warden Management
+              <ShieldCheck className="h-4 w-4 text-[#123B5A]" /> Department Team &amp; Warden Management
             </CardTitle>
             <p className="mt-1 text-xs text-[#64748B]">
-              Create Warden accounts and manage the department's hostel block assignments. Assignment and role changes are audited.
+              Create Warden accounts and manage the department team&apos;s hostel block assignments. Assignment and role changes are audited.
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
@@ -186,16 +187,33 @@ export function WardenAssignmentPanel() {
         </CardHeader>
         <CardContent className="space-y-4 p-4">
           {message && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800">{message}</p>}
-          {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error}</p>}
-
-          {!loading && !infrastructureReady && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
-              Hostel building tables are not yet enabled in this database. You can create Warden accounts now and assign them once hostel buildings are initialized.
-            </div>
+          {error && blocks.length > 0 && infrastructureReady && (
+            <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700">{error}</p>
           )}
 
           {loading ? (
             <p className="py-8 text-center text-xs text-[#64748B]">Loading Warden assignments...</p>
+          ) : !infrastructureReady ? (
+            <HostelUnavailableState
+              compact
+              variant="database"
+              title="Block Assignment Unavailable"
+              description="Hostel building tables are not yet enabled in this database. Block assignment becomes available after the Hostel infrastructure tables are initialized."
+              hint="You can create Warden accounts now; accounts can be assigned to blocks once buildings are initialized."
+            />
+          ) : error && blocks.length === 0 ? (
+            <HostelUnavailableState
+              compact
+              variant="error"
+              title="Unable to Load Warden Assignments"
+              description={error}
+              onRetry={() => {
+                setLoading(true);
+                setError(null);
+                void loadAssignments();
+              }}
+              isRetrying={loading}
+            />
           ) : blocks.length === 0 ? (
             <div className="rounded-lg border border-dashed border-[#CBD5E1] p-8 text-center">
               <Building2 className="mx-auto mb-2 h-8 w-8 text-[#94A3B8]" />

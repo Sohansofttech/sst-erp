@@ -166,9 +166,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   const campusServiceLinks = [
     { href: "/admin/roles-permissions", label: "Roles & Permissions", icon: ShieldAlert },
     { href: "/admin/subscriptions", label: "Subscription Center", icon: CreditCard },
-    { href: "/admin/transport", label: "Transport", icon: Bus },
     { href: "/admin/events", label: "Events & Resources", icon: CalendarDays },
-    { href: "/admin/gate-management", label: "Gate Management", icon: Shield },
     { href: "/admin/communication", label: "Communication", icon: MessageSquare },
     { href: "/admin/feedback", label: "Grievances & Feedback", icon: HeartHandshake },
     { href: "/admin/approvals", label: "Approvals", icon: CheckSquare },
@@ -829,6 +827,22 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
             >
               <Bus className="w-4 h-4 shrink-0 text-white" />
               <span>Transport Manager</span>
+            </Link>
+          )}
+          {/* 8. Gate Management */}
+          {hasPermission(userPermissions, PERMISSIONS.SECURITY_GATE_READ, userRole) && (
+            <Link
+              href="/admin/gate-management"
+              onClick={onClose}
+              className={cn(
+                "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
+                pathname.startsWith("/admin/gate-management")
+                  ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
+                  : "text-white hover:bg-white/10 hover:text-white"
+              )}
+            >
+              <Shield className="w-4 h-4 shrink-0 text-white" />
+              <span>Gate Management</span>
             </Link>
           )}
 

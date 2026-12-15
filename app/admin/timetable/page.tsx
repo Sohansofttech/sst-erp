@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useEffect, useCallback } from "react";
+import React, { useState, useMemo, useEffect, useCallback, useRef, useSyncExternalStore } from "react";
 import { useInstitution } from "@/lib/store";
 import { useDivision, ALL_DIVISIONS_ID } from "@/lib/division-store";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Modal } from "@/components/ui/modal";
 import { Alert } from "@/components/ui/alert";
+import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 import {
   Clock,
   Plus,
@@ -24,6 +25,7 @@ import {
   BookOpen,
   Settings,
   Check,
+  RefreshCw,
 } from "lucide-react";
 import {
   TimetableSlot,
@@ -41,87 +43,162 @@ const DAYS_OF_WEEK: TimetableDayOfWeek[] = [
   "Saturday",
 ];
 
+const emptySubscribe = () => () => {};
+
 export default function TimetablePage() {
   const { activeDivisionId } = useDivision();
   const {
     academicYears,
     activeAcademicYear,
+    isAcademicYearsLoading,
+    academicYearsError,
+    refreshAcademicYears,
     courses,
+    isCoursesLoading,
+    coursesError,
+    refreshCourses,
     classes,
+    isClassesLoading,
+    classesError,
+    refreshClasses,
     sections,
     subjects,
     staff,
     periodConfigs,
-    timetableSlots,
-    addTimetableSlot,
-    updateTimetableSlot,
-    deleteTimetableSlot,
     clearSectionTimetable,
     copyDaySchedule,
-    checkTimetableConflicts,
-    getSubjectAllocationStats,
     getAvailableRooms,
   } = useInstitution();
 
-  // Academic Year & Term Context
-  const [selectedAYId, setSelectedAYId] = useState<string>(
-    activeAcademicYear?.id || academicYears[0]?.id || "ay-2026-27"
-  );
-  const currentAY = useMemo(
-    () => academicYears.find((ay) => ay.id === selectedAYId) || academicYears[0],
-    [academicYears, selectedAYId]
+  const hasHydrated = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
   );
 
-  const [selectedTermId, setSelectedTermId] = useState<string>(
-    currentAY?.terms.find((t) => t.isCurrent)?.id || currentAY?.terms[0]?.id || "term-odd-2026"
+  // SSR & initial hydration pass use empty client-store snapshots so server and
+  // first client markup match deterministically before async hierarchy resolves.
+  const hydratedAcademicYears = useMemo(
+    () => (hasHydrated ? academicYears : []),
+    [hasHydrated, academicYears]
   );
+  const hydratedCourses = useMemo(
+    () => (hasHydrated ? courses : []),
+    [hasHydrated, courses]
+  );
+  const hydratedClasses = useMemo(
+    () => (hasHydrated ? classes : []),
+    [hasHydrated, classes]
+  );
+  const hydratedSections = useMemo(
+    () => (hasHydrated ? sections : []),
+    [hasHydrated, sections]
+  );
+  const hydratedDivisionId = hasHydrated ? activeDivisionId : undefined;
+
+  // Academic Year & Term Context
+  const [selectedAYId, setSelectedAYId] = useState<string>("");
+  const effectiveAYId = useMemo(() => {
+    if (!hasHydrated) return "";
+    if (hydratedAcademicYears.some((ay) => ay.id === selectedAYId)) return selectedAYId;
+    return activeAcademicYear?.id || hydratedAcademicYears[0]?.id || "";
+  }, [hasHydrated, hydratedAcademicYears, selectedAYId, activeAcademicYear]);
+
+  const currentAY = useMemo(
+    () => hydratedAcademicYears.find((ay) => ay.id === effectiveAYId) || hydratedAcademicYears[0],
+    [hydratedAcademicYears, effectiveAYId]
+  );
+
+  const availableTerms = useMemo(() => currentAY?.terms || [], [currentAY]);
+  const [selectedTermId, setSelectedTermId] = useState<string>("");
+  const effectiveTermId = useMemo(() => {
+    if (!hasHydrated || availableTerms.length === 0) return "";
+    if (availableTerms.some((t) => t.id === selectedTermId)) return selectedTermId;
+    return availableTerms.find((t) => t.isCurrent)?.id || availableTerms[0]?.id || "";
+  }, [hasHydrated, availableTerms, selectedTermId]);
 
   // View Mode: "class" | "teacher" | "day"
   const [viewMode, setViewMode] = useState<"class" | "teacher" | "day">("class");
+  const [selectedKpiCard, setSelectedKpiCard] = useState<"periods" | "hours" | "faculty" | "venues" | null>(null);
 
-  // Selection states for Class View
-  const [selectedCourseId, setSelectedCourseId] = useState<string>(courses[0]?.id || "");
-  const filteredClasses = useMemo(
-    () => classes.filter((c) => !selectedCourseId || c.courseId === selectedCourseId),
-    [classes, selectedCourseId]
-  );
+  // Division-scoped Courses
+  const filteredCourses = useMemo(() => {
+    if (!hydratedDivisionId || hydratedDivisionId === ALL_DIVISIONS_ID) return hydratedCourses;
+    const matched = hydratedCourses.filter((c) => !c.divisionId || c.divisionId === hydratedDivisionId);
+    return matched.length > 0 ? matched : hydratedCourses;
+  }, [hydratedCourses, hydratedDivisionId]);
 
-  const [selectedClassId, setSelectedClassId] = useState<string>(
-    filteredClasses[0]?.id || classes[0]?.id || ""
-  );
+  // Selection states for Class View (cascading AY/Division -> Course -> Class -> Section)
+  const [selectedCourseId, setSelectedCourseId] = useState<string>("");
+  const effectiveCourseId = useMemo(() => {
+    if (!hasHydrated) return "";
+    if (filteredCourses.some((c) => c.id === selectedCourseId)) return selectedCourseId;
+    return filteredCourses[0]?.id || "";
+  }, [hasHydrated, filteredCourses, selectedCourseId]);
+
+  const filteredClasses = useMemo(() => {
+    const base = hydratedClasses.filter((c) => {
+      const matchDiv =
+        !hydratedDivisionId ||
+        hydratedDivisionId === ALL_DIVISIONS_ID ||
+        !c.divisionId ||
+        c.divisionId === hydratedDivisionId;
+      const matchAY = !effectiveAYId || !c.academicYearId || c.academicYearId === effectiveAYId;
+      const matchCourse = !effectiveCourseId || c.courseId === effectiveCourseId;
+      return matchDiv && matchAY && matchCourse;
+    });
+
+    if (!effectiveTermId || base.length <= 1) return base;
+    const activeTerm = availableTerms.find((t) => t.id === effectiveTermId);
+    if (!activeTerm) return base;
+    const termName = activeTerm.name.toLowerCase();
+    const wantsOdd = /\b(odd|term\s*1|sem(ester)?\s*1|first)\b/i.test(termName);
+    const wantsEven = /\b(even|term\s*2|sem(ester)?\s*2|second)\b/i.test(termName);
+    if (!wantsOdd && !wantsEven) return base;
+
+    const hasOdd = base.some((c) => typeof c.semester === "number" && c.semester % 2 === 1);
+    const hasEven = base.some((c) => typeof c.semester === "number" && c.semester % 2 === 0);
+    if (!(hasOdd && hasEven)) return base;
+
+    return base.filter((c) =>
+      typeof c.semester === "number" ? (wantsOdd ? c.semester % 2 === 1 : c.semester % 2 === 0) : true
+    );
+  }, [hydratedClasses, hydratedDivisionId, effectiveAYId, effectiveCourseId, effectiveTermId, availableTerms]);
+
+  const [selectedClassId, setSelectedClassId] = useState<string>("");
+  const effectiveClassId = useMemo(() => {
+    if (!hasHydrated) return "";
+    if (filteredClasses.some((c) => c.id === selectedClassId)) return selectedClassId;
+    return filteredClasses[0]?.id || "";
+  }, [hasHydrated, filteredClasses, selectedClassId]);
 
   const filteredSections = useMemo(
-    () => sections.filter((s) => s.classId === selectedClassId),
-    [sections, selectedClassId]
+    () => hydratedSections.filter((s) => s.classId === effectiveClassId),
+    [hydratedSections, effectiveClassId]
   );
 
   const [selectedSectionId, setSelectedSectionId] = useState<string>("");
 
   const effectiveSectionId = useMemo(() => {
+    if (!hasHydrated) return "";
     if (filteredSections.some((s) => s.id === selectedSectionId)) {
       return selectedSectionId;
     }
     return filteredSections[0]?.id || "";
-  }, [filteredSections, selectedSectionId]);
+  }, [hasHydrated, filteredSections, selectedSectionId]);
 
   // Selected entities objects
   const activeClass = useMemo(
-    () => classes.find((c) => c.id === selectedClassId),
-    [classes, selectedClassId]
+    () => hydratedClasses.find((c) => c.id === effectiveClassId),
+    [hydratedClasses, effectiveClassId]
   );
   const activeSection = useMemo(
-    () => sections.find((s) => s.id === effectiveSectionId),
-    [sections, effectiveSectionId]
+    () => hydratedSections.find((s) => s.id === effectiveSectionId),
+    [hydratedSections, effectiveSectionId]
   );
 
-  // Selection state for Teacher View
-  const [selectedTeacherId, setSelectedTeacherId] = useState<string>(
-    staff.find((st) => st.status === "Active")?.id || staff[0]?.id || ""
-  );
-  const activeTeacher = useMemo(
-    () => staff.find((st) => st.id === selectedTeacherId),
-    [staff, selectedTeacherId]
-  );
+  // Selection state for Teacher View (populated after effectiveStaff is computed below)
+  const [selectedTeacherId, setSelectedTeacherId] = useState<string>("");
 
   // Selection state for Day Master View
   const [selectedDay, setSelectedDay] = useState<TimetableDayOfWeek>("Monday");
@@ -162,15 +239,25 @@ export default function TimetablePage() {
   };
 
   // Live Backend Data Integration
-  const [liveTimetableSlots, setLiveTimetableSlots] = useState<TimetableSlot[]>([]);
+  const [rawLiveSlots, setRawLiveSlots] = useState<any[]>([]);
   const [liveStaffList, setLiveStaffList] = useState<any[]>([]);
   const [liveSubjectsList, setLiveSubjectsList] = useState<any[]>([]);
   const [loadingLive, setLoadingLive] = useState<boolean>(true);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [isSavingSlot, setIsSavingSlot] = useState<boolean>(false);
+  const requestSeqRef = useRef<number>(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const prevDivisionRef = useRef<string | null>(null);
 
-  // Fetch live timetable slots, staff, and subjects from Supabase backend APIs
-  const fetchLiveTimetableData = useCallback(async () => {
+  // Fetch live timetable slots, staff, and subjects with abort & request sequencing
+  const fetchLiveTimetableData = useCallback(async (includeHierarchy = false) => {
+    const seq = ++requestSeqRef.current;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     setLoadingLive(true);
     setLiveError(null);
     try {
@@ -178,92 +265,127 @@ export default function TimetablePage() {
         activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID
           ? `?divisionId=${encodeURIComponent(activeDivisionId)}`
           : "";
+      const hierarchyPromises: Promise<unknown>[] = includeHierarchy
+        ? [refreshAcademicYears(), refreshCourses(), refreshClasses()]
+        : [];
       const [slotsRes, staffRes, subjectsRes] = await Promise.all([
-        fetch(`/api/admin/timetable${divQuery}`),
-        fetch("/api/admin/staff"),
-        fetch("/api/admin/academics/subjects"),
+        fetch(`/api/admin/timetable${divQuery}`, { cache: "no-store", signal: controller.signal }),
+        fetch("/api/admin/staff", { cache: "no-store", signal: controller.signal }),
+        fetch("/api/admin/academics/subjects", { cache: "no-store", signal: controller.signal }),
+        ...hierarchyPromises,
       ]);
 
-      if (slotsRes.ok) {
-        const slotsJson = await slotsRes.json();
-        if (slotsJson.success && Array.isArray(slotsJson.data)) {
-          const dayMap: Record<string, TimetableDayOfWeek> = {
-            MONDAY: "Monday",
-            TUESDAY: "Tuesday",
-            WEDNESDAY: "Wednesday",
-            THURSDAY: "Thursday",
-            FRIDAY: "Friday",
-            SATURDAY: "Saturday",
-            SUNDAY: "Sunday" as any,
-          };
+      if (seq !== requestSeqRef.current) return;
 
-          const mappedSlots: TimetableSlot[] = slotsJson.data.map((s: any) => {
-            const rawDay = (s.dayOfWeek || "MONDAY").toUpperCase();
-            const mappedDay = dayMap[rawDay] || "Monday";
-            const teacherUser = s.teacher?.user;
-            const teacherName = teacherUser ? (teacherUser.fullName || teacherUser.name) : (s.teacher?.employeeId || "Faculty Member");
-
-            return {
-              id: s.id,
-              academicYearId: selectedAYId,
-              academicYearName: currentAY?.name || "2026-2027",
-              termId: selectedTermId,
-              termName: "Current Term",
-              courseId: s.courseId || s.course?.id || selectedCourseId,
-              courseName: s.course?.name || "Academic Program",
-              classId: s.courseId || selectedClassId,
-              className: s.course?.name || activeClass?.name || "Class",
-              sectionId: s.sectionId || effectiveSectionId,
-              sectionName: s.section ? `Section ${s.section}` : "Section A",
-              dayOfWeek: mappedDay,
-              periodNumber: 1,
-              periodConfigId: s.periodConfigId || "p-1",
-              startTime: s.startTime || "09:00",
-              endTime: s.endTime || "09:50",
-              subjectId: s.subjectId,
-              subjectCode: s.subject?.code || "SUB",
-              subjectName: s.subject?.name || "Subject",
-              subjectType: (s.subject?.type === "PRACTICAL_LAB" ? "Practical Lab" : "Core Theory") as SubjectType,
-              teacherId: s.teacherId || s.staffId || "",
-              teacherName,
-              teacherEmployeeId: s.teacher?.employeeId,
-              roomNumber: s.roomNumber || "Main Hall",
-              remarks: s.remarks || undefined,
-            };
-          });
-          setLiveTimetableSlots(mappedSlots);
-        }
+      const slotsJson = await slotsRes.json().catch(() => null);
+      if (!slotsRes.ok || !slotsJson?.success) {
+        throw new Error(slotsJson?.error || "Failed to load timetable schedule from server.");
       }
+      if (seq !== requestSeqRef.current) return;
+      setRawLiveSlots(Array.isArray(slotsJson.data) ? slotsJson.data : []);
 
       if (staffRes.ok) {
-        const staffJson = await staffRes.json();
-        if (staffJson.success && Array.isArray(staffJson.data)) {
+        const staffJson = await staffRes.json().catch(() => null);
+        if (seq === requestSeqRef.current && staffJson?.success && Array.isArray(staffJson.data)) {
           setLiveStaffList(staffJson.data);
         }
+      } else {
+        const staffJson = await staffRes.json().catch(() => null);
+        console.warn("[TimetablePage] Faculty fetch returned non-OK:", staffJson?.error || staffRes.status);
       }
 
       if (subjectsRes.ok) {
-        const subjectsJson = await subjectsRes.json();
-        if (subjectsJson.success && Array.isArray(subjectsJson.data)) {
+        const subjectsJson = await subjectsRes.json().catch(() => null);
+        if (seq === requestSeqRef.current && subjectsJson?.success && Array.isArray(subjectsJson.data)) {
           setLiveSubjectsList(subjectsJson.data);
         }
+      } else {
+        const subjectsJson = await subjectsRes.json().catch(() => null);
+        console.warn("[TimetablePage] Subjects fetch returned non-OK:", subjectsJson?.error || subjectsRes.status);
       }
     } catch (err: any) {
+      if (err?.name === "AbortError" || seq !== requestSeqRef.current) return;
       console.warn("[TimetablePage] Live timetable fetch notice:", err.message);
       setLiveError(err.message || "Failed to load live timetable data from backend.");
     } finally {
-      setLoadingLive(false);
+      if (seq === requestSeqRef.current) {
+        setLoadingLive(false);
+      }
     }
-  }, [selectedAYId, currentAY?.name, selectedTermId, selectedCourseId, selectedClassId, activeClass?.name, effectiveSectionId, activeDivisionId]);
+  }, [activeDivisionId, refreshAcademicYears, refreshCourses, refreshClasses]);
 
   useEffect(() => {
-    fetchLiveTimetableData();
-  }, [fetchLiveTimetableData]);
+    const divisionChanged =
+      prevDivisionRef.current !== null && prevDivisionRef.current !== activeDivisionId;
+    prevDivisionRef.current = activeDivisionId || null;
+    void fetchLiveTimetableData(divisionChanged);
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, [fetchLiveTimetableData, activeDivisionId]);
 
-  // Live Timetable Slots from database (strict, no mock fallbacks)
+  // Derive normalized timetable slots cleanly without triggering refetch loops
   const effectiveTimetableSlots = useMemo(() => {
-    return liveTimetableSlots;
-  }, [liveTimetableSlots]);
+    const dayMap: Record<string, TimetableDayOfWeek> = {
+      MONDAY: "Monday",
+      TUESDAY: "Tuesday",
+      WEDNESDAY: "Wednesday",
+      THURSDAY: "Thursday",
+      FRIDAY: "Friday",
+      SATURDAY: "Saturday",
+      SUNDAY: "Sunday" as any,
+    };
+
+    return rawLiveSlots.map((s: any): TimetableSlot => {
+      const rawDay = String(s.dayOfWeek || "MONDAY").toUpperCase();
+      const mappedDay = dayMap[rawDay] || "Monday";
+      const teacherUser = s.teacher?.user;
+      const teacherName = teacherUser
+        ? teacherUser.fullName || teacherUser.name
+        : s.teacher?.employeeId || "Faculty Member";
+
+      const matchedSection = hydratedSections.find(
+        (sec) =>
+          (s.sectionId && sec.id === s.sectionId) ||
+          (s.section && (sec.name === s.section || sec.name === `Section ${s.section}`)),
+      );
+      const rawCourseId = s.courseId || s.course?.id || matchedSection?.classId || "";
+      const matchedClass = hydratedClasses.find(
+        (c) => c.id === rawCourseId || c.id === matchedSection?.classId || c.courseId === rawCourseId,
+      );
+
+      return {
+        id: s.id,
+        academicYearId: s.academicYearId || effectiveAYId,
+        academicYearName: currentAY?.name || "2026-2027",
+        termId: s.termId || effectiveTermId,
+        termName: availableTerms.find((t) => t.id === (s.termId || effectiveTermId))?.name || "Current Term",
+        courseId: rawCourseId,
+        courseName: s.course?.name || "Academic Program",
+        classId: matchedClass?.id || rawCourseId,
+        className: matchedClass?.name || s.course?.name || "Class",
+        sectionId: matchedSection?.id || s.sectionId || "",
+        sectionName: matchedSection?.name || (s.section ? `Section ${s.section}` : "Section A"),
+        dayOfWeek: mappedDay,
+        periodNumber: s.periodNumber || 1,
+        periodConfigId: s.periodConfigId || "p-1",
+        startTime: s.startTime || "09:00",
+        endTime: s.endTime || "09:50",
+        subjectId: s.subjectId,
+        subjectCode: s.subject?.code || "SUB",
+        subjectName: s.subject?.name || "Subject",
+        subjectType: (s.subject?.type === "PRACTICAL_LAB" ? "Practical Lab" : "Core Theory") as SubjectType,
+        teacherId: s.teacherId || s.staffId || "",
+        teacherName,
+        teacherEmployeeId: s.teacher?.employeeId,
+        roomNumber: s.roomNumber || "Main Hall",
+        remarks: s.remarks || undefined,
+        createdAt: s.createdAt || "",
+      };
+    });
+  }, [rawLiveSlots, hydratedSections, hydratedClasses, effectiveAYId, currentAY, effectiveTermId, availableTerms]);
 
   // Combined Faculty Roster prioritizing live institutional staff
   const effectiveStaff = useMemo(() => {
@@ -273,11 +395,23 @@ export default function TimetablePage() {
         fullName: s.fullName || s.name || "Faculty Member",
         employeeId: s.teacherProfile?.employeeId || s.staffEmployeeId || `FAC-${s.id.slice(0, 4)}`,
         department: s.teacherProfile?.department || s.department || "General",
+        departmentName: s.teacherProfile?.department || s.department || "General",
         designation: s.teacherProfile?.designation || s.designation || "Faculty",
+        status: s.isActive === false ? "Inactive" : "Active",
       }));
     }
     return staff;
   }, [liveStaffList, staff]);
+
+  const effectiveTeacherId = useMemo(() => {
+    if (effectiveStaff.some((st: any) => st.id === selectedTeacherId)) return selectedTeacherId;
+    return effectiveStaff.find((st: any) => st.status === "Active")?.id || effectiveStaff[0]?.id || "";
+  }, [effectiveStaff, selectedTeacherId]);
+
+  const activeTeacher = useMemo(
+    () => effectiveStaff.find((st: any) => st.id === effectiveTeacherId),
+    [effectiveStaff, effectiveTeacherId]
+  );
 
   // Combined Curriculum Subjects prioritizing live institutional subjects
   const effectiveSubjects = useMemo(() => {
@@ -297,40 +431,93 @@ export default function TimetablePage() {
     return subjects;
   }, [liveSubjectsList, subjects]);
 
+  // Filtered Slots for the active Academic Year & Term
+  const termSlots = useMemo(() => {
+    return effectiveTimetableSlots.filter((s) => {
+      const matchAY = !effectiveAYId || !s.academicYearId || s.academicYearId === effectiveAYId;
+      const matchTerm = !effectiveTermId || !s.termId || s.termId === effectiveTermId;
+      return matchAY && matchTerm;
+    });
+  }, [effectiveTimetableSlots, effectiveAYId, effectiveTermId]);
+
+  // Detect any real double-booking conflicts across term slots
+  const conflictingSlotIds = useMemo(() => {
+    const conflicts = new Set<string>();
+    const toMins = (t: string) => {
+      const [h, m] = t.split(":").map(Number);
+      return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : -1;
+    };
+    for (let i = 0; i < termSlots.length; i++) {
+      for (let j = i + 1; j < termSlots.length; j++) {
+        const a = termSlots[i];
+        const b = termSlots[j];
+        if (a.dayOfWeek !== b.dayOfWeek) continue;
+        const aStart = toMins(a.startTime);
+        const aEnd = toMins(a.endTime);
+        const bStart = toMins(b.startTime);
+        const bEnd = toMins(b.endTime);
+        if (aStart < 0 || bStart < 0 || aStart >= bEnd || bStart >= aEnd) continue;
+        const sameTeacher = Boolean(a.teacherId && b.teacherId && a.teacherId === b.teacherId);
+        const sameRoom = Boolean(
+          a.roomNumber &&
+            b.roomNumber &&
+            a.roomNumber.trim().toLowerCase() === b.roomNumber.trim().toLowerCase(),
+        );
+        if (sameTeacher || sameRoom) {
+          conflicts.add(a.id);
+          conflicts.add(b.id);
+        }
+      }
+    }
+    return conflicts;
+  }, [termSlots]);
+
   // Filtered Slots for the current Class & Section
   const classSectionSlots = useMemo(() => {
-    return effectiveTimetableSlots.filter((slot) => {
-      const matchAY = !selectedAYId || slot.academicYearId === selectedAYId;
-      const matchTerm = !selectedTermId || slot.termId === selectedTermId;
-      const matchClass = slot.classId === selectedClassId;
-      const matchSection = slot.sectionId === effectiveSectionId;
-      return matchAY && matchTerm && matchClass && matchSection;
+    return termSlots.filter((slot) => {
+      const matchClass =
+        !effectiveClassId ||
+        slot.classId === effectiveClassId ||
+        (activeClass?.courseId && slot.courseId === activeClass.courseId);
+      const matchSection = !effectiveSectionId || !slot.sectionId || slot.sectionId === effectiveSectionId;
+      return matchClass && matchSection;
     });
-  }, [effectiveTimetableSlots, selectedAYId, selectedTermId, selectedClassId, effectiveSectionId]);
+  }, [termSlots, effectiveClassId, activeClass, effectiveSectionId]);
 
   // Filtered Slots for selected Teacher
   const teacherSlots = useMemo(() => {
-    return effectiveTimetableSlots.filter((slot) => {
-      const matchAY = !selectedAYId || slot.academicYearId === selectedAYId;
-      const matchTerm = !selectedTermId || slot.termId === selectedTermId;
-      const matchTeacher = slot.teacherId === selectedTeacherId;
-      return matchAY && matchTerm && matchTeacher;
-    });
-  }, [effectiveTimetableSlots, selectedAYId, selectedTermId, selectedTeacherId]);
+    return termSlots.filter((slot) => slot.teacherId === effectiveTeacherId);
+  }, [termSlots, effectiveTeacherId]);
+
+  const computeSubjectAllocationStats = useCallback(
+    (subjectId: string, targetHoursPerWeek = 3) => {
+      const matching = classSectionSlots.filter((s) => s.subjectId === subjectId);
+      const totalMinutes = matching.reduce((acc, slot) => {
+        const [sh, sm] = slot.startTime.split(":").map(Number);
+        const [eh, em] = slot.endTime.split(":").map(Number);
+        return acc + Math.max(0, eh * 60 + em - (sh * 60 + sm));
+      }, 0);
+      const scheduledHours = Number((totalMinutes / 60).toFixed(1));
+      return {
+        targetHoursPerWeek,
+        scheduledSlotsCount: matching.length,
+        scheduledHours,
+        isUnderAllocated: scheduledHours < targetHoursPerWeek,
+        isOverAllocated: scheduledHours > targetHoursPerWeek,
+        isFulfilled: scheduledHours >= targetHoursPerWeek && scheduledHours <= targetHoursPerWeek + 1,
+      };
+    },
+    [classSectionSlots]
+  );
 
   // Overall KPI statistics
   const kpiStats = useMemo(() => {
-    const termSlots = effectiveTimetableSlots.filter((s) => {
-      const matchAY = !selectedAYId || s.academicYearId === selectedAYId;
-      const matchTerm = !selectedTermId || s.termId === selectedTermId;
-      return matchAY && matchTerm;
-    });
-
     const totalSlots = termSlots.length;
-    const uniqueTeachers = new Set(termSlots.map((s) => s.teacherId)).size;
-    const uniqueRooms = new Set(termSlots.map((s) => s.roomNumber.trim().toLowerCase())).size;
+    const uniqueTeachers = new Set(termSlots.map((s) => s.teacherId).filter(Boolean)).size;
+    const uniqueRooms = new Set(
+      termSlots.map((s) => s.roomNumber.trim().toLowerCase()).filter(Boolean),
+    ).size;
 
-    // Total weekly hours
     const totalMinutes = termSlots.reduce((acc, slot) => {
       const [sh, sm] = slot.startTime.split(":").map(Number);
       const [eh, em] = slot.endTime.split(":").map(Number);
@@ -338,46 +525,143 @@ export default function TimetablePage() {
     }, 0);
     const totalHours = (totalMinutes / 60).toFixed(1);
 
-    return { totalSlots, uniqueTeachers, uniqueRooms, totalHours };
-  }, [effectiveTimetableSlots, selectedAYId, selectedTermId]);
+    const byDay = DAYS_OF_WEEK.map((day) => ({
+      day,
+      count: termSlots.filter((s) => s.dayOfWeek === day).length,
+    }));
+
+    const hoursByTeacherMap = new Map<string, { teacherName: string; periods: number; minutes: number }>();
+    const venueUsageMap = new Map<string, { room: string; periods: number; classes: Set<string>; subjects: Set<string> }>();
+    for (const slot of termSlots) {
+      const [sh, sm] = slot.startTime.split(":").map(Number);
+      const [eh, em] = slot.endTime.split(":").map(Number);
+      const mins = Math.max(0, eh * 60 + em - (sh * 60 + sm));
+      const tKey = slot.teacherId || slot.teacherName || "unassigned";
+      const tEntry = hoursByTeacherMap.get(tKey) || {
+        teacherName: slot.teacherName || "Faculty Member",
+        periods: 0,
+        minutes: 0,
+      };
+      tEntry.periods += 1;
+      tEntry.minutes += mins;
+      hoursByTeacherMap.set(tKey, tEntry);
+
+      const rName = slot.roomNumber?.trim();
+      if (rName) {
+        const rKey = rName.toLowerCase();
+        const rEntry = venueUsageMap.get(rKey) || {
+          room: rName,
+          periods: 0,
+          classes: new Set<string>(),
+          subjects: new Set<string>(),
+        };
+        rEntry.periods += 1;
+        rEntry.classes.add(slot.className || "Class");
+        rEntry.subjects.add(slot.subjectCode);
+        venueUsageMap.set(rKey, rEntry);
+      }
+    }
+
+    return {
+      totalSlots,
+      uniqueTeachers,
+      uniqueRooms,
+      totalHours,
+      byDay,
+      hoursByTeacher: Array.from(hoursByTeacherMap.values()).sort((a, b) => b.minutes - a.minutes),
+      venueUsage: Array.from(venueUsageMap.values())
+        .map((v) => ({
+          room: v.room,
+          periods: v.periods,
+          classes: Array.from(v.classes).join(", "),
+          subjects: Array.from(v.subjects).join(", "),
+        }))
+        .sort((a, b) => b.periods - a.periods),
+    };
+  }, [termSlots]);
 
   // Subjects belonging to active class
   const classSubjects = useMemo(() => {
-    return effectiveSubjects.filter((s: any) => !selectedClassId || s.courseId === selectedClassId || !s.courseId);
-  }, [effectiveSubjects, selectedClassId]);
+    return effectiveSubjects.filter(
+      (s: any) =>
+        !effectiveClassId ||
+        s.courseId === effectiveClassId ||
+        (activeClass?.courseId && s.courseId === activeClass.courseId) ||
+        !s.courseId,
+    );
+  }, [effectiveSubjects, effectiveClassId, activeClass]);
 
   // Available room suggestions
   const availableRoomsList = useMemo(() => getAvailableRooms(), [getAvailableRooms]);
 
-  // Live Conflict Detection for current modal form values
+  // Live Conflict Detection against loaded database slots for current modal form values
   const currentFormConflicts = useMemo(() => {
-    if (!isSlotModalOpen) return { hasConflicts: false, canProceed: true, conflicts: [] };
+    if (!isSlotModalOpen) return { hasConflicts: false, canProceed: true, conflicts: [] as { severity: "error" | "warning"; message: string }[] };
 
-    return checkTimetableConflicts({
-      id: editingSlot?.id,
-      academicYearId: selectedAYId,
-      termId: selectedTermId,
-      dayOfWeek: slotDay,
-      startTime: slotStartTime,
-      endTime: slotEndTime,
-      teacherId: slotTeacherId,
-      roomNumber: slotRoomNumber,
-      classId: selectedClassId,
-      sectionId: effectiveSectionId,
-    });
+    const conflicts: { severity: "error" | "warning"; message: string }[] = [];
+    const toMins = (t: string) => {
+      const [h, m] = t.split(":").map(Number);
+      return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : -1;
+    };
+    const pStart = toMins(slotStartTime);
+    const pEnd = toMins(slotEndTime);
+    if (pStart < 0 || pEnd < 0 || pStart >= pEnd) {
+      conflicts.push({
+        severity: "error",
+        message: "End time must be later than start time.",
+      });
+      return { hasConflicts: true, canProceed: false, conflicts };
+    }
+
+    const daySlots = termSlots.filter(
+      (s) => s.dayOfWeek === slotDay && (!editingSlot?.id || s.id !== editingSlot.id)
+    );
+    for (const s of daySlots) {
+      const sStart = toMins(s.startTime);
+      const sEnd = toMins(s.endTime);
+      if (sStart < 0 || sEnd < 0 || pStart >= sEnd || sStart >= pEnd) continue;
+
+      if (slotTeacherId && s.teacherId === slotTeacherId) {
+        conflicts.push({
+          severity: "error",
+          message: `Faculty clash: ${s.teacherName} is already scheduled for ${s.subjectCode} (${s.className} ${s.sectionName}) from ${s.startTime} to ${s.endTime}.`,
+        });
+      }
+      if (
+        slotRoomNumber.trim() &&
+        slotRoomNumber.trim().toLowerCase() !== "main hall" &&
+        s.roomNumber.trim().toLowerCase() === slotRoomNumber.trim().toLowerCase()
+      ) {
+        conflicts.push({
+          severity: "error",
+          message: `Room conflict: ${s.roomNumber} is already booked for ${s.subjectCode} (${s.className} ${s.sectionName}) from ${s.startTime} to ${s.endTime}.`,
+        });
+      }
+      if (effectiveSectionId && s.sectionId === effectiveSectionId) {
+        conflicts.push({
+          severity: "error",
+          message: `Class conflict: ${activeClass?.name || "Class"} ${activeSection?.name || ""} already has ${s.subjectCode} scheduled from ${s.startTime} to ${s.endTime}.`,
+        });
+      }
+    }
+
+    return {
+      hasConflicts: conflicts.length > 0,
+      canProceed: !conflicts.some((c) => c.severity === "error"),
+      conflicts,
+    };
   }, [
     isSlotModalOpen,
     editingSlot,
-    selectedAYId,
-    selectedTermId,
+    termSlots,
     slotDay,
     slotStartTime,
     slotEndTime,
     slotTeacherId,
     slotRoomNumber,
-    selectedClassId,
     effectiveSectionId,
-    checkTimetableConflicts,
+    activeClass,
+    activeSection,
   ]);
 
   // Open Add Slot Modal
@@ -407,7 +691,11 @@ export default function TimetablePage() {
     }
 
     // Default room from active section
-    setSlotRoomNumber(activeSection?.roomNumber || availableRoomsList[0] || "LH-301, Ramanujan Block");
+    setSlotRoomNumber(
+      activeSection?.roomNumber && activeSection.roomNumber !== "TBA"
+        ? activeSection.roomNumber
+        : availableRoomsList[0] || "Main Hall"
+    );
     setSlotRemarks("");
     setIsSlotModalOpen(true);
   };
@@ -475,15 +763,15 @@ export default function TimetablePage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          sectionId: effectiveSectionId || "A",
-          section: activeSection?.name || "A",
+          sectionId: effectiveSectionId || undefined,
+          section: activeSection?.name?.replace(/^Section\s+/i, "").trim() || activeSection?.name || "A",
           subjectId: slotSubjectId,
           teacherId: slotTeacherId,
           dayOfWeek: normDay,
           startTime: slotStartTime,
           endTime: slotEndTime,
           roomNumber: slotRoomNumber.trim(),
-          courseId: activeClass?.courseId || selectedCourseId,
+          courseId: activeClass?.courseId || effectiveCourseId,
         }),
       });
 
@@ -532,7 +820,7 @@ export default function TimetablePage() {
         `Are you sure you want to clear all scheduled slots for ${day} in ${activeClass?.name} (${activeSection?.name})?`
       )
     ) {
-      clearSectionTimetable(selectedClassId, effectiveSectionId, day, selectedAYId, selectedTermId);
+      clearSectionTimetable(effectiveClassId, effectiveSectionId, day, effectiveAYId, effectiveTermId);
       showToast("info", `Cleared all slots for ${day}.`);
     }
   };
@@ -547,10 +835,10 @@ export default function TimetablePage() {
     const res = copyDaySchedule(
       copySourceDay,
       copyTargetDay,
-      selectedClassId,
+      effectiveClassId,
       effectiveSectionId,
-      selectedAYId,
-      selectedTermId
+      effectiveAYId,
+      effectiveTermId
     );
 
     if (res.copiedCount > 0) {
@@ -568,6 +856,44 @@ export default function TimetablePage() {
 
     setIsCopyModalOpen(false);
   };
+
+  const hierarchyError = hasHydrated ? (academicYearsError || coursesError || classesError || null) : null;
+  const activeLiveError = hasHydrated ? liveError : null;
+  const isHierarchyLoading =
+    !hasHydrated || isAcademicYearsLoading || isCoursesLoading || isClassesLoading;
+  const missingRequirements = useMemo(() => {
+    if (isHierarchyLoading) return [];
+    const missing: string[] = [];
+    if (!effectiveAYId) missing.push("Academic Year");
+    if (filteredCourses.length > 0 && !effectiveCourseId) missing.push("Degree Program / Course");
+    if (!effectiveClassId) {
+      missing.push(
+        filteredCourses.length === 0
+          ? "Course & Class (no classes configured yet)"
+          : "Class & Semester Cohort"
+      );
+    } else if (filteredSections.length === 0) {
+      missing.push(`Section (no sections configured for ${activeClass?.name || "selected class"})`);
+    } else if (!effectiveSectionId) {
+      missing.push("Section");
+    }
+    return missing;
+  }, [
+    isHierarchyLoading,
+    effectiveAYId,
+    filteredCourses.length,
+    effectiveCourseId,
+    effectiveClassId,
+    filteredSections.length,
+    activeClass,
+    effectiveSectionId,
+  ]);
+  const canScheduleSlot =
+    hasHydrated &&
+    !isHierarchyLoading &&
+    !hierarchyError &&
+    Boolean(effectiveAYId && effectiveClassId && effectiveSectionId);
+  const unavailable = Boolean(activeLiveError && effectiveTimetableSlots.length === 0);
 
   return (
     <div className="space-y-6 pb-16">
@@ -591,249 +917,466 @@ export default function TimetablePage() {
       )}
 
       {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 pb-5">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[#E2E8F0]">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1 flex items-center gap-2.5">
-            <Clock className="h-6 w-6 text-[#123B5A]" />
-            Timetable
+          <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight flex items-center gap-2.5">
+            <Clock className="h-6 w-6 text-[#123B5A] shrink-0" />
+            <span>Timetable</span>
           </h1>
-          <p className="text-sm text-slate-600 mt-1">
+          <p className="text-sm text-[#64748B] mt-1">
             Construct weekly cohort timetables, allocate faculty teaching periods, and prevent scheduling conflicts.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void fetchLiveTimetableData(true)}
+            disabled={loadingLive || isHierarchyLoading}
+            className="h-9 px-3 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loadingLive || isHierarchyLoading ? "animate-spin" : ""}`} />
+            <span>Refresh</span>
+          </Button>
+
           <Button
             variant="outline"
             size="sm"
             onClick={() => setIsPeriodModalOpen(true)}
-            className="gap-1.5 text-slate-700 hover:text-slate-900 border-slate-300"
+            className="h-9 px-3 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5"
           >
-            <Settings className="h-4 w-4 text-slate-500" />
-            Bell Schedule / Periods
+            <Settings className="h-3.5 w-3.5 text-[#64748B]" />
+            <span>Bell Schedule / Periods</span>
           </Button>
 
           <Button
             variant="outline"
             size="sm"
             onClick={() => setIsCopyModalOpen(true)}
-            disabled={!effectiveSectionId}
-            className="gap-1.5 text-slate-700 hover:text-slate-900 border-slate-300"
+            disabled={!canScheduleSlot}
+            title={!canScheduleSlot && missingRequirements.length > 0 ? `Select required fields first: ${missingRequirements.join(", ")}` : undefined}
+            className="h-9 px-3 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5"
           >
-            <Copy className="h-4 w-4 text-slate-500" />
-            Duplicate Day Schedule
+            <Copy className="h-3.5 w-3.5 text-[#64748B]" />
+            <span>Duplicate Day Schedule</span>
           </Button>
 
           <Button
+            size="sm"
             onClick={() => handleOpenAddSlot()}
-            disabled={!effectiveSectionId}
-            className="gap-2 bg-[#F5A000] hover:bg-[#F5A000]/90 text-white shadow-sm"
+            disabled={!canScheduleSlot}
+            title={!canScheduleSlot && missingRequirements.length > 0 ? `Select required fields first: ${missingRequirements.join(", ")}` : undefined}
+            className="h-9 px-3.5 rounded-lg bg-[#F5A000] hover:bg-[#D98E00] text-white text-xs font-semibold gap-1.5 shadow-xs disabled:opacity-50"
           >
-            <Plus className="h-4 w-4" />
-            Schedule Period Slot
+            <Plus className="h-3.5 w-3.5" />
+            <span>Schedule Period Slot</span>
           </Button>
         </div>
       </div>
 
-      {/* Top Academic Year, Term & View Mode Controls Bar */}
-      <Card className="border-slate-200 shadow-sm bg-white">
-        <CardContent className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Academic Year Selector */}
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-600">Academic Year:</span>
-              <select
-                value={selectedAYId}
-                onChange={(e) => setSelectedAYId(e.target.value)}
-                className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#F5A000]"
-              >
-                {academicYears.map((ay) => (
-                  <option key={ay.id} value={ay.id}>
-                    AY {ay.name} {ay.isActive ? "(Active)" : ""}
-                  </option>
-                ))}
-              </select>
+      {(activeLiveError || hierarchyError) && (
+        <div role="alert" className="flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-sm text-[#B91C1C]">
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+          <span className="flex-1">{hierarchyError || activeLiveError}</span>
+          <button
+            type="button"
+            onClick={() => void fetchLiveTimetableData(true)}
+            disabled={loadingLive || isHierarchyLoading}
+            className="text-xs font-semibold underline underline-offset-2 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {!isHierarchyLoading && !hierarchyError && !canScheduleSlot && missingRequirements.length > 0 && (
+        <div role="status" className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-900">
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-600" />
+          <span>
+            <strong>Schedule Period Slot requires:</strong> {missingRequirements.join(" • ")}.{" "}
+            {filteredSections.length === 0 && effectiveClassId
+              ? "Add a section under Academics → Classes & Sections or select another class."
+              : "Choose all required hierarchy filters below to enable period scheduling."}
+          </span>
+        </div>
+      )}
+
+      {/* Top Academic Year, Term & View Mode Single-Row Controls Bar */}
+      <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
+        <CardContent className="p-4">
+          <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:items-end gap-3 min-w-0">
+              {/* Academic Year Selector */}
+              <div className="min-w-0 lg:w-[168px] xl:w-[188px]">
+                <label htmlFor="tt-academic-year" className="block text-[11px] font-semibold text-[#475569] mb-1 leading-none">
+                  Academic Year
+                </label>
+                <select
+                  id="tt-academic-year"
+                  value={effectiveAYId}
+                  onChange={(e) => {
+                    const nextAyId = e.target.value;
+                    setSelectedAYId(nextAyId);
+                    const nextAy = hydratedAcademicYears.find((a) => a.id === nextAyId);
+                    const nextTerm = nextAy?.terms?.find((t) => t.isCurrent) || nextAy?.terms?.[0];
+                    setSelectedTermId(nextTerm?.id || "");
+                  }}
+                  disabled={isHierarchyLoading || hydratedAcademicYears.length === 0}
+                  className="h-9 w-full text-xs font-semibold bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg px-2.5 text-[#1E293B] focus:outline-none focus:ring-1 focus:ring-[#123B5A] disabled:opacity-60"
+                >
+                  {hydratedAcademicYears.length === 0 ? (
+                    <option value="">{isHierarchyLoading ? "Loading academic years..." : "No academic years configured"}</option>
+                  ) : (
+                    hydratedAcademicYears.map((ay) => (
+                      <option key={ay.id} value={ay.id}>
+                        AY {ay.name} {ay.isActive ? "(Active)" : ""}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              {/* Academic Term Selector */}
+              <div className="min-w-0 lg:w-[185px] xl:w-[210px]">
+                <label htmlFor="tt-term-select" className="block text-[11px] font-semibold text-[#475569] mb-1 leading-none">
+                  Term / Semester
+                </label>
+                <select
+                  id="tt-term-select"
+                  value={effectiveTermId}
+                  onChange={(e) => setSelectedTermId(e.target.value)}
+                  disabled={availableTerms.length === 0}
+                  title={availableTerms.length === 0 && !isHierarchyLoading ? "Full Academic Year (No terms configured)" : undefined}
+                  className="h-9 w-full text-xs font-semibold bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg px-2.5 text-[#1E293B] focus:outline-none focus:ring-1 focus:ring-[#123B5A] disabled:opacity-70"
+                >
+                  {availableTerms.length === 0 ? (
+                    <option value="">
+                      {isHierarchyLoading ? "Loading terms..." : "Full Academic Year"}
+                    </option>
+                  ) : (
+                    availableTerms.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} {t.isCurrent ? "• Current" : ""}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
             </div>
 
-            {/* Academic Term Selector */}
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-600">Term / Sem:</span>
-              <select
-                value={selectedTermId}
-                onChange={(e) => setSelectedTermId(e.target.value)}
-                className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#F5A000]"
+            {/* View Mode Switcher */}
+            <div className="shrink-0 min-w-0">
+              <span className="block text-[11px] font-semibold text-[#475569] mb-1 leading-none">
+                Workspace View
+              </span>
+              <nav
+                aria-label="Timetable view switcher"
+                className="flex flex-wrap sm:flex-nowrap items-center gap-1 bg-[#F1F5F9] p-1 rounded-lg border border-[#E2E8F0] min-h-9 lg:h-9"
               >
-                {currentAY?.terms.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name} {t.isCurrent ? "• Current" : ""}
-                  </option>
-                ))}
-              </select>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("class")}
+                  aria-current={viewMode === "class" ? "page" : undefined}
+                  className={`h-7 shrink-0 whitespace-nowrap px-2.5 xl:px-3 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+                    viewMode === "class"
+                      ? "bg-[#123B5A] text-white shadow-xs"
+                      : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
+                  }`}
+                >
+                  <Layers className="h-3.5 w-3.5 shrink-0" />
+                  <span>Class / Section Grid</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("teacher")}
+                  aria-current={viewMode === "teacher" ? "page" : undefined}
+                  className={`h-7 shrink-0 whitespace-nowrap px-2.5 xl:px-3 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+                    viewMode === "teacher"
+                      ? "bg-[#123B5A] text-white shadow-xs"
+                      : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
+                  }`}
+                >
+                  <User className="h-3.5 w-3.5 shrink-0" />
+                  <span>Faculty Workload View</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("day")}
+                  aria-current={viewMode === "day" ? "page" : undefined}
+                  className={`h-7 shrink-0 whitespace-nowrap px-2.5 xl:px-3 rounded-md text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+                    viewMode === "day"
+                      ? "bg-[#123B5A] text-white shadow-xs"
+                      : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
+                  }`}
+                >
+                  <Calendar className="h-3.5 w-3.5 shrink-0" />
+                  <span>Day-wise Master View</span>
+                </button>
+              </nav>
             </div>
-          </div>
-
-          {/* View Mode Tabs */}
-          <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl self-start lg:self-center">
-            <button
-              onClick={() => setViewMode("class")}
-              className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
-                viewMode === "class"
-                  ? "bg-white text-[#123B5A] shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              <Layers className="h-3.5 w-3.5" />
-              Class / Section Grid
-            </button>
-            <button
-              onClick={() => setViewMode("teacher")}
-              className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
-                viewMode === "teacher"
-                  ? "bg-white text-[#123B5A] shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              <User className="h-3.5 w-3.5" />
-              Faculty Workload View
-            </button>
-            <button
-              onClick={() => setViewMode("day")}
-              className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
-                viewMode === "day"
-                  ? "bg-white text-[#123B5A] shadow-xs"
-                  : "text-slate-600 hover:text-slate-900"
-              }`}
-            >
-              <Calendar className="h-3.5 w-3.5" />
-              Day-wise Master View
-            </button>
           </div>
         </CardContent>
       </Card>
 
-      {/* KPI Overview Cards */}
+      {/* 4 Interactive KPI Overview Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="border-slate-200 shadow-sm bg-white hover:border-slate-300 transition-colors">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-                Scheduled Periods
-              </p>
-              <h3 className="text-2xl font-bold text-slate-900 mt-1">{kpiStats.totalSlots}</h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">Active term sessions</p>
-            </div>
-            <div className="h-11 w-11 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
-              <Clock className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
+        <InteractiveSummaryCard
+          label="Scheduled Periods"
+          value={unavailable ? "—" : loadingLive && effectiveTimetableSlots.length === 0 ? "—" : kpiStats.totalSlots}
+          description={unavailable ? "Data unavailable" : loadingLive && effectiveTimetableSlots.length === 0 ? "Loading..." : "Active term sessions"}
+          icon={<Clock className="h-5 w-5" />}
+          accent="navy"
+          selected={selectedKpiCard === "periods"}
+          ariaLabel="Scheduled Periods. View active term period breakdown"
+          onClick={() => setSelectedKpiCard((prev) => (prev === "periods" ? null : "periods"))}
+          preventTextSelection
+        />
 
-        <Card className="border-slate-200 shadow-sm bg-white hover:border-slate-300 transition-colors">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-                Weekly Teaching Hours
-              </p>
-              <h3 className="text-2xl font-bold text-teal-600 mt-1">{kpiStats.totalHours} hrs</h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">Contact hours scheduled</p>
-            </div>
-            <div className="h-11 w-11 rounded-xl bg-teal-50 text-teal-600 flex items-center justify-center">
-              <BookOpen className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
+        <InteractiveSummaryCard
+          label="Weekly Teaching Hours"
+          value={unavailable ? "—" : loadingLive && effectiveTimetableSlots.length === 0 ? "—" : `${kpiStats.totalHours} hrs`}
+          description={unavailable ? "Data unavailable" : loadingLive && effectiveTimetableSlots.length === 0 ? "Loading..." : "Contact hours scheduled"}
+          icon={<BookOpen className="h-5 w-5" />}
+          accent="teal"
+          selected={selectedKpiCard === "hours"}
+          ariaLabel="Weekly Teaching Hours. View faculty and subject hour breakdown"
+          onClick={() => setSelectedKpiCard((prev) => (prev === "hours" ? null : "hours"))}
+          preventTextSelection
+        />
 
-        <Card className="border-slate-200 shadow-sm bg-white hover:border-slate-300 transition-colors">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-                Teaching Faculty
-              </p>
-              <h3 className="text-2xl font-bold text-indigo-600 mt-1">{kpiStats.uniqueTeachers}</h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">Assigned to timetables</p>
-            </div>
-            <div className="h-11 w-11 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-              <Users className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
+        <InteractiveSummaryCard
+          label="Teaching Faculty"
+          value={unavailable ? "—" : loadingLive && effectiveTimetableSlots.length === 0 ? "—" : kpiStats.uniqueTeachers}
+          description={unavailable ? "Data unavailable" : loadingLive && effectiveTimetableSlots.length === 0 ? "Loading..." : "Open Faculty Workload View"}
+          icon={<Users className="h-5 w-5" />}
+          accent="indigo"
+          selected={selectedKpiCard === "faculty"}
+          ariaLabel="Teaching Faculty. Open Faculty Workload View"
+          onClick={() => {
+            setSelectedKpiCard((prev) => (prev === "faculty" ? null : "faculty"));
+            setViewMode("teacher");
+          }}
+          preventTextSelection
+        />
 
-        <Card className="border-slate-200 shadow-sm bg-white hover:border-slate-300 transition-colors">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-                Venues & Labs Utilized
-              </p>
-              <h3 className="text-2xl font-bold text-amber-600 mt-1">{kpiStats.uniqueRooms}</h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">Assigned classrooms & labs</p>
-            </div>
-            <div className="h-11 w-11 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
-              <Building className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
+        <InteractiveSummaryCard
+          label="Venues & Labs Utilized"
+          value={unavailable ? "—" : loadingLive && effectiveTimetableSlots.length === 0 ? "—" : kpiStats.uniqueRooms}
+          description={unavailable ? "Data unavailable" : loadingLive && effectiveTimetableSlots.length === 0 ? "Loading..." : "Assigned classrooms & labs"}
+          icon={<Building className="h-5 w-5" />}
+          accent="amber"
+          selected={selectedKpiCard === "venues"}
+          ariaLabel="Venues & Labs Utilized. View venue utilization breakdown"
+          onClick={() => setSelectedKpiCard((prev) => (prev === "venues" ? null : "venues"))}
+          preventTextSelection
+        />
       </div>
+
+      {/* Contextual Summary Card Inspection Panels */}
+      {selectedKpiCard === "periods" && (
+        <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
+          <CardHeader className="p-4 border-b border-[#E2E8F0] flex flex-row items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-sm font-bold text-[#1E293B]">
+                Active Term Scheduled Periods by Day
+              </CardTitle>
+              <p className="text-xs text-[#64748B] mt-0.5">
+                {kpiStats.totalSlots} total sessions across {availableTerms.find((t) => t.id === effectiveTermId)?.name || "current term"}
+              </p>
+            </div>
+            <Button variant="ghost" size="sm" onClick={() => setSelectedKpiCard(null)} className="h-7 px-2 text-xs">
+              Close
+            </Button>
+          </CardHeader>
+          <CardContent className="p-4">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              {kpiStats.byDay.map((d) => (
+                <button
+                  key={d.day}
+                  type="button"
+                  onClick={() => {
+                    setSelectedDay(d.day);
+                    setViewMode("day");
+                  }}
+                  className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#123B5A] p-3 text-left transition-colors cursor-pointer"
+                >
+                  <span className="block text-[11px] font-semibold text-[#64748B] uppercase">{d.day}</span>
+                  <span className="mt-1 block text-lg font-bold text-[#123B5A]">{d.count}</span>
+                  <span className="text-[11px] text-[#64748B]">periods</span>
+                </button>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {selectedKpiCard === "hours" && (
+        <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
+          <CardHeader className="p-4 border-b border-[#E2E8F0] flex flex-row items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-sm font-bold text-[#1E293B]">
+                Weekly Teaching Hours Breakdown ({kpiStats.totalHours} hrs total)
+              </CardTitle>
+              <p className="text-xs text-[#64748B] mt-0.5">Calculated from actual scheduled faculty sessions</p>
+            </div>
+            <Button variant="ghost" size="sm" onClick={() => setSelectedKpiCard(null)} className="h-7 px-2 text-xs">
+              Close
+            </Button>
+          </CardHeader>
+          <CardContent className="p-4">
+            {kpiStats.hoursByTeacher.length === 0 ? (
+              <p className="text-xs text-[#64748B] text-center py-4">No scheduled teaching sessions found for this term.</p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {kpiStats.hoursByTeacher.map((item) => (
+                  <div
+                    key={item.teacherName}
+                    className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs"
+                  >
+                    <span className="font-semibold text-[#1E293B] truncate pr-2">{item.teacherName}</span>
+                    <span className="font-mono font-bold text-[#0F766E] shrink-0">
+                      {(item.minutes / 60).toFixed(1)} hrs ({item.periods}p)
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {selectedKpiCard === "venues" && (
+        <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
+          <CardHeader className="p-4 border-b border-[#E2E8F0] flex flex-row items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-sm font-bold text-[#1E293B]">
+                Utilized Classrooms &amp; Labs ({kpiStats.uniqueRooms})
+              </CardTitle>
+              <p className="text-xs text-[#64748B] mt-0.5">Rooms assigned to active weekly sessions</p>
+            </div>
+            <Button variant="ghost" size="sm" onClick={() => setSelectedKpiCard(null)} className="h-7 px-2 text-xs">
+              Close
+            </Button>
+          </CardHeader>
+          <CardContent className="p-4">
+            {kpiStats.venueUsage.length === 0 ? (
+              <p className="text-xs text-[#64748B] text-center py-4">No venues currently assigned to scheduled periods.</p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {kpiStats.venueUsage.map((v) => (
+                  <div
+                    key={v.room}
+                    className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs space-y-0.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-bold text-[#123B5A] truncate">{v.room}</span>
+                      <Badge variant="neutral" className="text-[10px] shrink-0">{v.periods} periods</Badge>
+                    </div>
+                    <p className="text-[11px] text-[#64748B] truncate">{v.subjects || v.classes}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {/* =========================================================================
           VIEW 1: CLASS & SECTION WEEKLY GRID
       ========================================================================= */}
       {viewMode === "class" && (
-        <div className="space-y-6">
+        <div className="space-y-5">
           {/* Class & Section Selection Toolbar */}
-          <Card className="border-slate-200 shadow-sm bg-white">
+          <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
             <CardContent className="p-4">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {/* Course Dropdown */}
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label htmlFor="tt-course-select" className="block text-xs font-semibold text-[#475569] mb-1">
                     Degree Program / Course
                   </label>
                   <select
-                    value={selectedCourseId}
-                    onChange={(e) => setSelectedCourseId(e.target.value)}
-                    className="w-full text-xs font-medium bg-slate-50 border border-slate-200 rounded-md p-2.5 text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#F5A000]"
+                    id="tt-course-select"
+                    value={effectiveCourseId}
+                    onChange={(e) => {
+                      const nextCourseId = e.target.value;
+                      setSelectedCourseId(nextCourseId);
+                      const nextClasses = hydratedClasses.filter(
+                        (c) =>
+                          (!nextCourseId || c.courseId === nextCourseId) &&
+                          (!effectiveAYId || !c.academicYearId || c.academicYearId === effectiveAYId)
+                      );
+                      const nextClassId = nextClasses[0]?.id || "";
+                      setSelectedClassId(nextClassId);
+                      const nextSecs = hydratedSections.filter((s) => s.classId === nextClassId);
+                      setSelectedSectionId(nextSecs[0]?.id || "");
+                    }}
+                    disabled={isHierarchyLoading || filteredCourses.length === 0}
+                    className="w-full h-9 text-xs font-medium bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg px-2.5 text-[#1E293B] focus:outline-none focus:ring-1 focus:ring-[#123B5A] disabled:opacity-60"
                   >
-                    {courses.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.code} — {c.name}
-                      </option>
-                    ))}
+                    {filteredCourses.length === 0 ? (
+                      <option value="">{isHierarchyLoading ? "Loading courses..." : "No courses configured"}</option>
+                    ) : (
+                      filteredCourses.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.code} — {c.name}
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
 
                 {/* Class Dropdown */}
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Class & Semester Cohort
+                  <label htmlFor="tt-class-select" className="block text-xs font-semibold text-[#475569] mb-1">
+                    Class &amp; Semester Cohort
                   </label>
                   <select
-                    value={selectedClassId}
-                    onChange={(e) => setSelectedClassId(e.target.value)}
-                    className="w-full text-xs font-medium bg-slate-50 border border-slate-200 rounded-md p-2.5 text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#F5A000]"
+                    id="tt-class-select"
+                    value={effectiveClassId}
+                    onChange={(e) => {
+                      const nextClassId = e.target.value;
+                      setSelectedClassId(nextClassId);
+                      const nextSecs = hydratedSections.filter((s) => s.classId === nextClassId);
+                      setSelectedSectionId(nextSecs[0]?.id || "");
+                    }}
+                    disabled={isHierarchyLoading || filteredClasses.length === 0}
+                    className="w-full h-9 text-xs font-medium bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg px-2.5 text-[#1E293B] focus:outline-none focus:ring-1 focus:ring-[#123B5A] disabled:opacity-60"
                   >
-                    {filteredClasses.map((cls) => (
-                      <option key={cls.id} value={cls.id}>
-                        {cls.name} ({cls.code})
-                      </option>
-                    ))}
+                    {filteredClasses.length === 0 ? (
+                      <option value="">{isHierarchyLoading ? "Loading classes..." : "No classes for selected course"}</option>
+                    ) : (
+                      filteredClasses.map((cls) => (
+                        <option key={cls.id} value={cls.id}>
+                          {cls.name} ({cls.code})
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
 
                 {/* Section Dropdown */}
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  <label htmlFor="tt-section-select" className="block text-xs font-semibold text-[#475569] mb-1">
                     Section
                   </label>
                   <select
+                    id="tt-section-select"
                     value={effectiveSectionId}
                     onChange={(e) => setSelectedSectionId(e.target.value)}
-                    className="w-full text-xs font-medium bg-slate-50 border border-slate-200 rounded-md p-2.5 text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#F5A000]"
+                    disabled={isHierarchyLoading || filteredSections.length === 0}
+                    className="w-full h-9 text-xs font-medium bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg px-2.5 text-[#1E293B] focus:outline-none focus:ring-1 focus:ring-[#123B5A] disabled:opacity-60"
                   >
-                    {filteredSections.map((sec) => (
-                      <option key={sec.id} value={sec.id}>
-                        {sec.name} ({sec.batchName})
-                      </option>
-                    ))}
+                    {filteredSections.length === 0 ? (
+                      <option value="">{isHierarchyLoading ? "Loading sections..." : "No sections for selected class"}</option>
+                    ) : (
+                      filteredSections.map((sec) => (
+                        <option key={sec.id} value={sec.id}>
+                          {sec.name}{sec.batchName ? ` (${sec.batchName})` : ""}
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
               </div>
@@ -861,13 +1404,7 @@ export default function TimetablePage() {
                       Curriculum Hours:
                     </span>
                     {classSubjects.map((sub) => {
-                      const stats = getSubjectAllocationStats(
-                        sub.id,
-                        selectedClassId,
-                        effectiveSectionId,
-                        selectedAYId,
-                        selectedTermId
-                      );
+                      const stats = computeSubjectAllocationStats(sub.id, sub.hoursPerWeek || 3);
 
                       return (
                         <span
@@ -909,12 +1446,12 @@ export default function TimetablePage() {
               </div>
 
               <div className="text-xs text-slate-400">
-                Term: {currentAY?.terms.find((t) => t.id === selectedTermId)?.name}
+                Term: {availableTerms.find((t) => t.id === effectiveTermId)?.name || "Full Academic Year"}
               </div>
             </CardHeader>
 
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
+              <table className="w-full min-w-[960px] border-collapse text-left text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200">
                     <th className="p-3 font-bold text-slate-700 w-28 text-center border-r border-slate-200 uppercase tracking-wider text-[11px]">
@@ -991,27 +1528,40 @@ export default function TimetablePage() {
                               className="p-1.5 border-r border-slate-200 align-top h-24"
                             >
                               {slot ? (
-                                <div className="h-full rounded-lg border border-slate-200 p-2 bg-white shadow-2xs hover:shadow-sm hover:border-[#123B5A] transition-all flex flex-col justify-between group">
+                                <div
+                                  className={`h-full rounded-lg border p-2 shadow-2xs hover:shadow-sm transition-all flex flex-col justify-between group ${
+                                    conflictingSlotIds.has(slot.id)
+                                      ? "border-red-300 bg-red-50/40 hover:border-red-500"
+                                      : "border-slate-200 bg-white hover:border-[#123B5A]"
+                                  }`}
+                                >
                                   <div>
                                     <div className="flex items-center justify-between gap-1 mb-1">
                                       <span className="font-mono font-bold text-[#123B5A] text-xs">
                                         {slot.subjectCode}
                                       </span>
-                                      <span
-                                        className={`px-1.5 py-0.2 rounded text-[9px] font-semibold ${
-                                          slot.subjectType === "Practical / Lab"
-                                            ? "bg-purple-100 text-purple-700"
+                                      <div className="flex items-center gap-1 shrink-0">
+                                        {conflictingSlotIds.has(slot.id) && (
+                                          <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold bg-red-100 text-red-700">
+                                            Conflict
+                                          </span>
+                                        )}
+                                        <span
+                                          className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${
+                                            slot.subjectType?.includes("Lab")
+                                              ? "bg-purple-100 text-purple-700"
+                                              : slot.subjectType === "Department Elective"
+                                              ? "bg-amber-100 text-amber-700"
+                                              : "bg-blue-100 text-blue-700"
+                                          }`}
+                                        >
+                                          {slot.subjectType?.includes("Lab")
+                                            ? "Lab"
                                             : slot.subjectType === "Department Elective"
-                                            ? "bg-amber-100 text-amber-700"
-                                            : "bg-blue-100 text-blue-700"
-                                        }`}
-                                      >
-                                        {slot.subjectType === "Practical / Lab"
-                                          ? "Lab"
-                                          : slot.subjectType === "Department Elective"
-                                          ? "Elective"
-                                          : "Theory"}
-                                      </span>
+                                            ? "Elective"
+                                            : "Theory"}
+                                        </span>
+                                      </div>
                                     </div>
                                     <h5
                                       className="font-medium text-slate-800 text-[11px] line-clamp-1"
@@ -1097,42 +1647,56 @@ export default function TimetablePage() {
           VIEW 2: FACULTY / TEACHER WORKLOAD VIEW
       ========================================================================= */}
       {viewMode === "teacher" && (
-        <div className="space-y-6">
-          <Card className="border-slate-200 shadow-sm bg-white">
+        <div className="space-y-5">
+          <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
             <CardContent className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="flex-1 max-w-md">
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="tt-teacher-select" className="block text-xs font-semibold text-[#475569] mb-1">
                   Select Faculty Member
                 </label>
                 <select
-                  value={selectedTeacherId}
+                  id="tt-teacher-select"
+                  value={effectiveTeacherId}
                   onChange={(e) => setSelectedTeacherId(e.target.value)}
-                  className="w-full text-xs font-medium bg-slate-50 border border-slate-200 rounded-md p-2.5 text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#F5A000]"
+                  disabled={effectiveStaff.length === 0}
+                  className="w-full h-9 text-xs font-medium bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg px-2.5 text-[#1E293B] focus:outline-none focus:ring-1 focus:ring-[#123B5A] disabled:opacity-60"
                 >
-                  {staff.map((st) => (
-                    <option key={st.id} value={st.id}>
-                      {st.fullName} ({st.employeeId}) — {st.designation} ({st.status})
-                    </option>
-                  ))}
+                  {effectiveStaff.length === 0 ? (
+                    <option value="">No faculty records found</option>
+                  ) : (
+                    effectiveStaff.map((st: any) => (
+                      <option key={st.id} value={st.id}>
+                        {st.fullName} ({st.employeeId}) — {st.designation} ({st.status || "Active"})
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
 
               {activeTeacher && (
-                <div className="flex flex-wrap items-center gap-4 bg-slate-50 p-3 rounded-lg border border-slate-200 text-xs">
+                <div className="flex flex-wrap items-center gap-4 bg-[#F8FAFC] p-3 rounded-lg border border-[#E2E8F0] text-xs">
                   <div>
                     <span className="text-slate-500 block text-[10px] uppercase">Department</span>
-                    <span className="font-semibold text-slate-800">{activeTeacher.departmentName}</span>
+                    <span className="font-semibold text-slate-800">
+                      {(activeTeacher as any).departmentName || (activeTeacher as any).department || "General"}
+                    </span>
                   </div>
                   <div>
                     <span className="text-slate-500 block text-[10px] uppercase">Status</span>
-                    <Badge variant={activeTeacher.status === "Active" ? "success" : "warning"}>
-                      {activeTeacher.status}
+                    <Badge variant={(activeTeacher as any).status === "Active" ? "success" : "warning"}>
+                      {(activeTeacher as any).status || "Active"}
                     </Badge>
                   </div>
                   <div>
                     <span className="text-slate-500 block text-[10px] uppercase">Weekly Load</span>
                     <span className="font-bold text-[#123B5A] text-sm">
-                      {teacherSlots.length} periods ({teacherSlots.length * 0.83 > 0 ? (teacherSlots.length * 0.83).toFixed(1) : 0} hrs)
+                      {teacherSlots.length} periods ({(
+                        teacherSlots.reduce((acc, s) => {
+                          const [sh, sm] = s.startTime.split(":").map(Number);
+                          const [eh, em] = s.endTime.split(":").map(Number);
+                          return acc + Math.max(0, eh * 60 + em - (sh * 60 + sm));
+                        }, 0) / 60
+                      ).toFixed(1)} hrs)
                     </span>
                   </div>
                 </div>
@@ -1141,21 +1705,21 @@ export default function TimetablePage() {
           </Card>
 
           {/* Teacher Schedule Table */}
-          <Card className="border-slate-200 shadow-sm bg-white overflow-hidden">
+          <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white overflow-hidden">
             <CardHeader className="p-4 border-b border-slate-100 flex flex-row items-center justify-between">
               <CardTitle className="text-base font-semibold text-slate-900 flex items-center gap-2">
-                <span>Faculty Schedule: {activeTeacher?.fullName}</span>
+                <span>Faculty Schedule: {activeTeacher?.fullName || "No faculty selected"}</span>
                 <span className="text-xs text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
                   {teacherSlots.length} active sessions
                 </span>
               </CardTitle>
               <span className="text-xs text-slate-500 font-mono">
-                Emp ID: {activeTeacher?.employeeId}
+                Emp ID: {activeTeacher?.employeeId || "—"}
               </span>
             </CardHeader>
 
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
+              <table className="w-full min-w-[840px] border-collapse text-left text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200">
                     <th className="p-3 font-bold text-slate-700 w-28 text-center border-r border-slate-200">
@@ -1241,17 +1805,18 @@ export default function TimetablePage() {
           VIEW 3: DAY-WISE MASTER VIEW
       ========================================================================= */}
       {viewMode === "day" && (
-        <div className="space-y-6">
-          <Card className="border-slate-200 shadow-sm bg-white">
+        <div className="space-y-5">
+          <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
             <CardContent className="p-4 flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-slate-700">Select Day:</span>
-                <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-[#475569]">Select Day:</span>
+                <div className="flex flex-wrap items-center gap-1">
                   {DAYS_OF_WEEK.map((day) => (
                     <button
                       key={day}
+                      type="button"
                       onClick={() => setSelectedDay(day)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                         selectedDay === day
                           ? "bg-[#123B5A] text-white shadow-xs"
                           : "bg-slate-100 text-slate-600 hover:bg-slate-200"
@@ -1270,7 +1835,7 @@ export default function TimetablePage() {
           </Card>
 
           {/* Master Daily Schedule Across All Sections */}
-          <Card className="border-slate-200 shadow-sm bg-white overflow-hidden">
+          <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white overflow-hidden">
             <CardHeader className="p-4 border-b border-slate-100">
               <CardTitle className="text-base font-semibold text-slate-900 flex items-center gap-2">
                 <span>Institution Master Schedule: {selectedDay}</span>
@@ -1278,7 +1843,7 @@ export default function TimetablePage() {
             </CardHeader>
 
             <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
+              <table className="w-full min-w-[840px] border-collapse text-left text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200">
                     <th className="p-3 font-bold text-slate-700 w-48 border-r border-slate-200">
@@ -1300,17 +1865,42 @@ export default function TimetablePage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {sections.map((sec) => {
-                    const secClass = classes.find((c) => c.id === sec.classId);
-                    const secSlots = effectiveTimetableSlots.filter(
-                      (s) =>
-                        s.sectionId === sec.id &&
-                        s.dayOfWeek === selectedDay &&
-                        (!selectedAYId || s.academicYearId === selectedAYId) &&
-                        (!selectedTermId || s.termId === selectedTermId)
-                    );
+                  {(() => {
+                    const dayViewSections = hydratedSections.filter((sec) => {
+                      const secClass = hydratedClasses.find((c) => c.id === sec.classId);
+                      if (!secClass) return true;
+                      const matchAY = !effectiveAYId || !secClass.academicYearId || secClass.academicYearId === effectiveAYId;
+                      const matchDiv =
+                        !hydratedDivisionId ||
+                        hydratedDivisionId === ALL_DIVISIONS_ID ||
+                        !secClass.divisionId ||
+                        secClass.divisionId === hydratedDivisionId;
+                      return matchAY && matchDiv;
+                    });
 
-                    return (
+                    if (dayViewSections.length === 0) {
+                      return (
+                        <tr>
+                          <td
+                            colSpan={periodConfigs.filter((p) => !p.isBreak).length + 1}
+                            className="p-8 text-center text-xs text-slate-500"
+                          >
+                            {isHierarchyLoading ? "Loading sections..." : "No sections configured for this Academic Year yet."}
+                          </td>
+                        </tr>
+                      );
+                    }
+
+                    return dayViewSections.map((sec) => {
+                      const secClass = hydratedClasses.find((c) => c.id === sec.classId);
+                      const secSlots = termSlots.filter(
+                        (s) =>
+                          s.dayOfWeek === selectedDay &&
+                          (s.sectionId === sec.id ||
+                            (!s.sectionId && (s.classId === secClass?.id || s.courseId === secClass?.courseId))),
+                      );
+
+                      return (
                       <tr key={sec.id} className="hover:bg-slate-50/40 transition-colors">
                         <td className="p-3 bg-slate-50/50 border-r border-slate-200">
                           <div className="font-bold text-slate-900">{secClass?.code} — {sec.name}</div>
@@ -1351,7 +1941,8 @@ export default function TimetablePage() {
                           })}
                       </tr>
                     );
-                  })}
+                    });
+                  })()}
                 </tbody>
               </table>
             </div>
@@ -1376,7 +1967,7 @@ export default function TimetablePage() {
                 Target: {activeClass?.name} — {activeSection?.name}
               </span>
               <span className="text-blue-700 text-[11px]">
-                Term: {currentAY?.terms.find((t) => t.id === selectedTermId)?.name}
+                Term: {availableTerms.find((t) => t.id === effectiveTermId)?.name || "Full Academic Year"}
               </span>
             </div>
             <Badge variant="teal">{slotDay}</Badge>
@@ -1461,13 +2052,7 @@ export default function TimetablePage() {
             >
               <option value="">-- Choose Subject from Class Syllabus --</option>
               {classSubjects.map((sub) => {
-                const stats = getSubjectAllocationStats(
-                  sub.id,
-                  selectedClassId,
-                  effectiveSectionId,
-                  selectedAYId,
-                  selectedTermId
-                );
+                const stats = computeSubjectAllocationStats(sub.id, sub.hoursPerWeek || 3);
                 return (
                   <option key={sub.id} value={sub.id}>
                     {sub.code} — {sub.name} ({sub.type}, {stats.scheduledHours}h/{sub.hoursPerWeek}h allocated)
@@ -1475,6 +2060,11 @@ export default function TimetablePage() {
                 );
               })}
             </select>
+            {classSubjects.length === 0 && (
+              <p className="mt-1 text-[11px] text-amber-700">
+                No subjects found for this course yet. Add subjects under Academics → Subjects to schedule periods.
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1495,6 +2085,11 @@ export default function TimetablePage() {
                   </option>
                 ))}
               </select>
+              {effectiveStaff.length === 0 && (
+                <p className="mt-1 text-[11px] text-amber-700">
+                  No faculty instructors available. Add teaching staff under Faculty / Staff Directory first.
+                </p>
+              )}
             </div>
 
             {/* Room / Venue Selector */}
@@ -1562,10 +2157,10 @@ export default function TimetablePage() {
             </Button>
             <Button
               type="submit"
-              disabled={!currentFormConflicts.canProceed}
+              disabled={!currentFormConflicts.canProceed || isSavingSlot}
               className="bg-[#F5A000] hover:bg-[#F5A000]/90 text-white"
             >
-              {editingSlot ? "Update Session" : "Confirm & Schedule"}
+              {isSavingSlot ? "Saving..." : editingSlot ? "Update Session" : "Confirm & Schedule"}
             </Button>
           </div>
         </form>
