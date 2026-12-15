@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 import { Button } from "@/components/ui/button";
@@ -21,7 +21,6 @@ import {
   MessageSquare,
   Clock,
   CheckCircle2,
-  XCircle,
   Search,
   RefreshCw,
   Send,
@@ -84,27 +83,43 @@ export default function AdminFeedbackPage() {
   const [officialResponse, setOfficialResponse] = useState<string>("");
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const fetchFeedbacks = async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
       setLoading(true);
       setFetchError(null);
-      const res = await fetch("/api/admin/feedback", { credentials: "include" });
+      const res = await fetch("/api/admin/feedback", {
+        credentials: "include",
+        signal: controller.signal,
+      });
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.success || !Array.isArray(json.data)) {
         throw new Error(json?.error || `Failed to load student grievances (HTTP ${res.status}).`);
       }
       setFeedbacks(json.data);
     } catch (err: any) {
+      if (err?.name === "AbortError") return;
       console.error("Failed to load student feedback:", err);
       setFetchError(err?.message || "Unable to load student grievances.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     fetchFeedbacks();
+    return () => {
+      abortRef.current?.abort();
+      if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    };
   }, []);
 
   const handleOpenReview = (item: StudentFeedbackItem) => {
@@ -112,15 +127,17 @@ export default function AdminFeedbackPage() {
     setNewStatus(item.status || "RESOLVED");
     setOfficialResponse(item.response || "");
     setSaveSuccess(false);
+    setSaveError(null);
     setIsModalOpen(true);
   };
 
   const handleSaveResponse = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedItem) return;
+    if (!selectedItem || isSaving) return;
 
     try {
       setIsSaving(true);
+      setSaveError(null);
       const res = await fetch("/api/admin/feedback", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -132,22 +149,21 @@ export default function AdminFeedbackPage() {
         }),
       });
 
-      const json = await res.json();
-      if (json.success) {
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
         setSaveSuccess(true);
-        // Refresh local list
         await fetchFeedbacks();
-        setTimeout(() => {
+        closeTimerRef.current = setTimeout(() => {
           setIsModalOpen(false);
           setSelectedItem(null);
           setSaveSuccess(false);
-        }, 600);
+        }, 500);
       } else {
-        alert(json.error || "Failed to update feedback status.");
+        setSaveError(json?.error || "Failed to update feedback status.");
       }
     } catch (err: any) {
       console.error(err);
-      alert(err.message || "Network error while saving response.");
+      setSaveError(err?.message || "Network error while saving response.");
     } finally {
       setIsSaving(false);
     }
@@ -389,6 +405,8 @@ export default function AdminFeedbackPage() {
                     </div>
                   </TableCell>
                 </TableRow>
+              ) : fetchError ? (
+                <TableEmpty colSpan={7} message="Unable to display student grievances until connection is restored." />
               ) : filteredFeedbacks.length === 0 ? (
                 <TableEmpty colSpan={7} message="No student grievances found matching current filters." />
               ) : (
@@ -402,7 +420,18 @@ export default function AdminFeedbackPage() {
                   const deptName = item.student?.currentDepartment?.name || item.student?.currentDepartment?.code;
 
                   return (
-                    <TableRow key={item.id} className="hover:bg-[#F8FAFC]/80 transition-colors">
+                    <TableRow
+                      key={item.id}
+                      tabIndex={0}
+                      onClick={() => handleOpenReview(item)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          handleOpenReview(item);
+                        }
+                      }}
+                      className="cursor-pointer hover:bg-[#F8FAFC]/80 transition-colors focus-visible:outline-none focus-visible:bg-[#F1F5F9]"
+                    >
                       {/* Date */}
                       <TableCell className="text-xs text-[#64748B] whitespace-nowrap font-medium">
                         {new Date(item.submittedAt).toLocaleDateString("en-US", {
@@ -586,15 +615,21 @@ export default function AdminFeedbackPage() {
           }
         >
           <div className="space-y-4 py-1">
+            {saveError && (
+              <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-[6px] text-xs text-red-800 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                <span>{saveError}</span>
+              </div>
+            )}
             {saveSuccess && (
-              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800 flex items-center gap-2">
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-[6px] text-xs text-emerald-800 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 text-[#16A34A] shrink-0" />
                 <span>Response dispatched and grievance status updated successfully.</span>
               </div>
             )}
 
             {/* Student & Submission Info Banner */}
-            <div className="p-3.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl space-y-2">
+            <div className="p-3.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-[6px] space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2">
                 <div className="flex items-center gap-2">
                   <User className="w-4 h-4 text-[#123B5A]" />
@@ -643,7 +678,7 @@ export default function AdminFeedbackPage() {
               <label className="text-xs font-bold text-[#1E293B] block uppercase tracking-wider">
                 Grievance Subject & Message
               </label>
-              <div className="p-3 bg-white border border-[#E2E8F0] rounded-lg space-y-1 shadow-2xs">
+              <div className="p-3 bg-white border border-[#E2E8F0] rounded-[6px] space-y-1 shadow-2xs">
                 <h4 className="font-bold text-xs text-[#1E293B]">
                   {selectedItem.subject}
                 </h4>
@@ -668,8 +703,9 @@ export default function AdminFeedbackPage() {
                   <button
                     key={s.value}
                     type="button"
+                    data-button-style="preserve"
                     onClick={() => setNewStatus(s.value)}
-                    className={`py-2 px-3 text-xs font-semibold rounded-lg border text-center transition-all ${
+                    className={`py-2 px-3 text-xs font-semibold rounded-[6px] border text-center transition-all cursor-pointer ${
                       newStatus === s.value
                         ? `${s.color} ring-2 ring-offset-1 ring-[#123B5A]`
                         : "border-[#E2E8F0] bg-white text-[#64748B] hover:bg-slate-50"
@@ -691,7 +727,7 @@ export default function AdminFeedbackPage() {
                 value={officialResponse}
                 onChange={(e) => setOfficialResponse(e.target.value)}
                 placeholder="Write the official administrative response. This will be visible to the student in their portal..."
-                className="w-full px-3.5 py-2.5 text-xs border border-[#CBD5E1] rounded-lg focus:outline-hidden focus:ring-2 focus:ring-[#123B5A] bg-white leading-relaxed"
+                className="w-full px-3.5 py-2.5 text-xs border border-[#CBD5E1] rounded-[6px] focus:outline-hidden focus:ring-2 focus:ring-[#123B5A] bg-white leading-relaxed"
               />
               <p className="text-[11px] text-[#64748B]">
                 This response will be published to the student&apos;s Feedback & Official Responses ledger.

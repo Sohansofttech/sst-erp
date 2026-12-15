@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
@@ -61,14 +61,21 @@ export default function EventsResourcesPage() {
   const [hostTeacher, setHostTeacher] = useState("");
   const [faculty, setFaculty] = useState<any[]>([]);
   const [bookingStatusFilter, setBookingStatusFilter] = useState<BookingStatusFilter>("ALL");
+  const [selectedEvent, setSelectedEvent] = useState<any | null>(null);
+  const [selectedBooking, setSelectedBooking] = useState<any | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const fetchData = async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
       setLoading(true);
       setFetchError(null);
       const [eventsRes, staffRes] = await Promise.all([
-        fetch("/api/admin/events", { credentials: "include" }),
-        fetch("/api/admin/staff", { credentials: "include" }).catch(() => null),
+        fetch("/api/admin/events", { credentials: "include", signal: controller.signal }),
+        fetch("/api/admin/staff", { credentials: "include", signal: controller.signal }).catch(() => null),
       ]);
 
       const json = await eventsRes.json().catch(() => null);
@@ -88,15 +95,21 @@ export default function EventsResourcesPage() {
         }
       }
     } catch (err: any) {
+      if (err?.name === "AbortError") return;
       console.warn("Failed to load events:", err);
       setFetchError(err?.message || "Unable to load events and resource reservations.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     fetchData();
+    return () => {
+      abortRef.current?.abort();
+    };
   }, []);
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -106,6 +119,7 @@ export default function EventsResourcesPage() {
     try {
       setIsSubmittingEvent(true);
       setActionFeedback(null);
+      setModalError(null);
       const res = await fetch("/api/admin/events", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -132,10 +146,10 @@ export default function EventsResourcesPage() {
         setActionFeedback({ type: "success", message: "Campus event scheduled successfully." });
         await fetchData();
       } else {
-        setActionFeedback({ type: "error", message: data?.error || "Event scheduling failed." });
+        setModalError(data?.error || "Event scheduling failed.");
       }
     } catch (err: any) {
-      setActionFeedback({ type: "error", message: err?.message || "Network error while creating event." });
+      setModalError(err?.message || "Network error while creating event.");
     } finally {
       setIsSubmittingEvent(false);
     }
@@ -246,7 +260,10 @@ export default function EventsResourcesPage() {
             variant="primary"
             size="sm"
             leftIcon={<Plus className="w-4 h-4" />}
-            onClick={() => setIsModalOpen(true)}
+            onClick={() => {
+              setModalError(null);
+              setIsModalOpen(true);
+            }}
             className="rounded-[6px]"
           >
             Create Event
@@ -411,7 +428,18 @@ export default function EventsResourcesPage() {
                   <TableEmpty colSpan={6} message="No campus events scheduled." />
                 ) : (
                   events.map((e) => (
-                    <TableRow key={e.id} className="hover:bg-[#F8FAFC]">
+                    <TableRow
+                      key={e.id}
+                      tabIndex={0}
+                      onClick={() => setSelectedEvent(e)}
+                      onKeyDown={(ev) => {
+                        if (ev.key === "Enter" || ev.key === " ") {
+                          ev.preventDefault();
+                          setSelectedEvent(e);
+                        }
+                      }}
+                      className="cursor-pointer hover:bg-[#F8FAFC] focus-visible:outline-none focus-visible:bg-[#F1F5F9]"
+                    >
                       <TableCell className="text-xs font-bold text-[#123B5A]">
                         <span>{e.title}</span>
                         {e.description && (
@@ -515,7 +543,18 @@ export default function EventsResourcesPage() {
                     <TableEmpty colSpan={6} message="No resource bookings match the selected status filter." />
                   ) : (
                     filteredBookings.map((b) => (
-                      <TableRow key={b.id} className="hover:bg-[#F8FAFC]">
+                      <TableRow
+                        key={b.id}
+                        tabIndex={0}
+                        onClick={() => setSelectedBooking(b)}
+                        onKeyDown={(ev) => {
+                          if (ev.key === "Enter" || ev.key === " ") {
+                            ev.preventDefault();
+                            setSelectedBooking(b);
+                          }
+                        }}
+                        className="cursor-pointer hover:bg-[#F8FAFC] focus-visible:outline-none focus-visible:bg-[#F1F5F9]"
+                      >
                         <TableCell className="text-xs font-semibold text-[#1E293B]">
                           {b.student?.fullName || "Student"}
                           {b.student?.rollNumber && (
@@ -548,7 +587,7 @@ export default function EventsResourcesPage() {
                             {b.status}
                           </Badge>
                         </TableCell>
-                        <TableCell className="text-right whitespace-nowrap">
+                        <TableCell className="text-right whitespace-nowrap" onClick={(ev) => ev.stopPropagation()}>
                           {b.status === "PENDING" ? (
                             <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                               <Button
@@ -627,7 +666,22 @@ export default function EventsResourcesPage() {
                     />
                   ) : (
                     uniqueVenues.map((v) => (
-                      <TableRow key={v.name} className="hover:bg-[#F8FAFC]">
+                      <TableRow
+                        key={v.name}
+                        tabIndex={0}
+                        onClick={() => {
+                          setBookingStatusFilter("ALL");
+                          setActiveTab(v.bookingCount > 0 ? "bookings" : "events");
+                        }}
+                        onKeyDown={(ev) => {
+                          if (ev.key === "Enter" || ev.key === " ") {
+                            ev.preventDefault();
+                            setBookingStatusFilter("ALL");
+                            setActiveTab(v.bookingCount > 0 ? "bookings" : "events");
+                          }
+                        }}
+                        className="cursor-pointer hover:bg-[#F8FAFC] focus-visible:outline-none focus-visible:bg-[#F1F5F9]"
+                      >
                         <TableCell className="text-xs font-bold text-[#123B5A]">
                           <div className="flex items-center gap-1.5">
                             <MapPin className="w-3.5 h-3.5 text-[#F5A000] shrink-0" />
@@ -649,7 +703,8 @@ export default function EventsResourcesPage() {
                               variant="outline"
                               size="sm"
                               className="rounded-[6px] text-xs"
-                              onClick={() => {
+                              onClick={(ev) => {
+                                ev.stopPropagation();
                                 setBookingStatusFilter("PENDING");
                                 setActiveTab("bookings");
                               }}
@@ -671,8 +726,20 @@ export default function EventsResourcesPage() {
       )}
 
       {/* Create Event Modal */}
-      <Modal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} title="Create Campus Event">
+      <Modal
+        isOpen={isModalOpen}
+        onClose={() => {
+          setModalError(null);
+          setIsModalOpen(false);
+        }}
+        title="Create Campus Event"
+      >
         <form onSubmit={handleCreate} className="space-y-4">
+          {modalError && (
+            <div role="alert" className="rounded-[6px] border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+              {modalError}
+            </div>
+          )}
           <div>
             <label className="text-xs font-semibold text-[#1E293B] block mb-1">Event Title *</label>
             <Input
@@ -759,6 +826,120 @@ export default function EventsResourcesPage() {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Event Detail Modal */}
+      <Modal
+        isOpen={Boolean(selectedEvent)}
+        onClose={() => setSelectedEvent(null)}
+        title={selectedEvent?.title || "Event Details"}
+      >
+        {selectedEvent && (
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+              <div>
+                <span className="text-[#64748B] block">Category</span>
+                <span className="font-semibold text-[#123B5A]">{selectedEvent.category || "—"}</span>
+              </div>
+              <div>
+                <span className="text-[#64748B] block">Event Date</span>
+                <span className="font-medium text-[#1E293B]">
+                  {selectedEvent.eventDate ? new Date(selectedEvent.eventDate).toLocaleDateString() : "—"}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#64748B] block">Venue</span>
+                <span className="font-medium text-[#1E293B]">{selectedEvent.venue || "—"}</span>
+              </div>
+              <div>
+                <span className="text-[#64748B] block">Organizer</span>
+                <span className="font-medium text-[#1E293B]">{selectedEvent.organizer || "—"}</span>
+              </div>
+              <div className="sm:col-span-2">
+                <span className="text-[#64748B] block">Host Faculty</span>
+                <span className="font-medium text-[#1E293B]">
+                  {selectedEvent.hostTeacher?.user?.fullName || selectedEvent.hostTeacher?.fullName || "Unassigned"}
+                </span>
+              </div>
+            </div>
+            <div>
+              <span className="font-semibold text-[#1E293B] block mb-1">Description</span>
+              <p className="rounded-[6px] border border-[#E2E8F0] bg-white p-3 text-[#475569] whitespace-pre-wrap">
+                {selectedEvent.description || "No description provided."}
+              </p>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Booking Detail Modal */}
+      <Modal
+        isOpen={Boolean(selectedBooking)}
+        onClose={() => setSelectedBooking(null)}
+        title="Resource Reservation Details"
+      >
+        {selectedBooking && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+              <div>
+                <span className="text-[#64748B] block">Resource</span>
+                <span className="font-semibold text-[#123B5A]">{selectedBooking.resourceName || "—"}</span>
+              </div>
+              <div>
+                <span className="text-[#64748B] block">Status</span>
+                <span className="font-semibold text-[#1E293B]">{selectedBooking.status || "—"}</span>
+              </div>
+              <div>
+                <span className="text-[#64748B] block">Student</span>
+                <span className="font-medium text-[#1E293B]">
+                  {selectedBooking.student?.fullName || "Student"}{" "}
+                  {selectedBooking.student?.rollNumber ? `(${selectedBooking.student.rollNumber})` : ""}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#64748B] block">Date &amp; Slot</span>
+                <span className="font-medium text-[#1E293B]">
+                  {selectedBooking.bookingDate ? new Date(selectedBooking.bookingDate).toLocaleDateString() : "—"}
+                  {selectedBooking.timeSlot ? ` • ${selectedBooking.timeSlot}` : ""}
+                </span>
+              </div>
+            </div>
+            <div>
+              <span className="font-semibold text-[#1E293B] block mb-1">Purpose</span>
+              <p className="rounded-[6px] border border-[#E2E8F0] bg-white p-3 text-[#475569] whitespace-pre-wrap">
+                {selectedBooking.purpose || "No purpose specified."}
+              </p>
+            </div>
+            {selectedBooking.status === "PENDING" && (
+              <div className="flex justify-end gap-2 pt-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="rounded-[6px] text-[#DC2626]"
+                  disabled={updatingBookingId === selectedBooking.id}
+                  onClick={async () => {
+                    await handleUpdateBookingStatus(selectedBooking.id, "REJECTED");
+                    setSelectedBooking(null);
+                  }}
+                >
+                  Reject
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="rounded-[6px]"
+                  disabled={updatingBookingId === selectedBooking.id}
+                  onClick={async () => {
+                    await handleUpdateBookingStatus(selectedBooking.id, "APPROVED");
+                    setSelectedBooking(null);
+                  }}
+                >
+                  Approve
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
       </Modal>
     </div>
   );

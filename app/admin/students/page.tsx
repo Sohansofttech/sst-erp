@@ -75,6 +75,12 @@ export default function StudentsPage() {
 
   // Search, Filters & Sorting
   const [searchQuery, setSearchQuery] = useState("");
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const qParam = new URLSearchParams(window.location.search).get("search");
+      if (qParam) setSearchQuery(qParam);
+    }
+  }, []);
   const debouncedSearchQuery = useDebounce(searchQuery, 300);
   const [ayFilter, setAyFilter] = useState("ALL");
   const [deptFilter, setDeptFilter] = useState("ALL");
@@ -613,87 +619,40 @@ export default function StudentsPage() {
         const genRoll = rollNumber.trim() || `26${deptPrefix}${String(nextIdx).padStart(3, "0")}`;
         const genAdm = admissionNumber.trim() || `ADM-2026-${String(nextIdx + 100).padStart(4, "0")}`;
 
-        let createdServerStudent: any = null;
-        try {
-          const res = await fetch("/api/admin/students", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              fullName: `${firstName.trim()} ${lastName.trim()}`,
-              email: email.trim(),
-              rollNumber: genRoll,
-              admissionNumber: genAdm,
-              phone: phone.trim(),
-              gender,
-              dateOfBirth: dob,
-              courseId: selectedCourseId || undefined,
-              academicYearId: selectedAYId || undefined,
-              classId: selectedClassId || undefined,
-              sectionId: selectedSectionId || undefined,
-              departmentId: selectedDeptId || undefined,
-              bloodGroup,
-              category,
-              addressLine: addressLine.trim() || undefined,
-              city: city.trim() || undefined,
-              state: state.trim() || undefined,
-              postalCode: postalCode.trim() || undefined,
-              admissionDate: admissionDate || undefined,
-              batch: batch || undefined,
-              status: status || undefined,
-            }),
-          });
-          const json = await res.json();
-          if (res.ok && json.success) {
-            createdServerStudent = json.data;
-          } else {
-            throw new Error(json.error || "Failed to create student on server.");
-          }
-        } catch (apiErr: any) {
-          throw new Error(apiErr.message || "Failed to save student.");
+        const res = await fetch("/api/admin/students", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify({
+            fullName: `${firstName.trim()} ${lastName.trim()}`,
+            email: email.trim(),
+            rollNumber: genRoll,
+            admissionNumber: genAdm,
+            phone: phone.trim(),
+            gender,
+            dateOfBirth: dob,
+            courseId: selectedCourseId || undefined,
+            academicYearId: selectedAYId || undefined,
+            classId: selectedClassId || undefined,
+            sectionId: selectedSectionId || undefined,
+            departmentId: selectedDeptId || undefined,
+            bloodGroup,
+            category,
+            addressLine: addressLine.trim() || undefined,
+            city: city.trim() || undefined,
+            state: state.trim() || undefined,
+            postalCode: postalCode.trim() || undefined,
+            admissionDate: admissionDate || undefined,
+            batch: batch || undefined,
+            status: status || undefined,
+          }),
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success) {
+          throw new Error(json?.error || "Failed to create student on server.");
         }
 
-        const realStudentId = createdServerStudent?.id || `STU-2026-${String(nextIdx).padStart(3, "0")}`;
-        const realUserId = createdServerStudent?.user?.id || createdServerStudent?.userId;
-
-        addStudent({
-          studentId: realStudentId,
-          admissionNumber: genAdm,
-          rollNumber: genRoll,
-          firstName: firstName.trim(),
-          lastName: lastName.trim(),
-          fullName: `${firstName.trim()} ${lastName.trim()}`,
-          dob,
-          gender,
-          bloodGroup,
-          category,
-          email: email.trim(),
-          institutionalEmail: `${firstName.toLowerCase()}.${genRoll.toLowerCase()}@sst.edu.in`,
-          phone: phone.trim(),
-          addressLine: addressLine.trim(),
-          city: city.trim(),
-          state: state.trim(),
-          postalCode: postalCode.trim(),
-          academicYearId: selectedAYId,
-          academicYearName: ayObj?.name || "2026-2027",
-          departmentId: selectedDeptId,
-          departmentName: deptObj?.name || "Department",
-          courseId: selectedCourseId,
-          courseName: courseObj?.name || "Course",
-          classId: selectedClassId,
-          className: classObj?.name || "Class",
-          sectionId: selectedSectionId,
-          sectionName: secObj?.name || "Section A",
-          batch,
-          admissionDate,
-          status,
-          guardianIds: [],
-          portalUserId: realUserId,
-          portalStatus: "PENDING_SETUP",
-          portalAccess: false,
-          portalEmail: email.trim(),
-        });
-
-        // Sync with API so any server-derived status is up to date
+        await refreshStudents();
         loadStudentsFromApi();
       }
 
@@ -1156,7 +1115,18 @@ export default function StudentsPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {paginatedStudents.length === 0 ? (
+              {isStudentsLoading && students.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={7} className="text-center py-8 text-xs text-slate-500">
+                    Loading student directory...
+                  </TableCell>
+                </TableRow>
+              ) : studentsError ? (
+                <TableEmpty
+                  colSpan={7}
+                  message={studentsError || "Unable to load student records."}
+                />
+              ) : paginatedStudents.length === 0 ? (
                 <TableEmpty
                   colSpan={7}
                   message="No students found matching your search and filter criteria."
@@ -1188,9 +1158,14 @@ export default function StudentsPage() {
                     <TableRow key={stu.id}>
                       {/* Prefer admission number; fall back to student ID, then roll number. */}
                       <TableCell>
-                        <span className="font-mono text-xs font-bold text-[#123B5A] bg-[#EFF6FF] px-2 py-0.5 rounded border border-[#BFDBFE] whitespace-nowrap inline-block">
+                        <button
+                          type="button"
+                          data-button-style="preserve"
+                          onClick={() => handleOpenProfile(stu)}
+                          className="font-mono text-xs font-bold text-[#123B5A] bg-[#EFF6FF] hover:bg-sky-100 px-2 py-0.5 rounded-[6px] border border-[#BFDBFE] whitespace-nowrap inline-block cursor-pointer"
+                        >
                           {stu.admissionNumber?.trim() || stu.studentId?.trim() || stu.rollNumber?.trim() || "—"}
-                        </span>
+                        </button>
                         <span className="text-[10px] text-[#94A3B8] block whitespace-nowrap">Admitted: {stu.admissionDate}</span>
                       </TableCell>
 
@@ -1202,9 +1177,14 @@ export default function StudentsPage() {
                             {stu.lastName[0]}
                           </div>
                           <div>
-                            <span className="font-semibold text-[#1E293B] block">
+                            <button
+                              type="button"
+                              data-button-style="preserve"
+                              onClick={() => handleOpenProfile(stu)}
+                              className="font-semibold text-[#1E293B] hover:text-[#123B5A] hover:underline block text-left cursor-pointer"
+                            >
                               {stu.fullName}
-                            </span>
+                            </button>
                             <span className="text-[11px] text-[#64748B] block truncate max-w-[180px]">
                               {stu.email}
                             </span>

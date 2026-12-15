@@ -231,7 +231,9 @@ export async function recordAuditLog(
 export async function getDashboardMetrics(
   institutionId: string,
   correlationId = crypto.randomUUID(),
+  divisionId?: string,
 ) {
+  const scopedDivisionId = divisionId && isValidUuid(divisionId) ? divisionId : null;
   try {
     // 1. Real Student Counts (raw SQL avoids Prisma StudentStatus enum casting error)
     // 1. Run independent metrics queries concurrently via Promise.allSettled
@@ -254,7 +256,14 @@ export async function getDashboardMetrics(
       auditRes,
       subRes,
     ] = await Promise.allSettled([
-      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.students", "database_client_call", () => db.$queryRaw`
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.students", "database_client_call", () => scopedDivisionId ? db.$queryRaw`
+        SELECT COUNT(*)::int as count,
+               COUNT(*) FILTER (WHERE status = 'ACTIVE' OR status IS NULL)::int as active_count,
+               COUNT(*) FILTER (WHERE "createdAt" >= NOW() - INTERVAL '30 days')::int as current_term_count,
+               COUNT(*) FILTER (WHERE "createdAt" < NOW() - INTERVAL '30 days')::int as prior_term_count
+        FROM students
+        WHERE "institutionId" = ${institutionId} AND "currentDivisionId"::text = ${scopedDivisionId}
+      ` : db.$queryRaw`
         SELECT COUNT(*)::int as count,
                COUNT(*) FILTER (WHERE status = 'ACTIVE' OR status IS NULL)::int as active_count,
                COUNT(*) FILTER (WHERE "createdAt" >= NOW() - INTERVAL '30 days')::int as current_term_count,
@@ -268,7 +277,11 @@ export async function getDashboardMetrics(
         WHERE "institutionId" = ${institutionId}
           AND role IN ('TEACHER', 'ADMIN', 'STAFF')
       `),
-      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.courses", "database_client_call", () => db.$queryRaw`
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.courses", "database_client_call", () => scopedDivisionId ? db.$queryRaw`
+        SELECT COUNT(*)::int as count
+        FROM courses
+        WHERE "institutionId" = ${institutionId} AND "divisionId"::text = ${scopedDivisionId}
+      ` : db.$queryRaw`
         SELECT COUNT(*)::int as count
         FROM courses
         WHERE "institutionId" = ${institutionId}
@@ -286,17 +299,37 @@ export async function getDashboardMetrics(
         FROM admission_applications
         WHERE "institutionId" = ${institutionId} AND status = 'SUBMITTED'
       `),
-      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_payments", "database_client_call", () => db.$queryRaw`
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_payments", "database_client_call", () => scopedDivisionId ? db.$queryRaw`
+        SELECT COALESCE(SUM(fp.amount), 0)::float as total
+        FROM fee_payments fp
+        INNER JOIN fee_invoices fi ON fp."feeInvoiceId" = fi.id
+        WHERE fp."institutionId" = ${institutionId} AND fp.status = 'SUCCESS'
+          AND (fi."divisionId"::text = ${scopedDivisionId} OR fi."studentId" IN (SELECT id FROM students WHERE "institutionId" = ${institutionId} AND "currentDivisionId"::text = ${scopedDivisionId}))
+      ` : db.$queryRaw`
         SELECT COALESCE(SUM(amount), 0)::float as total
         FROM fee_payments
         WHERE "institutionId" = ${institutionId} AND status = 'SUCCESS'
       `),
-      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_invoice_total", "database_client_call", () => db.$queryRaw`
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_invoice_total", "database_client_call", () => scopedDivisionId ? db.$queryRaw`
+        SELECT COALESCE(SUM("paidAmount"), 0)::float as total_paid
+        FROM fee_invoices
+        WHERE "institutionId" = ${institutionId}
+          AND ("divisionId"::text = ${scopedDivisionId} OR "studentId" IN (SELECT id FROM students WHERE "institutionId" = ${institutionId} AND "currentDivisionId"::text = ${scopedDivisionId}))
+      ` : db.$queryRaw`
         SELECT COALESCE(SUM("paidAmount"), 0)::float as total_paid
         FROM fee_invoices
         WHERE "institutionId" = ${institutionId}
       `),
-      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_invoice_breakdown", "database_client_call", () => db.$queryRaw`
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_invoice_breakdown", "database_client_call", () => scopedDivisionId ? db.$queryRaw`
+        SELECT
+          COALESCE(SUM("totalAmount"), 0)::float as total_invoiced,
+          COALESCE(SUM("paidAmount"), 0)::float as total_collected,
+          COALESCE(SUM("outstandingAmount") FILTER (WHERE status = 'UNPAID' OR status = 'PARTIAL' OR (status != 'PAID' AND "dueDate" >= NOW())), 0)::float as pending_due,
+          COALESCE(SUM("outstandingAmount") FILTER (WHERE status = 'OVERDUE' OR (status != 'PAID' AND "dueDate" < NOW())), 0)::float as overdue_due
+        FROM fee_invoices
+        WHERE "institutionId" = ${institutionId}
+          AND ("divisionId"::text = ${scopedDivisionId} OR "studentId" IN (SELECT id FROM students WHERE "institutionId" = ${institutionId} AND "currentDivisionId"::text = ${scopedDivisionId}))
+      ` : db.$queryRaw`
         SELECT
           COALESCE(SUM("totalAmount"), 0)::float as total_invoiced,
           COALESCE(SUM("paidAmount"), 0)::float as total_collected,
@@ -305,7 +338,19 @@ export async function getDashboardMetrics(
         FROM fee_invoices
         WHERE "institutionId" = ${institutionId}
       `),
-      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.attendance", "database_client_call", () => db.$queryRaw`
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.attendance", "database_client_call", () => scopedDivisionId ? db.$queryRaw`
+        SELECT COUNT(*)::int as total_records,
+               COUNT(*) FILTER (WHERE UPPER(status) IN ('PRESENT', 'LATE', 'ON_DUTY', 'HALF_DAY', 'ABSENT'))::int as countable,
+               (
+                 COUNT(*) FILTER (WHERE UPPER(status) IN ('PRESENT', 'LATE', 'ON_DUTY')) +
+                 0.5 * COUNT(*) FILTER (WHERE UPPER(status) = 'HALF_DAY')
+               )::float as attended_credits,
+               COUNT(*) FILTER (WHERE UPPER(status) = 'ABSENT')::int as absent_count,
+               COUNT(*) FILTER (WHERE UPPER(status) IN ('EXCUSED', 'ON_LEAVE'))::int as excused_count
+        FROM attendance_records
+        WHERE "institutionId" = ${institutionId}
+          AND "studentId" IN (SELECT id FROM students WHERE "institutionId" = ${institutionId} AND "currentDivisionId"::text = ${scopedDivisionId})
+      ` : db.$queryRaw`
         SELECT COUNT(*)::int as total_records,
                COUNT(*) FILTER (WHERE UPPER(status) IN ('PRESENT', 'LATE', 'ON_DUTY', 'HALF_DAY', 'ABSENT'))::int as countable,
                (
@@ -12121,6 +12166,11 @@ export async function getAuditLogs(institutionId: string, take = 50, page = 1) {
         action,
         "entityType" as "tableName",
         "entityId" as "recordId",
+        "actorUserId"::text as "actorUserId",
+        "userId"::text as "userId",
+        "oldValuesJson",
+        "newValuesJson",
+        "ipAddress",
         "createdAt"
       FROM audit_logs
       WHERE "institutionId"::text = ${institutionId}
@@ -12130,6 +12180,11 @@ export async function getAuditLogs(institutionId: string, take = 50, page = 1) {
         action,
         entity as "tableName",
         "entityId" as "recordId",
+        NULL::text as "actorUserId",
+        NULL::text as "userId",
+        NULL::text as "oldValuesJson",
+        NULL::text as "newValuesJson",
+        NULL::text as "ipAddress",
         "createdAt"
       FROM "AuditLog"
       WHERE "institutionId"::text = ${institutionId}
@@ -12139,17 +12194,51 @@ export async function getAuditLogs(institutionId: string, take = 50, page = 1) {
     `;
 
     if (rawList && Array.isArray(rawList)) {
-      return rawList.map((r: any) => ({
-        id: r.id,
-        action: r.action,
-        tableName: r.tableName || "general",
-        recordId: r.recordId || r.id,
-        entity: r.tableName,
-        entityType: r.tableName,
-        entityId: r.recordId,
-        createdAt: r.createdAt,
-        user: { fullName: "Administrator", role: "ADMIN", email: "" },
-      }));
+      const actorIds = Array.from(
+        new Set(
+          rawList
+            .flatMap((r: any) => [r.actorUserId, r.userId])
+            .filter((v: unknown): v is string => typeof v === "string" && v.length > 0)
+        )
+      );
+      const users =
+        actorIds.length > 0
+          ? await db.user
+              .findMany({
+                where: { id: { in: actorIds }, institutionId },
+                select: { id: true, fullName: true, name: true, email: true, role: true },
+              })
+              .catch(() => [])
+          : [];
+      const userMap = new Map(users.map((u) => [u.id, u]));
+
+      return rawList.map((r: any) => {
+        const effectiveUserId = r.actorUserId || r.userId || null;
+        const matchedUser = effectiveUserId ? userMap.get(effectiveUserId) : undefined;
+        return {
+          id: r.id,
+          action: r.action,
+          tableName: r.tableName || "general",
+          recordId: r.recordId || r.id,
+          entity: r.tableName,
+          entityType: r.tableName,
+          entityId: r.recordId,
+          userId: effectiveUserId,
+          ipAddress: r.ipAddress || null,
+          oldValuesJson: r.oldValuesJson || null,
+          newValuesJson: r.newValuesJson || null,
+          createdAt: r.createdAt,
+          user: matchedUser
+            ? {
+                fullName: matchedUser.fullName || matchedUser.name || matchedUser.email || "Staff User",
+                role: matchedUser.role || "USER",
+                email: matchedUser.email || "",
+              }
+            : effectiveUserId
+            ? { fullName: `User ${effectiveUserId.slice(0, 8)}`, role: "USER", email: "" }
+            : { fullName: "System", role: "SYSTEM", email: "" },
+        };
+      });
     }
     return [];
   } catch (err: any) {
@@ -12375,6 +12464,9 @@ export async function getStudentFeedbacks(institutionId: string, status?: string
             admissionNumber: true,
             email: true,
             phone: true,
+            currentDepartment: { select: { name: true, code: true } },
+            currentCourse: { select: { name: true, code: true } },
+            currentClass: { select: { name: true } },
             user: {
               select: {
                 name: true,

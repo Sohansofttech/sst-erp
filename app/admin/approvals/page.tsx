@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { PageHeader, Tabs, TabsList, TabsTrigger } from "@/components/shared";
 import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
@@ -163,36 +163,53 @@ export default function ApprovalsPage() {
     id: string;
     status: "APPROVED" | "REJECTED";
     remarks: string;
+    submitting?: boolean;
+    error?: string | null;
   }>({
     isOpen: false,
     id: "",
     status: "APPROVED",
     remarks: "",
+    submitting: false,
+    error: null,
   });
+  const [selectedRequestDetail, setSelectedRequestDetail] = useState<any | null>(null);
+  const requestsAbortRef = useRef<AbortController | null>(null);
+  const importedAbortRef = useRef<AbortController | null>(null);
 
 
   // Fetch approvals
-  const fetchRequests = async () => {
+  const fetchRequests = useCallback(async () => {
+    requestsAbortRef.current?.abort();
+    const controller = new AbortController();
+    requestsAbortRef.current = controller;
     try {
       setLoadingApprovals(true);
       setApprovalsError(null);
-      const res = await fetch("/api/admin/approvals", { credentials: "include" });
+      const res = await fetch("/api/admin/approvals", {
+        credentials: "include",
+        signal: controller.signal,
+      });
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.success || !Array.isArray(json.data)) {
         throw new Error(json?.error || `Failed to load approval requests (HTTP ${res.status}).`);
       }
       setRequests(json.data);
     } catch (err: any) {
+      if (err?.name === "AbortError") return;
       console.warn("Failed to load approval requests:", err);
       setApprovalsError(err?.message || "Unable to load approval requests.");
     } finally {
-      setLoadingApprovals(false);
+      if (!controller.signal.aborted) {
+        setLoadingApprovals(false);
+      }
     }
-  };
+  }, []);
 
-
-
-  const fetchImportedApprovals = async () => {
+  const fetchImportedApprovals = useCallback(async () => {
+    importedAbortRef.current?.abort();
+    const controller = new AbortController();
+    importedAbortRef.current = controller;
     try {
       setLoadingImported(true);
       const params = new URLSearchParams();
@@ -202,28 +219,46 @@ export default function ApprovalsPage() {
       if (importedSearch.trim()) params.append("q", importedSearch.trim());
       const res = await fetch(`/api/admin/approvals/imported-students?${params.toString()}`, {
         credentials: "include",
+        signal: controller.signal,
       });
-      const json = await res.json();
-      if (json.success && json.data) {
-        setImportedRecords(json.data.records || []);
-        setImportedBatches(json.data.batches || []);
-        if (json.data.summary) setImportedSummary((prev) => ({ ...prev, ...json.data.summary }));
-        setSelectedImportIds([]);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json?.data) {
+        throw new Error(json?.error || `Failed to load imported student approvals (HTTP ${res.status}).`);
       }
-    } catch (err) {
+      setImportedRecords(json.data.records || []);
+      setImportedBatches(json.data.batches || []);
+      if (json.data.summary) setImportedSummary((prev) => ({ ...prev, ...json.data.summary }));
+      setSelectedImportIds([]);
+    } catch (err: any) {
+      if (err?.name === "AbortError") return;
       console.warn("Failed to load imported student approvals:", err);
+      setImportFeedback({
+        type: "error",
+        message: err?.message || "Unable to load imported student approval queue.",
+      });
     } finally {
-      setLoadingImported(false);
+      if (!controller.signal.aborted) {
+        setLoadingImported(false);
+      }
     }
-  };
+  }, [importedStatusFilter, importedOperationFilter, selectedImportJobId, importedSearch]);
 
   useEffect(() => {
     fetchRequests();
-  }, []);
+    return () => {
+      requestsAbortRef.current?.abort();
+    };
+  }, [fetchRequests]);
 
   useEffect(() => {
-    fetchImportedApprovals();
-  }, [importedStatusFilter, importedOperationFilter, selectedImportJobId, importedSearch]);
+    const timer = setTimeout(() => {
+      fetchImportedApprovals();
+    }, importedSearch.trim() ? 250 : 0);
+    return () => {
+      clearTimeout(timer);
+      importedAbortRef.current?.abort();
+    };
+  }, [fetchImportedApprovals, importedSearch]);
 
   const handleBulkStudentDecision = async (
     decision: "APPROVE" | "REJECT",
@@ -310,11 +345,12 @@ export default function ApprovalsPage() {
       const res = await fetch("/api/admin/approvals", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ id, status, adminRemarks: remarks }),
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
-        setDecisionModal({ isOpen: false, id: "", status: "APPROVED", remarks: "" });
+        setDecisionModal({ isOpen: false, id: "", status: "APPROVED", remarks: "", submitting: false, error: null });
         setProfileCorrectionModal({
           isOpen: false,
           request: null,
@@ -327,13 +363,13 @@ export default function ApprovalsPage() {
       }
       const errorMsg = data?.error || "Decision processing failed.";
       if (!options?.suppressAlert) {
-        alert(errorMsg);
+        setDecisionModal((prev) => ({ ...prev, submitting: false, error: errorMsg }));
       }
       return { ok: false, error: errorMsg };
     } catch (err: any) {
       const errorMsg = err?.message || "Decision processing failed.";
       if (!options?.suppressAlert) {
-        alert(errorMsg);
+        setDecisionModal((prev) => ({ ...prev, submitting: false, error: errorMsg }));
       }
       return { ok: false, error: errorMsg };
     }
@@ -586,7 +622,40 @@ export default function ApprovalsPage() {
                     <TableEmpty colSpan={6} message="No pending or historical requests found in the approval queue." />
                   ) : (
                     filteredRequests.map((req) => (
-                      <TableRow key={req.id} className="hover:bg-[#F8FAFC]">
+                      <TableRow
+                        key={req.id}
+                        tabIndex={0}
+                        onClick={() => {
+                          if (req.requestType === "PROFILE_CORRECTION") {
+                            setProfileCorrectionModal({
+                              isOpen: true,
+                              request: req,
+                              remarks: req.adminRemarks || "",
+                              submitting: false,
+                              error: null,
+                            });
+                          } else {
+                            setSelectedRequestDetail(req);
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            if (req.requestType === "PROFILE_CORRECTION") {
+                              setProfileCorrectionModal({
+                                isOpen: true,
+                                request: req,
+                                remarks: req.adminRemarks || "",
+                                submitting: false,
+                                error: null,
+                              });
+                            } else {
+                              setSelectedRequestDetail(req);
+                            }
+                          }
+                        }}
+                        className="cursor-pointer hover:bg-[#F8FAFC] focus-visible:outline-none focus-visible:bg-[#F1F5F9]"
+                      >
                         <TableCell className="text-xs font-semibold text-[#1E293B]">
                           <div className="flex items-center gap-1.5">
                             <User className="w-3.5 h-3.5 text-[#F5A000]" />
@@ -621,7 +690,7 @@ export default function ApprovalsPage() {
                             {req.status}
                           </Badge>
                         </TableCell>
-                        <TableCell className="text-right whitespace-nowrap">
+                        <TableCell className="text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                           {req.status === "PENDING" ? (
                             <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                               <Button
@@ -674,7 +743,53 @@ export default function ApprovalsPage() {
       ========================================================================= */}
       {activeTab === "PROFILE_CORRECTIONS" && (
         <div className="space-y-6">
-          <Card className="border-[#E2E8F0] shadow-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <InteractiveSummaryCard
+              label="Total Profile Requests"
+              value={loadingApprovals ? "—" : profileCorrectionRequests.length}
+              description="All submitted profile updates"
+              icon={<ShieldCheck className="h-5 w-5" />}
+              accent="navy"
+              selected={profileStatusFilter === "ALL"}
+              onClick={() => setProfileStatusFilter("ALL")}
+              ariaLabel="Show all student profile correction requests"
+              className="rounded-[6px]"
+            />
+            <InteractiveSummaryCard
+              label="Pending Review"
+              value={loadingApprovals ? "—" : profileCorrectionRequests.filter((r) => r.status === "PENDING").length}
+              description="Awaiting side-by-side comparison"
+              icon={<Clock className="h-5 w-5" />}
+              accent="amber"
+              selected={profileStatusFilter === "PENDING"}
+              onClick={() => setProfileStatusFilter((prev) => (prev === "PENDING" ? "ALL" : "PENDING"))}
+              ariaLabel="Filter profile corrections to pending requests"
+              className="rounded-[6px]"
+            />
+            <InteractiveSummaryCard
+              label="Approved Corrections"
+              value={loadingApprovals ? "—" : profileCorrectionRequests.filter((r) => r.status === "APPROVED").length}
+              description="Applied to student profile"
+              icon={<CheckCircle className="h-5 w-5" />}
+              accent="green"
+              selected={profileStatusFilter === "APPROVED"}
+              onClick={() => setProfileStatusFilter((prev) => (prev === "APPROVED" ? "ALL" : "APPROVED"))}
+              ariaLabel="Filter profile corrections to approved requests"
+              className="rounded-[6px]"
+            />
+            <InteractiveSummaryCard
+              label="Rejected Requests"
+              value={loadingApprovals ? "—" : profileCorrectionRequests.filter((r) => r.status === "REJECTED").length}
+              description="Declined correction entries"
+              icon={<XCircle className="h-5 w-5" />}
+              accent="red"
+              selected={profileStatusFilter === "REJECTED"}
+              onClick={() => setProfileStatusFilter((prev) => (prev === "REJECTED" ? "ALL" : "REJECTED"))}
+              ariaLabel="Filter profile corrections to rejected requests"
+              className="rounded-[6px]"
+            />
+          </div>
+          <Card className="rounded-[6px] border-[#E2E8F0] shadow-xs">
             <CardHeader className="border-b border-[#F1F5F9] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <CardTitle className="text-base font-bold text-[#123B5A]">
@@ -848,6 +963,11 @@ export default function ApprovalsPage() {
               description={`Pending: ${importedSummary.emailPendingCount} • Failed: ${importedSummary.emailFailedCount}`}
               icon={<Mail className="h-5 w-5" />}
               accent="navy"
+              selected={importedStatusFilter === "APPROVED"}
+              onClick={() =>
+                setImportedStatusFilter((prev) => (prev === "APPROVED" ? "ALL" : "APPROVED"))
+              }
+              ariaLabel="Filter imported students to approved records with outbox email delivery"
               className="rounded-[6px]"
             />
           </div>
@@ -933,7 +1053,7 @@ export default function ApprovalsPage() {
             </Card>
           )}
 
-          <Card className="border-[#E2E8F0] p-4">
+          <Card className="rounded-[6px] border-[#E2E8F0] p-4">
             <div className="flex flex-col lg:flex-row gap-3 justify-between items-start lg:items-center">
               <div className="flex flex-wrap items-center gap-3">
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -941,8 +1061,9 @@ export default function ApprovalsPage() {
                     <button
                       key={st}
                       type="button"
+                      data-button-style="preserve"
                       onClick={() => setImportedStatusFilter(st)}
-                      className={`px-3 py-1.5 text-xs font-bold rounded-lg transition cursor-pointer ${
+                      className={`px-3 py-1.5 text-xs font-bold rounded-[6px] transition cursor-pointer ${
                         importedStatusFilter === st
                           ? "bg-[#123B5A] text-white"
                           : "bg-[#F1F5F9] text-[#64748B] hover:bg-[#E2E8F0]"
@@ -964,8 +1085,9 @@ export default function ApprovalsPage() {
                     <button
                       key={op.id}
                       type="button"
+                      data-button-style="preserve"
                       onClick={() => setImportedOperationFilter(op.id)}
-                      className={`px-3 py-1.5 text-xs font-bold rounded-lg transition cursor-pointer ${
+                      className={`px-3 py-1.5 text-xs font-bold rounded-[6px] transition cursor-pointer ${
                         importedOperationFilter === op.id
                           ? "bg-[#0F2942] text-white"
                           : "bg-[#F8FAFC] text-[#475569] border border-[#E2E8F0] hover:bg-[#F1F5F9]"
@@ -975,6 +1097,21 @@ export default function ApprovalsPage() {
                     </button>
                   ))}
                 </div>
+                {(importedStatusFilter !== "PENDING_APPROVAL" || importedOperationFilter !== "ALL" || importedSearch.trim() !== "") && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="rounded-[6px] text-xs"
+                    onClick={() => {
+                      setImportedStatusFilter("PENDING_APPROVAL");
+                      setImportedOperationFilter("ALL");
+                      setImportedSearch("");
+                      setSelectedImportJobId("");
+                    }}
+                  >
+                    Reset Filters
+                  </Button>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
@@ -1217,6 +1354,7 @@ export default function ApprovalsPage() {
                                   {rec.latestEmailJob.status === "FAILED" && (
                                     <button
                                       type="button"
+                                      data-button-style="preserve"
                                       disabled={retryingEmails}
                                       onClick={() => handleRetryOutboxEmails([rec.latestEmailJob!.id])}
                                       className="text-[10px] font-semibold text-[#123B5A] underline cursor-pointer"
@@ -1229,7 +1367,7 @@ export default function ApprovalsPage() {
                                 <span className="text-[11px] text-[#94A3B8]">None</span>
                               )}
                             </TableCell>
-                            <TableCell className="text-right whitespace-nowrap">
+                            <TableCell className="text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                               {isPending ? (
                                 <div className="flex items-center justify-end gap-1.5">
                                   <Button
@@ -1278,10 +1416,15 @@ export default function ApprovalsPage() {
       ========================================================================= */}
       <Modal
         isOpen={decisionModal.isOpen}
-        onClose={() => setDecisionModal({ ...decisionModal, isOpen: false })}
+        onClose={() => setDecisionModal({ ...decisionModal, isOpen: false, submitting: false, error: null })}
         title={`${decisionModal.status === "APPROVED" ? "Approve" : "Reject"} Workflow Request`}
       >
         <div className="space-y-4">
+          {decisionModal.error && (
+            <div role="alert" className="rounded-[6px] border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+              {decisionModal.error}
+            </div>
+          )}
           <p className="text-xs text-[#64748B]">
             You are about to record a formal decision of{" "}
             <strong className={decisionModal.status === "APPROVED" ? "text-[#16A34A]" : "text-[#DC2626]"}>
@@ -1304,20 +1447,72 @@ export default function ApprovalsPage() {
           <div className="flex justify-end gap-2 pt-2">
             <Button
               variant="outline"
-              onClick={() => setDecisionModal({ ...decisionModal, isOpen: false })}
+              disabled={Boolean(decisionModal.submitting)}
+              onClick={() => setDecisionModal({ ...decisionModal, isOpen: false, submitting: false, error: null })}
             >
               Cancel
             </Button>
             <Button
               variant={decisionModal.status === "APPROVED" ? "primary" : "destructive"}
-              onClick={() =>
-                handleDecision(decisionModal.id, decisionModal.status, decisionModal.remarks)
-              }
+              disabled={Boolean(decisionModal.submitting)}
+              onClick={async () => {
+                if (decisionModal.submitting) return;
+                setDecisionModal((prev) => ({ ...prev, submitting: true, error: null }));
+                await handleDecision(decisionModal.id, decisionModal.status, decisionModal.remarks);
+              }}
             >
-              Confirm {decisionModal.status}
+              {decisionModal.submitting ? "Submitting..." : `Confirm ${decisionModal.status}`}
             </Button>
           </div>
         </div>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(selectedRequestDetail)}
+        onClose={() => setSelectedRequestDetail(null)}
+        title="Approval Request Details"
+      >
+        {selectedRequestDetail && (
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+              <div>
+                <span className="text-[#64748B] block">Requester</span>
+                <span className="font-semibold text-[#1E293B]">
+                  {selectedRequestDetail.user?.fullName ||
+                    selectedRequestDetail.user?.name ||
+                    selectedRequestDetail.user?.email ||
+                    "—"}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#64748B] block">Type &amp; Status</span>
+                <span className="font-semibold text-[#123B5A]">
+                  {selectedRequestDetail.requestType} • {selectedRequestDetail.status}
+                </span>
+              </div>
+              <div className="sm:col-span-2">
+                <span className="text-[#64748B] block">Submitted</span>
+                <span className="font-mono text-[#1E293B]">
+                  {selectedRequestDetail.createdAt ? new Date(selectedRequestDetail.createdAt).toLocaleString() : "—"}
+                </span>
+              </div>
+            </div>
+            <div>
+              <span className="font-semibold text-[#1E293B] block mb-1">Description / Justification</span>
+              <p className="rounded-[6px] border border-[#E2E8F0] bg-white p-3 text-[#475569] whitespace-pre-wrap">
+                {selectedRequestDetail.description || selectedRequestDetail.title || "No additional details provided."}
+              </p>
+            </div>
+            {selectedRequestDetail.adminRemarks && (
+              <div>
+                <span className="font-semibold text-[#1E293B] block mb-1">Administrator Remarks</span>
+                <p className="rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-[#123B5A]">
+                  {selectedRequestDetail.adminRemarks}
+                </p>
+              </div>
+            )}
+          </div>
+        )}
       </Modal>
 
       {/* =========================================================================

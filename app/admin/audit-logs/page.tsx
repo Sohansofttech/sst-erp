@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Modal } from "@/components/ui/modal";
 import {
   Table,
   TableHeader,
@@ -50,16 +51,26 @@ function matchesAuditTag(log: any, tag: AuditFilterTag): boolean {
 export default function AuditLogsPage() {
   const [logs, setLogs] = useState<any[]>([]);
   const [totalStored, setTotalStored] = useState<number | null>(null);
+  const [page, setPage] = useState(1);
+  const pageSize = 50;
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [filterTag, setFilterTag] = useState<AuditFilterTag>("ALL");
+  const [selectedLog, setSelectedLog] = useState<any | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
-  const fetchLogs = async () => {
+  const fetchLogs = useCallback(async (targetPage = page) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
       setLoading(true);
       setFetchError(null);
-      const res = await fetch("/api/admin/audit-logs?take=100", { credentials: "include" });
+      const res = await fetch(`/api/admin/audit-logs?take=${pageSize}&page=${targetPage}`, {
+        credentials: "include",
+        signal: controller.signal,
+      });
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.success || !Array.isArray(json.data)) {
         throw new Error(json?.error || `Failed to load audit logs (HTTP ${res.status}).`);
@@ -67,16 +78,22 @@ export default function AuditLogsPage() {
       setLogs(json.data);
       setTotalStored(typeof json.pagination?.total === "number" ? json.pagination.total : null);
     } catch (err: any) {
+      if (err?.name === "AbortError") return;
       console.warn("Failed to load audit logs:", err);
       setFetchError(err?.message || "Unable to load audit log records.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
-  };
+  }, [page]);
 
   useEffect(() => {
-    fetchLogs();
-  }, []);
+    fetchLogs(page);
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, [fetchLogs, page]);
 
   const tagCounts = useMemo(
     () => ({
@@ -124,7 +141,7 @@ export default function AuditLogsPage() {
           <Button
             variant="outline"
             size="sm"
-            onClick={fetchLogs}
+            onClick={() => fetchLogs(page)}
             disabled={loading}
             className="rounded-[6px] flex items-center gap-1.5"
           >
@@ -143,7 +160,7 @@ export default function AuditLogsPage() {
             <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
             <span>{fetchError}</span>
           </div>
-          <Button variant="outline" size="sm" onClick={fetchLogs} className="rounded-[6px] shrink-0">
+          <Button variant="outline" size="sm" onClick={() => fetchLogs(page)} className="rounded-[6px] shrink-0">
             Retry
           </Button>
         </div>
@@ -292,7 +309,19 @@ export default function AuditLogsPage() {
                   const actorRole = log.user?.role || (log.ipAddress ? `IP: ${log.ipAddress}` : null);
 
                   return (
-                    <TableRow key={log.id} className="hover:bg-[#F8FAFC]">
+                    <TableRow
+                      key={log.id}
+                      tabIndex={0}
+                      onClick={() => setSelectedLog(log)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelectedLog(log);
+                        }
+                      }}
+                      className="cursor-pointer hover:bg-[#F8FAFC] focus-visible:outline-none focus-visible:bg-[#F1F5F9]"
+                      title="Click to inspect full audit record and change payload"
+                    >
                       <TableCell className="text-xs text-[#64748B] font-mono whitespace-nowrap">
                         {formattedDate}
                       </TableCell>
@@ -337,7 +366,105 @@ export default function AuditLogsPage() {
             </TableBody>
           </Table>
         </CardContent>
+        {totalStored !== null && totalStored > pageSize && (
+          <div className="flex items-center justify-between border-t border-[#E2E8F0] px-4 py-3 text-xs text-[#64748B]">
+            <span>
+              Page {page} of {Math.max(1, Math.ceil(totalStored / pageSize))} ({totalStored} total records)
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                className="rounded-[6px] text-xs"
+                disabled={loading || page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                Previous
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="rounded-[6px] text-xs"
+                disabled={loading || page >= Math.ceil(totalStored / pageSize)}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        )}
       </Card>
+
+      <Modal
+        isOpen={Boolean(selectedLog)}
+        onClose={() => setSelectedLog(null)}
+        title="Audit Event Details"
+        maxWidth="2xl"
+      >
+        {selectedLog && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+              <div>
+                <span className="text-[#64748B] block">Action</span>
+                <span className="font-semibold text-[#123B5A]">{selectedLog.action || "—"}</span>
+              </div>
+              <div>
+                <span className="text-[#64748B] block">Timestamp</span>
+                <span className="font-mono text-[#1E293B]">
+                  {selectedLog.createdAt ? new Date(selectedLog.createdAt).toLocaleString() : "—"}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#64748B] block">Target Entity / Table</span>
+                <span className="font-mono font-semibold text-[#1E293B]">
+                  {selectedLog.tableName || selectedLog.entity || "—"}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#64748B] block">Full Record ID</span>
+                <span className="font-mono text-[#1E293B] break-all">
+                  {selectedLog.recordId || selectedLog.entityId || "—"}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#64748B] block">Actor</span>
+                <span className="font-semibold text-[#1E293B]">
+                  {selectedLog.user?.fullName || selectedLog.userId || "System"}{" "}
+                  {selectedLog.user?.role ? `(${selectedLog.user.role})` : ""}
+                </span>
+              </div>
+              <div>
+                <span className="text-[#64748B] block">IP Address</span>
+                <span className="font-mono text-[#1E293B]">{selectedLog.ipAddress || "—"}</span>
+              </div>
+            </div>
+
+            {selectedLog.oldValuesJson && (
+              <div>
+                <span className="font-semibold text-[#1E293B] block mb-1">Previous Values</span>
+                <pre className="rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-[11px] font-mono overflow-x-auto whitespace-pre-wrap break-words max-h-48">
+                  {selectedLog.oldValuesJson}
+                </pre>
+              </div>
+            )}
+
+            {selectedLog.newValuesJson && (
+              <div>
+                <span className="font-semibold text-[#1E293B] block mb-1">Updated Values</span>
+                <pre className="rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-[11px] font-mono overflow-x-auto whitespace-pre-wrap break-words max-h-48">
+                  {selectedLog.newValuesJson}
+                </pre>
+              </div>
+            )}
+
+            {!selectedLog.oldValuesJson && !selectedLog.newValuesJson && (
+              <div className="rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-[#64748B]">
+                No JSON diff payload was recorded for this audit entry.
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

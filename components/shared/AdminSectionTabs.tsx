@@ -24,7 +24,7 @@ export function AdminSectionTabs<Id extends string>({
     <nav
       role="tablist"
       aria-label={ariaLabel}
-      className="flex w-full min-w-0 max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto rounded-xl border border-[#E2E8F0] bg-[#F1F5F9] p-1.5"
+      className="flex w-full min-w-0 max-w-full flex-nowrap items-center gap-1.5 overflow-x-auto rounded-[6px] border border-[#E2E8F0] bg-[#F1F5F9] p-1.5"
     >
       {tabs.map((tab) => {
         const isActive = activeId === tab.id;
@@ -33,9 +33,10 @@ export function AdminSectionTabs<Id extends string>({
             key={tab.id}
             type="button"
             role="tab"
+            data-button-style="preserve"
             aria-selected={isActive}
             onClick={() => onSelect(tab.id)}
-            className={`flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-bold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A] ${
+            className={`flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[6px] px-3 py-2 text-xs font-bold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A] ${
               isActive
                 ? "bg-[#123B5A] text-white shadow-xs"
                 : "text-[#475569] hover:bg-white/80 hover:text-[#1E293B]"

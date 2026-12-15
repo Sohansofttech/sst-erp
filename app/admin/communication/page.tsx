@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import Link from "next/link";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { FormField, PageHeader, Skeleton } from "@/components/shared";
@@ -31,6 +31,7 @@ import {
   HeartHandshake,
   RefreshCw,
   AlertTriangle,
+  Trash2,
 } from "lucide-react";
 import { EmailDispatchModal } from "@/components/admin/EmailDispatchModal";
 
@@ -63,35 +64,62 @@ export default function CommunicationPage() {
   const [message, setMessage] = useState("");
   const [category, setCategory] = useState("ACADEMIC");
   const [targetRole, setTargetRole] = useState("ALL");
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [selectedNotice, setSelectedNotice] = useState<any | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editMessage, setEditMessage] = useState("");
+  const [editCategory, setEditCategory] = useState("ANNOUNCEMENT");
+  const [isUpdatingNotice, setIsUpdatingNotice] = useState(false);
+  const [isDeletingNotice, setIsDeletingNotice] = useState(false);
+  const [confirmDeleteNotice, setConfirmDeleteNotice] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const fetchNotifications = async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
       setLoading(true);
       setFetchError(null);
-      const res = await fetch("/api/admin/communication", { credentials: "include" });
+      const res = await fetch("/api/admin/communication", {
+        credentials: "include",
+        signal: controller.signal,
+      });
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.success || !Array.isArray(json.data)) {
         throw new Error(json?.error || `Failed to load communication records (HTTP ${res.status}).`);
       }
       setNotifications(json.data);
     } catch (err: any) {
+      if (err?.name === "AbortError") return;
       console.warn("Failed to load notifications:", err);
       setFetchError(err?.message || "Unable to load broadcast circulars.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     fetchNotifications();
+    return () => {
+      abortRef.current?.abort();
+    };
   }, []);
 
   const handleBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !message.trim() || isSending) return;
+    if (isSending) return;
+    if (!title.trim() || !message.trim()) {
+      setModalError("Circular title and message body cannot be blank.");
+      return;
+    }
 
     try {
       setIsSending(true);
+      setModalError(null);
       setActionFeedback(null);
       const res = await fetch("/api/admin/communication", {
         method: "POST",
@@ -114,12 +142,81 @@ export default function CommunicationPage() {
         setActionFeedback({ type: "success", message: "Circular notice dispatched successfully." });
         await fetchNotifications();
       } else {
-        setActionFeedback({ type: "error", message: data?.error || "Broadcast dispatch failed." });
+        setModalError(data?.error || "Broadcast dispatch failed.");
       }
     } catch (err: any) {
-      setActionFeedback({ type: "error", message: err?.message || "Network error while dispatching broadcast." });
+      setModalError(err?.message || "Network error while dispatching broadcast.");
     } finally {
       setIsSending(false);
+    }
+  };
+
+  const openNoticeDetail = (n: any) => {
+    setSelectedNotice(n);
+    setEditTitle(n.title || "");
+    setEditMessage(n.message || "");
+    setEditCategory(n.category || "ANNOUNCEMENT");
+    setDetailError(null);
+    setConfirmDeleteNotice(false);
+  };
+
+  const handleUpdateNotice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedNotice || isUpdatingNotice) return;
+    if (!editTitle.trim() || !editMessage.trim()) {
+      setDetailError("Title and message cannot be blank.");
+      return;
+    }
+    try {
+      setIsUpdatingNotice(true);
+      setDetailError(null);
+      const res = await fetch("/api/admin/communication", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          id: selectedNotice.id,
+          title: editTitle.trim(),
+          message: editMessage.trim(),
+          category: editCategory,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        setDetailError(data?.error || "Unable to update circular.");
+        return;
+      }
+      setSelectedNotice(null);
+      setActionFeedback({ type: "success", message: "Circular updated successfully." });
+      await fetchNotifications();
+    } catch (err: any) {
+      setDetailError(err?.message || "Network error while updating circular.");
+    } finally {
+      setIsUpdatingNotice(false);
+    }
+  };
+
+  const handleDeleteNotice = async () => {
+    if (!selectedNotice || isDeletingNotice) return;
+    try {
+      setIsDeletingNotice(true);
+      setDetailError(null);
+      const res = await fetch(`/api/admin/communication?id=${encodeURIComponent(selectedNotice.id)}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        setDetailError(data?.error || "Unable to delete circular.");
+        return;
+      }
+      setSelectedNotice(null);
+      setActionFeedback({ type: "success", message: "Circular deactivated and removed." });
+      await fetchNotifications();
+    } catch (err: any) {
+      setDetailError(err?.message || "Network error while deleting circular.");
+    } finally {
+      setIsDeletingNotice(false);
     }
   };
 
@@ -448,13 +545,24 @@ export default function CommunicationPage() {
                   const formattedDate = dt && !isNaN(dt.getTime()) ? dt.toLocaleString() : "—";
 
                   return (
-                    <TableRow key={n.id} className="hover:bg-[#F8FAFC]">
+                    <TableRow
+                      key={n.id}
+                      tabIndex={0}
+                      onClick={() => openNoticeDetail(n)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          openNoticeDetail(n);
+                        }
+                      }}
+                      className="cursor-pointer hover:bg-[#F8FAFC] focus-visible:outline-none focus-visible:bg-[#F1F5F9]"
+                    >
                       <TableCell className="text-xs font-bold text-[#123B5A]">
                         <div className="flex items-center gap-1.5">
                           <Bell className="w-3.5 h-3.5 text-[#F5A000] shrink-0" />
                           <span>{n.title}</span>
                         </div>
-                        <span className="text-[11px] text-[#64748B] font-normal block mt-0.5 max-w-xl">
+                        <span className="text-[11px] text-[#64748B] font-normal block mt-0.5 max-w-xl line-clamp-2">
                           {n.message}
                         </span>
                       </TableCell>
@@ -487,8 +595,20 @@ export default function CommunicationPage() {
       </Card>
 
       {/* Broadcast Modal */}
-      <Modal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} title="Dispatch Circular Notice">
+      <Modal
+        isOpen={isModalOpen}
+        onClose={() => {
+          setModalError(null);
+          setIsModalOpen(false);
+        }}
+        title="Dispatch Circular Notice"
+      >
         <form onSubmit={handleBroadcast} className="space-y-4">
+          {modalError && (
+            <div role="alert" className="rounded-[6px] border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+              {modalError}
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <FormField
               label="Circular Title"
@@ -575,6 +695,124 @@ export default function CommunicationPage() {
             </div>
           </div>
         </form>
+      </Modal>
+
+      {/* Notice Detail / Edit / Delete Modal */}
+      <Modal
+        isOpen={Boolean(selectedNotice)}
+        onClose={() => setSelectedNotice(null)}
+        title="Circular Details &amp; Management"
+      >
+        {selectedNotice && (
+          <form onSubmit={handleUpdateNotice} className="space-y-4">
+            {detailError && (
+              <div role="alert" className="rounded-[6px] border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                {detailError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3 rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs">
+              <div>
+                <span className="text-[#64748B] block">Audience</span>
+                <span className="font-semibold text-[#123B5A]">{selectedNotice.audienceRole || "ALL"}</span>
+              </div>
+              <div>
+                <span className="text-[#64748B] block">Delivery &amp; Reads</span>
+                <span className="font-semibold text-[#1E293B] tabular-nums">
+                  {typeof selectedNotice.totalRecipients === "number" ? selectedNotice.totalRecipients : 0} sent (
+                  {typeof selectedNotice.readCount === "number" ? selectedNotice.readCount : 0} read)
+                </span>
+              </div>
+            </div>
+
+            <FormField label="Circular Title" htmlFor="edit-comm-title" required>
+              <Input
+                id="edit-comm-title"
+                value={editTitle}
+                onChange={(e) => setEditTitle(e.target.value)}
+                required
+              />
+            </FormField>
+
+            <FormField label="Category" htmlFor="edit-comm-category" required>
+              <NativeSelect
+                id="edit-comm-category"
+                value={editCategory}
+                onChange={(e) => setEditCategory(e.target.value)}
+                options={[
+                  { value: "ACADEMIC", label: "Academic Announcement" },
+                  { value: "ANNOUNCEMENT", label: "General Announcement" },
+                  { value: "GENERAL", label: "General Circular" },
+                  { value: "FEE_REMINDER", label: "Finance & Fee Reminder" },
+                  { value: "EVENT", label: "Event Circular" },
+                  { value: "EMERGENCY", label: "Urgent / Emergency Alert" },
+                ]}
+              />
+            </FormField>
+
+            <FormField label="Notice Body" htmlFor="edit-comm-message" required>
+              <Textarea
+                id="edit-comm-message"
+                value={editMessage}
+                onChange={(e) => setEditMessage(e.target.value)}
+                rows={4}
+                required
+              />
+            </FormField>
+
+            {confirmDeleteNotice && (
+              <div className="rounded-[6px] border border-red-200 bg-red-50 p-3 text-xs text-red-800 flex flex-wrap items-center justify-between gap-2">
+                <span>Deactivate and remove this circular?</span>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="rounded-[6px]"
+                    onClick={() => setConfirmDeleteNotice(false)}
+                  >
+                    Keep
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    className="rounded-[6px]"
+                    disabled={isDeletingNotice}
+                    onClick={handleDeleteNotice}
+                  >
+                    {isDeletingNotice ? "Removing..." : "Confirm Delete"}
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
+              {!confirmDeleteNotice ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="rounded-[6px] text-[#DC2626]"
+                  onClick={() => setConfirmDeleteNotice(true)}
+                >
+                  <Trash2 className="w-3.5 h-3.5 mr-1" />
+                  Delete Circular
+                </Button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <Button type="button" variant="outline" className="rounded-[6px]" onClick={() => setSelectedNotice(null)}>
+                  Close
+                </Button>
+                <Button type="submit" variant="primary" className="rounded-[6px]" disabled={isUpdatingNotice}>
+                  {isUpdatingNotice ? "Saving..." : "Save Changes"}
+                </Button>
+              </div>
+            </div>
+          </form>
+        )}
       </Modal>
 
       {/* Email Dispatcher Modal */}

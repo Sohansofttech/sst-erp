@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
 import {
+  ALLOWED_TICKET_CATEGORIES,
+  ALLOWED_TICKET_PRIORITIES,
   createSupportTicket,
   getInstitutionTickets,
+  sanitizeSupportAttachmentUrl,
   TicketCategory,
   TicketPriority,
 } from "@/lib/services/support-ticket.service";
@@ -71,6 +74,31 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const resolvedCategory = (category || "Other") as TicketCategory;
+    if (!ALLOWED_TICKET_CATEGORIES.includes(resolvedCategory)) {
+      return NextResponse.json(
+        { success: false, error: "Invalid support ticket category." },
+        { status: 400 }
+      );
+    }
+
+    const resolvedPriority = (priority || "NORMAL") as TicketPriority;
+    if (!ALLOWED_TICKET_PRIORITIES.includes(resolvedPriority)) {
+      return NextResponse.json(
+        { success: false, error: "Invalid support ticket priority." },
+        { status: 400 }
+      );
+    }
+
+    const rawAttachmentUrl = typeof attachmentUrl === "string" ? attachmentUrl.trim() : "";
+    const safeAttachmentUrl = sanitizeSupportAttachmentUrl(rawAttachmentUrl);
+    if (rawAttachmentUrl && !safeAttachmentUrl) {
+      return NextResponse.json(
+        { success: false, error: "Attachment URL must be a valid http(s) or relative URL." },
+        { status: 400 }
+      );
+    }
+
     // Resolve creator details
     let creatorName = "Institution Administrator";
     let creatorEmail: string | undefined = undefined;
@@ -92,11 +120,11 @@ export async function POST(req: NextRequest) {
       creatorName,
       creatorEmail,
       subject: subject.trim(),
-      category: (category || "Other") as TicketCategory,
-      priority: (priority || "NORMAL") as TicketPriority,
+      category: resolvedCategory,
+      priority: resolvedPriority,
       description: description.trim(),
       relatedModule: relatedModule?.trim() || undefined,
-      attachmentUrl: attachmentUrl?.trim() || undefined,
+      attachmentUrl: safeAttachmentUrl,
       attachmentName: attachmentName?.trim() || undefined,
     });
 

@@ -365,6 +365,14 @@ export default function AttendancePage() {
     return hydratedStudents.filter((s) => {
       if (s.status !== "Active") return false;
       if (
+        hydratedDivisionId &&
+        hydratedDivisionId !== ALL_DIVISIONS_ID &&
+        (s as any).divisionId &&
+        (s as any).divisionId !== hydratedDivisionId
+      ) {
+        return false;
+      }
+      if (
         effectiveDashboardAYId &&
         effectiveDashboardAYId !== "all" &&
         s.academicYearId &&
@@ -377,11 +385,19 @@ export default function AttendancePage() {
       }
       return true;
     });
-  }, [hydratedStudents, effectiveDashboardAYId, effectiveDashboardClassFilter, resolveStudentClass]);
+  }, [hydratedStudents, hydratedDivisionId, effectiveDashboardAYId, effectiveDashboardClassFilter, resolveStudentClass]);
 
   // Records filtered by AY + Class (across dates in the period for Trends/Compliance/Class Summary)
   const termScopedRecords = useMemo(() => {
     return enrichedRecords.filter((r) => {
+      if (
+        hydratedDivisionId &&
+        hydratedDivisionId !== ALL_DIVISIONS_ID &&
+        (r as any).divisionId &&
+        (r as any).divisionId !== hydratedDivisionId
+      ) {
+        return false;
+      }
       if (
         effectiveDashboardAYId &&
         effectiveDashboardAYId !== "all" &&
@@ -395,7 +411,7 @@ export default function AttendancePage() {
       }
       return true;
     });
-  }, [enrichedRecords, effectiveDashboardAYId, effectiveDashboardClassFilter]);
+  }, [enrichedRecords, hydratedDivisionId, effectiveDashboardAYId, effectiveDashboardClassFilter]);
 
   // Records filtered by exact selected date (for daily KPI counts)
   const dateScopedRecords = useMemo(() => {
@@ -840,7 +856,10 @@ export default function AttendancePage() {
     });
   };
 
-  const handleSaveAttendance = () => {
+  const [isSavingBatch, setIsSavingBatch] = useState(false);
+
+  const handleSaveAttendance = async () => {
+    if (isSavingBatch) return;
     if (enrolledStudentsForMark.length === 0) {
       setFeedback({
         type: "error",
@@ -871,19 +890,56 @@ export default function AttendancePage() {
       remarks: getEffectiveRemarks(s.id, s.rollNumber) || undefined,
     }));
 
-    const result = saveBatchAttendance({
-      academicYearId: effectiveMarkAYId,
-      courseId: targetCourseId,
-      classId: targetClassId,
-      sectionId: targetSectionId,
-      date: effectiveMarkDate,
-      session: markSession,
-      markedBy,
-      entries,
-    });
+    try {
+      setIsSavingBatch(true);
+      setFeedback(null);
+      const res = await fetch("/api/admin/attendance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          academicYearId: effectiveMarkAYId || undefined,
+          courseId: targetCourseId || undefined,
+          classId: targetClassId || undefined,
+          sectionId: targetSectionId || undefined,
+          date: effectiveMarkDate,
+          records: entries.map((e) => ({
+            studentId: e.studentId,
+            sectionId: targetSectionId || undefined,
+            date: effectiveMarkDate,
+            status: mapUiStatusToRaw(e.status),
+            remarks: e.remarks,
+          })),
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || `Failed to save attendance (HTTP ${res.status}).`);
+      }
 
-    if (result.success) {
-      setFeedback({ type: "success", message: result.message });
+      saveBatchAttendance({
+        academicYearId: effectiveMarkAYId,
+        courseId: targetCourseId,
+        classId: targetClassId,
+        sectionId: targetSectionId,
+        date: effectiveMarkDate,
+        session: markSession,
+        markedBy,
+        entries,
+      });
+
+      setFeedback({
+        type: "success",
+        message: json.message || `Saved attendance for ${entries.length} students to database.`,
+      });
+      await fetchLiveAttendance();
+    } catch (err: any) {
+      setFeedback({
+        type: "error",
+        message: err?.message || "Unable to persist attendance register.",
+      });
+    } finally {
+      setIsSavingBatch(false);
     }
   };
 
@@ -1277,7 +1333,10 @@ export default function AttendancePage() {
           <button
             key={id}
             type="button"
-            onClick={() => setActiveTab(id)}
+            onClick={() => {
+              setSelectedCard(null);
+              setActiveTab(id);
+            }}
             aria-current={activeTab === id ? "page" : undefined}
             className={`px-3 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A] ${
               activeTab === id
@@ -2232,10 +2291,11 @@ export default function AttendancePage() {
                               />
                             </td>
                             <td className="py-3 px-4 text-right whitespace-nowrap">
-                              <Link href="/admin/students">
-                                <Button variant="ghost" size="sm" className="h-7 px-2 text-xs">
-                                  Profile
-                                </Button>
+                              <Link
+                                href={`/admin/students?search=${encodeURIComponent(s.rollNumber || s.studentId || s.fullName)}`}
+                                className="inline-flex h-7 items-center justify-center rounded-[6px] border border-[#E2E8F0] bg-white px-2 text-xs font-semibold text-[#123B5A] hover:bg-slate-50"
+                              >
+                                Profile
                               </Link>
                             </td>
                           </tr>

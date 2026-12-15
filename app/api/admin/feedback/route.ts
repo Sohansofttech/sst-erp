@@ -6,6 +6,7 @@ import {
 } from "@/lib/services/institution-admin.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 
+const ALLOWED_FEEDBACK_STATUSES = ["PENDING", "IN_PROGRESS", "RESOLVED", "REJECTED"] as const;
 
 export async function GET(req: NextRequest) {
   try {
@@ -38,10 +39,23 @@ export async function PUT(req: NextRequest) {
       );
     }
 
+    const normalizedStatus = status !== undefined ? String(status).trim().toUpperCase() : undefined;
+    if (
+      normalizedStatus !== undefined &&
+      !ALLOWED_FEEDBACK_STATUSES.includes(
+        normalizedStatus as (typeof ALLOWED_FEEDBACK_STATUSES)[number]
+      )
+    ) {
+      return NextResponse.json(
+        { success: false, error: "Invalid feedback status." },
+        { status: 400 }
+      );
+    }
+
     const updated = await updateStudentFeedback(
       institutionId,
       id,
-      { status, response },
+      { status: normalizedStatus, response },
       userId
     );
 
@@ -54,4 +68,3 @@ export async function PUT(req: NextRequest) {
     return handleAdminApiError(error);
   }
 }
-

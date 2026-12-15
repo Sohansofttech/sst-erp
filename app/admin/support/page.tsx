@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 import { Button } from "@/components/ui/button";
@@ -128,6 +128,12 @@ export default function InstitutionSupportPage() {
   const [actionSubmitting, setActionSubmitting] = useState(false);
   const [reopenReason, setReopenReason] = useState("");
   const [isReopenPromptOpen, setIsReopenPromptOpen] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [confirmCloseTicket, setConfirmCloseTicket] = useState(false);
+  const [page, setPage] = useState(1);
+  const [totalTickets, setTotalTickets] = useState(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const closeModalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // New ticket form state
   const [formData, setFormData] = useState({
@@ -143,7 +149,10 @@ export default function InstitutionSupportPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  const fetchTickets = useCallback(async () => {
+  const fetchTickets = useCallback(async (targetPage = page) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setLoading(true);
     setLoadError(null);
     try {
@@ -151,34 +160,52 @@ export default function InstitutionSupportPage() {
       if (activeTab !== "ALL") params.append("status", activeTab);
       if (categoryFilter !== "ALL") params.append("category", categoryFilter);
       if (submittedSearch.trim()) params.append("q", submittedSearch.trim());
+      params.append("page", String(targetPage));
+      params.append("limit", "50");
 
       const res = await fetch(`/api/admin/support?${params.toString()}`, {
         credentials: "include",
+        signal: controller.signal,
       });
       const json = await res.json().catch(() => null);
       if (!res.ok || !json?.success) {
         throw new Error(json?.error || `Failed to load support tickets (HTTP ${res.status}).`);
       }
       setTickets(Array.isArray(json.data) ? json.data : []);
+      if (typeof json.total === "number") setTotalTickets(json.total);
       if (json.counts) setCounts(json.counts);
     } catch (err: any) {
+      if (err?.name === "AbortError") return;
       console.error("Failed to load tickets:", err);
       setLoadError(err?.message || "Unable to load support tickets.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
-  }, [activeTab, categoryFilter, submittedSearch]);
+  }, [activeTab, categoryFilter, submittedSearch, page]);
 
   useEffect(() => {
-    fetchTickets();
-  }, [fetchTickets]);
+    fetchTickets(page);
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, [fetchTickets, page]);
+
+  useEffect(() => {
+    return () => {
+      if (closeModalTimerRef.current) clearTimeout(closeModalTimerRef.current);
+    };
+  }, []);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setPage(1);
     setSubmittedSearch(searchQuery.trim());
   };
 
   const handleClearFilters = () => {
+    setPage(1);
     setActiveTab("ALL");
     setCategoryFilter("ALL");
     setSearchQuery("");
@@ -187,96 +214,105 @@ export default function InstitutionSupportPage() {
 
   const openTicketDetail = async (ticket: SupportTicket) => {
     setSelectedTicket(ticket);
+    setDetailError(null);
+    setConfirmCloseTicket(false);
     setIsDetailLoading(true);
     try {
-      const res = await fetch(`/api/admin/support/${ticket.id}`);
-      const json = await res.json();
-      if (json.success) {
-        setSelectedTicket(json.data.ticket);
-        setTicketMessages(json.data.messages || []);
+      const res = await fetch(`/api/admin/support/${ticket.id}`, { credentials: "include" });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || `Failed to load ticket details (HTTP ${res.status}).`);
       }
-    } catch (err) {
+      setSelectedTicket(json.data.ticket);
+      setTicketMessages(Array.isArray(json.data.messages) ? json.data.messages : []);
+    } catch (err: any) {
       console.error("Failed to load ticket details:", err);
+      setDetailError(err?.message || "Unable to load full ticket conversation.");
     } finally {
       setIsDetailLoading(false);
     }
   };
 
   const handleSendReply = async () => {
-    if (!selectedTicket || !replyText.trim()) return;
+    if (!selectedTicket || !replyText.trim() || replySubmitting) return;
     setReplySubmitting(true);
+    setDetailError(null);
     try {
       const res = await fetch(`/api/admin/support/${selectedTicket.id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           action: "REPLY",
           message: replyText.trim(),
         }),
       });
-      const json = await res.json();
-      if (json.success) {
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
         setReplyText("");
-        // Reload details
-        openTicketDetail(selectedTicket);
-        fetchTickets();
+        await openTicketDetail(selectedTicket);
+        await fetchTickets(page);
       } else {
-        alert(json.error || "Failed to send reply");
+        setDetailError(json?.error || "Failed to send reply.");
       }
     } catch (err: any) {
-      alert("Error sending reply: " + err.message);
+      setDetailError(err?.message || "Error sending reply.");
     } finally {
       setReplySubmitting(false);
     }
   };
 
   const handleCloseTicket = async () => {
-    if (!selectedTicket) return;
-    if (!confirm("Are you sure you want to close this ticket? You can reopen it later if needed.")) return;
+    if (!selectedTicket || actionSubmitting) return;
     setActionSubmitting(true);
+    setDetailError(null);
     try {
       const res = await fetch(`/api/admin/support/${selectedTicket.id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ action: "CLOSE" }),
       });
-      const json = await res.json();
-      if (json.success) {
-        openTicketDetail(selectedTicket);
-        fetchTickets();
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        setConfirmCloseTicket(false);
+        await openTicketDetail(selectedTicket);
+        await fetchTickets(page);
       } else {
-        alert(json.error || "Failed to close ticket");
+        setDetailError(json?.error || "Failed to close ticket.");
       }
     } catch (err: any) {
-      alert("Error closing ticket: " + err.message);
+      setDetailError(err?.message || "Error closing ticket.");
     } finally {
       setActionSubmitting(false);
     }
   };
 
   const handleReopenTicket = async () => {
-    if (!selectedTicket || !reopenReason.trim()) return;
+    if (!selectedTicket || !reopenReason.trim() || actionSubmitting) return;
     setActionSubmitting(true);
+    setDetailError(null);
     try {
       const res = await fetch(`/api/admin/support/${selectedTicket.id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           action: "REOPEN",
           reason: reopenReason.trim(),
         }),
       });
-      const json = await res.json();
-      if (json.success) {
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
         setIsReopenPromptOpen(false);
         setReopenReason("");
-        openTicketDetail(selectedTicket);
-        fetchTickets();
+        await openTicketDetail(selectedTicket);
+        await fetchTickets(page);
       } else {
-        alert(json.error || "Failed to reopen ticket");
+        setDetailError(json?.error || "Failed to reopen ticket.");
       }
     } catch (err: any) {
-      alert("Error reopening ticket: " + err.message);
+      setDetailError(err?.message || "Error reopening ticket.");
     } finally {
       setActionSubmitting(false);
     }
@@ -284,6 +320,7 @@ export default function InstitutionSupportPage() {
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (formSubmitting) return;
     setErrorMessage(null);
     setSuccessMessage(null);
 
@@ -301,10 +338,11 @@ export default function InstitutionSupportPage() {
       const res = await fetch("/api/admin/support", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify(formData),
       });
-      const json = await res.json();
-      if (json.success) {
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
         setSuccessMessage(`Ticket #${json.data.ticketNumber} created successfully!`);
         setFormData({
           subject: "",
@@ -315,16 +353,16 @@ export default function InstitutionSupportPage() {
           attachmentUrl: "",
           attachmentName: "",
         });
-        setTimeout(() => {
+        closeModalTimerRef.current = setTimeout(() => {
           setIsRaiseModalOpen(false);
           setSuccessMessage(null);
-          fetchTickets();
-        }, 1200);
+          fetchTickets(1);
+        }, 700);
       } else {
-        setErrorMessage(json.error || "Failed to create support ticket.");
+        setErrorMessage(json?.error || "Failed to create support ticket.");
       }
     } catch (err: any) {
-      setErrorMessage("Network error: " + err.message);
+      setErrorMessage("Network error: " + (err?.message || "Unable to create ticket."));
     } finally {
       setFormSubmitting(false);
     }
@@ -380,7 +418,7 @@ export default function InstitutionSupportPage() {
           <Button
             variant="outline"
             size="sm"
-            onClick={fetchTickets}
+            onClick={() => fetchTickets(page)}
             disabled={loading}
             className="rounded-[6px] flex items-center gap-1.5"
           >
@@ -408,7 +446,7 @@ export default function InstitutionSupportPage() {
             <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
             <span>{loadError}</span>
           </div>
-          <Button variant="outline" size="sm" onClick={fetchTickets} className="rounded-[6px] shrink-0">
+          <Button variant="outline" size="sm" onClick={() => fetchTickets(page)} className="rounded-[6px] shrink-0">
             Retry
           </Button>
         </div>
@@ -560,8 +598,15 @@ export default function InstitutionSupportPage() {
                 tickets.map((t) => (
                   <TableRow
                     key={t.id}
-                    className="hover:bg-slate-50/80 transition-colors cursor-pointer"
+                    tabIndex={0}
+                    className="hover:bg-slate-50/80 transition-colors cursor-pointer focus-visible:outline-none focus-visible:bg-slate-100"
                     onClick={() => openTicketDetail(t)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        openTicketDetail(t);
+                      }
+                    }}
                   >
                     <TableCell className="font-mono text-xs font-bold text-blue-600">{t.ticketNumber}</TableCell>
                     <TableCell>
@@ -601,6 +646,33 @@ export default function InstitutionSupportPage() {
             </TableBody>
           </Table>
         </CardContent>
+        {totalTickets > 50 && (
+          <div className="flex items-center justify-between border-t border-slate-200 px-4 py-3 text-xs text-slate-600">
+            <span>
+              Page {page} of {Math.max(1, Math.ceil(totalTickets / 50))} ({totalTickets} total tickets)
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                className="rounded-[6px] text-xs"
+                disabled={loading || page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                Previous
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="rounded-[6px] text-xs"
+                disabled={loading || page >= Math.ceil(totalTickets / 50)}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        )}
       </Card>
 
       {/* Raise New Ticket Modal */}
@@ -787,7 +859,13 @@ export default function InstitutionSupportPage() {
             </div>
 
             {/* Initial Problem Statement */}
-            <div className="p-4 bg-white border border-slate-200 rounded-lg space-y-2">
+            {detailError && (
+              <div role="alert" className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-[6px] flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{detailError}</span>
+              </div>
+            )}
+            <div className="p-4 bg-white border border-slate-200 rounded-[6px] space-y-2">
               <div className="flex items-center justify-between text-[11px] text-slate-400">
                 <span>
                   Opened by <strong>{selectedTicket.creatorName || "Institution Administrator"}</strong> on{" "}
@@ -796,13 +874,13 @@ export default function InstitutionSupportPage() {
                 <span>Module: {selectedTicket.relatedModule || "General"}</span>
               </div>
               <p className="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed">{selectedTicket.description}</p>
-              {selectedTicket.attachmentUrl && (
+              {selectedTicket.attachmentUrl && /^(https?:\/\/|\/(?!\/))/i.test(selectedTicket.attachmentUrl.trim()) && (
                 <div className="pt-2 border-t border-slate-100 flex items-center gap-2">
                   <Paperclip className="w-3.5 h-3.5 text-blue-500" />
                   <a
-                    href={selectedTicket.attachmentUrl}
+                    href={selectedTicket.attachmentUrl.trim()}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="text-xs text-blue-600 hover:underline font-medium"
                   >
                     {selectedTicket.attachmentName || "View Attachment"} &rarr;
