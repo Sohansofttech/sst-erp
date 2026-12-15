@@ -1,6 +1,7 @@
-import type { ReactNode } from "react";
+import type { ReactNode, CSSProperties } from "react";
+import { cn } from "@/lib/utils";
 
-type SummaryCardAccent = "indigo" | "green" | "amber" | "purple" | "navy" | "teal" | "slate" | "red";
+type SummaryCardAccent = "indigo" | "green" | "amber" | "purple" | "navy" | "teal" | "slate" | "red" | "brand";
 
 interface SummaryCardProps {
   label: string;
@@ -13,6 +14,10 @@ interface SummaryCardProps {
   description?: ReactNode;
   disabled?: boolean;
   preventTextSelection?: boolean;
+  /** Optional additional classes merged onto the root card element. Default behavior is unchanged when omitted. */
+  className?: string;
+  /** Optional inline styles merged onto the root card element (e.g. a scoped border-radius override). Default behavior is unchanged when omitted. */
+  style?: CSSProperties;
 }
 
 const accentStyles: Record<SummaryCardAccent, { icon: string; value: string; selected: string; focus: string }> = {
@@ -64,6 +69,12 @@ const accentStyles: Record<SummaryCardAccent, { icon: string; value: string; sel
     selected: "border-red-300 bg-red-50/40",
     focus: "focus-visible:ring-red-500",
   },
+  brand: {
+    icon: "bg-slate-50",
+    value: "",
+    selected: "",
+    focus: "focus-visible:ring-[var(--admin-primary-btn)]",
+  },
 };
 
 function SummaryCardContent({
@@ -80,10 +91,17 @@ function SummaryCardContent({
     <>
       <span className={`min-w-0 ${preventTextSelection ? "select-none" : ""}`}>
         <span className="block text-xs font-medium leading-5 text-slate-600">{label}</span>
-        <span className={`mt-1 block break-words text-2xl font-semibold leading-7 ${styles.value}`}>{value}</span>
+        <span
+          className={`mt-1 block break-words text-2xl font-semibold leading-7 ${styles.value}`}
+          style={accent === "brand" ? { color: "var(--admin-primary-btn)" } : undefined}
+        >{value}</span>
         {description && <span className="mt-1 block text-[11px] leading-4 text-slate-500">{description}</span>}
       </span>
-      <span aria-hidden="true" className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-md ${styles.icon}`}>
+      <span
+        aria-hidden="true"
+        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-md ${styles.icon} ${accent === "brand" ? "text-[var(--admin-primary-btn)]" : ""}`}
+        style={accent === "brand" ? { backgroundColor: "color-mix(in srgb, var(--admin-primary-btn) 12%, white)" } : undefined}
+      >
         {icon}
       </span>
     </>
@@ -99,9 +117,14 @@ export function SummaryMetricCard({
   accent,
   description,
   preventTextSelection,
+  className,
+  style,
 }: SummaryCardProps) {
   return (
-    <article className={`${cardLayout} border-slate-200 bg-white shadow-sm`}>
+    <article
+      className={cn(cardLayout, "border-slate-200 bg-white shadow-sm", className)}
+      style={style}
+    >
       <SummaryCardContent
         label={label}
         value={value}
@@ -125,8 +148,18 @@ export function InteractiveSummaryCard({
   description,
   disabled = false,
   preventTextSelection,
+  className,
+  style,
 }: SummaryCardProps) {
   const styles = accentStyles[accent];
+
+  const brandSelectedStyle =
+    accent === "brand" && selected
+      ? {
+          borderColor: "var(--admin-primary-btn)",
+          backgroundColor: "color-mix(in srgb, var(--admin-primary-btn) 7%, white)",
+        }
+      : {};
 
   if (!onClick) {
     return (
@@ -137,6 +170,8 @@ export function InteractiveSummaryCard({
         accent={accent}
         description={description}
         preventTextSelection={preventTextSelection}
+        className={className}
+        style={style}
       />
     );
   }
@@ -149,9 +184,16 @@ export function InteractiveSummaryCard({
       aria-pressed={selected}
       disabled={disabled}
       onClick={onClick}
-      className={`${cardLayout} cursor-pointer shadow-sm transition-colors duration-150 hover:border-slate-300 hover:bg-slate-50/70 hover:shadow ${
-        selected ? styles.selected : "border-slate-200 bg-white"
-      } focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${styles.focus} disabled:cursor-wait disabled:opacity-70`}
+      className={cn(
+        cardLayout,
+        "cursor-pointer shadow-sm transition-colors duration-150 hover:border-slate-300 hover:bg-slate-50/70 hover:shadow",
+        selected ? styles.selected : "border-slate-200 bg-white",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
+        styles.focus,
+        "disabled:cursor-wait disabled:opacity-70",
+        className
+      )}
+      style={{ ...brandSelectedStyle, ...style }}
     >
       <SummaryCardContent
         label={label}

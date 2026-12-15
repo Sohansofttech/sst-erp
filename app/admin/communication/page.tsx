@@ -1,43 +1,81 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import Link from "next/link";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
-import { FormField, PageHeader, Skeleton, StatCard } from "@/components/shared";
+import { FormField, PageHeader, Skeleton } from "@/components/shared";
+import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
-import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableEmpty } from "@/components/ui/table";
+import {
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+  TableEmpty,
+} from "@/components/ui/table";
 import { Modal } from "@/components/ui/modal";
-import { MessageSquare, Plus, Send, Bell, Users, Search, Filter, CheckCircle2, ShieldAlert, Mail, HeartHandshake } from "lucide-react";
+import {
+  Send,
+  Bell,
+  Users,
+  Search,
+  CheckCircle2,
+  ShieldAlert,
+  Mail,
+  HeartHandshake,
+  RefreshCw,
+  AlertTriangle,
+} from "lucide-react";
 import { EmailDispatchModal } from "@/components/admin/EmailDispatchModal";
+
+const CATEGORIES = [
+  "ALL",
+  "ACADEMIC",
+  "FINANCE",
+  "PLACEMENT",
+  "ADMINISTRATIVE",
+  "EMERGENCY",
+] as const;
 
 export default function CommunicationPage() {
   const [notifications, setNotifications] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isEmailModalOpen, setIsEmailModalOpen] = useState(false);
+  const [isSending, setIsSending] = useState(false);
   const [search, setSearch] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState("ALL");
+  const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
 
-  // Form
-  const [title, setTitle] = useState("Semester End Examination Guidelines 2026");
-  const [message, setMessage] = useState("All students and faculty are required to review the updated hall ticket guidelines.");
+  // Broadcast form
+  const [title, setTitle] = useState("");
+  const [message, setMessage] = useState("");
   const [category, setCategory] = useState("ACADEMIC");
   const [targetRole, setTargetRole] = useState("ALL");
 
   const fetchNotifications = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/admin/communication");
-      const json = await res.json();
-      if (json.success && json.data) {
-        setNotifications(json.data);
+      setFetchError(null);
+      const res = await fetch("/api/admin/communication", { credentials: "include" });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+        throw new Error(json?.error || `Failed to load communication records (HTTP ${res.status}).`);
       }
-    } catch (err) {
+      setNotifications(json.data);
+    } catch (err: any) {
       console.warn("Failed to load notifications:", err);
+      setFetchError(err?.message || "Unable to load broadcast circulars.");
     } finally {
       setLoading(false);
     }
@@ -49,43 +87,97 @@ export default function CommunicationPage() {
 
   const handleBroadcast = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title || !message) return;
+    if (!title.trim() || !message.trim() || isSending) return;
 
     try {
+      setIsSending(true);
+      setActionFeedback(null);
       const res = await fetch("/api/admin/communication", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
-          title,
-          message,
+          title: title.trim(),
+          message: message.trim(),
           category,
           targetRole,
         }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
         setIsModalOpen(false);
-        fetchNotifications();
+        setTitle("");
+        setMessage("");
+        setCategory("ACADEMIC");
+        setTargetRole("ALL");
+        setActionFeedback({ type: "success", message: "Circular notice dispatched successfully." });
+        await fetchNotifications();
       } else {
-        alert(data.error || "Broadcast failed.");
+        setActionFeedback({ type: "error", message: data?.error || "Broadcast dispatch failed." });
       }
     } catch (err: any) {
-      alert(err.message || "Network error");
+      setActionFeedback({ type: "error", message: err?.message || "Network error while dispatching broadcast." });
+    } finally {
+      setIsSending(false);
     }
   };
+
+  const metrics = useMemo(() => {
+    let emergencyCount = 0;
+    let totalRecipients = 0;
+    let totalReads = 0;
+    for (const n of notifications) {
+      if (n.category === "EMERGENCY") emergencyCount += 1;
+      const rec = typeof n.totalRecipients === "number" ? n.totalRecipients : Array.isArray(n.recipients) ? n.recipients.length : 0;
+      const read = typeof n.readCount === "number" ? n.readCount : 0;
+      totalRecipients += rec;
+      totalReads += read;
+    }
+    const readRate = totalRecipients > 0 ? Math.round((totalReads / totalRecipients) * 100) : null;
+    return { emergencyCount, totalRecipients, totalReads, readRate };
+  }, [notifications]);
+
+  const filteredNotifications = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return notifications.filter((n) => {
+      const catMatch =
+        categoryFilter === "ALL" ||
+        (categoryFilter === "FINANCE"
+          ? n.category === "FINANCE" || n.category === "FEE_REMINDER"
+          : n.category === categoryFilter);
+      if (!catMatch) return false;
+      if (!q) return true;
+      return (
+        String(n.title || "").toLowerCase().includes(q) ||
+        String(n.message || "").toLowerCase().includes(q) ||
+        String(n.audienceRole || "").toLowerCase().includes(q)
+      );
+    });
+  }, [notifications, categoryFilter, search]);
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Communication"
-        subtitle="Publish circulars, send emergency alerts, and broadcast announcements across portals."
+        subtitle="Publish circulars, dispatch alerts, and review actual recipient delivery counts across portals."
         action={
-          <>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={fetchNotifications}
+              disabled={loading}
+              className="rounded-[6px] flex items-center gap-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+              Refresh
+            </Button>
             <Link href="/admin/feedback">
               <Button
                 variant="outline"
                 size="sm"
-                leftIcon={<HeartHandshake className="w-4 h-4 text-primary" />}
+                leftIcon={<HeartHandshake className="w-4 h-4 text-[#123B5A]" />}
+                className="rounded-[6px]"
               >
                 Student Grievances &amp; Feedback
               </Button>
@@ -93,8 +185,9 @@ export default function CommunicationPage() {
             <Button
               variant="outline"
               size="sm"
-              leftIcon={<Mail className="w-4 h-4 text-foreground" />}
+              leftIcon={<Mail className="w-4 h-4" />}
               onClick={() => setIsEmailModalOpen(true)}
+              className="rounded-[6px]"
             >
               Direct Email &amp; Invites
             </Button>
@@ -103,82 +196,155 @@ export default function CommunicationPage() {
               size="sm"
               leftIcon={<Send className="w-4 h-4" />}
               onClick={() => setIsModalOpen(true)}
+              className="rounded-[6px]"
             >
               Dispatch Broadcast Notice
             </Button>
-          </>
+          </div>
         }
       />
 
-      {/* Communication KPI Summary Cards */}
+      {fetchError && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[6px] border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
+            <span>{fetchError}</span>
+          </div>
+          <Button variant="outline" size="sm" onClick={fetchNotifications} className="rounded-[6px] shrink-0">
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {actionFeedback && (
+        <div
+          role="status"
+          className={`rounded-[6px] border px-4 py-2.5 text-xs font-medium ${
+            actionFeedback.type === "error"
+              ? "border-red-200 bg-red-50 text-red-800"
+              : "border-emerald-200 bg-emerald-50 text-emerald-800"
+          }`}
+        >
+          {actionFeedback.message}
+        </div>
+      )}
+
+      {/* Communication KPI Summary Cards (backed strictly by actual circular & recipient records) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard
-          label="Active Circulars"
-          value={`${notifications.length} Published`}
-          description="Campus Announcements"
-          tone="neutral"
-          icon={<Bell />}
+        <InteractiveSummaryCard
+          label="Published Circulars"
+          value={loading ? "—" : notifications.length}
+          description="Show all circular notices"
+          icon={<Bell className="h-5 w-5" />}
+          accent="navy"
+          selected={categoryFilter === "ALL"}
+          onClick={() => setCategoryFilter("ALL")}
+          ariaLabel="Show all published circulars"
+          className="rounded-[6px]"
         />
-        <StatCard
-          label="Multi-Channel"
-          value="3 Channels"
-          description="In-App • SMS • Email"
-          tone="neutral"
-          icon={<MessageSquare />}
+        <InteractiveSummaryCard
+          label="Emergency Alerts"
+          value={loading ? "—" : metrics.emergencyCount}
+          description="High-priority urgent notices"
+          icon={<ShieldAlert className="h-5 w-5" />}
+          accent="red"
+          selected={categoryFilter === "EMERGENCY"}
+          onClick={() =>
+            setCategoryFilter((prev) => (prev === "EMERGENCY" ? "ALL" : "EMERGENCY"))
+          }
+          ariaLabel="Filter broadcast history to emergency notices"
+          className="rounded-[6px]"
         />
-        <StatCard
-          label="Targeted Audiences"
-          value="4 Cohorts"
-          description="Students, Faculty, Parents, Staff"
-          tone="neutral"
-          icon={<Users />}
+        <InteractiveSummaryCard
+          label="Recipient Deliveries"
+          value={loading ? "—" : metrics.totalRecipients}
+          description="Logged notification recipients"
+          icon={<Users className="h-5 w-5" />}
+          accent="teal"
+          className="rounded-[6px]"
         />
-        <StatCard
-          label="Delivery Reliability"
-          value="99.8%"
-          description="Dispatched & Acknowledged"
-          tone="success"
-          icon={<CheckCircle2 />}
+        <InteractiveSummaryCard
+          label="Read Receipts"
+          value={loading ? "—" : metrics.totalReads}
+          description={
+            loading
+              ? "Loading delivery telemetry"
+              : metrics.readRate !== null
+                ? `${metrics.readRate}% acknowledged by recipients`
+                : "No recipient deliveries logged yet"
+          }
+          icon={<CheckCircle2 className="h-5 w-5" />}
+          accent="green"
+          className="rounded-[6px]"
         />
       </div>
 
       {/* Filters & Search */}
-      <Card className="border-[#E2E8F0]">
-        <CardContent className="p-4 flex flex-col md:flex-row items-center justify-between gap-3">
-          <div className="relative w-full md:w-80">
+      <Card className="rounded-[6px] border-[#E2E8F0]">
+        <CardContent className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="relative w-full lg:w-80">
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#94A3B8]" />
             <input
               type="text"
-              placeholder="Search circular title or message..."
+              placeholder="Search circular title, body, or audience..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-9 pr-3 py-1.5 text-xs bg-white border border-[#CBD5E1] rounded-lg focus:outline-hidden focus:ring-1 focus:ring-[#F5A000]"
+              className="w-full h-9 pl-9 pr-3 text-xs bg-white border border-[#CBD5E1] rounded-[6px] focus:outline-hidden focus:ring-1 focus:ring-[#123B5A]"
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 w-full md:w-auto">
-            {["ALL", "ACADEMIC", "FINANCE", "PLACEMENT", "ADMINISTRATIVE", "EMERGENCY"].map((cat) => (
-              <button
-                key={cat}
-                onClick={() => setCategoryFilter(cat)}
-                className={`px-3 py-1 text-xs font-semibold rounded-lg transition-colors ${
-                  categoryFilter === cat
-                    ? "bg-[#F5A000] text-white"
-                    : "bg-[#F1F5F9] text-[#64748B] hover:bg-[#E2E8F0]"
-                }`}
+          <div className="flex flex-wrap items-center gap-1.5 w-full lg:w-auto">
+            {CATEGORIES.map((cat) => {
+              const count =
+                cat === "ALL"
+                  ? notifications.length
+                  : cat === "FINANCE"
+                    ? notifications.filter((n) => n.category === "FINANCE" || n.category === "FEE_REMINDER").length
+                    : notifications.filter((n) => n.category === cat).length;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  data-button-style="preserve"
+                  onClick={() => setCategoryFilter(cat)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-[6px] transition-colors cursor-pointer ${
+                    categoryFilter === cat
+                      ? "bg-[#123B5A] text-white"
+                      : "bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]"
+                  }`}
+                >
+                  {cat} ({count})
+                </button>
+              );
+            })}
+            {(categoryFilter !== "ALL" || search.trim() !== "") && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setCategoryFilter("ALL");
+                  setSearch("");
+                }}
+                className="rounded-[6px] text-xs"
               >
-                {cat}
-              </button>
-            ))}
+                Clear Filters
+              </Button>
+            )}
           </div>
         </CardContent>
       </Card>
 
-      <Card className="border-[#E2E8F0]">
-        <CardHeader className="p-4 border-b border-[#E2E8F0]">
+      <Card className="rounded-[6px] border-[#E2E8F0]">
+        <CardHeader className="p-4 border-b border-[#E2E8F0] flex flex-row items-center justify-between gap-2">
           <CardTitle className="text-sm font-bold text-[#1E293B]">
-            Dispatched Broadcast History ({notifications.length})
+            Dispatched Broadcast History ({filteredNotifications.length})
           </CardTitle>
+          <span className="text-xs text-[#64748B]">
+            Showing {filteredNotifications.length} of {notifications.length} circular(s)
+          </span>
         </CardHeader>
         <CardContent className="p-0">
           <Table>
@@ -186,41 +352,36 @@ export default function CommunicationPage() {
               <TableRow className="bg-[#F8FAFC]">
                 <TableHead className="text-xs font-bold text-[#1E293B]">Circular Title</TableHead>
                 <TableHead className="text-xs font-bold text-[#1E293B]">Category</TableHead>
+                <TableHead className="text-xs font-bold text-[#1E293B]">Audience</TableHead>
                 <TableHead className="text-xs font-bold text-[#1E293B]">Dispatched At</TableHead>
-                <TableHead className="text-xs font-bold text-[#1E293B]">Recipients</TableHead>
+                <TableHead className="text-xs font-bold text-[#1E293B]">Delivery &amp; Reads</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {loading ? (
                 Array.from({ length: 3 }).map((_, idx) => (
                   <TableRow key={idx}>
-                    <TableCell colSpan={4}>
+                    <TableCell colSpan={5}>
                       <Skeleton className="h-10 w-full" />
                     </TableCell>
                   </TableRow>
                 ))
-              ) : notifications.filter(
-                  (n) =>
-                    (categoryFilter === "ALL" || n.category === categoryFilter) &&
-                    (search === "" ||
-                      n.title?.toLowerCase().includes(search.toLowerCase()) ||
-                      n.message?.toLowerCase().includes(search.toLowerCase()))
-                ).length === 0 ? (
-                <TableEmpty colSpan={4} message="No broadcast notices matching your search or filter." />
+              ) : fetchError ? (
+                <TableEmpty colSpan={5} message="Unable to display broadcast notices until connection is restored." />
+              ) : filteredNotifications.length === 0 ? (
+                <TableEmpty colSpan={5} message="No broadcast notices match your current search or filter." />
               ) : (
-                notifications
-                  .filter(
-                    (n) =>
-                      (categoryFilter === "ALL" || n.category === categoryFilter) &&
-                      (search === "" ||
-                        n.title?.toLowerCase().includes(search.toLowerCase()) ||
-                        n.message?.toLowerCase().includes(search.toLowerCase()))
-                  )
-                  .map((n) => (
+                filteredNotifications.map((n) => {
+                  const totalRec = typeof n.totalRecipients === "number" ? n.totalRecipients : 0;
+                  const readCnt = typeof n.readCount === "number" ? n.readCount : 0;
+                  const dt = n.createdAt ? new Date(n.createdAt) : null;
+                  const formattedDate = dt && !isNaN(dt.getTime()) ? dt.toLocaleString() : "—";
+
+                  return (
                     <TableRow key={n.id} className="hover:bg-[#F8FAFC]">
                       <TableCell className="text-xs font-bold text-[#123B5A]">
                         <div className="flex items-center gap-1.5">
-                          <Bell className="w-3.5 h-3.5 text-[#F5A000]" />
+                          <Bell className="w-3.5 h-3.5 text-[#F5A000] shrink-0" />
                           <span>{n.title}</span>
                         </div>
                         <span className="text-[11px] text-[#64748B] font-normal block mt-0.5 max-w-xl">
@@ -228,19 +389,27 @@ export default function CommunicationPage() {
                         </span>
                       </TableCell>
                       <TableCell>
-                        <Badge variant={n.category === "EMERGENCY" ? "destructive" : "navy"}>{n.category}</Badge>
+                        <Badge variant={n.category === "EMERGENCY" ? "destructive" : "navy"}>
+                          {n.category}
+                        </Badge>
                       </TableCell>
-                      <TableCell className="text-xs text-[#64748B]">
-                        {new Date(n.createdAt).toLocaleString()}
+                      <TableCell className="text-xs text-[#475569] font-medium">
+                        {n.audienceRole || "ALL"}
                       </TableCell>
-                      <TableCell className="text-xs font-semibold text-[#1E293B]">
-                        <div className="flex items-center gap-1">
-                          <Users className="w-3.5 h-3.5 text-[#14B8A6]" />
-                          <span>{n.totalRecipients ?? n.recipients?.length ?? "Target Cohort"} users</span>
+                      <TableCell className="text-xs text-[#64748B] whitespace-nowrap">
+                        {formattedDate}
+                      </TableCell>
+                      <TableCell className="text-xs font-semibold text-[#1E293B] whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <Users className="w-3.5 h-3.5 text-[#14B8A6] shrink-0" />
+                          <span className="tabular-nums">
+                            {totalRec} sent ({readCnt} read)
+                          </span>
                         </div>
                       </TableCell>
                     </TableRow>
-                  ))
+                  );
+                })
               )}
             </TableBody>
           </Table>
@@ -261,15 +430,12 @@ export default function CommunicationPage() {
                 id="admin-comm-title"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g., Semester End Examination Guidelines"
                 required
               />
             </FormField>
 
-            <FormField
-              label="Category"
-              htmlFor="admin-comm-category"
-              required
-            >
+            <FormField label="Category" htmlFor="admin-comm-category" required>
               <NativeSelect
                 id="admin-comm-category"
                 value={category}
@@ -277,18 +443,14 @@ export default function CommunicationPage() {
                 options={[
                   { value: "ACADEMIC", label: "Academic Announcement" },
                   { value: "ADMINISTRATIVE", label: "Administrative Circular" },
-                  { value: "EXAMINATION", label: "Examination Notice" },
-                  { value: "FEE_REMINDER", label: "Fee & Finance Reminder" },
+                  { value: "FINANCE", label: "Finance & Fee Reminder" },
+                  { value: "PLACEMENT", label: "Placement & Career Notice" },
                   { value: "EMERGENCY", label: "Urgent / Emergency Alert" },
                 ]}
               />
             </FormField>
 
-            <FormField
-              label="Target Audience"
-              htmlFor="admin-comm-audience"
-              required
-            >
+            <FormField label="Target Audience" htmlFor="admin-comm-audience" required>
               <NativeSelect
                 id="admin-comm-audience"
                 value={targetRole}
@@ -312,6 +474,7 @@ export default function CommunicationPage() {
                 id="admin-comm-message"
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
+                placeholder="Write the official notice message..."
                 rows={4}
                 required
               />
@@ -328,15 +491,16 @@ export default function CommunicationPage() {
                 setCategory("ACADEMIC");
                 setTargetRole("ALL");
               }}
+              className="rounded-[6px]"
             >
               Reset
             </Button>
             <div className="flex flex-col-reverse sm:flex-row gap-2">
-              <Button variant="outline" type="button" onClick={() => setIsModalOpen(false)}>
+              <Button variant="outline" type="button" onClick={() => setIsModalOpen(false)} className="rounded-[6px]">
                 Cancel
               </Button>
-              <Button variant="primary" type="submit">
-                Broadcast Immediately
+              <Button variant="primary" type="submit" disabled={isSending} className="rounded-[6px]">
+                {isSending ? "Dispatching..." : "Broadcast Immediately"}
               </Button>
             </div>
           </div>

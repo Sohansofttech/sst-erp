@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Alert } from "@/components/ui/alert";
 import { Modal } from "@/components/ui/modal";
+import { AdminSectionTabs } from "@/components/shared/AdminSectionTabs";
 import {
   FileSpreadsheet,
   Calendar,
@@ -1028,50 +1029,28 @@ export default function ExaminationsPage() {
         </Alert>
       )}
 
-      {/* Primary Navigation Tabs */}
-      <div role="tablist" aria-label="Examination sections" className="flex flex-wrap items-center gap-1.5 border-b border-[#E2E8F0] pb-2">
-        {[
-          { id: "dashboard", label: "Overview & Dashboard", icon: Layers },
-          { id: "examinations", label: "Examination Cycles", icon: BookOpen },
-          { id: "scheduling", label: "Subject Timetable", icon: Clock },
-          { id: "halls", label: "Halls & Capacity", icon: DoorOpen },
-          { id: "invigilators", label: "Invigilator Roster", icon: UserCheck },
-          { id: "eligibility", label: "Attendance Eligibility", icon: ShieldAlert },
-          { id: "reports", label: "Reports & Audits", icon: History },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={isActive}
-              onClick={() => {
-                setActiveTab(tab.id as ActiveTab);
-                if (tab.id === "scheduling") setScheduledPapersOnly(false);
-              }}
-              className={`flex min-h-9 items-center gap-2 rounded-md px-3 py-2 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                isActive
-                  ? "bg-[#F5A000] text-white shadow-xs"
-                  : "text-[#475569] hover:bg-[#F1F5F9] hover:text-[#1E293B]"
-              }`}
-            >
-              <Icon className={`w-4 h-4 ${isActive ? "text-white" : "text-[#64748B]"}`} />
-              {tab.label}
-              {tab.id === "scheduling" && selectedExam && (
-                <span
-                  className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                    isActive ? "bg-white/20 text-white" : "bg-[#F1F5F9] text-[#F5A000]"
-                  }`}
-                >
-                  {visibleExamSlots.length}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+      <AdminSectionTabs
+        ariaLabel="Examination sections"
+        activeId={activeTab}
+        onSelect={(tabId) => {
+          setActiveTab(tabId);
+          if (tabId === "scheduling") setScheduledPapersOnly(false);
+        }}
+        tabs={[
+          { id: "dashboard", label: "Overview & Dashboard", icon: <Layers className="h-3.5 w-3.5 shrink-0" /> },
+          { id: "examinations", label: "Examination Cycles", icon: <BookOpen className="h-3.5 w-3.5 shrink-0" /> },
+          {
+            id: "scheduling",
+            label: "Subject Timetable",
+            icon: <Clock className="h-3.5 w-3.5 shrink-0" />,
+            badge: selectedExam ? visibleExamSlots.length : undefined,
+          },
+          { id: "halls", label: "Halls & Capacity", icon: <DoorOpen className="h-3.5 w-3.5 shrink-0" /> },
+          { id: "invigilators", label: "Invigilator Roster", icon: <UserCheck className="h-3.5 w-3.5 shrink-0" /> },
+          { id: "eligibility", label: "Attendance Eligibility", icon: <ShieldAlert className="h-3.5 w-3.5 shrink-0" /> },
+          { id: "reports", label: "Reports & Audits", icon: <History className="h-3.5 w-3.5 shrink-0" /> },
+        ]}
+      />
 
       {/* =====================================================================
           TAB 1: OVERVIEW & DASHBOARD METRICS

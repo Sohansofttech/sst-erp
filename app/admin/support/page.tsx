@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import React, { useState, useEffect, useCallback } from "react";
+import { Card, CardContent } from "@/components/ui/card";
+import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -23,17 +24,15 @@ import {
   Clock,
   CheckCircle2,
   AlertCircle,
+  AlertTriangle,
   MessageSquare,
   Send,
-  ExternalLink,
   ChevronRight,
-  ShieldAlert,
   Inbox,
   RotateCcw,
   XCircle,
   Paperclip,
 } from "lucide-react";
-import { useInstitution } from "@/lib/store";
 
 interface SupportTicket {
   id: string;
@@ -103,7 +102,6 @@ const MODULES = [
 ];
 
 export default function InstitutionSupportPage() {
-  const { profile } = useInstitution();
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [counts, setCounts] = useState({
     all: 0,
@@ -114,8 +112,10 @@ export default function InstitutionSupportPage() {
     closed: 0,
   });
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
+  const [submittedSearch, setSubmittedSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
 
   // Modal states
@@ -143,34 +143,46 @@ export default function InstitutionSupportPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  const fetchTickets = async () => {
+  const fetchTickets = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const params = new URLSearchParams();
       if (activeTab !== "ALL") params.append("status", activeTab);
       if (categoryFilter !== "ALL") params.append("category", categoryFilter);
-      if (searchQuery.trim()) params.append("q", searchQuery.trim());
+      if (submittedSearch.trim()) params.append("q", submittedSearch.trim());
 
-      const res = await fetch(`/api/admin/support?${params.toString()}`);
-      const json = await res.json();
-      if (json.success) {
-        setTickets(json.data || []);
-        if (json.counts) setCounts(json.counts);
+      const res = await fetch(`/api/admin/support?${params.toString()}`, {
+        credentials: "include",
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || `Failed to load support tickets (HTTP ${res.status}).`);
       }
+      setTickets(Array.isArray(json.data) ? json.data : []);
+      if (json.counts) setCounts(json.counts);
     } catch (err: any) {
       console.error("Failed to load tickets:", err);
+      setLoadError(err?.message || "Unable to load support tickets.");
     } finally {
       setLoading(false);
     }
-  };
+  }, [activeTab, categoryFilter, submittedSearch]);
 
   useEffect(() => {
     fetchTickets();
-  }, [activeTab, categoryFilter]);
+  }, [fetchTickets]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    fetchTickets();
+    setSubmittedSearch(searchQuery.trim());
+  };
+
+  const handleClearFilters = () => {
+    setActiveTab("ALL");
+    setCategoryFilter("ALL");
+    setSearchQuery("");
+    setSubmittedSearch("");
   };
 
   const openTicketDetail = async (ticket: SupportTicket) => {
@@ -348,36 +360,38 @@ export default function InstitutionSupportPage() {
     }
   };
 
+  const hasActiveFilters =
+    activeTab !== "ALL" || categoryFilter !== "ALL" || submittedSearch.trim() !== "" || searchQuery.trim() !== "";
+
   return (
     <div className="space-y-6">
-      {/* Top Banner & Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-6 rounded-xl border border-slate-200 shadow-xs">
+      {/* Header */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-3 border-b border-[#E2E8F0]">
         <div>
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-lg bg-[var(--admin-sidebar-bg,#123B5A)] flex items-center justify-center text-white shadow-xs">
-              <HelpCircle className="w-5 h-5 text-[var(--admin-accent,#F5A000)]" />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold text-slate-900 tracking-tight">Support & Helpdesk</h1>
-              <p className="text-xs text-slate-500">
-                Raise technical requests, report system anomalies, or request priority assistance from Super Admin.
-              </p>
-            </div>
-          </div>
+          <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight flex items-center gap-2.5">
+            <HelpCircle className="w-7 h-7 text-[#123B5A]" />
+            Support &amp; Helpdesk
+          </h1>
+          <p className="text-sm text-[#64748B] mt-1">
+            Raise technical requests, report system anomalies, and track platform support responses.
+          </p>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2 shrink-0">
           <Button
             variant="outline"
             size="sm"
             onClick={fetchTickets}
-            className="flex items-center gap-1.5 border-slate-200 text-slate-700 hover:bg-slate-50"
+            disabled={loading}
+            className="rounded-[6px] flex items-center gap-1.5"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>Refresh</span>
           </Button>
           <Button
+            variant="primary"
+            size="sm"
             onClick={() => setIsRaiseModalOpen(true)}
-            className="flex items-center gap-1.5 bg-[var(--admin-accent,#F5A000)] hover:bg-[#e09200] text-white font-semibold shadow-xs"
+            className="rounded-[6px] flex items-center gap-1.5 font-semibold"
           >
             <Plus className="w-4 h-4" />
             <span>Raise New Ticket</span>
@@ -385,102 +399,92 @@ export default function InstitutionSupportPage() {
         </div>
       </div>
 
-      {/* KPI Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
-        <Card
+      {loadError && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[6px] border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
+            <span>{loadError}</span>
+          </div>
+          <Button variant="outline" size="sm" onClick={fetchTickets} className="rounded-[6px] shrink-0">
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {/* Interactive Ticket Status Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+        <InteractiveSummaryCard
+          label="All Tickets"
+          value={loading ? "—" : counts.all}
+          icon={<Inbox className="h-5 w-5" />}
+          accent="navy"
+          selected={activeTab === "ALL"}
           onClick={() => setActiveTab("ALL")}
-          className={`cursor-pointer transition-all border ${
-            activeTab === "ALL" ? "border-[var(--admin-sidebar-bg,#123B5A)] bg-slate-50/80 shadow-xs" : "border-slate-200 hover:border-slate-300"
-          }`}
-        >
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-600">All Tickets</span>
-              <Inbox className="w-4 h-4 text-slate-400" />
-            </div>
-            <div className="text-2xl font-black text-slate-900 mt-2">{counts.all}</div>
-          </CardContent>
-        </Card>
-
-        <Card
-          onClick={() => setActiveTab("OPEN")}
-          className={`cursor-pointer transition-all border ${
-            activeTab === "OPEN" ? "border-emerald-500 bg-emerald-50/50 shadow-xs" : "border-slate-200 hover:border-slate-300"
-          }`}
-        >
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-emerald-800">Open</span>
-              <AlertCircle className="w-4 h-4 text-emerald-500" />
-            </div>
-            <div className="text-2xl font-black text-emerald-700 mt-2">{counts.open}</div>
-          </CardContent>
-        </Card>
-
-        <Card
-          onClick={() => setActiveTab("IN_PROGRESS")}
-          className={`cursor-pointer transition-all border ${
-            activeTab === "IN_PROGRESS" ? "border-blue-500 bg-blue-50/50 shadow-xs" : "border-slate-200 hover:border-slate-300"
-          }`}
-        >
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-blue-800">In Progress</span>
-              <Clock className="w-4 h-4 text-blue-500" />
-            </div>
-            <div className="text-2xl font-black text-blue-700 mt-2">{counts.inProgress}</div>
-          </CardContent>
-        </Card>
-
-        <Card
-          onClick={() => setActiveTab("WAITING_FOR_RESPONSE")}
-          className={`cursor-pointer transition-all border ${
-            activeTab === "WAITING_FOR_RESPONSE" ? "border-amber-500 bg-amber-50/50 shadow-xs" : "border-slate-200 hover:border-slate-300"
-          }`}
-        >
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-amber-800">Waiting on You</span>
-              <MessageSquare className="w-4 h-4 text-amber-500" />
-            </div>
-            <div className="text-2xl font-black text-amber-700 mt-2">{counts.waitingForInstitution}</div>
-          </CardContent>
-        </Card>
-
-        <Card
-          onClick={() => setActiveTab("RESOLVED")}
-          className={`cursor-pointer transition-all border ${
-            activeTab === "RESOLVED" ? "border-purple-500 bg-purple-50/50 shadow-xs" : "border-slate-200 hover:border-slate-300"
-          }`}
-        >
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-purple-800">Resolved</span>
-              <CheckCircle2 className="w-4 h-4 text-purple-500" />
-            </div>
-            <div className="text-2xl font-black text-purple-700 mt-2">{counts.resolved}</div>
-          </CardContent>
-        </Card>
-
-        <Card
-          onClick={() => setActiveTab("CLOSED")}
-          className={`cursor-pointer transition-all border ${
-            activeTab === "CLOSED" ? "border-slate-400 bg-slate-100 shadow-xs" : "border-slate-200 hover:border-slate-300"
-          }`}
-        >
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700">Closed</span>
-              <XCircle className="w-4 h-4 text-slate-400" />
-            </div>
-            <div className="text-2xl font-black text-slate-700 mt-2">{counts.closed}</div>
-          </CardContent>
-        </Card>
+          ariaLabel="Show all support tickets"
+          className="rounded-[6px]"
+        />
+        <InteractiveSummaryCard
+          label="Open"
+          value={loading ? "—" : counts.open}
+          icon={<AlertCircle className="h-5 w-5" />}
+          accent="green"
+          selected={activeTab === "OPEN"}
+          onClick={() => setActiveTab((prev) => (prev === "OPEN" ? "ALL" : "OPEN"))}
+          ariaLabel="Filter support tickets to Open"
+          className="rounded-[6px]"
+        />
+        <InteractiveSummaryCard
+          label="In Progress"
+          value={loading ? "—" : counts.inProgress}
+          icon={<Clock className="h-5 w-5" />}
+          accent="indigo"
+          selected={activeTab === "IN_PROGRESS"}
+          onClick={() => setActiveTab((prev) => (prev === "IN_PROGRESS" ? "ALL" : "IN_PROGRESS"))}
+          ariaLabel="Filter support tickets to In Progress"
+          className="rounded-[6px]"
+        />
+        <InteractiveSummaryCard
+          label="Waiting on You"
+          value={loading ? "—" : counts.waitingForInstitution}
+          icon={<MessageSquare className="h-5 w-5" />}
+          accent="amber"
+          selected={activeTab === "WAITING_FOR_RESPONSE"}
+          onClick={() =>
+            setActiveTab((prev) =>
+              prev === "WAITING_FOR_RESPONSE" ? "ALL" : "WAITING_FOR_RESPONSE"
+            )
+          }
+          ariaLabel="Filter support tickets to Waiting on You"
+          className="rounded-[6px]"
+        />
+        <InteractiveSummaryCard
+          label="Resolved"
+          value={loading ? "—" : counts.resolved}
+          icon={<CheckCircle2 className="h-5 w-5" />}
+          accent="purple"
+          selected={activeTab === "RESOLVED"}
+          onClick={() => setActiveTab((prev) => (prev === "RESOLVED" ? "ALL" : "RESOLVED"))}
+          ariaLabel="Filter support tickets to Resolved"
+          className="rounded-[6px]"
+        />
+        <InteractiveSummaryCard
+          label="Closed"
+          value={loading ? "—" : counts.closed}
+          icon={<XCircle className="h-5 w-5" />}
+          accent="slate"
+          selected={activeTab === "CLOSED"}
+          onClick={() => setActiveTab((prev) => (prev === "CLOSED" ? "ALL" : "CLOSED"))}
+          ariaLabel="Filter support tickets to Closed"
+          className="rounded-[6px]"
+        />
       </div>
 
       {/* Filters and Search Bar */}
-      <div className="flex flex-col md:flex-row gap-3 items-center justify-between bg-white p-3.5 rounded-lg border border-slate-200">
-        <form onSubmit={handleSearchSubmit} className="flex items-center gap-2 w-full md:w-96">
+      <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between bg-white p-3.5 rounded-[6px] border border-[#E2E8F0]">
+        <form onSubmit={handleSearchSubmit} className="flex items-center gap-2 w-full lg:w-96">
           <div className="relative w-full">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
             <Input
@@ -488,20 +492,20 @@ export default function InstitutionSupportPage() {
               placeholder="Search by ticket #, subject, or keywords..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-9 text-xs"
+              className="pl-9 text-xs h-9"
             />
           </div>
-          <Button type="submit" size="sm" variant="outline" className="text-xs">
+          <Button type="submit" size="sm" variant="outline" className="rounded-[6px] text-xs h-9">
             Search
           </Button>
         </form>
 
-        <div className="flex items-center gap-2 w-full md:w-auto">
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
           <label className="text-xs font-semibold text-slate-600 shrink-0">Category:</label>
           <select
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
-            className="text-xs border border-slate-200 rounded-md px-2.5 py-1.5 bg-white text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-400"
+            className="h-9 text-xs border border-[#CBD5E1] rounded-[6px] px-2.5 bg-white text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#123B5A]"
           >
             <option value="ALL">All Categories</option>
             {CATEGORIES.map((cat) => (
@@ -510,17 +514,28 @@ export default function InstitutionSupportPage() {
               </option>
             ))}
           </select>
+          {hasActiveFilters && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={handleClearFilters}
+              className="rounded-[6px] text-xs h-9"
+            >
+              Clear Filters
+            </Button>
+          )}
         </div>
       </div>
 
       {/* Tickets Table */}
-      <Card className="border border-slate-200 shadow-xs">
+      <Card className="rounded-[6px] border border-[#E2E8F0] shadow-xs">
         <CardContent className="p-0">
           <Table>
             <TableHeader className="bg-slate-50 border-b border-slate-200">
               <TableRow>
                 <TableHead className="w-36 text-xs font-bold text-slate-700">Ticket #</TableHead>
-                <TableHead className="text-xs font-bold text-slate-700">Subject & Category</TableHead>
+                <TableHead className="text-xs font-bold text-slate-700">Subject &amp; Category</TableHead>
                 <TableHead className="w-32 text-xs font-bold text-slate-700">Module</TableHead>
                 <TableHead className="w-24 text-xs font-bold text-slate-700">Priority</TableHead>
                 <TableHead className="w-32 text-xs font-bold text-slate-700">Status</TableHead>
@@ -537,11 +552,17 @@ export default function InstitutionSupportPage() {
                     Loading support tickets...
                   </TableCell>
                 </TableRow>
+              ) : loadError ? (
+                <TableEmpty colSpan={8} message="Unable to display support tickets until connection is restored." />
               ) : tickets.length === 0 ? (
                 <TableEmpty colSpan={8} message="No support tickets found matching current filters." />
               ) : (
                 tickets.map((t) => (
-                  <TableRow key={t.id} className="hover:bg-slate-50/80 transition-colors cursor-pointer" onClick={() => openTicketDetail(t)}>
+                  <TableRow
+                    key={t.id}
+                    className="hover:bg-slate-50/80 transition-colors cursor-pointer"
+                    onClick={() => openTicketDetail(t)}
+                  >
                     <TableCell className="font-mono text-xs font-bold text-blue-600">{t.ticketNumber}</TableCell>
                     <TableCell>
                       <div className="font-semibold text-xs text-slate-900">{t.subject}</div>
@@ -561,7 +582,15 @@ export default function InstitutionSupportPage() {
                     </TableCell>
                     <TableCell className="text-right whitespace-nowrap">
                       <div className="flex items-center justify-end whitespace-nowrap">
-                        <Button size="sm" variant="ghost" className="text-xs text-blue-600 hover:text-blue-800 p-1">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="rounded-[6px] text-xs text-blue-600 hover:text-blue-800 p-1"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openTicketDetail(t);
+                          }}
+                        >
                           View <ChevronRight className="w-3.5 h-3.5 ml-0.5 inline" />
                         </Button>
                       </div>

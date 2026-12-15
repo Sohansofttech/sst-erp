@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -24,10 +25,9 @@ import {
   Search,
   RefreshCw,
   Send,
-  Building,
   User,
   AlertCircle,
-  ArrowRight,
+  AlertTriangle,
   Filter,
 } from "lucide-react";
 
@@ -72,6 +72,7 @@ interface StudentFeedbackItem {
 export default function AdminFeedbackPage() {
   const [feedbacks, setFeedbacks] = useState<StudentFeedbackItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
@@ -87,13 +88,16 @@ export default function AdminFeedbackPage() {
   const fetchFeedbacks = async () => {
     try {
       setLoading(true);
+      setFetchError(null);
       const res = await fetch("/api/admin/feedback", { credentials: "include" });
-      const json = await res.json();
-      if (json.success && Array.isArray(json.data)) {
-        setFeedbacks(json.data);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+        throw new Error(json?.error || `Failed to load student grievances (HTTP ${res.status}).`);
       }
-    } catch (err) {
+      setFeedbacks(json.data);
+    } catch (err: any) {
       console.error("Failed to load student feedback:", err);
+      setFetchError(err?.message || "Unable to load student grievances.");
     } finally {
       setLoading(false);
     }
@@ -182,28 +186,30 @@ export default function AdminFeedbackPage() {
   const pendingCount = feedbacks.filter((f) => f.status === "PENDING").length;
   const inProgressCount = feedbacks.filter((f) => f.status === "IN_PROGRESS").length;
   const resolvedCount = feedbacks.filter((f) => f.status === "RESOLVED").length;
+  const rejectedCount = feedbacks.filter((f) => f.status === "REJECTED").length;
+  const hasActiveFilters = statusFilter !== "ALL" || categoryFilter !== "ALL" || search.trim() !== "";
 
   return (
     <div className="space-y-6">
       {/* Top Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-3 border-b border-[#E2E8F0]">
         <div>
           <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight flex items-center gap-2.5">
             <HeartHandshake className="w-7 h-7 text-[#F5A000]" />
-            Student Grievances & Feedback
+            Student Grievances &amp; Feedback
           </h1>
           <p className="text-sm text-[#64748B] mt-1">
             Review submitted student grievances, track departmental resolutions, and dispatch official replies.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <Button
             variant="outline"
             size="sm"
             onClick={fetchFeedbacks}
             disabled={loading}
-            className="flex items-center gap-1.5"
+            className="rounded-[6px] flex items-center gap-1.5"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             Refresh
@@ -211,71 +217,71 @@ export default function AdminFeedbackPage() {
         </div>
       </div>
 
-      {/* KPI Metric Cards */}
+      {fetchError && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[6px] border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
+            <span>{fetchError}</span>
+          </div>
+          <Button variant="outline" size="sm" onClick={fetchFeedbacks} className="rounded-[6px] shrink-0">
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {/* Interactive KPI Metric Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="border-[#E2E8F0] shadow-xs">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Total Grievances</p>
-              <h3 className="text-2xl font-bold text-[#1E293B] mt-1">
-                {feedbacks.length}
-              </h3>
-              <p className="text-[11px] text-[#64748B] mt-0.5 font-medium">All logged submissions</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#123B5A]/10 flex items-center justify-center text-[#123B5A]">
-              <MessageSquare className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-[#E2E8F0] shadow-xs">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Pending Review</p>
-              <h3 className="text-2xl font-bold text-[#D97706] mt-1">
-                {pendingCount}
-              </h3>
-              <p className="text-[11px] text-[#D97706] mt-0.5 font-medium">Requires action</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#FEF3C7] flex items-center justify-center text-[#D97706]">
-              <Clock className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-[#E2E8F0] shadow-xs">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">In Progress</p>
-              <h3 className="text-2xl font-bold text-[#2563EB] mt-1">
-                {inProgressCount}
-              </h3>
-              <p className="text-[11px] text-[#2563EB] mt-0.5 font-medium">Under active review</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#DBEAFE] flex items-center justify-center text-[#2563EB]">
-              <AlertCircle className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-[#E2E8F0] shadow-xs">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Resolved</p>
-              <h3 className="text-2xl font-bold text-[#16A34A] mt-1">
-                {resolvedCount}
-              </h3>
-              <p className="text-[11px] text-[#16A34A] mt-0.5 font-medium">Resolution dispatched</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#DCFCE7] flex items-center justify-center text-[#16A34A]">
-              <CheckCircle2 className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
+        <InteractiveSummaryCard
+          label="Total Grievances"
+          value={loading ? "—" : feedbacks.length}
+          description={rejectedCount > 0 ? `${rejectedCount} rejected included` : "All logged submissions"}
+          icon={<MessageSquare className="h-5 w-5" />}
+          accent="navy"
+          selected={statusFilter === "ALL"}
+          onClick={() => setStatusFilter("ALL")}
+          ariaLabel="Show all student grievances"
+          className="rounded-[6px]"
+        />
+        <InteractiveSummaryCard
+          label="Pending Review"
+          value={loading ? "—" : pendingCount}
+          description="Requires action"
+          icon={<Clock className="h-5 w-5" />}
+          accent="amber"
+          selected={statusFilter === "PENDING"}
+          onClick={() => setStatusFilter((prev) => (prev === "PENDING" ? "ALL" : "PENDING"))}
+          ariaLabel="Filter grievances to pending review"
+          className="rounded-[6px]"
+        />
+        <InteractiveSummaryCard
+          label="In Progress"
+          value={loading ? "—" : inProgressCount}
+          description="Under active review"
+          icon={<AlertCircle className="h-5 w-5" />}
+          accent="indigo"
+          selected={statusFilter === "IN_PROGRESS"}
+          onClick={() => setStatusFilter((prev) => (prev === "IN_PROGRESS" ? "ALL" : "IN_PROGRESS"))}
+          ariaLabel="Filter grievances to in progress"
+          className="rounded-[6px]"
+        />
+        <InteractiveSummaryCard
+          label="Resolved"
+          value={loading ? "—" : resolvedCount}
+          description="Resolution dispatched"
+          icon={<CheckCircle2 className="h-5 w-5" />}
+          accent="green"
+          selected={statusFilter === "RESOLVED"}
+          onClick={() => setStatusFilter((prev) => (prev === "RESOLVED" ? "ALL" : "RESOLVED"))}
+          ariaLabel="Filter grievances to resolved"
+          className="rounded-[6px]"
+        />
       </div>
 
       {/* Filters and Controls */}
-      <Card className="border-[#E2E8F0] shadow-xs">
+      <Card className="rounded-[6px] border-[#E2E8F0] shadow-xs">
         <CardContent className="p-4 space-y-3">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             {/* Search Input */}
@@ -285,56 +291,78 @@ export default function AdminFeedbackPage() {
                 placeholder="Search student, roll number, department, subject..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="pl-9 text-xs"
+                className="pl-9 text-xs h-9"
               />
             </div>
 
             {/* Category Filter */}
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-semibold text-[#64748B] flex items-center gap-1">
                 <Filter className="w-3.5 h-3.5" /> Category:
               </span>
               <select
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value)}
-                className="px-3 py-1.5 text-xs border border-[#E2E8F0] rounded-lg bg-white font-medium text-[#1E293B]"
+                className="h-9 px-3 text-xs border border-[#CBD5E1] rounded-[6px] bg-white font-medium text-[#1E293B]"
               >
                 <option value="ALL">All Categories</option>
                 <option value="ACADEMIC">Academic / Curriculum</option>
-                <option value="INFRASTRUCTURE">Campus Infrastructure & Wi-Fi</option>
-                <option value="HOSTEL">Hostel & Dining Facility</option>
+                <option value="INFRASTRUCTURE">Campus Infrastructure &amp; Wi-Fi</option>
+                <option value="HOSTEL">Hostel &amp; Dining Facility</option>
                 <option value="GENERAL">General Suggestion</option>
               </select>
+              {hasActiveFilters && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setStatusFilter("ALL");
+                    setCategoryFilter("ALL");
+                    setSearch("");
+                  }}
+                  className="rounded-[6px] text-xs"
+                >
+                  Clear Filters
+                </Button>
+              )}
             </div>
           </div>
 
-          {/* Status Pills */}
-          <div className="flex items-center gap-1.5 pt-1 overflow-x-auto">
-            <span className="text-xs font-semibold text-[#64748B] mr-2">Status:</span>
-            {["ALL", "PENDING", "IN_PROGRESS", "RESOLVED", "REJECTED"].map((st) => (
-              <button
-                key={st}
-                onClick={() => setStatusFilter(st)}
-                className={`px-3 py-1 text-xs font-semibold rounded-lg transition-colors ${
-                  statusFilter === st
-                    ? "bg-[#123B5A] text-white"
-                    : "bg-[#F1F5F9] text-[#64748B] hover:bg-[#E2E8F0]"
-                }`}
-              >
-                {st.replace("_", " ")}
-              </button>
-            ))}
+          {/* Status Filter Buttons */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <span className="text-xs font-semibold text-[#64748B] mr-1">Status:</span>
+            {["ALL", "PENDING", "IN_PROGRESS", "RESOLVED", "REJECTED"].map((st) => {
+              const count =
+                st === "ALL"
+                  ? feedbacks.length
+                  : feedbacks.filter((f) => f.status === st).length;
+              return (
+                <button
+                  key={st}
+                  type="button"
+                  data-button-style="preserve"
+                  onClick={() => setStatusFilter(st)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-[6px] transition-colors cursor-pointer ${
+                    statusFilter === st
+                      ? "bg-[#123B5A] text-white"
+                      : "bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]"
+                  }`}
+                >
+                  {st.replace("_", " ")} ({count})
+                </button>
+              );
+            })}
           </div>
         </CardContent>
       </Card>
 
       {/* Feedback Records Table */}
-      <Card className="border-[#E2E8F0] shadow-xs">
-        <CardHeader className="py-3 px-4 border-b border-[#E2E8F0] bg-[#F8FAFC]">
+      <Card className="rounded-[6px] border-[#E2E8F0] shadow-xs">
+        <CardHeader className="p-4 border-b border-[#E2E8F0] bg-[#F8FAFC]">
           <CardTitle className="text-sm font-bold text-[#1E293B] flex items-center justify-between">
             <span>Student Submissions ({filteredFeedbacks.length})</span>
             <span className="text-xs font-normal text-[#64748B]">
-              Showing all recorded student grievances
+              Showing {filteredFeedbacks.length} of {feedbacks.length} recorded grievances
             </span>
           </CardTitle>
         </CardHeader>

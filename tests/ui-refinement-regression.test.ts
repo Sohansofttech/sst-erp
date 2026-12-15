@@ -336,3 +336,80 @@ test("Attendance metrics distinguish zero sessions from compliant classes and ap
   assert.equal(mixed.attendedCredits, 2.5); // 1 + 1 + 0 + 0.5
   assert.equal(mixed.percentage, 62.5);
 });
+
+test("Six admin UI pages use rectangular InteractiveSummaryCard, honest live metrics, and working interactive filters", () => {
+  const cardSrc = fs.readFileSync(path.join(process.cwd(), "components/shared/InteractiveSummaryCard.tsx"), "utf8");
+  assert.match(cardSrc, /cn\(/);
+  assert.match(cardSrc, /rounded-lg/);
+  assert.match(cardSrc, /style\?: CSSProperties/);
+
+  // 1. Events & Resources
+  const eventsSrc = fs.readFileSync(path.join(process.cwd(), "app/admin/events/page.tsx"), "utf8");
+  assert.doesNotMatch(eventsSrc, /Sparkles/);
+  assert.doesNotMatch(eventsSrc, /Sir M\. Visvesvaraya/);
+  assert.doesNotMatch(eventsSrc, /4 Facilities/);
+  assert.match(eventsSrc, /label="Scheduled Events"/);
+  assert.match(eventsSrc, /label="Resource Bookings"/);
+  assert.match(eventsSrc, /label="Pending Decisions"/);
+  assert.match(eventsSrc, /label="Venues & Facilities"/);
+  assert.match(eventsSrc, /setBookingStatusFilter\("PENDING"\)/);
+  assert.match(eventsSrc, /rounded-\[6px\]/);
+  assert.match(eventsSrc, /Facility catalog management is not yet configured in the backend/);
+
+  // 2. Communication
+  const commSrc = fs.readFileSync(path.join(process.cwd(), "app/admin/communication/page.tsx"), "utf8");
+  assert.doesNotMatch(commSrc, /99\.8%/);
+  assert.doesNotMatch(commSrc, /3 Channels/);
+  assert.doesNotMatch(commSrc, /4 Cohorts/);
+  assert.match(commSrc, /InteractiveSummaryCard/);
+  assert.match(commSrc, /totalRecipients/);
+  assert.match(commSrc, /readCount/);
+  assert.match(commSrc, /setCategoryFilter\("ALL"\)/);
+  assert.match(commSrc, /categoryFilter === "FINANCE"[\s\S]*FEE_REMINDER/);
+
+  // 3. Grievances & Feedback (/admin/feedback)
+  const feedbackSrc = fs.readFileSync(path.join(process.cwd(), "app/admin/feedback/page.tsx"), "utf8");
+  assert.match(feedbackSrc, /InteractiveSummaryCard/);
+  assert.match(feedbackSrc, /label="Total Grievances"/);
+  assert.match(feedbackSrc, /label="Pending Review"/);
+  assert.match(feedbackSrc, /label="In Progress"/);
+  assert.match(feedbackSrc, /label="Resolved"/);
+  assert.match(feedbackSrc, /setStatusFilter\("ALL"\)/);
+  assert.match(feedbackSrc, /"PENDING"/);
+  assert.match(feedbackSrc, /"IN_PROGRESS"/);
+  assert.match(feedbackSrc, /"RESOLVED"/);
+
+  // 4. Approvals
+  const approvalsSrc = fs.readFileSync(path.join(process.cwd(), "app/admin/approvals/page.tsx"), "utf8");
+  assert.doesNotMatch(approvalsSrc, /SLA Compliance/);
+  assert.match(approvalsSrc, /InteractiveSummaryCard/);
+  assert.match(approvalsSrc, /label="Total Requests"/);
+  assert.match(approvalsSrc, /label="Pending Decisions"/);
+  assert.match(approvalsSrc, /label="Approved Requests"/);
+  assert.match(approvalsSrc, /label="Rejected Requests"/);
+  assert.match(approvalsSrc, /setImportedStatusFilter/);
+
+  // 5. Audit Logs
+  const auditSrc = fs.readFileSync(path.join(process.cwd(), "app/admin/audit-logs/page.tsx"), "utf8");
+  assert.doesNotMatch(auditSrc, /100% Verified/);
+  assert.doesNotMatch(auditSrc, /Append-Only/);
+  assert.doesNotMatch(auditSrc, /Regulatory Audit Ready/);
+  assert.doesNotMatch(auditSrc, /system_records/);
+  assert.match(auditSrc, /InteractiveSummaryCard/);
+  assert.match(auditSrc, /setFilterTag\("ALL"\)/);
+  assert.match(auditSrc, /"FEES"/);
+  assert.match(auditSrc, /"APPROVALS"/);
+  assert.match(auditSrc, /"SECURITY"/);
+
+  // 6. Support
+  const supportSrc = fs.readFileSync(path.join(process.cwd(), "app/admin/support/page.tsx"), "utf8");
+  assert.match(supportSrc, /InteractiveSummaryCard/);
+  assert.match(supportSrc, /label="All Tickets"/);
+  assert.match(supportSrc, /label="Open"/);
+  assert.match(supportSrc, /label="In Progress"/);
+  assert.match(supportSrc, /label="Waiting on You"/);
+  assert.match(supportSrc, /label="Resolved"/);
+  assert.match(supportSrc, /label="Closed"/);
+  assert.match(supportSrc, /handleClearFilters/);
+  assert.match(supportSrc, /loadError/);
+});

@@ -6,6 +6,14 @@ const page = readFileSync(
   new URL("../app/admin/examinations/page.tsx", import.meta.url),
   "utf8"
 );
+const resultsPage = readFileSync(
+  new URL("../app/admin/results/page.tsx", import.meta.url),
+  "utf8"
+);
+const sharedSectionTabs = readFileSync(
+  new URL("../components/shared/AdminSectionTabs.tsx", import.meta.url),
+  "utf8"
+);
 
 const REMOVED_BLUES = ["#EFF6FF", "#BFDBFE", "#6366F1", "#4F46E5", "#0284C7", "#0369A1"];
 
@@ -28,6 +36,16 @@ test("brand orange and status colours are preserved", () => {
   assert.match(page, /#F5A000/, "brand orange retained");
   assert.match(page, /#16A34A/, "success green retained");
   assert.match(page, /#DC2626/, "danger red retained");
+});
+
+test("Examinations and Results use the shared navy section navigation", () => {
+  assert.match(page, /<AdminSectionTabs/);
+  assert.match(resultsPage, /<AdminSectionTabs/);
+  assert.match(sharedSectionTabs, /flex-nowrap/);
+  assert.match(sharedSectionTabs, /overflow-x-auto/);
+  assert.match(sharedSectionTabs, /bg-\[#123B5A\] text-white shadow-xs/);
+  assert.match(sharedSectionTabs, /text-\[#475569\] hover:bg-white\/80 hover:text-\[#1E293B\]/);
+  assert.match(sharedSectionTabs, /focus-visible:ring-\[#123B5A\]/);
 });
 
 test("examination summary cards open their corresponding filtered views", () => {

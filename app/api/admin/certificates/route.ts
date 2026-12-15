@@ -9,6 +9,15 @@ import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { acquireInstitutionAdvisoryLock, generateSecureHexCode } from "@/lib/db/concurrency";
 
+function isMissingCertificateApplicationsTable(error: unknown) {
+  if (!error || typeof error !== "object") return false;
+  const details = error as { code?: unknown; message?: unknown };
+  const message = typeof details.message === "string" ? details.message : "";
+  return (
+    (details.code === "P2021" || message.includes("does not exist")) &&
+    message.includes("CertificateApplication")
+  );
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -72,9 +81,48 @@ export async function GET(req: NextRequest) {
       getIssuedCertificates(institutionId),
     ]);
 
+    let applications: any[] | null = null;
+    let applicationsError: string | null = null;
+    try {
+      applications = await db.certificateApplication.findMany({
+        where: { institutionId },
+        include: {
+          template: { select: { type: true } },
+          student: {
+            select: {
+              currentCourseId: true,
+              currentDepartmentId: true,
+              currentAcademicYearId: true,
+              currentClassId: true,
+              firstName: true,
+              lastName: true,
+              fullName: true,
+              studentUniqueId: true,
+              rollNumber: true,
+              gender: true,
+              dob: true,
+              batch: true,
+              status: true,
+              currentCourse: { select: { name: true } },
+              currentDepartment: { select: { name: true } },
+              currentAcademicYear: { select: { name: true } },
+              currentClass: { select: { name: true } },
+              currentSectionRel: { select: { name: true } },
+            },
+          },
+        },
+        orderBy: { submittedAt: "desc" },
+      });
+    } catch (error) {
+      if (!isMissingCertificateApplicationsTable(error)) throw error;
+      applicationsError =
+        "Certificate request records are unavailable because the connected database does not contain the CertificateApplication table.";
+      console.error("Certificate applications unavailable:", error);
+    }
+
     return NextResponse.json({
       success: true,
-      data: { templates, issued },
+      data: { templates, issued, applications, applicationsError },
     });
   } catch (error) {
     return handleAdminApiError(error);

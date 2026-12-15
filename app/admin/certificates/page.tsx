@@ -4,6 +4,15 @@ import React, { useState, useMemo, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { fetchClientSession } from "@/lib/auth/client-session";
+import { AdminSectionTabs } from "@/components/shared/AdminSectionTabs";
+import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
+import {
+  CERTIFICATE_DASHBOARD_DESTINATIONS,
+  getCertificateDashboardMetrics,
+  normalizeCertificateApplicationStatus,
+  normalizeIssuedCertificateStatus,
+  type CertificateDashboardCard,
+} from "@/lib/certificate-dashboard";
 import {
   CertificateType,
   CertificatePriority,
@@ -35,7 +44,6 @@ import {
   History,
   QrCode,
   RotateCcw,
-  Building,
   Info,
   Sparkles,
   Sliders,
@@ -87,35 +95,92 @@ function CertificatesContent() {
   const [certificateTemplates, setCertificateTemplates] = useState<any[]>([]);
   const [issuedCertificates, setIssuedCertificates] = useState<any[]>([]);
   const [certificateApplications, setCertificateApplications] = useState<any[]>([]);
+  const [applicationsError, setApplicationsError] = useState<string | null>(null);
   const [certificateAudits, setCertificateAudits] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
 
   const loadCertificates = React.useCallback(async () => {
     try {
       setIsLoading(true);
       const res = await fetch("/api/admin/certificates");
       const json = await res.json();
-      if (json.success && json.data) {
+      if (res.ok && json.success && json.data) {
+        setLoadError(false);
+        setApplicationsError(json.data.applicationsError || null);
         setCertificateTemplates(json.data.templates || []);
+        setCertificateApplications(
+          (Array.isArray(json.data.applications) ? json.data.applications : []).map((application: any) => {
+            const student = application.student || {};
+            const eligibilityResult = {
+              isEligible: false,
+              canIssue: false,
+              checks: [{
+                checkId: "eligibility-pending",
+                name: "Eligibility evaluation",
+                status: "NOT_INTEGRATED",
+                details: "This application has not been evaluated by the certificate eligibility workflow.",
+                isMandatory: true,
+                canOverride: false,
+              }],
+              summary: "Eligibility has not been evaluated.",
+              hasMissingIntegration: true,
+            };
+            return {
+              ...application,
+              studentName: student.fullName || `${student.firstName || ""} ${student.lastName || ""}`.trim() || "Student",
+              studentUniqueId: student.studentUniqueId || "—",
+              rollNumber: student.rollNumber || "—",
+              gender: student.gender || "Other",
+              fatherOrGuardianName: "—",
+              dob: student.dob ? new Date(student.dob).toISOString().slice(0, 10) : "—",
+              courseId: student.currentCourseId || "",
+              courseName: student.currentCourse?.name || "—",
+              departmentId: student.currentDepartmentId || "",
+              departmentName: student.currentDepartment?.name || "—",
+              academicYearId: student.currentAcademicYearId || "",
+              academicYearName: student.currentAcademicYear?.name || "—",
+              classId: student.currentClassId || "",
+              className: student.currentClass?.name || "—",
+              sectionName: student.currentSectionRel?.name || "—",
+              batch: student.batch || "—",
+              studentStatus: student.status || "—",
+              certificateType: application.template?.type || "—",
+              purpose: application.purpose || "—",
+              supportingDocuments: [],
+              priority: "—",
+              status: normalizeCertificateApplicationStatus(application.status),
+              requestDate: application.submittedAt ? new Date(application.submittedAt).toISOString().slice(0, 10) : "—",
+              requestedBy: "—",
+              eligibilityResult,
+            };
+          })
+        );
         setIssuedCertificates(
           (json.data.issued || []).map((c: any) => ({
             id: c.id,
             certificateNumber: c.certificateNumber,
             verificationCode: c.verificationCode,
-            certificateType: c.certificateType || "Bonafide Certificate",
+            certificateType: c.certificateType,
             templateId: c.templateId,
             studentId: c.studentId,
             studentName: c.student ? `${c.student.firstName} ${c.student.lastName}`.trim() : "Student",
-            studentRoll: c.student?.rollNumber || "",
-            studentCourse: c.student?.currentCourse?.name || "Academics",
-            issuedDate: c.issuedAt ? new Date(c.issuedAt).toISOString().split("T")[0] : new Date().toISOString().split("T")[0],
-            status: c.status === "ACTIVE" ? "Active" : c.status === "REVOKED" ? "Revoked" : "Active",
+            rollNumber: c.student?.rollNumber || "—",
+            courseName: c.student?.currentCourse?.name || "—",
+            issuedDate: c.issuedAt ? new Date(c.issuedAt).toISOString().slice(0, 10) : "—",
+            issueDate: c.issuedAt ? new Date(c.issuedAt).toISOString().slice(0, 10) : "—",
+            status: normalizeIssuedCertificateStatus(c.status),
             issuedBy: c.issuedByUserId || "Institution Admin",
           }))
         );
+      } else {
+        setLoadError(true);
+        setApplicationsError(null);
       }
     } catch (err) {
       console.error("Error loading certificates:", err);
+      setLoadError(true);
+      setApplicationsError(null);
     } finally {
       setIsLoading(false);
     }
@@ -266,34 +331,10 @@ function CertificatesContent() {
   const [tempSeparator, setTempSeparator] = useState(certificateNumberConfig.separator);
   const [tempPadding, setTempPadding] = useState(certificateNumberConfig.sequencePadding);
 
-  const getCertificateMetrics = () => {
-    const totalIssued = issuedCertificates.length;
-    const active = issuedCertificates.filter((c) => c.status === "Active" || c.status === "ACTIVE").length;
-    const revoked = issuedCertificates.filter((c) => c.status === "Revoked" || c.status === "REVOKED").length;
-    return {
-      totalApplications: totalIssued,
-      pendingReview: 0,
-      approvedPendingGeneration: 0,
-      generatedPendingIssue: 0,
-      totalIssued,
-      activeIssued: active,
-      revokedCertificates: revoked,
-      cancelledApplications: 0,
-      urgentPending: 0,
-      avgProcessingHours: 4.5,
-      eligibilityFailureRate: 0,
-      topRequestedType: "Bonafide Certificate" as CertificateType,
-      certificatesIssued: totalIssued,
-      pendingApplications: 0,
-      underReviewApplications: 0,
-      approvedApplications: totalIssued,
-      rejectedApplications: 0,
-      certificatesRevoked: revoked,
-    };
-  };
-
-  // Metrics
-  const metrics = useMemo(() => getCertificateMetrics(), [issuedCertificates]);
+  const metrics = useMemo(
+    () => getCertificateDashboardMetrics(certificateApplications, issuedCertificates),
+    [certificateApplications, issuedCertificates]
+  );
 
   // Filtered Applications
   const filteredApplications = useMemo(() => {
@@ -348,6 +389,18 @@ function CertificatesContent() {
     () => filteredIssuedCertificates.slice((safeIssuedPage - 1) * CERT_PAGE_SIZE, safeIssuedPage * CERT_PAGE_SIZE),
     [filteredIssuedCertificates, safeIssuedPage]
   );
+
+  const handleSummaryCardClick = (card: CertificateDashboardCard) => {
+    const destination = CERTIFICATE_DASHBOARD_DESTINATIONS[card];
+    setActiveTab(destination.tab);
+    setStatusFilter(destination.status);
+    setSearchTerm("");
+    setTypeFilter("ALL");
+    setPriorityFilter("ALL");
+    setCourseFilter("ALL");
+    setAppsPage(1);
+    setIssuedPage(1);
+  };
 
   // Live Eligibility Preview for New Application Modal
   const previewEligibility = useMemo(() => {
@@ -679,8 +732,8 @@ function CertificatesContent() {
       `}</style>
 
       {/* Top Banner & Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
-        <div>
+      <div className="flex flex-col gap-4 border-b border-[#E2E8F0] pb-3 md:flex-row md:items-center md:justify-between">
+        <div className="min-w-0 flex-1">
           <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight">
             Certificates
           </h1>
@@ -690,17 +743,18 @@ function CertificatesContent() {
         </div>
 
         {/* Top Fast Actions */}
-        <div className="flex items-center gap-2.5 flex-wrap">
+        <div className="flex shrink-0 flex-wrap items-center gap-2.5">
           <Link
             href="/admin/certificates/verify"
             className="h-9 px-3.5 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-xs font-bold text-[#1E293B] flex items-center gap-2 shadow-2xs transition-colors"
           >
-            <ShieldCheck className="w-4 h-4 text-[#F5A000]" /> Public Registry Desk
+            <ShieldCheck className="w-4 h-4 text-[var(--admin-primary-btn)]" /> Public Registry Desk
           </Link>
           <button
             type="button"
             onClick={() => setShowNewAppModal(true)}
-            className="h-9 px-4 rounded-lg bg-[#F5A000] hover:bg-[#F5A000] text-white text-xs font-bold flex items-center gap-2 shadow-xs transition-colors cursor-pointer"
+            style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
+            className="h-9 px-4 rounded-lg text-xs font-bold flex items-center gap-2 shadow-xs transition-colors cursor-pointer hover:brightness-95"
           >
             <Plus className="w-4 h-4" /> New Certificate Request
           </button>
@@ -738,233 +792,58 @@ function CertificatesContent() {
       )}
 
       {/* Navigation Tabs Bar */}
-      <div className="flex border-b border-[#E2E8F0] overflow-x-auto space-x-1 scrollbar-none">
-        <button
-          onClick={() => setActiveTab("overview")}
-          className={`pb-3 px-3 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
-            activeTab === "overview"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <Award className="w-3.5 h-3.5" /> Overview & Metrics
-        </button>
-
-        <button
-          onClick={() => setActiveTab("applications")}
-          className={`pb-3 px-3 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
-            activeTab === "applications"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <FileText className="w-3.5 h-3.5" /> Applications
-          <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] bg-blue-100 text-[#F5A000]">
-            {certificateApplications.length}
-          </span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab("issued")}
-          className={`pb-3 px-3 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
-            activeTab === "issued"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <CheckCircle2 className="w-3.5 h-3.5" /> Issued Register
-          <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] bg-emerald-100 text-emerald-800">
-            {metrics.certificatesIssued}
-          </span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab("verify")}
-          className={`pb-3 px-3 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
-            activeTab === "verify"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <ShieldCheck className="w-3.5 h-3.5" /> Verification Registry
-        </button>
-
-        <button
-          onClick={() => setActiveTab("templates")}
-          className={`pb-3 px-3 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
-            activeTab === "templates"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <Sliders className="w-3.5 h-3.5" /> Templates & Types
-        </button>
-
-        <button
-          onClick={() => setActiveTab("numbering")}
-          className={`pb-3 px-3 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
-            activeTab === "numbering"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <Hash className="w-3.5 h-3.5" /> Numbering Policy
-        </button>
-
-        <button
-          onClick={() => setActiveTab("reports")}
-          className={`pb-3 px-3 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
-            activeTab === "reports"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <Download className="w-3.5 h-3.5" /> Reports & CSV
-        </button>
-
-        <button
-          onClick={() => setActiveTab("history")}
-          className={`pb-3 px-3 text-xs font-bold border-b-2 transition-colors whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
-            activeTab === "history"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <History className="w-3.5 h-3.5" /> Audit Trail
-        </button>
-      </div>
+      <AdminSectionTabs
+        ariaLabel="Certificate sections"
+        activeId={activeTab}
+        onSelect={setActiveTab}
+        tabs={[
+          { id: "overview", label: "Overview & Metrics", icon: <Award className="h-4 w-4" /> },
+          { id: "applications", label: "Applications", icon: <FileText className="h-4 w-4" />, badge: applicationsError ? undefined : certificateApplications.length },
+          { id: "issued", label: "Issued Register", icon: <CheckCircle2 className="h-4 w-4" />, badge: issuedCertificates.length },
+          { id: "verify", label: "Verification Registry", icon: <ShieldCheck className="h-4 w-4" /> },
+          { id: "templates", label: "Templates & Types", icon: <Sliders className="h-4 w-4" /> },
+          { id: "numbering", label: "Numbering Policy", icon: <Hash className="h-4 w-4" /> },
+          { id: "reports", label: "Reports & CSV", icon: <Download className="h-4 w-4" /> },
+          { id: "history", label: "Audit Trail", icon: <History className="h-4 w-4" /> },
+        ]}
+      />
 
       {/* ========================================================================= */}
       {/* TAB 1: OVERVIEW & DASHBOARD METRICS                                       */}
       {/* ========================================================================= */}
       {activeTab === "overview" && (
         <div className="space-y-6">
+          {(loadError || applicationsError) && (
+            <div role="alert" className="flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 sm:flex-row sm:items-center sm:justify-between">
+              <p>{applicationsError || "Certificate dashboard data could not be loaded."}</p>
+              <button type="button" onClick={loadCertificates} className="h-8 shrink-0 rounded-md border border-amber-300 bg-white px-3 font-semibold hover:bg-amber-100">Retry</button>
+            </div>
+          )}
           {/* KPI Metrics Cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
-            <div className="bg-white p-4 rounded-xl border border-[#E2E8F0] shadow-2xs">
-              <span className="text-[10px] font-bold text-[#64748B] uppercase tracking-wider block">
-                Total Requests
-              </span>
-              <p className="text-xl font-extrabold text-[#1E293B] mt-1">
-                {metrics.totalApplications}
-              </p>
-              <span className="text-[10px] text-[#64748B] mt-0.5 block">Lifetime recorded</span>
-            </div>
-
-            <div className="bg-white p-4 rounded-xl border border-blue-200 bg-blue-50/20 shadow-2xs">
-              <span className="text-[10px] font-bold text-[#F5A000] uppercase tracking-wider block">
-                Submitted
-              </span>
-              <p className="text-xl font-extrabold text-[#F5A000] mt-1">
-                {metrics.pendingApplications}
-              </p>
-              <span className="text-[10px] text-[#F5A000] mt-0.5 block">Awaiting review</span>
-            </div>
-
-            <div className="bg-white p-4 rounded-xl border border-indigo-200 bg-indigo-50/20 shadow-2xs">
-              <span className="text-[10px] font-bold text-indigo-700 uppercase tracking-wider block">
-                Under Review
-              </span>
-              <p className="text-xl font-extrabold text-indigo-700 mt-1">
-                {metrics.underReviewApplications}
-              </p>
-              <span className="text-[10px] text-indigo-600 mt-0.5 block">Clearance / info</span>
-            </div>
-
-            <div className="bg-white p-4 rounded-xl border border-teal-200 bg-teal-50/20 shadow-2xs">
-              <span className="text-[10px] font-bold text-teal-700 uppercase tracking-wider block">
-                Approved
-              </span>
-              <p className="text-xl font-extrabold text-teal-700 mt-1">
-                {metrics.approvedApplications}
-              </p>
-              <span className="text-[10px] text-teal-600 mt-0.5 block">Ready for seal</span>
-            </div>
-
-            <div className="bg-white p-4 rounded-xl border border-emerald-200 bg-emerald-50/20 shadow-2xs">
-              <span className="text-[10px] font-bold text-emerald-700 uppercase tracking-wider block">
-                Issued Active
-              </span>
-              <p className="text-xl font-extrabold text-emerald-700 mt-1">
-                {metrics.certificatesIssued}
-              </p>
-              <span className="text-[10px] text-emerald-600 mt-0.5 block">Verified active</span>
-            </div>
-
-            <div className="bg-white p-4 rounded-xl border border-red-200 bg-red-50/20 shadow-2xs">
-              <span className="text-[10px] font-bold text-red-700 uppercase tracking-wider block">
-                Rejected
-              </span>
-              <p className="text-xl font-extrabold text-red-700 mt-1">
-                {metrics.rejectedApplications}
-              </p>
-              <span className="text-[10px] text-red-600 mt-0.5 block">Policy violations</span>
-            </div>
-
-            <div className="bg-white p-4 rounded-xl border border-rose-200 bg-rose-50/20 shadow-2xs">
-              <span className="text-[10px] font-bold text-rose-700 uppercase tracking-wider block">
-                Revoked
-              </span>
-              <p className="text-xl font-extrabold text-rose-700 mt-1">
-                {metrics.certificatesRevoked}
-              </p>
-              <span className="text-[10px] text-rose-600 mt-0.5 block">Cancelled seals</span>
-            </div>
-          </div>
-
-          {/* Institutional Information Anchor Card */}
-          <div className="bg-white rounded-xl border border-[#E2E8F0] shadow-xs p-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-start gap-3.5">
-                <div className="w-11 h-11 rounded-xl bg-[#EFF6FF] text-[#F5A000] flex items-center justify-center shrink-0">
-                  <Building className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-[#1E293B]">Issuing Authority & Security Registry</h3>
-                  <p className="text-xs text-[#64748B] mt-0.5">
-                    Official certificates are issued under institutional authority with automatic cryptographic verification hash and tamper-evident history.
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <Link
-                  href="/admin/settings"
-                  className="px-3 py-1.5 rounded-lg border border-[#E2E8F0] text-xs font-semibold text-[#1E293B] hover:bg-[#F8FAFC] transition-colors"
-                >
-                  Configure Institution Header
-                </Link>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab("numbering")}
-                  className="px-3 py-1.5 rounded-lg bg-[#F5A000] text-white text-xs font-bold hover:bg-[#F5A000] transition-colors cursor-pointer"
-                >
-                  Manage Numbering ({certificateNumberConfig.prefix} / *)
-                </button>
-              </div>
-            </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+            <InteractiveSummaryCard label="Total Requests" value={isLoading ? "…" : loadError || applicationsError ? "—" : metrics.totalRequests} icon={<FileText className="h-5 w-5" />} accent="brand" description="All certificate applications" onClick={() => handleSummaryCardClick("total-requests")} ariaLabel="Show all certificate requests" />
+            <InteractiveSummaryCard label="Submitted" value={isLoading ? "…" : loadError || applicationsError ? "—" : metrics.submitted} icon={<FileText className="h-5 w-5" />} accent="indigo" description="Awaiting review" onClick={() => handleSummaryCardClick("submitted")} ariaLabel="Show submitted certificate requests" />
+            <InteractiveSummaryCard label="Under Review" value={isLoading ? "…" : loadError || applicationsError ? "—" : metrics.underReview} icon={<Search className="h-5 w-5" />} accent="amber" description="In review workflow" onClick={() => handleSummaryCardClick("under-review")} ariaLabel="Show requests under review" />
+            <InteractiveSummaryCard label="Approved" value={isLoading ? "…" : loadError || applicationsError ? "—" : metrics.approved} icon={<CheckCircle2 className="h-5 w-5" />} accent="green" description="Approved applications" onClick={() => handleSummaryCardClick("approved")} ariaLabel="Show approved certificate requests" />
+            <InteractiveSummaryCard label="Issued Active" value={isLoading ? "…" : loadError ? "—" : metrics.issuedActive} icon={<Award className="h-5 w-5" />} accent="teal" description="Active certificates" onClick={() => handleSummaryCardClick("issued-active")} ariaLabel="Show active issued certificates" />
+            <InteractiveSummaryCard label="Rejected" value={isLoading ? "…" : loadError || applicationsError ? "—" : metrics.rejected} icon={<XCircle className="h-5 w-5" />} accent="red" description="Rejected applications" onClick={() => handleSummaryCardClick("rejected")} ariaLabel="Show rejected certificate requests" />
+            <InteractiveSummaryCard label="Revoked" value={isLoading ? "…" : loadError ? "—" : metrics.revoked} icon={<ShieldCheck className="h-5 w-5" />} accent="slate" description="Revoked certificates" onClick={() => handleSummaryCardClick("revoked")} ariaLabel="Show revoked issued certificates" />
           </div>
 
           {/* Two-Column Activity & Distribution */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-3">
             {/* Recent Applications Feed */}
-            <div className="lg:col-span-2 bg-white rounded-xl border border-[#E2E8F0] shadow-xs overflow-hidden">
-              <div className="p-4 border-b border-[#E2E8F0] flex items-center justify-between">
+            <div className="lg:col-span-2 flex h-full min-w-0 flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white shadow-xs">
+              <div className="p-4 border-b border-[#E2E8F0]">
                 <div>
                   <h3 className="text-xs font-bold text-[#1E293B]">Recent Certificate Requests</h3>
                   <p className="text-[11px] text-[#64748B]">
                     Latest student submissions and processing stages
                   </p>
                 </div>
-                <button
-                  onClick={() => setActiveTab("applications")}
-                  className="text-xs font-bold text-[#F5A000] hover:underline"
-                >
-                  View All ({certificateApplications.length})
-                </button>
               </div>
 
-              <div className="divide-y divide-[#E2E8F0]">
+              <div className="flex-1 divide-y divide-[#E2E8F0]">
                 {certificateApplications.slice(0, 5).map((app) => {
                   const badge = (STATUS_BADGES as any)[app.status] || {
                     label: app.status,
@@ -1000,24 +879,34 @@ function CertificatesContent() {
                       <button
                         type="button"
                         onClick={() => setSelectedAppForDetail(app)}
-                        className="px-3 py-1.5 rounded-lg border border-[#CBD5E1] text-xs font-bold text-[#1E293B] hover:bg-[#EFF6FF] hover:border-[#F5A000] hover:text-[#F5A000] transition-colors cursor-pointer shrink-0"
+                        className="px-3 py-1.5 rounded-lg border border-[#CBD5E1] text-xs font-bold text-[#1E293B] hover:bg-[#EFF6FF] hover:border-[var(--admin-primary-btn)] hover:text-[var(--admin-primary-btn)] transition-colors cursor-pointer shrink-0"
                       >
                         Process
                       </button>
                     </div>
                   );
                 })}
+                {applicationsError && (
+                  <div role="alert" className="flex flex-col items-center gap-2 p-6 text-center text-xs text-amber-800">
+                    <p>{applicationsError}</p>
+                    <button type="button" onClick={loadCertificates} className="rounded-md border border-amber-300 px-3 py-1.5 font-semibold hover:bg-amber-50">Retry</button>
+                  </div>
+                )}
+                {!isLoading && !loadError && !applicationsError && certificateApplications.length === 0 && (
+                  <p className="p-6 text-center text-xs text-slate-500">No certificate requests have been recorded.</p>
+                )}
+                {loadError && <div role="alert" className="flex flex-col items-center gap-2 p-6 text-center text-xs text-red-700"><p>Certificate data could not be loaded.</p><button type="button" onClick={loadCertificates} className="rounded-md border border-red-300 px-3 py-1.5 font-semibold hover:bg-red-50">Retry</button></div>}
               </div>
             </div>
 
             {/* Supported Categories Card */}
-            <div className="bg-white rounded-xl border border-[#E2E8F0] shadow-xs p-5 space-y-4">
+            <div className="flex h-full min-w-0 flex-col gap-4 rounded-xl border border-[#E2E8F0] bg-white p-5 shadow-xs">
               <div>
                 <h3 className="text-xs font-bold text-[#1E293B]">Supported Certificate Catalog</h3>
                 <p className="text-[11px] text-[#64748B]">Active templates configured in system</p>
               </div>
 
-              <div className="space-y-2.5">
+              <div className="flex-1 space-y-2.5">
                 {certificateTemplates.slice(0, 7).map((tpl) => (
                   <div
                     key={tpl.id}
@@ -1040,15 +929,13 @@ function CertificatesContent() {
                     </span>
                   </div>
                 ))}
+                {!isLoading && certificateTemplates.length === 0 && (
+                  <p className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
+                    No certificate templates are available.
+                  </p>
+                )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => setActiveTab("templates")}
-                className="w-full py-2 rounded-lg border border-[#CBD5E1] text-xs font-bold text-[#F5A000] hover:bg-[#EFF6FF] transition-colors cursor-pointer"
-              >
-                View All Templates ({certificateTemplates.length})
-              </button>
             </div>
           </div>
         </div>
@@ -1069,7 +956,7 @@ function CertificatesContent() {
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   placeholder="Search by student, roll no, app number..."
-                  className="w-full h-9 pl-9 pr-3 text-xs border border-[#CBD5E1] rounded-lg bg-white text-[#1E293B] focus:outline-hidden focus:border-[#F5A000]"
+                  className="w-full h-9 pl-9 pr-3 text-xs border border-[#CBD5E1] rounded-lg bg-white text-[#1E293B] focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
                 />
               </div>
 
@@ -1077,7 +964,8 @@ function CertificatesContent() {
                 <button
                   type="button"
                   onClick={() => setShowNewAppModal(true)}
-                  className="h-9 px-3.5 rounded-lg bg-[#F5A000] hover:bg-[#F5A000] text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                  style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
+                  className="h-9 px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer hover:brightness-95"
                 >
                   <Plus className="w-3.5 h-3.5" /> New Application
                 </button>
@@ -1086,7 +974,7 @@ function CertificatesContent() {
                   onClick={exportApplicationsCSV}
                   className="h-9 px-3 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-xs font-bold text-[#1E293B] flex items-center gap-1.5 shadow-2xs cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5 text-[#F5A000]" /> Export CSV
+                  <Download className="w-3.5 h-3.5 text-[var(--admin-primary-btn)]" /> Export CSV
                 </button>
               </div>
             </div>
@@ -1176,7 +1064,11 @@ function CertificatesContent() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {paginatedApplications.length === 0 ? (
+                {isLoading ? (
+                  <TableEmpty colSpan={8} message="Loading certificate applications…" />
+                ) : loadError || applicationsError ? (
+                  <TableEmpty colSpan={8} message={applicationsError || "Certificate applications could not be loaded."} />
+                ) : paginatedApplications.length === 0 ? (
                   <TableEmpty colSpan={8} message="No certificate applications match your filter." />
                 ) : (
                   paginatedApplications.map((app) => {
@@ -1255,7 +1147,8 @@ function CertificatesContent() {
                           <button
                             type="button"
                             onClick={() => setSelectedAppForDetail(app)}
-                            className="px-2.5 py-1 text-xs font-bold rounded-lg bg-[#F5A000] text-white hover:bg-[#F5A000] transition-colors cursor-pointer shadow-2xs"
+                            style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
+                            className="px-2.5 py-1 text-xs font-bold rounded-lg hover:brightness-95 transition-colors cursor-pointer shadow-2xs"
                           >
                             View & Process
                           </button>
@@ -1267,6 +1160,11 @@ function CertificatesContent() {
               </TableBody>
             </Table>
           </div>
+          {(loadError || applicationsError) && (
+            <button type="button" onClick={loadCertificates} className="rounded-md border border-amber-300 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-50">
+              Retry loading certificate requests
+            </button>
+          )}
           {filteredApplications.length > CERT_PAGE_SIZE && (
             <div className="flex items-center justify-between px-4 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC] text-xs text-[#64748B]">
               <span>
@@ -1309,17 +1207,29 @@ function CertificatesContent() {
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="Search certificate number, student, verification code..."
-                className="w-full h-9 pl-9 pr-3 text-xs border border-[#CBD5E1] rounded-lg bg-white text-[#1E293B] focus:outline-hidden focus:border-[#F5A000]"
+                className="w-full h-9 pl-9 pr-3 text-xs border border-[#CBD5E1] rounded-lg bg-white text-[#1E293B] focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
               />
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Filter issued certificates by status"
+                value={statusFilter}
+                onChange={(event) => setStatusFilter(event.target.value)}
+                className="h-9 rounded-lg border border-[#CBD5E1] bg-white px-3 text-xs text-[#1E293B] focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
+              >
+                <option value="ALL">All statuses</option>
+                <option value="Active">Active</option>
+                <option value="Revoked / Cancelled">Revoked</option>
+                <option value="Reissued / Superseded">Reissued / Superseded</option>
+                <option value="Expired">Expired</option>
+              </select>
               <button
                 type="button"
                 onClick={exportIssuedCertificatesCSV}
                 className="h-9 px-3.5 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-xs font-bold text-[#1E293B] flex items-center gap-1.5 shadow-2xs cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5 text-[#F5A000]" /> Export Issued Register CSV
+                <Download className="w-3.5 h-3.5 text-[var(--admin-primary-btn)]" /> Export Issued Register CSV
               </button>
             </div>
           </div>
@@ -1339,7 +1249,11 @@ function CertificatesContent() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {paginatedIssuedCertificates.length === 0 ? (
+                {isLoading ? (
+                  <TableEmpty colSpan={8} message="Loading issued certificates…" />
+                ) : loadError ? (
+                  <TableEmpty colSpan={8} message="Issued certificates could not be loaded." />
+                ) : paginatedIssuedCertificates.length === 0 ? (
                   <TableEmpty colSpan={8} message="No issued certificates match your criteria." />
                 ) : (
                   paginatedIssuedCertificates.map((cert) => (
@@ -1348,7 +1262,7 @@ function CertificatesContent() {
                         {cert.certificateNumber}
                       </TableCell>
 
-                      <TableCell className="font-mono text-[11px] font-bold text-[#F5A000]">
+                      <TableCell className="font-mono text-[11px] font-bold text-[var(--admin-primary-btn)]">
                         {cert.verificationCode}
                       </TableCell>
 
@@ -1391,9 +1305,9 @@ function CertificatesContent() {
                           <button
                             type="button"
                             onClick={() => setSelectedCertForPreview(cert)}
-                            className="px-2 py-1 text-xs font-bold rounded-lg border border-[#CBD5E1] text-[#1E293B] hover:bg-[#EFF6FF] hover:border-[#F5A000] hover:text-[#F5A000] transition-colors cursor-pointer flex items-center gap-1"
+                            className="px-2 py-1 text-xs font-bold rounded-lg border border-[#CBD5E1] text-[#1E293B] hover:bg-[#EFF6FF] hover:border-[var(--admin-primary-btn)] hover:text-[var(--admin-primary-btn)] transition-colors cursor-pointer flex items-center gap-1"
                           >
-                            <Printer className="w-3 h-3 text-[#F5A000]" /> View / Print
+                            <Printer className="w-3 h-3 text-[var(--admin-primary-btn)]" /> View / Print
                           </button>
 
                           {cert.status === "Active" && (
@@ -1465,7 +1379,7 @@ function CertificatesContent() {
       {activeTab === "verify" && (
         <div className="max-w-2xl mx-auto space-y-6">
           <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-xs p-6 text-center space-y-3">
-            <div className="w-12 h-12 rounded-xl bg-[#EFF6FF] text-[#F5A000] flex items-center justify-center mx-auto">
+            <div className="w-12 h-12 rounded-xl bg-[#EFF6FF] text-[var(--admin-primary-btn)] flex items-center justify-center mx-auto">
               <ShieldCheck className="w-6 h-6" />
             </div>
             <h2 className="text-lg font-bold text-[#1E293B]">Administrative Document Verification</h2>
@@ -1482,12 +1396,13 @@ function CertificatesContent() {
                   value={verifySearchQuery}
                   onChange={(e) => setVerifySearchQuery(e.target.value)}
                   placeholder="e.g. SST/BC/2026/0001 or SST-VER-89E41B"
-                  className="w-full h-10 pl-9 pr-3 text-xs border border-[#CBD5E1] rounded-xl bg-white text-[#1E293B] focus:outline-hidden focus:border-[#F5A000]"
+                  className="w-full h-10 pl-9 pr-3 text-xs border border-[#CBD5E1] rounded-xl bg-white text-[#1E293B] focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
                 />
               </div>
               <button
                 type="submit"
-                className="h-10 px-4 rounded-xl bg-[#F5A000] hover:bg-[#F5A000] text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
+                className="h-10 px-4 rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer hover:brightness-95"
               >
                 Verify
               </button>
@@ -1612,7 +1527,7 @@ function CertificatesContent() {
                 <div>
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#F5A000] bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--admin-primary-btn)] bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">
                         {tpl.category} • Prefix: {tpl.prefix}
                       </span>
                       <h3 className="text-sm font-bold text-[#1E293B] mt-1.5">{tpl.type}</h3>
@@ -1668,7 +1583,7 @@ function CertificatesContent() {
                   <button
                     type="button"
                     onClick={() => setSelectedTemplateForEdit(tpl)}
-                    className="px-2.5 py-1 rounded-lg border border-[#CBD5E1] text-[#F5A000] font-bold hover:bg-[#EFF6FF] cursor-pointer"
+                    className="px-2.5 py-1 rounded-lg border border-[#CBD5E1] text-[var(--admin-primary-btn)] font-bold hover:bg-[#EFF6FF] cursor-pointer"
                   >
                     Configure
                   </button>
@@ -1676,6 +1591,11 @@ function CertificatesContent() {
               </div>
             ))}
           </div>
+          {loadError && (
+            <button type="button" onClick={loadCertificates} className="rounded-md border border-red-300 px-3 py-1.5 text-xs font-semibold text-red-800 hover:bg-red-50">
+              Retry loading issued certificates
+            </button>
+          )}
         </div>
       )}
 
@@ -1703,7 +1623,7 @@ function CertificatesContent() {
                 type="text"
                 value={tempNumberPrefix}
                 onChange={(e) => setTempNumberPrefix(e.target.value)}
-                className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs font-mono font-bold uppercase focus:outline-hidden focus:border-[#F5A000]"
+                className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs font-mono font-bold uppercase focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
               />
               <span className="text-[11px] text-[#64748B] mt-0.5 block">
                 Standard institution code, e.g. &ldquo;SST&rdquo;
@@ -1719,7 +1639,7 @@ function CertificatesContent() {
                   type="text"
                   value={tempSeparator}
                   onChange={(e) => setTempSeparator(e.target.value)}
-                  className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs font-mono font-bold focus:outline-hidden focus:border-[#F5A000]"
+                  className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs font-mono font-bold focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
                 />
               </div>
 
@@ -1730,7 +1650,7 @@ function CertificatesContent() {
                 <select
                   value={tempPadding}
                   onChange={(e) => setTempPadding(Number(e.target.value))}
-                  className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs focus:outline-hidden focus:border-[#F5A000]"
+                  className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
                 >
                   <option value={3}>3 Digits (001)</option>
                   <option value={4}>4 Digits (0001)</option>
@@ -1745,7 +1665,7 @@ function CertificatesContent() {
                 id="useAYCheckbox"
                 checked={tempUseAY}
                 onChange={(e) => setTempUseAY(e.target.checked)}
-                className="rounded border-[#CBD5E1] text-[#F5A000] focus:ring-0"
+                className="rounded border-[#CBD5E1] text-[var(--admin-primary-btn)] focus:ring-0"
               />
               <label htmlFor="useAYCheckbox" className="text-xs font-semibold text-[#1E293B] cursor-pointer">
                 Use Academic Year in Number (e.g. 2026-27 instead of calendar year 2026)
@@ -1757,7 +1677,7 @@ function CertificatesContent() {
               <span className="text-[10px] font-bold text-[#64748B] uppercase">
                 Generated Number Format Sample
               </span>
-              <p className="font-mono text-sm font-extrabold text-[#F5A000]">
+              <p className="font-mono text-sm font-extrabold text-[var(--admin-primary-btn)]">
                 {tempNumberPrefix}
                 {tempSeparator}BC{tempSeparator}
                 {tempUseAY ? "2026-27" : new Date().getFullYear()}
@@ -1768,7 +1688,8 @@ function CertificatesContent() {
 
             <button
               type="submit"
-              className="w-full py-2.5 rounded-lg bg-[#F5A000] hover:bg-[#F5A000] text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+              style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
+              className="w-full py-2.5 rounded-lg text-xs font-bold shadow-xs transition-colors cursor-pointer hover:brightness-95"
             >
               Save Numbering Configuration
             </button>
@@ -1791,7 +1712,7 @@ function CertificatesContent() {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-white p-5 rounded-xl border border-[#E2E8F0] shadow-xs space-y-3 flex flex-col justify-between">
               <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[#F5A000]">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--admin-primary-btn)]">
                   Application Register
                 </span>
                 <h3 className="text-sm font-bold text-[#1E293B] mt-1">Certificate Applications CSV</h3>
@@ -1803,7 +1724,8 @@ function CertificatesContent() {
               <button
                 type="button"
                 onClick={exportApplicationsCSV}
-                className="w-full py-2 rounded-lg bg-[#F5A000] text-white text-xs font-bold hover:bg-[#F5A000] flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer"
+                style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
+                className="w-full py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer hover:brightness-95"
               >
                 <Download className="w-3.5 h-3.5" /> Download Register ({certificateApplications.length})
               </button>
@@ -1867,7 +1789,7 @@ function CertificatesContent() {
             <button
               type="button"
               onClick={exportAuditTrailCSV}
-              className="text-xs font-bold text-[#F5A000] hover:underline flex items-center gap-1"
+              className="text-xs font-bold text-[var(--admin-primary-btn)] hover:underline flex items-center gap-1"
             >
               <Download className="w-3 h-3" /> Export Audit CSV
             </button>
@@ -1884,7 +1806,7 @@ function CertificatesContent() {
                           ? "bg-emerald-100 text-emerald-800"
                           : log.action.includes("REVOKED") || log.action.includes("REJECTED")
                           ? "bg-red-100 text-red-800"
-                          : "bg-blue-100 text-[#F5A000]"
+                          : "bg-blue-100 text-blue-700"
                       }`}
                     >
                       {log.action}
@@ -1924,7 +1846,7 @@ function CertificatesContent() {
           <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto border border-[#E2E8F0] shadow-xl p-6 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-[#E2E8F0]">
               <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-lg bg-[#EFF6FF] text-[#F5A000] flex items-center justify-center">
+                <div className="w-8 h-8 rounded-lg bg-[#EFF6FF] text-[var(--admin-primary-btn)] flex items-center justify-center">
                   <Award className="w-4 h-4" />
                 </div>
                 <h3 className="text-sm font-bold text-[#1E293B]">New Certificate Request</h3>
@@ -1947,7 +1869,7 @@ function CertificatesContent() {
                 <select
                   value={newAppStudentId}
                   onChange={(e) => setNewAppStudentId(e.target.value)}
-                  className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs bg-white text-[#1E293B] focus:outline-hidden focus:border-[#F5A000]"
+                  className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs bg-white text-[#1E293B] focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
                 >
                   {students.map((s) => (
                     <option key={s.id} value={s.id}>
@@ -1965,7 +1887,7 @@ function CertificatesContent() {
                 <select
                   value={newAppCertType}
                   onChange={(e) => setNewAppCertType(e.target.value as CertificateType)}
-                  className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs bg-white text-[#1E293B] focus:outline-hidden focus:border-[#F5A000]"
+                  className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs bg-white text-[#1E293B] focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
                 >
                   {certificateTemplates
                     .filter((t) => t.isEnabled)
@@ -1988,7 +1910,7 @@ function CertificatesContent() {
                       onClick={() => setNewAppPriority(p)}
                       className={`py-1.5 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
                         newAppPriority === p
-                          ? "bg-[#F5A000] text-white border-[#F5A000]"
+                          ? "bg-[var(--admin-primary-btn)] text-[var(--admin-primary-btn-text)] border-[var(--admin-primary-btn)]"
                           : "border-[#E2E8F0] text-[#64748B] hover:bg-[#F8FAFC]"
                       }`}
                     >
@@ -2008,7 +1930,7 @@ function CertificatesContent() {
                   value={newAppPurpose}
                   onChange={(e) => setNewAppPurpose(e.target.value)}
                   placeholder="e.g. Higher Education Passport Application, Bank Education Loan"
-                  className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs focus:outline-hidden focus:border-[#F5A000]"
+                  className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
                   required
                 />
               </div>
@@ -2023,7 +1945,7 @@ function CertificatesContent() {
                   onChange={(e) => setNewAppRemarks(e.target.value)}
                   placeholder="Any supporting document references or student notes..."
                   rows={2}
-                  className="w-full p-2 border border-[#CBD5E1] rounded-lg text-xs focus:outline-hidden focus:border-[#F5A000]"
+                  className="w-full p-2 border border-[#CBD5E1] rounded-lg text-xs focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
                 />
               </div>
 
@@ -2060,7 +1982,8 @@ function CertificatesContent() {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-lg bg-[#F5A000] hover:bg-[#F5A000] text-white text-xs font-bold shadow-xs cursor-pointer"
+                  style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
+                  className="px-4 py-2 rounded-lg text-xs font-bold shadow-xs cursor-pointer hover:brightness-95"
                 >
                   Submit Application
                 </button>
@@ -2080,7 +2003,7 @@ function CertificatesContent() {
             <div className="flex items-start justify-between pb-3 border-b border-[#E2E8F0]">
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="font-mono text-xs font-bold text-[#F5A000] bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
+                  <span className="font-mono text-xs font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
                     {selectedAppForDetail.applicationNumber}
                   </span>
                   <span
@@ -2145,7 +2068,7 @@ function CertificatesContent() {
             <div className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <h4 className="text-xs font-bold text-[#1E293B] flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-[#F5A000]" /> Prerequisites & Clearance
+                  <ShieldCheck className="w-4 h-4 text-[var(--admin-primary-btn)]" /> Prerequisites & Clearance
                   Verification Checklist
                 </h4>
                 <span
@@ -2204,7 +2127,7 @@ function CertificatesContent() {
                             setOverrideCheckId(chk.checkId);
                             setShowOverridePrompt(true);
                           }}
-                          className="px-2 py-1 text-[11px] font-bold text-[#F5A000] border border-blue-200 bg-blue-50 hover:bg-blue-100 rounded-md shrink-0 cursor-pointer"
+                          className="px-2 py-1 text-[11px] font-bold text-[var(--admin-primary-btn)] border border-blue-200 bg-blue-50 hover:bg-blue-100 rounded-md shrink-0 cursor-pointer"
                         >
                           Authorize Override
                         </button>
@@ -2286,7 +2209,8 @@ function CertificatesContent() {
                   <button
                     type="button"
                     onClick={() => handleGenerateCertificate(selectedAppForDetail)}
-                    className="px-4 py-2 bg-[#F5A000] hover:bg-[#F5A000] text-white text-xs font-bold rounded-lg shadow-xs flex items-center gap-1.5 cursor-pointer"
+                    style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
+                    className="px-4 py-2 text-xs font-bold rounded-lg shadow-xs flex items-center gap-1.5 cursor-pointer hover:brightness-95"
                   >
                     <Award className="w-4 h-4" /> Generate Official Certificate
                   </button>
@@ -2335,7 +2259,7 @@ function CertificatesContent() {
                 <span className="text-xs font-extrabold text-[#1E293B]">
                   Official Printable Certificate Preview
                 </span>
-                <span className="text-[10px] font-mono bg-blue-100 text-[#F5A000] px-2 py-0.5 rounded font-bold">
+                <span className="text-[10px] font-mono bg-blue-100 text-[var(--admin-primary-btn)] px-2 py-0.5 rounded font-bold">
                   {selectedCertForPreview.certificateNumber}
                 </span>
                 <span
@@ -2353,7 +2277,8 @@ function CertificatesContent() {
                 <button
                   type="button"
                   onClick={handlePrintCertificate}
-                  className="px-3 py-1.5 rounded-lg bg-[#F5A000] hover:bg-[#F5A000] text-white text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                  style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
+                  className="px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer hover:brightness-95"
                 >
                   <Printer className="w-3.5 h-3.5" /> Print / Save PDF
                 </button>
@@ -2449,7 +2374,7 @@ function CertificatesContent() {
                     <div className="text-left text-[10px] text-[#64748B] space-y-0.5">
                       <p className="font-bold text-[#123B5A]">Official Digital Seal</p>
                       <p>Scan QR to verify authenticity</p>
-                      <p className="font-mono text-[#F5A000]">
+                      <p className="font-mono text-[var(--admin-primary-btn)]">
                         sst.edu.in/verify?code={selectedCertForPreview.verificationCode}
                       </p>
                     </div>
@@ -2494,7 +2419,7 @@ function CertificatesContent() {
               onChange={(e) => setOverrideReasonInput(e.target.value)}
               placeholder="e.g. Offline Accounts clearance slip verified by Finance Dept under voucher #8841."
               rows={3}
-              className="w-full p-2.5 border border-[#CBD5E1] rounded-lg text-xs focus:outline-hidden focus:border-[#F5A000]"
+              className="w-full p-2.5 border border-[#CBD5E1] rounded-lg text-xs focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
             />
 
             <div className="flex items-center justify-end gap-2 pt-2">
@@ -2511,7 +2436,8 @@ function CertificatesContent() {
               <button
                 type="button"
                 onClick={handleExecuteOverride}
-                className="px-3.5 py-1.5 bg-[#F5A000] hover:bg-[#F5A000] text-white rounded-lg text-xs font-bold shadow-xs"
+                style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-bold shadow-xs hover:brightness-95"
               >
                 Confirm Authorization
               </button>
@@ -2632,7 +2558,7 @@ function CertificatesContent() {
       {selectedCertForReissue && (
         <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full border border-[#E2E8F0] shadow-xl p-6 space-y-4">
-            <div className="flex items-center gap-2 text-[#F5A000]">
+            <div className="flex items-center gap-2 text-[var(--admin-primary-btn)]">
               <RotateCcw className="w-5 h-5 shrink-0" />
               <h3 className="text-sm font-bold text-[#1E293B]">Reissue Certificate</h3>
             </div>
@@ -2651,7 +2577,7 @@ function CertificatesContent() {
                   value={reissueReasonInput}
                   onChange={(e) => setReissueReasonInput(e.target.value)}
                   placeholder="e.g. Original damaged in transit / Correction of name spelling"
-                  className="w-full h-8 px-2.5 text-xs border border-[#CBD5E1] rounded-lg focus:outline-hidden focus:border-[#F5A000]"
+                  className="w-full h-8 px-2.5 text-xs border border-[#CBD5E1] rounded-lg focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
                   required
                 />
               </div>
@@ -2664,7 +2590,7 @@ function CertificatesContent() {
                   type="text"
                   value={reissueCorrectedName}
                   onChange={(e) => setReissueCorrectedName(e.target.value)}
-                  className="w-full h-8 px-2.5 text-xs border border-[#CBD5E1] rounded-lg focus:outline-hidden focus:border-[#F5A000]"
+                  className="w-full h-8 px-2.5 text-xs border border-[#CBD5E1] rounded-lg focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
                 />
               </div>
 
@@ -2676,7 +2602,7 @@ function CertificatesContent() {
                   type="text"
                   value={reissueCorrectedFather}
                   onChange={(e) => setReissueCorrectedFather(e.target.value)}
-                  className="w-full h-8 px-2.5 text-xs border border-[#CBD5E1] rounded-lg focus:outline-hidden focus:border-[#F5A000]"
+                  className="w-full h-8 px-2.5 text-xs border border-[#CBD5E1] rounded-lg focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
                 />
               </div>
             </div>
@@ -2692,7 +2618,8 @@ function CertificatesContent() {
               <button
                 type="button"
                 onClick={handleExecuteReissue}
-                className="px-3.5 py-1.5 bg-[#F5A000] hover:bg-[#F5A000] text-white rounded-lg text-xs font-bold shadow-xs cursor-pointer"
+                style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-bold shadow-xs cursor-pointer hover:brightness-95"
               >
                 Generate Replacement
               </button>
@@ -2793,7 +2720,7 @@ function CertificatesContent() {
                       authorizedSignatoryTitle: e.target.value,
                     })
                   }
-                  className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs focus:outline-hidden focus:border-[#F5A000]"
+                  className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
                 />
               </div>
 
@@ -2810,7 +2737,7 @@ function CertificatesContent() {
                     })
                   }
                   rows={4}
-                  className="w-full p-2.5 border border-[#CBD5E1] rounded-lg text-xs font-serif leading-relaxed focus:outline-hidden focus:border-[#F5A000]"
+                  className="w-full p-2.5 border border-[#CBD5E1] rounded-lg text-xs font-serif leading-relaxed focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
                 />
               </div>
 
@@ -2826,7 +2753,7 @@ function CertificatesContent() {
                         requiresFeeClearance: e.target.checked,
                       })
                     }
-                    className="rounded border-[#CBD5E1] text-[#F5A000]"
+                    className="rounded border-[#CBD5E1] text-[var(--admin-primary-btn)]"
                   />
                   Require Institutional Fee Clearance
                 </label>
@@ -2841,7 +2768,7 @@ function CertificatesContent() {
                         requiresHostelClearance: e.target.checked,
                       })
                     }
-                    className="rounded border-[#CBD5E1] text-[#F5A000]"
+                    className="rounded border-[#CBD5E1] text-[var(--admin-primary-btn)]"
                   />
                   Require Hostel & Mess Clearance
                 </label>
@@ -2856,7 +2783,7 @@ function CertificatesContent() {
                         requiresAcademicPass: e.target.checked,
                       })
                     }
-                    className="rounded border-[#CBD5E1] text-[#F5A000]"
+                    className="rounded border-[#CBD5E1] text-[var(--admin-primary-btn)]"
                   />
                   Require Published Academic Pass Record
                 </label>
@@ -2871,7 +2798,7 @@ function CertificatesContent() {
                         requiresFinalSemester: e.target.checked,
                       })
                     }
-                    className="rounded border-[#CBD5E1] text-[#F5A000]"
+                    className="rounded border-[#CBD5E1] text-[var(--admin-primary-btn)]"
                   />
                   Require Final Semester Cohort Completion
                 </label>
@@ -2886,7 +2813,7 @@ function CertificatesContent() {
                         requiresZeroBacklogs: e.target.checked,
                       })
                     }
-                    className="rounded border-[#CBD5E1] text-[#F5A000]"
+                    className="rounded border-[#CBD5E1] text-[var(--admin-primary-btn)]"
                   />
                   Require Zero Outstanding Backlogs
                 </label>
@@ -2901,7 +2828,7 @@ function CertificatesContent() {
                         isEnabled: e.target.checked,
                       })
                     }
-                    className="rounded border-[#CBD5E1] text-[#F5A000]"
+                    className="rounded border-[#CBD5E1] text-[var(--admin-primary-btn)]"
                   />
                   Enable Certificate Type for Institutional Issuance
                 </label>
@@ -2917,7 +2844,8 @@ function CertificatesContent() {
                 </button>
                 <button
                   type="submit"
-                  className="px-3.5 py-1.5 bg-[#F5A000] hover:bg-[#F5A000] text-white rounded-lg text-xs font-bold shadow-xs cursor-pointer"
+                  style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-bold shadow-xs cursor-pointer hover:brightness-95"
                 >
                   Save Changes
                 </button>

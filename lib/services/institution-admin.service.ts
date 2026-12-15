@@ -5657,6 +5657,15 @@ export async function getResultBatches(institutionId: string) {
                 rollNumber: true,
                 currentSemester: true,
                 currentSection: true,
+                currentClass: {
+                  select: {
+                    id: true,
+                    name: true,
+                    courseId: true,
+                    course: { select: { id: true, name: true } },
+                  },
+                },
+                currentSectionRel: { select: { id: true, name: true } },
               },
             },
             subject: {
@@ -5676,11 +5685,8 @@ export async function getResultBatches(institutionId: string) {
 
     return schedules.map((s) => {
       const results = s.results || [];
-      const totalEvaluated = results.length;
-      const passedCount = results.filter((r) => r.isPassed).length;
-      const passPercentage = totalEvaluated > 0 ? Math.round((passedCount / totalEvaluated) * 100) : 0;
-      const totalMarksSum = results.reduce((acc, r) => acc + (r.totalMarks || 0), 0);
-      const averageMarks = totalEvaluated > 0 ? Math.round(totalMarksSum / totalEvaluated) : 0;
+      const totalMarksSum = results.reduce((acc, r) => acc + (r.totalMarks ?? 0), 0);
+      const averageMarks = results.length > 0 ? Math.round(totalMarksSum / results.length) : null;
 
       const studentMap = new Map<string, any>();
       for (const r of results) {
@@ -5688,13 +5694,20 @@ export async function getResultBatches(institutionId: string) {
         if (!studentMap.has(sid)) {
           studentMap.set(sid, {
             studentId: sid,
-            rollNumber: r.student?.rollNumber || "01",
-            rollNo: r.student?.rollNumber || "01",
-            studentName: r.student ? `${r.student.firstName} ${r.student.lastName}`.trim() : "Student",
+            rollNumber: r.student?.rollNumber ?? "",
+            rollNo: r.student?.rollNumber ?? "",
+            studentName: r.student?.fullName || (r.student ? `${r.student.firstName} ${r.student.lastName}`.trim() : ""),
+            classId: r.student?.currentClass?.id ?? "",
+            className: r.student?.currentClass?.name ?? "",
+            courseId: r.student?.currentClass?.course?.id ?? "",
+            courseName: r.student?.currentClass?.course?.name ?? "",
+            sectionId: r.student?.currentSectionRel?.id ?? "",
+            sectionName: r.student?.currentSectionRel?.name ?? r.student?.currentSection ?? "",
             subjectResults: [],
-            sgpa: 8.0,
-            cgpa: 8.0,
-            totalCreditsEarned: 20,
+            sgpa: null,
+            cgpa: null,
+            totalCreditsRegistered: 0,
+            totalCreditsEarned: 0,
             hasBacklogs: false,
             backlogSubjects: [],
           });
@@ -5703,23 +5716,45 @@ export async function getResultBatches(institutionId: string) {
         sObj.subjectResults.push({
           subjectId: r.subjectId,
           subjectCode: r.subject?.code || "",
-          subjectName: r.subject?.name || "Subject",
-          internalMarks: r.internalMarks || 0,
-          externalMarks: r.externalMarks || 0,
-          totalMarks: r.totalMarks || 0,
-          totalWeightedScore: r.totalMarks || 0,
-          maxMarks: r.maxMarks || 100,
-          grade: r.grade || (r.isPassed ? "B" : "F"),
-          gradePoint: r.gradePoint || (r.isPassed ? 7 : 0),
-          credits: r.credits || 3,
+          subjectName: r.subject?.name ?? "",
+          internalMarks: r.internalMarks,
+          externalMarks: r.externalMarks,
+          totalMarks: r.totalMarks,
+          maxMarks: r.maxMarks,
+          grade: r.grade,
+          gradePoint: r.gradePoint,
+          credits: r.credits ?? r.subject?.credits ?? 0,
           isPassed: r.isPassed,
         });
+        sObj.totalCreditsRegistered += r.credits ?? r.subject?.credits ?? 0;
+        if (r.isPassed) sObj.totalCreditsEarned += r.credits ?? r.subject?.credits ?? 0;
         if (!r.isPassed) {
           sObj.hasBacklogs = true;
           sObj.backlogSubjects.push(r.subject?.code || r.subject?.name);
         }
       }
-      const studentResults = Array.from(studentMap.values());
+      const studentResults = Array.from(studentMap.values()).map((student) => {
+        const creditsWithGrades = student.subjectResults.filter((subject: any) => Number.isFinite(subject.gradePoint) && subject.credits > 0);
+        const gradedCredits = creditsWithGrades.reduce((sum: number, subject: any) => sum + subject.credits, 0);
+        const qualityPoints = creditsWithGrades.reduce((sum: number, subject: any) => sum + subject.gradePoint * subject.credits, 0);
+        const sgpa = gradedCredits > 0 ? qualityPoints / gradedCredits : null;
+        const passedSubjectsCount = student.subjectResults.filter((subject: any) => subject.isPassed).length;
+        return {
+          ...student,
+          sgpa,
+          totalCreditPoints: qualityPoints,
+          totalSubjects: student.subjectResults.length,
+          passedSubjectsCount,
+          backlogSubjectsCount: student.backlogSubjects.length,
+          backlogSubjectCodes: student.backlogSubjects,
+          isAllPassed: student.subjectResults.length > 0 && passedSubjectsCount === student.subjectResults.length,
+          classification: student.backlogSubjects.length ? "Backlog / Needs Re-evaluation" : "—",
+        };
+      });
+      const passedStudentCount = studentResults.filter((student) => student.isAllPassed).length;
+      const batchPassPercentage = studentResults.length > 0 ? Math.round((passedStudentCount / studentResults.length) * 100) : null;
+      const validSgpas = studentResults.map((student) => student.sgpa).filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+      const batchAverageSgpa = validSgpas.length ? validSgpas.reduce((sum, value) => sum + value, 0) / validSgpas.length : null;
 
       return {
         id: s.id,
@@ -5734,19 +5769,20 @@ export async function getResultBatches(institutionId: string) {
         isPublished: s.isPublished,
         publishedAt: s.isPublished ? (results[0]?.publishedAt || s.createdAt) : null,
         createdAt: s.createdAt,
-        totalStudents: totalEvaluated,
-        passedStudents: passedCount,
-        passPercentage,
+        totalStudents: studentResults.length,
+        passedStudents: passedStudentCount,
+        passPercentage: batchPassPercentage,
         averageMarks,
+        batchAverageSgpa,
         studentResults,
         results: results.map((r) => ({
           id: r.id,
           studentId: r.studentId,
-          rollNo: r.student?.rollNumber || "01",
-          studentName: r.student ? `${r.student.firstName} ${r.student.lastName}`.trim() : "Student",
+          rollNo: r.student?.rollNumber ?? "",
+          studentName: r.student?.fullName || (r.student ? `${r.student.firstName} ${r.student.lastName}`.trim() : ""),
           subjectId: r.subjectId,
           subjectCode: r.subject?.code || "",
-          subjectName: r.subject?.name || "Subject",
+          subjectName: r.subject?.name ?? "",
           internalMarks: r.internalMarks,
           externalMarks: r.externalMarks,
           totalMarks: r.totalMarks,
@@ -5761,7 +5797,7 @@ export async function getResultBatches(institutionId: string) {
     });
   } catch (err: any) {
     console.warn("getResultBatches query error:", err.message);
-    return [];
+    throw err;
   }
 }
 
@@ -6037,10 +6073,10 @@ export async function getIssuedCertificates(institutionId: string) {
         template: true,
       },
       orderBy: { issuedAt: "desc" },
-      take: 100,
     });
-  } catch {
-    return [];
+  } catch (error) {
+    console.error("getIssuedCertificates query error:", error);
+    throw error;
   }
 }
 

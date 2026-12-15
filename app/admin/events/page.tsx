@@ -1,55 +1,95 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from "react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableEmpty } from "@/components/ui/table";
+import {
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+  TableEmpty,
+} from "@/components/ui/table";
 import { Modal } from "@/components/ui/modal";
-import { CalendarDays, Plus, MapPin, Clock, Tag, Building, CheckCircle2, XCircle, Users, CheckSquare, Sparkles } from "lucide-react";
+import {
+  CalendarDays,
+  Plus,
+  MapPin,
+  Clock,
+  Building,
+  AlertTriangle,
+  RefreshCw,
+  Info,
+} from "lucide-react";
+
+type BookingStatusFilter = "ALL" | "PENDING" | "APPROVED" | "REJECTED";
+
+interface VenueSummary {
+  name: string;
+  eventCount: number;
+  bookingCount: number;
+  pendingCount: number;
+  resourceTypes: string[];
+}
 
 export default function EventsResourcesPage() {
   const [events, setEvents] = useState<any[]>([]);
   const [bookings, setBookings] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
   const [activeTab, setActiveTab] = useState<"events" | "bookings" | "facilities">("events");
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isSubmittingEvent, setIsSubmittingEvent] = useState(false);
+  const [updatingBookingId, setUpdatingBookingId] = useState<string | null>(null);
 
-  // Form
-  const [title, setTitle] = useState("National Robotics & AI Symposium 2026");
+  // Create Event Form
+  const [title, setTitle] = useState("");
   const [category, setCategory] = useState("ACADEMIC");
-  const [eventDate, setEventDate] = useState("2026-11-25");
-  const [venue, setVenue] = useState("Main Auditorium & Tech Lab");
-  const [organizer, setOrganizer] = useState("Dept of Computer Science & Engineering");
-  const [description, setDescription] = useState("Annual technical symposium with industry keynotes and paper presentations.");
+  const [eventDate, setEventDate] = useState("");
+  const [venue, setVenue] = useState("");
+  const [organizer, setOrganizer] = useState("");
+  const [description, setDescription] = useState("");
   const [hostTeacher, setHostTeacher] = useState("");
   const [faculty, setFaculty] = useState<any[]>([]);
+  const [bookingStatusFilter, setBookingStatusFilter] = useState<BookingStatusFilter>("ALL");
 
   const fetchData = async () => {
     try {
       setLoading(true);
+      setFetchError(null);
       const [eventsRes, staffRes] = await Promise.all([
-        fetch("/api/admin/events"),
-        fetch("/api/admin/staff").catch(() => null),
+        fetch("/api/admin/events", { credentials: "include" }),
+        fetch("/api/admin/staff", { credentials: "include" }).catch(() => null),
       ]);
-      if (eventsRes.ok) {
-        const json = await eventsRes.json();
-        if (json.success && json.data) {
-          setEvents(json.data.events || []);
-          setBookings(json.data.bookings || []);
-        }
+
+      const json = await eventsRes.json().catch(() => null);
+      if (!eventsRes.ok || !json?.success || !json?.data) {
+        throw new Error(json?.error || `Failed to load events & bookings (HTTP ${eventsRes.status}).`);
       }
+
+      setEvents(Array.isArray(json.data.events) ? json.data.events : []);
+      setBookings(Array.isArray(json.data.bookings) ? json.data.bookings : []);
+
       if (staffRes && staffRes.ok) {
-        const sJson = await staffRes.json();
-        if (sJson.success && Array.isArray(sJson.data)) {
+        const sJson = await staffRes.json().catch(() => null);
+        if (sJson?.success && Array.isArray(sJson.data)) {
           setFaculty(
             sJson.data.filter((s: any) => s.role === "TEACHER" || s.role === "HOD"),
           );
         }
       }
-    } catch (err) {
+    } catch (err: any) {
       console.warn("Failed to load events:", err);
+      setFetchError(err?.message || "Unable to load events and resource reservations.");
     } finally {
       setLoading(false);
     }
@@ -61,136 +101,250 @@ export default function EventsResourcesPage() {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title || !eventDate || !venue) return;
+    if (!title.trim() || !eventDate || !venue.trim() || isSubmittingEvent) return;
 
     try {
+      setIsSubmittingEvent(true);
+      setActionFeedback(null);
       const res = await fetch("/api/admin/events", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
-          title,
+          title: title.trim(),
           category,
           eventDate,
-          venue,
-          organizer,
-          description,
+          venue: venue.trim(),
+          organizer: organizer.trim() || undefined,
+          description: description.trim() || undefined,
           hostTeacherId: hostTeacher || undefined,
         }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
         setIsModalOpen(false);
-        fetchData();
+        setTitle("");
+        setEventDate("");
+        setVenue("");
+        setOrganizer("");
+        setDescription("");
+        setHostTeacher("");
+        setActionFeedback({ type: "success", message: "Campus event scheduled successfully." });
+        await fetchData();
       } else {
-        alert(data.error || "Event scheduling failed.");
+        setActionFeedback({ type: "error", message: data?.error || "Event scheduling failed." });
       }
     } catch (err: any) {
-      alert(err.message || "Network error");
+      setActionFeedback({ type: "error", message: err?.message || "Network error while creating event." });
+    } finally {
+      setIsSubmittingEvent(false);
     }
   };
 
   const handleUpdateBookingStatus = async (bookingId: string, status: "APPROVED" | "REJECTED") => {
     try {
+      setUpdatingBookingId(bookingId);
+      setActionFeedback(null);
       const res = await fetch("/api/admin/events", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ bookingId, status }),
       });
-      const data = await res.json();
-      if (data.success) {
-        fetchData();
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        setActionFeedback({ type: "success", message: `Reservation marked as ${status}.` });
+        await fetchData();
+      } else {
+        setActionFeedback({ type: "error", message: data?.error || "Failed to update reservation status." });
       }
     } catch (err: any) {
-      alert(err.message);
+      setActionFeedback({ type: "error", message: err?.message || "Network error while updating booking." });
+    } finally {
+      setUpdatingBookingId(null);
     }
   };
 
+  const pendingBookingsCount = useMemo(
+    () => bookings.filter((b) => b.status === "PENDING").length,
+    [bookings],
+  );
+
+  const filteredBookings = useMemo(
+    () =>
+      bookings.filter(
+        (b) => bookingStatusFilter === "ALL" || b.status === bookingStatusFilter,
+      ),
+    [bookings, bookingStatusFilter],
+  );
+
+  const uniqueVenues = useMemo<VenueSummary[]>(() => {
+    const map = new Map<string, VenueSummary>();
+    const normalize = (name: string) => name.trim();
+
+    for (const ev of events) {
+      const name = typeof ev.venue === "string" ? normalize(ev.venue) : "";
+      if (!name) continue;
+      const key = name.toLowerCase();
+      const existing = map.get(key) || {
+        name,
+        eventCount: 0,
+        bookingCount: 0,
+        pendingCount: 0,
+        resourceTypes: [],
+      };
+      existing.eventCount += 1;
+      map.set(key, existing);
+    }
+
+    for (const bk of bookings) {
+      const name = typeof bk.resourceName === "string" ? normalize(bk.resourceName) : "";
+      if (!name) continue;
+      const key = name.toLowerCase();
+      const existing = map.get(key) || {
+        name,
+        eventCount: 0,
+        bookingCount: 0,
+        pendingCount: 0,
+        resourceTypes: [],
+      };
+      existing.bookingCount += 1;
+      if (bk.status === "PENDING") existing.pendingCount += 1;
+      if (bk.resourceType && !existing.resourceTypes.includes(bk.resourceType)) {
+        existing.resourceTypes.push(bk.resourceType);
+      }
+      map.set(key, existing);
+    }
+
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [events, bookings]);
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-3 border-b border-[#E2E8F0]">
         <div>
           <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight">
-            Events & Resources
+            Events &amp; Resources
           </h1>
           <p className="text-sm text-[#64748B] mt-1">
-            Publish academic seminars, sports tournaments, and review campus resource reservations.
+            Publish academic seminars, campus events, and review resource reservation requests.
           </p>
         </div>
 
-        <Button
-          variant="primary"
-          size="sm"
-          leftIcon={<Plus className="w-4 h-4" />}
-          onClick={() => setIsModalOpen(true)}
+        <div className="flex items-center gap-2 shrink-0">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={fetchData}
+            disabled={loading}
+            className="rounded-[6px] flex items-center gap-1.5"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            leftIcon={<Plus className="w-4 h-4" />}
+            onClick={() => setIsModalOpen(true)}
+            className="rounded-[6px]"
+          >
+            Create Event
+          </Button>
+        </div>
+      </div>
+
+      {fetchError && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[6px] border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800"
         >
-          Create Event
-        </Button>
-      </div>
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
+            <span>{fetchError}</span>
+          </div>
+          <Button variant="outline" size="sm" onClick={fetchData} className="rounded-[6px] shrink-0">
+            Retry
+          </Button>
+        </div>
+      )}
 
-      {/* Events KPI Summary Cards */}
+      {actionFeedback && (
+        <div
+          role="status"
+          className={`rounded-[6px] border px-4 py-2.5 text-xs font-medium ${
+            actionFeedback.type === "error"
+              ? "border-red-200 bg-red-50 text-red-800"
+              : "border-emerald-200 bg-emerald-50 text-emerald-800"
+          }`}
+        >
+          {actionFeedback.message}
+        </div>
+      )}
+
+      {/* Events KPI Summary Cards (counts derived strictly from live API data) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Scheduled Events</p>
-              <h3 className="text-2xl font-bold text-[#1E293B] mt-1">{events.length} Events</h3>
-              <p className="text-[11px] text-[#64748B] mt-0.5">Symposia & Festivals</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#F5A000]/10 flex items-center justify-center text-[#F5A000]">
-              <CalendarDays className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Resource Bookings</p>
-              <h3 className="text-2xl font-bold text-[#123B5A] mt-1">{bookings.length} Requests</h3>
-              <p className="text-[11px] text-[#64748B] mt-0.5">Auditorium / Labs</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#123B5A]/10 flex items-center justify-center text-[#123B5A]">
-              <Building className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Pending Decisions</p>
-              <h3 className="text-2xl font-bold text-[#F5A000] mt-1">
-                {bookings.filter((b) => b.status === "PENDING").length} Pending
-              </h3>
-              <p className="text-[11px] text-[#F5A000] mt-0.5 font-medium">Awaiting Adjudication</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#FEF3C7] flex items-center justify-center text-[#F5A000]">
-              <Clock className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Venues & Facilities</p>
-              <h3 className="text-2xl font-bold text-[#16A34A] mt-1">4 Facilities</h3>
-              <p className="text-[11px] text-[#16A34A] mt-0.5 font-medium">Fully Equipped & Online</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#16A34A]/10 flex items-center justify-center text-[#16A34A]">
-              <Sparkles className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
+        <InteractiveSummaryCard
+          label="Scheduled Events"
+          value={loading ? "—" : events.length}
+          description="Live campus calendar events"
+          icon={<CalendarDays className="h-5 w-5" />}
+          accent="navy"
+          selected={activeTab === "events"}
+          onClick={() => setActiveTab("events")}
+          ariaLabel="View scheduled campus events"
+          className="rounded-[6px]"
+        />
+        <InteractiveSummaryCard
+          label="Resource Bookings"
+          value={loading ? "—" : bookings.length}
+          description="All reservation requests"
+          icon={<Building className="h-5 w-5" />}
+          accent="indigo"
+          selected={activeTab === "bookings" && bookingStatusFilter === "ALL"}
+          onClick={() => {
+            setBookingStatusFilter("ALL");
+            setActiveTab("bookings");
+          }}
+          ariaLabel="View all resource and venue reservations"
+          className="rounded-[6px]"
+        />
+        <InteractiveSummaryCard
+          label="Pending Decisions"
+          value={loading ? "—" : pendingBookingsCount}
+          description="Bookings awaiting review"
+          icon={<Clock className="h-5 w-5" />}
+          accent="amber"
+          selected={activeTab === "bookings" && bookingStatusFilter === "PENDING"}
+          onClick={() => {
+            setBookingStatusFilter("PENDING");
+            setActiveTab("bookings");
+          }}
+          ariaLabel="Filter resource bookings to pending decisions"
+          className="rounded-[6px]"
+        />
+        <InteractiveSummaryCard
+          label="Venues & Facilities"
+          value={loading ? "—" : uniqueVenues.length}
+          description="Active venues from event/booking records"
+          icon={<MapPin className="h-5 w-5" />}
+          accent="teal"
+          selected={activeTab === "facilities"}
+          onClick={() => setActiveTab("facilities")}
+          ariaLabel="View venues referenced in events and reservations"
+          className="rounded-[6px]"
+        />
       </div>
 
-      {/* Tabs */}
+      {/* Section Tabs */}
       <div className="flex gap-2 overflow-x-auto border-b border-[#E2E8F0]">
         <button
+          type="button"
+          data-button-style="preserve"
           onClick={() => setActiveTab("events")}
-          className={`pb-3 px-4 text-xs font-bold border-b-2 flex shrink-0 items-center gap-2 whitespace-nowrap transition-colors ${
+          className={`pb-3 px-4 text-xs font-bold border-b-2 flex shrink-0 items-center gap-2 whitespace-nowrap transition-colors cursor-pointer ${
             activeTab === "events"
-              ? "border-[#F5A000] text-[#F5A000]"
+              ? "border-[#123B5A] text-[#123B5A]"
               : "border-transparent text-[#64748B] hover:text-[#1E293B]"
           }`}
         >
@@ -198,34 +352,38 @@ export default function EventsResourcesPage() {
           Scheduled Campus Events ({events.length})
         </button>
         <button
+          type="button"
+          data-button-style="preserve"
           onClick={() => setActiveTab("bookings")}
-          className={`pb-3 px-4 text-xs font-bold border-b-2 flex shrink-0 items-center gap-2 whitespace-nowrap transition-colors ${
+          className={`pb-3 px-4 text-xs font-bold border-b-2 flex shrink-0 items-center gap-2 whitespace-nowrap transition-colors cursor-pointer ${
             activeTab === "bookings"
-              ? "border-[#F5A000] text-[#F5A000]"
+              ? "border-[#123B5A] text-[#123B5A]"
               : "border-transparent text-[#64748B] hover:text-[#1E293B]"
           }`}
         >
           <Building className="w-4 h-4" />
-          Resource & Venue Reservations ({bookings.length})
+          Resource Bookings ({bookings.length})
         </button>
         <button
+          type="button"
+          data-button-style="preserve"
           onClick={() => setActiveTab("facilities")}
-          className={`pb-3 px-4 text-xs font-bold border-b-2 flex shrink-0 items-center gap-2 whitespace-nowrap transition-colors ${
+          className={`pb-3 px-4 text-xs font-bold border-b-2 flex shrink-0 items-center gap-2 whitespace-nowrap transition-colors cursor-pointer ${
             activeTab === "facilities"
-              ? "border-[#F5A000] text-[#F5A000]"
+              ? "border-[#123B5A] text-[#123B5A]"
               : "border-transparent text-[#64748B] hover:text-[#1E293B]"
           }`}
         >
-          <Sparkles className="w-4 h-4" />
-          Campus Facilities & Venues Roster (4)
+          <MapPin className="w-4 h-4" />
+          Venues &amp; Facilities ({uniqueVenues.length})
         </button>
       </div>
 
       {activeTab === "events" && (
-        <Card className="border-[#E2E8F0]">
-          <CardHeader className="p-4 border-b border-[#E2E8F0]">
+        <Card className="rounded-[6px] border-[#E2E8F0]">
+          <CardHeader className="p-4 border-b border-[#E2E8F0] flex flex-row items-center justify-between">
             <CardTitle className="text-sm font-bold text-[#1E293B]">
-              Scheduled Campus Events
+              Scheduled Campus Events ({events.length})
             </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
@@ -243,12 +401,14 @@ export default function EventsResourcesPage() {
               <TableBody>
                 {loading ? (
                   <TableRow>
-                    <TableCell colSpan={5} className="text-center py-8 text-sm text-[#64748B]">
+                    <TableCell colSpan={6} className="text-center py-8 text-sm text-[#64748B]">
                       Loading events...
                     </TableCell>
                   </TableRow>
+                ) : fetchError ? (
+                  <TableEmpty colSpan={6} message="Unable to display events until connection is restored." />
                 ) : events.length === 0 ? (
-                  <TableEmpty colSpan={5} message="No campus events scheduled." />
+                  <TableEmpty colSpan={6} message="No campus events scheduled." />
                 ) : (
                   events.map((e) => (
                     <TableRow key={e.id} className="hover:bg-[#F8FAFC]">
@@ -264,15 +424,15 @@ export default function EventsResourcesPage() {
                         <Badge variant="navy">{e.category}</Badge>
                       </TableCell>
                       <TableCell className="text-xs font-medium text-[#1E293B]">
-                        {new Date(e.eventDate).toLocaleDateString()}
+                        {e.eventDate ? new Date(e.eventDate).toLocaleDateString() : "—"}
                       </TableCell>
                       <TableCell className="text-xs text-[#64748B]">
                         <div className="flex items-center gap-1">
-                          <MapPin className="w-3.5 h-3.5 text-[#F5A000]" />
-                          <span>{e.venue}</span>
+                          <MapPin className="w-3.5 h-3.5 text-[#F5A000] shrink-0" />
+                          <span>{e.venue || "—"}</span>
                         </div>
                       </TableCell>
-                      <TableCell className="text-xs text-[#64748B]">{e.organizer}</TableCell>
+                      <TableCell className="text-xs text-[#64748B]">{e.organizer || "—"}</TableCell>
                       <TableCell className="text-xs text-[#64748B]">
                         {e.hostTeacher?.user?.fullName || e.hostTeacher?.fullName || "—"}
                       </TableCell>
@@ -286,186 +446,227 @@ export default function EventsResourcesPage() {
       )}
 
       {activeTab === "bookings" && (
-        <Card className="border-[#E2E8F0]">
-          <CardHeader className="p-4 border-b border-[#E2E8F0]">
-            <CardTitle className="text-sm font-bold text-[#1E293B]">
-              Resource & Venue Reservations
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="p-0">
-            <Table>
-              <TableHeader>
-                <TableRow className="bg-[#F8FAFC]">
-                  <TableHead className="text-xs font-bold text-[#1E293B]">Student</TableHead>
-                  <TableHead className="text-xs font-bold text-[#1E293B]">Resource</TableHead>
-                  <TableHead className="text-xs font-bold text-[#1E293B]">Date & Slot</TableHead>
-                  <TableHead className="text-xs font-bold text-[#1E293B]">Purpose</TableHead>
-                  <TableHead className="text-xs font-bold text-[#1E293B]">Status</TableHead>
-                  <TableHead className="text-xs font-bold text-[#1E293B] text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {loading ? (
-                  <TableRow>
-                    <TableCell colSpan={6} className="text-center py-8 text-sm text-[#64748B]">
-                      Loading resource requests...
-                    </TableCell>
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[#E2E8F0] bg-white p-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-semibold text-[#64748B] mr-1">Booking Status:</span>
+              {(["ALL", "PENDING", "APPROVED", "REJECTED"] as const).map((st) => {
+                const count =
+                  st === "ALL"
+                    ? bookings.length
+                    : bookings.filter((b) => b.status === st).length;
+                return (
+                  <button
+                    key={st}
+                    type="button"
+                    data-button-style="preserve"
+                    onClick={() => setBookingStatusFilter(st)}
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-[6px] transition cursor-pointer ${
+                      bookingStatusFilter === st
+                        ? "bg-[#123B5A] text-white"
+                        : "bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]"
+                    }`}
+                  >
+                    {st} ({count})
+                  </button>
+                );
+              })}
+            </div>
+            {bookingStatusFilter !== "ALL" && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setBookingStatusFilter("ALL")}
+                className="rounded-[6px] text-xs"
+              >
+                Show All
+              </Button>
+            )}
+          </div>
+
+          <Card className="rounded-[6px] border-[#E2E8F0]">
+            <CardHeader className="p-4 border-b border-[#E2E8F0]">
+              <CardTitle className="text-sm font-bold text-[#1E293B]">
+                Resource &amp; Venue Reservations ({filteredBookings.length})
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="p-0">
+              <Table>
+                <TableHeader>
+                  <TableRow className="bg-[#F8FAFC]">
+                    <TableHead className="text-xs font-bold text-[#1E293B]">Student</TableHead>
+                    <TableHead className="text-xs font-bold text-[#1E293B]">Resource</TableHead>
+                    <TableHead className="text-xs font-bold text-[#1E293B]">Date &amp; Slot</TableHead>
+                    <TableHead className="text-xs font-bold text-[#1E293B]">Purpose</TableHead>
+                    <TableHead className="text-xs font-bold text-[#1E293B]">Status</TableHead>
+                    <TableHead className="text-xs font-bold text-[#1E293B] text-right">Actions</TableHead>
                   </TableRow>
-                ) : bookings.length === 0 ? (
-                  <TableEmpty colSpan={6} message="No resource bookings requested yet." />
-                ) : (
-                  bookings.map((b) => (
-                    <TableRow key={b.id} className="hover:bg-[#F8FAFC]">
-                      <TableCell className="text-xs font-semibold text-[#1E293B]">
-                        {b.student?.fullName || "Student"}
-                        <span className="text-[11px] text-[#64748B] block">{b.student?.rollNumber}</span>
-                      </TableCell>
-                      <TableCell className="text-xs font-bold text-[#123B5A]">
-                        <span>{b.resourceName}</span>
-                        <span className="text-[10px] text-[#64748B] block uppercase">{b.resourceType}</span>
-                      </TableCell>
-                      <TableCell className="text-xs text-[#64748B]">
-                        <span>{new Date(b.bookingDate).toLocaleDateString()}</span>
-                        <span className="text-[11px] text-[#F5A000] block font-medium">{b.timeSlot}</span>
-                      </TableCell>
-                      <TableCell className="text-xs text-[#64748B]">{b.purpose}</TableCell>
-                      <TableCell>
-                        <Badge
-                          variant={
-                            b.status === "APPROVED"
-                              ? "success"
-                              : b.status === "REJECTED"
-                              ? "destructive"
-                              : "warning"
-                          }
-                        >
-                          {b.status}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-right whitespace-nowrap">
-                        {b.status === "PENDING" && (
-                          <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
-                            <Button
-                              variant="primary"
-                              size="sm"
-                              className="text-xs"
-                              onClick={() => handleUpdateBookingStatus(b.id, "APPROVED")}
-                            >
-                              Approve
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              className="text-xs text-[#DC2626]"
-                              onClick={() => handleUpdateBookingStatus(b.id, "REJECTED")}
-                            >
-                              Reject
-                            </Button>
-                          </div>
-                        )}
+                </TableHeader>
+                <TableBody>
+                  {loading ? (
+                    <TableRow>
+                      <TableCell colSpan={6} className="text-center py-8 text-sm text-[#64748B]">
+                        Loading resource requests...
                       </TableCell>
                     </TableRow>
-                  ))
-                )}
-              </TableBody>
-            </Table>
-          </CardContent>
-        </Card>
+                  ) : fetchError ? (
+                    <TableEmpty colSpan={6} message="Unable to display bookings until connection is restored." />
+                  ) : filteredBookings.length === 0 ? (
+                    <TableEmpty colSpan={6} message="No resource bookings match the selected status filter." />
+                  ) : (
+                    filteredBookings.map((b) => (
+                      <TableRow key={b.id} className="hover:bg-[#F8FAFC]">
+                        <TableCell className="text-xs font-semibold text-[#1E293B]">
+                          {b.student?.fullName || "Student"}
+                          {b.student?.rollNumber && (
+                            <span className="text-[11px] text-[#64748B] block">{b.student.rollNumber}</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-xs font-bold text-[#123B5A]">
+                          <span>{b.resourceName || "—"}</span>
+                          {b.resourceType && (
+                            <span className="text-[10px] text-[#64748B] block uppercase">{b.resourceType}</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-xs text-[#64748B]">
+                          <span>{b.bookingDate ? new Date(b.bookingDate).toLocaleDateString() : "—"}</span>
+                          {b.timeSlot && (
+                            <span className="text-[11px] text-[#D97706] block font-medium">{b.timeSlot}</span>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-xs text-[#64748B]">{b.purpose || "—"}</TableCell>
+                        <TableCell>
+                          <Badge
+                            variant={
+                              b.status === "APPROVED"
+                                ? "success"
+                                : b.status === "REJECTED"
+                                ? "destructive"
+                                : "warning"
+                            }
+                          >
+                            {b.status}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-right whitespace-nowrap">
+                          {b.status === "PENDING" ? (
+                            <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                className="rounded-[6px] text-xs"
+                                disabled={updatingBookingId === b.id}
+                                onClick={() => handleUpdateBookingStatus(b.id, "APPROVED")}
+                              >
+                                Approve
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="rounded-[6px] text-xs text-[#DC2626]"
+                                disabled={updatingBookingId === b.id}
+                                onClick={() => handleUpdateBookingStatus(b.id, "REJECTED")}
+                              >
+                                Reject
+                              </Button>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-[#94A3B8]">Reviewed</span>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {activeTab === "facilities" && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {[
-            {
-              name: "Sir M. Visvesvaraya Seminar Hall",
-              location: "Academic Block 1 (Ground Floor)",
-              capacity: "150 Seats",
-              features: [
-                "Ultra-HD Laser Projector",
-                "Wireless Lapel Microphones",
-                "Central Air Conditioning",
-                "Podium Touch Panel",
-              ],
-              manager: "Mr. Suresh K (AV Technical Lead)",
-              status: "AVAILABLE",
-            },
-            {
-              name: "Main Campus Auditorium",
-              location: "Cultural Complex (North Quad)",
-              capacity: "850 Seats",
-              features: [
-                "4K Cinema Projection",
-                "Line-Array Sound Stage",
-                "Theatrical Lighting Rig",
-                "Dual Green Rooms",
-              ],
-              manager: "Prof. N. Meera (Guild Coordinator)",
-              status: "RESERVED",
-            },
-            {
-              name: "Advanced Computing Lab 3",
-              location: "Technology Block (3rd Floor)",
-              capacity: "70 High-Performance Workstations",
-              features: [
-                "NVIDIA RTX GPUs",
-                "Gigabit Managed Network",
-                "Smart Board Interactive",
-                "Automated Attendance",
-              ],
-              manager: "Dr. Anand Rao (CSE Dept)",
-              status: "AVAILABLE",
-            },
-            {
-              name: "AV Studio & Media Suite",
-              location: "Media Library Wing (2nd Floor)",
-              capacity: "25 Crew Capacity",
-              features: [
-                "4K Broadcast Cameras",
-                "Acoustic Treated Sound Booth",
-                "Multi-Track Audio Console",
-                "Teleprompter",
-              ],
-              manager: "Mr. Arvind Swamy (Media Studio)",
-              status: "AVAILABLE",
-            },
-          ].map((fac, i) => (
-            <Card key={i} className="border-[#E2E8F0]">
-              <CardHeader className="p-4 border-b border-[#E2E8F0] bg-[#F8FAFC]">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <span className="font-bold text-xs text-[#123B5A]">{fac.name}</span>
-                    <p className="text-[11px] text-[#64748B] mt-0.5">{fac.location}</p>
-                  </div>
-                  <Badge variant={fac.status === "AVAILABLE" ? "success" : "warning"}>
-                    {fac.status === "AVAILABLE" ? "READY FOR BOOKING" : "RESERVED"}
-                  </Badge>
-                </div>
-              </CardHeader>
-              <CardContent className="p-4 space-y-3 text-xs">
-                <div className="flex justify-between items-center text-xs">
-                  <span className="text-[#64748B]">Capacity:</span>
-                  <span className="font-bold text-[#1E293B]">{fac.capacity}</span>
-                </div>
-                <div>
-                  <span className="text-[#64748B] text-[10px] uppercase font-semibold">
-                    Amenities & Tech Specs
-                  </span>
-                  <div className="grid grid-cols-2 gap-1.5 mt-1.5">
-                    {fac.features.map((f, idx) => (
-                      <div key={idx} className="flex items-center gap-1.5 text-[11px] text-[#334155]">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
-                        <span className="truncate">{f}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-                <div className="pt-2 border-t border-[#E2E8F0] flex justify-between items-center text-[11px]">
-                  <span className="text-[#64748B]">Facility Custodian:</span>
-                  <span className="font-medium text-[#1E293B]">{fac.manager}</span>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
+        <div className="space-y-4">
+          <div className="flex items-start gap-2.5 rounded-[6px] border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-900">
+            <Info className="w-4 h-4 shrink-0 text-amber-700 mt-0.5" />
+            <div>
+              <span className="font-semibold">Facility catalog management is not yet configured in the backend.</span>{" "}
+              The table below summarizes distinct venues referenced by your actual scheduled events and resource reservations without fabricated capacities or availability statuses.
+            </div>
+          </div>
+
+          <Card className="rounded-[6px] border-[#E2E8F0]">
+            <CardHeader className="p-4 border-b border-[#E2E8F0]">
+              <CardTitle className="text-sm font-bold text-[#1E293B]">
+                Venues &amp; Facilities Referenced in Live Records ({uniqueVenues.length})
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="p-0">
+              <Table>
+                <TableHeader>
+                  <TableRow className="bg-[#F8FAFC]">
+                    <TableHead className="text-xs font-bold text-[#1E293B]">Venue / Resource Name</TableHead>
+                    <TableHead className="text-xs font-bold text-[#1E293B]">Resource Types</TableHead>
+                    <TableHead className="text-xs font-bold text-[#1E293B]">Scheduled Events</TableHead>
+                    <TableHead className="text-xs font-bold text-[#1E293B]">Total Bookings</TableHead>
+                    <TableHead className="text-xs font-bold text-[#1E293B] text-right">Pending Requests</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {loading ? (
+                    <TableRow>
+                      <TableCell colSpan={5} className="text-center py-8 text-sm text-[#64748B]">
+                        Loading venue records...
+                      </TableCell>
+                    </TableRow>
+                  ) : fetchError ? (
+                    <TableEmpty colSpan={5} message="Venue summary unavailable while events API is offline." />
+                  ) : uniqueVenues.length === 0 ? (
+                    <TableEmpty
+                      colSpan={5}
+                      message="No campus venues or facilities have been recorded in events or resource bookings yet."
+                    />
+                  ) : (
+                    uniqueVenues.map((v) => (
+                      <TableRow key={v.name} className="hover:bg-[#F8FAFC]">
+                        <TableCell className="text-xs font-bold text-[#123B5A]">
+                          <div className="flex items-center gap-1.5">
+                            <MapPin className="w-3.5 h-3.5 text-[#F5A000] shrink-0" />
+                            <span>{v.name}</span>
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-xs text-[#64748B]">
+                          {v.resourceTypes.length > 0 ? v.resourceTypes.join(", ") : "Event Venue"}
+                        </TableCell>
+                        <TableCell className="text-xs font-semibold text-[#1E293B] tabular-nums">
+                          {v.eventCount}
+                        </TableCell>
+                        <TableCell className="text-xs font-semibold text-[#1E293B] tabular-nums">
+                          {v.bookingCount}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          {v.pendingCount > 0 ? (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="rounded-[6px] text-xs"
+                              onClick={() => {
+                                setBookingStatusFilter("PENDING");
+                                setActiveTab("bookings");
+                              }}
+                            >
+                              {v.pendingCount} Pending
+                            </Button>
+                          ) : (
+                            <span className="text-xs text-[#64748B]">0</span>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
         </div>
       )}
 
@@ -474,7 +675,12 @@ export default function EventsResourcesPage() {
         <form onSubmit={handleCreate} className="space-y-4">
           <div>
             <label className="text-xs font-semibold text-[#1E293B] block mb-1">Event Title *</label>
-            <Input value={title} onChange={(e) => setTitle(e.target.value)} required />
+            <Input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="e.g., Annual Academic Symposium"
+              required
+            />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -483,7 +689,7 @@ export default function EventsResourcesPage() {
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                className="w-full text-xs p-2 border border-[#CBD5E1] rounded-lg bg-white"
+                className="w-full text-xs p-2 border border-[#CBD5E1] rounded-[6px] bg-white"
               >
                 <option value="ACADEMIC">Academic / Workshop</option>
                 <option value="CULTURAL">Cultural Fest</option>
@@ -501,11 +707,20 @@ export default function EventsResourcesPage() {
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="text-xs font-semibold text-[#1E293B] block mb-1">Venue *</label>
-              <Input value={venue} onChange={(e) => setVenue(e.target.value)} required />
+              <Input
+                value={venue}
+                onChange={(e) => setVenue(e.target.value)}
+                placeholder="e.g., Main Auditorium"
+                required
+              />
             </div>
             <div>
               <label className="text-xs font-semibold text-[#1E293B] block mb-1">Organizer</label>
-              <Input value={organizer} onChange={(e) => setOrganizer(e.target.value)} />
+              <Input
+                value={organizer}
+                onChange={(e) => setOrganizer(e.target.value)}
+                placeholder="e.g., Academic Office"
+              />
             </div>
           </div>
 
@@ -514,7 +729,7 @@ export default function EventsResourcesPage() {
             <select
               value={hostTeacher}
               onChange={(e) => setHostTeacher(e.target.value)}
-              className="w-full text-xs p-2 border border-[#CBD5E1] rounded-lg bg-white"
+              className="w-full text-xs p-2 border border-[#CBD5E1] rounded-[6px] bg-white"
             >
               <option value="">Unassigned</option>
               {faculty.map((f: any) => (
@@ -531,16 +746,16 @@ export default function EventsResourcesPage() {
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               rows={3}
-              className="w-full text-xs p-2 border border-[#CBD5E1] rounded-lg focus:outline-hidden"
+              className="w-full text-xs p-2 border border-[#CBD5E1] rounded-[6px] focus:outline-hidden"
             />
           </div>
 
           <div className="flex justify-end gap-2 pt-3">
-            <Button variant="outline" type="button" onClick={() => setIsModalOpen(false)}>
+            <Button variant="outline" type="button" onClick={() => setIsModalOpen(false)} className="rounded-[6px]">
               Cancel
             </Button>
-            <Button variant="primary" type="submit">
-              Publish Event
+            <Button variant="primary" type="submit" disabled={isSubmittingEvent} className="rounded-[6px]">
+              {isSubmittingEvent ? "Publishing..." : "Publish Event"}
             </Button>
           </div>
         </form>

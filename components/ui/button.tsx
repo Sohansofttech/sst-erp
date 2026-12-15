@@ -8,9 +8,9 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-[#E09200] shadow-md",
-        primary: "bg-[#F5A000] text-white hover:bg-[#D98E00] shadow-md",
-        accent: "bg-[#F5A000] text-white hover:bg-[#D98E00] shadow-md",
+        default: "bg-primary text-primary-foreground hover:brightness-95 shadow-md",
+        primary: "bg-[#F5A000] text-white hover:brightness-95 shadow-md",
+        accent: "bg-[#F5A000] text-white hover:brightness-95 shadow-md",
         navy: "bg-[#123B5A] text-white hover:bg-[#0D2B42] shadow-md",
         teal: "bg-[#14B8A6] text-white hover:bg-[#0d9488] shadow-md",
         danger: "bg-[#DC2626] text-white hover:bg-[#b91c1c] shadow-md",
