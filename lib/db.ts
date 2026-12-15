@@ -2,6 +2,7 @@ import { PrismaClient } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { Pool } from "pg";
 import { getActiveTenantTx } from "@/lib/security/tenant-als";
+import { getPoolDiagnostics, type PoolDiagnostics } from "@/lib/db/pool-diagnostics";
 
 declare global {
   // eslint-disable-next-line no-var
@@ -74,6 +75,10 @@ export interface BiometricPrismaModels {
 
 export function getRootPrismaClient(): PrismaClient & BiometricPrismaModels {
   return createRootDb();
+}
+
+export function getRootDbPoolStats(): PoolDiagnostics | null {
+  return getPoolDiagnostics(global.pgPool);
 }
 
 const ROOT_ONLY_PROPS = new Set<string | symbol>([

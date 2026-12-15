@@ -24,6 +24,7 @@ import {
   SUPPORT_ACCESS_COOKIE_NAME,
 } from "@/lib/auth/jwt";
 import { assertSupportAccess, SUPPORT_WRITE } from "@/lib/security/support-access";
+import { availablePlanCodeFilter } from "@/lib/subscriptions/plan-availability";
 
 const institutionFields = z.object({
   name: z.string().trim().min(2).max(160),
@@ -128,7 +129,7 @@ export async function createInstitution(_previous: InstitutionFormState, formDat
           },
         });
         const selectedPlan = await tx.subscriptionPlan.findFirst({
-          where: { id: data.planId, isActive: true, archivedAt: null },
+          where: { id: data.planId, isActive: true, archivedAt: null, ...availablePlanCodeFilter() },
           select: { id: true, code: true, institutionTypes: true },
         });
         if (!selectedPlan) throw new Error("Select an active subscription plan.");

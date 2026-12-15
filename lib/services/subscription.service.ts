@@ -19,6 +19,7 @@ import {
   selectCurrentSubscription,
 } from "@/lib/billing/subscription-selection";
 import { planCompatibilityWhere } from "@/lib/institution-type-config";
+import { INTERNAL_TEST_SUBSCRIPTION_PLAN_CODES, isInternalTestSubscriptionPlan } from "@/lib/subscriptions/plan-availability";
 
 const prisma = db;
 
@@ -367,7 +368,7 @@ export async function getAvailableSubscriptionPlans(institutionId?: string) {
     where: {
       isActive: true,
       archivedAt: null,
-      code: { notIn: [TRIAL_PLAN_CODE, FREE_TRIAL_PLAN_CODE] },
+      code: { notIn: [...INTERNAL_TEST_SUBSCRIPTION_PLAN_CODES, TRIAL_PLAN_CODE, FREE_TRIAL_PLAN_CODE] },
       ...(compatibility ?? {}),
     },
     orderBy: {
@@ -430,7 +431,7 @@ export async function getSubscriptionPlanById(planId: string) {
     },
   });
 
-  if (!plan || !plan.isActive || plan.archivedAt) {
+  if (!plan || !plan.isActive || plan.archivedAt || isInternalTestSubscriptionPlan(plan)) {
     return null;
   }
 

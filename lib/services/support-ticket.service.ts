@@ -228,23 +228,34 @@ export async function createSupportTicket(params: {
     },
   });
 
-  // Non-blocking notification to Super Admins
+  // Record one platform audit event for the Super Admin support bell.
+  try {
+    const existingNotice = await db.platformAuditLog.findFirst({
+      where: { action: "SUPPORT_TICKET_CREATED", entity: "SupportTicket", entityId: ticket.id },
+      select: { id: true },
+    });
+    if (!existingNotice) {
+      await db.platformAuditLog.create({
+        data: {
+          institutionId: ticket.institutionId,
+          action: "SUPPORT_TICKET_CREATED",
+          entity: "SupportTicket",
+          entityId: ticket.id,
+          result: "SUCCESS",
+          metadata: { ticketNumber: ticket.ticketNumber, priority: ticket.priority, category },
+        },
+      });
+    }
+  } catch (notificationError: unknown) {
+    console.warn(
+      "[createSupportTicket] Super Admin support notification could not be recorded:",
+      notificationError instanceof Error ? notificationError.message : "Unknown error",
+    );
+  }
+
   try {
     const appUrl = getAppBaseUrl();
-    const superAdminSupportUrl = `${appUrl}/super-admin/support`;
-
-    // 1. Create Platform Notification for Super Admins
-    await db.platformNotification.create({
-      data: {
-        title: `New Support Ticket: ${ticket.ticketNumber} — ${inst.name}`,
-        body: `[${category}] ${subject.trim()} (Priority: ${priority})`,
-        status: "PUBLISHED",
-        targetAll: true,
-        publishedAt: new Date(),
-      },
-    });
-
-    // 2. Dispatch transactional email alert to platform support
+    const superAdminSupportUrl = `${appUrl}/super-admin/support/${ticket.id}`;
     await sendEmail({
       to: process.env.SUPPORT_NOTIFICATION_EMAIL || "support@sohansofttech.com",
       subject: `[${ticket.ticketNumber}] New Ticket: ${subject.trim()} — ${inst.name}`,
@@ -268,8 +279,11 @@ export async function createSupportTicket(params: {
         </div>
       `,
     });
-  } catch (notifErr: any) {
-    console.warn("[createSupportTicket] Super Admin notification notice (non-blocking):", notifErr.message);
+  } catch (emailError: unknown) {
+    console.warn(
+      "[createSupportTicket] Super Admin email notification could not be sent:",
+      emailError instanceof Error ? emailError.message : "Unknown error",
+    );
   }
 
   return {

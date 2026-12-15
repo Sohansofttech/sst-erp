@@ -157,7 +157,7 @@ export async function POST(req: NextRequest) {
       passwordSig: handoff.passwordSignature,
     };
     const sessionToken = await signToken(sessionUser, { expiresIn: "8h" });
-    const response = jsonResponse({ success: true, data: { redirectUrl: "/subscriptions" }, correlationId });
+    const response = jsonResponse({ success: true, data: { redirectUrl: "/subscriptions/plans" }, correlationId });
     // Only the billing cookie is written: on localhost the ERP (3001) and the
     // Subscription Center (3000) share cookies, so ERP session cookies must stay untouched.
     response.cookies.set({

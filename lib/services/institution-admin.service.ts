@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import type { Prisma } from "@prisma/client";
 import db from "@/lib/db";
+import { measureInstitutionAdminDashboardOperation } from "./institution-admin-performance";
 import { sendAnnouncementNotification, sendPasswordSetupInvitation, sendRoleCredentialInvitation, getAppBaseUrl, getRolePortalLoginUrl } from "./email.service";
 import { sendNotification, notifyStudentAndParents, notifyAdmissionApplicant, notifyTransportAssignment, notifySubjectAllocation } from "./notification.service";
 import { signPasswordSetupToken } from "@/lib/auth/jwt";
@@ -226,7 +227,10 @@ export async function recordAuditLog(
 // ----------------------------------------------------------------------------
 // 0. DASHBOARD & SYSTEM OVERVIEW
 // ----------------------------------------------------------------------------
-export async function getDashboardMetrics(institutionId: string) {
+export async function getDashboardMetrics(
+  institutionId: string,
+  correlationId = crypto.randomUUID(),
+) {
   try {
     // 1. Real Student Counts (raw SQL avoids Prisma StudentStatus enum casting error)
     // 1. Run independent metrics queries concurrently via Promise.allSettled
@@ -249,49 +253,49 @@ export async function getDashboardMetrics(institutionId: string) {
       auditRes,
       subRes,
     ] = await Promise.allSettled([
-      db.$queryRaw`
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.students", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count,
                COUNT(*) FILTER (WHERE status = 'ACTIVE' OR status IS NULL)::int as active_count,
                COUNT(*) FILTER (WHERE "createdAt" >= NOW() - INTERVAL '30 days')::int as current_term_count,
                COUNT(*) FILTER (WHERE "createdAt" < NOW() - INTERVAL '30 days')::int as prior_term_count
         FROM students
         WHERE "institutionId" = ${institutionId}
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.staff", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count
         FROM users
         WHERE "institutionId" = ${institutionId}
           AND role IN ('TEACHER', 'ADMIN', 'STAFF')
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.courses", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count
         FROM courses
         WHERE "institutionId" = ${institutionId}
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.departments", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(DISTINCT d)::int as count
         FROM (
           SELECT department as d FROM courses WHERE "institutionId" = ${institutionId} AND department IS NOT NULL AND department != ''
           UNION
           SELECT department as d FROM teachers WHERE "institutionId" = ${institutionId} AND department IS NOT NULL AND department != ''
         ) depts
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.pending_admissions", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count
         FROM admission_applications
         WHERE "institutionId" = ${institutionId} AND status = 'SUBMITTED'
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_payments", "database_client_call", () => db.$queryRaw`
         SELECT COALESCE(SUM(amount), 0)::float as total
         FROM fee_payments
         WHERE "institutionId" = ${institutionId} AND status = 'SUCCESS'
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_invoice_total", "database_client_call", () => db.$queryRaw`
         SELECT COALESCE(SUM("paidAmount"), 0)::float as total_paid
         FROM fee_invoices
         WHERE "institutionId" = ${institutionId}
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_invoice_breakdown", "database_client_call", () => db.$queryRaw`
         SELECT
           COALESCE(SUM("totalAmount"), 0)::float as total_invoiced,
           COALESCE(SUM("paidAmount"), 0)::float as total_collected,
@@ -299,8 +303,8 @@ export async function getDashboardMetrics(institutionId: string) {
           COALESCE(SUM("outstandingAmount") FILTER (WHERE status = 'OVERDUE' OR (status != 'PAID' AND "dueDate" < NOW())), 0)::float as overdue_due
         FROM fee_invoices
         WHERE "institutionId" = ${institutionId}
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.attendance", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as total_records,
                COUNT(*) FILTER (WHERE UPPER(status) IN ('PRESENT', 'LATE', 'ON_DUTY', 'HALF_DAY', 'ABSENT'))::int as countable,
                (
@@ -311,34 +315,34 @@ export async function getDashboardMetrics(institutionId: string) {
                COUNT(*) FILTER (WHERE UPPER(status) IN ('EXCUSED', 'ON_LEAVE'))::int as excused_count
         FROM attendance_records
         WHERE "institutionId" = ${institutionId}
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.pending_approvals", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count
         FROM approval_requests
         WHERE "institutionId" = ${institutionId} AND status = 'PENDING'
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.events", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count
         FROM events
         WHERE "institutionId" = ${institutionId}
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.academic_year", "database_client_call", () => db.$queryRaw`
         SELECT id, name, "startDate", "endDate", "isCurrent"
         FROM academic_years
         WHERE "institutionId" = ${institutionId} AND "isCurrent" = true
         LIMIT 1
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.hostel_allocations", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count
         FROM hostel_allocations
         WHERE "institutionId" = ${institutionId}
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.transport_allocations", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count
         FROM transport_allocations
         WHERE "institutionId" = ${institutionId}
-      `,
-      db.$queryRaw`
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.admission_breakdown", "database_client_call", () => db.$queryRaw`
         SELECT
           COUNT(*)::int as total,
           COUNT(*) FILTER (WHERE status = 'SUBMITTED')::int as submitted,
@@ -346,17 +350,26 @@ export async function getDashboardMetrics(institutionId: string) {
           COUNT(*) FILTER (WHERE status = 'ENROLLED' OR "convertedStudentId" IS NOT NULL)::int as enrolled
         FROM admission_applications
         WHERE "institutionId" = ${institutionId}
-      `,
-      getAuditLogs(institutionId, 8).catch((err) => {
+      `),
+      measureInstitutionAdminDashboardOperation(
+        correlationId,
+        "dashboard.metrics.audit_logs",
+        "dashboard_task",
+        () => getAuditLogs(institutionId, 8),
+      ).catch((err) => {
         console.warn("Recent activities fallback:", err?.message);
         return [] as any[];
       }),
-      import("@/lib/services/subscription.service")
-        .then((m) => m.getInstitutionSubscriptionStatus(institutionId))
-        .catch((err) => {
-          console.warn("Could not load subscription status for dashboard:", err?.message);
-          return null;
-        }),
+      measureInstitutionAdminDashboardOperation(
+        correlationId,
+        "dashboard.metrics.subscription_status",
+        "dashboard_task",
+        () => import("@/lib/services/subscription.service")
+          .then((m) => m.getInstitutionSubscriptionStatus(institutionId)),
+      ).catch((err) => {
+        console.warn("Could not load subscription status for dashboard:", err?.message);
+        return null;
+      }),
     ]);
 
     let studentsCount = 0;
@@ -4344,14 +4357,18 @@ export async function getTimetableSlots(institutionId: string, sectionId?: strin
 export async function createTimetableSlot(
   institutionId: string,
   data: {
+    academicYearId?: string;
+    academicTermId?: string;
     sectionId?: string;
     section?: string;
     subjectId: string;
     teacherId?: string;
+    periodConfigId?: string;
     dayOfWeek: any;
     startTime: string;
     endTime: string;
     roomNumber: string;
+    remarks?: string;
     courseId?: string;
     semester?: number;
   }
@@ -4380,9 +4397,12 @@ export async function createTimetableSlot(
   }
 
   const slotId = crypto.randomUUID();
+  const validAcademicYearId = isUuid(data.academicYearId) ? data.academicYearId : null;
+  const validAcademicTermId = isUuid(data.academicTermId) ? data.academicTermId : null;
   const validSectionId = isUuid(data.sectionId) ? data.sectionId : null;
   const validCourseId = isUuid(courseId) ? courseId : null;
   const validTeacherId = data.teacherId && isUuid(data.teacherId) ? data.teacherId : null;
+  const validPeriodConfigId = isUuid(data.periodConfigId) ? data.periodConfigId : null;
   const validSubjectId = isUuid(data.subjectId) ? data.subjectId : null;
 
   if (!validSubjectId) {
@@ -4391,21 +4411,26 @@ export async function createTimetableSlot(
 
   await db.$executeRaw`
     INSERT INTO timetable_slots (
-      id, "institutionId", "courseId", semester, section, "sectionId", "subjectId", "teacherId", "dayOfWeek", "startTime", "endTime", "roomNumber", status, "createdAt"
+      id, "institutionId", "academicYearId", "academicTermId", "courseId", semester, section, "sectionId", "subjectId", "teacherId", "periodConfigId", "dayOfWeek", "startTime", "endTime", "roomNumber", status, remarks, "createdAt", "updatedAt"
     ) VALUES (
       ${slotId},
       ${institutionId},
+      ${validAcademicYearId},
+      ${validAcademicTermId},
       ${validCourseId},
       ${semester || 1},
       ${section},
       ${validSectionId},
       ${validSubjectId},
       ${validTeacherId},
+      ${validPeriodConfigId},
       ${data.dayOfWeek}::"DayOfWeek",
       ${data.startTime},
       ${data.endTime},
       ${data.roomNumber || null},
       'ACTIVE',
+      ${data.remarks || null},
+      NOW(),
       NOW()
     )
   `;
@@ -11270,11 +11295,7 @@ export async function getAuditLogs(institutionId: string, take = 50, page = 1) {
         action,
         "entityType" as "tableName",
         "entityId" as "recordId",
-        "createdAt",
-        "actorUserId"::text as "userId",
-        "oldValuesJson"::text as "oldValuesJson",
-        "newValuesJson"::text as "newValuesJson",
-        "ipAddress"
+        "createdAt"
       FROM audit_logs
       WHERE "institutionId"::text = ${institutionId}
       UNION ALL
@@ -11283,11 +11304,7 @@ export async function getAuditLogs(institutionId: string, take = 50, page = 1) {
         action,
         entity as "tableName",
         "entityId" as "recordId",
-        "createdAt",
-        "userId"::text as "userId",
-        NULL::text as "oldValuesJson",
-        metadata::text as "newValuesJson",
-        "ipAddress"
+        "createdAt"
       FROM "AuditLog"
       WHERE "institutionId"::text = ${institutionId}
       ORDER BY "createdAt" DESC, id DESC

@@ -1,12 +1,14 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import { prisma } from "@/lib/super-admin/prisma";
 import { parseTicketDescription } from "@/lib/services/support-ticket.service";
 import { supportPriorities, supportPriorityLabel, supportStatuses, supportStatusLabel, ticketCategory } from "@/lib/super-admin/support";
 import { SupportUpdateForm } from "../support-update-form";
+import { scheduleSuperAdminPageTiming, startSuperAdminTimer } from "@/lib/super-admin/performance";
 
 export const instant = false;
 
@@ -29,6 +31,7 @@ function messageContent(body: string) {
 
 export default async function SupportTicketPage({ params }: { params: Promise<{ id: string }> }) {
   await connection();
+  scheduleSuperAdminPageTiming(randomUUID(), "support_detail", startSuperAdminTimer());
   await requireSuperAdmin();
   const { id } = await params;
   if (!z.uuid().safeParse(id).success) notFound();

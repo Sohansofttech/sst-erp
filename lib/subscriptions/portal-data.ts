@@ -87,20 +87,29 @@ export type PortalOverviewData = {
   activeSubscriptions: number | null;
   pendingSubscriptions: number | null;
   expiredSubscriptions: number | null;
-  successfulPayments: number | null;
-  pendingPayments: number | null;
-  failedPayments: number | null;
-  totalPayments: number | null;
-  revenueByCurrency: Array<{ currency: string; amount: number }>;
-  revenueAvailable: boolean;
   subscriptionGrowth: Array<{ label: string; value: number }>;
-  monthlyRevenue: Array<{ label: string; values: Array<{ currency: string; amount: number }> }>;
   upcomingRenewals: Array<{ institution: string; plan: string; date: string; status: string }>;
   expiringSubscriptions: Array<{ institution: string; plan: string; date: string; status: string }>;
   recentActivity: Array<{ id: string; institution: string; plan: string; status: string; date: string }>;
   recentTransactions: PortalTransaction[];
   institution: PortalInstitutionRecord | null;
   errors: string[];
+};
+
+export type PortalRevenueReportData = {
+  from: string;
+  to: string;
+  successfulPayments: number | null;
+  pendingPayments: number | null;
+  failedPayments: number | null;
+  undatedSuccessfulPayments: number | null;
+  verifiedRevenueByCurrency: Array<{ currency: string; amount: number }>;
+  monthlyRevenue: Array<{ month: string; label: string; currency: string; amount: number }>;
+  paymentStatuses: Array<{ status: string; count: number }>;
+  revenueByPlan: Array<{ plan: string; currency: string; amount: number; payments: number }>;
+  revenueByInstitution: Array<{ institution: string; currency: string; amount: number; payments: number }>;
+  available: boolean;
+  error: string | null;
 };
 
 type SubscriptionRow = {
@@ -573,8 +582,7 @@ export async function getPortalOverview(scope: SubscriptionPortalScope): Promise
   const renewalEnd = new Date(now);
   renewalEnd.setDate(renewalEnd.getDate() + 30);
   const subscriptionScope = institutionSubscriptionWhere(scope);
-  const paymentScope = institutionPaymentWhere(scope);
-  const current = { status: "ACTIVE" as const, startsAt: { lte: now }, OR: [{ endsAt: null }, { endsAt: { gt: now } }] };
+  const current = { status: { in: ["ACTIVE", "TRIALING"] }, startsAt: { lte: now }, OR: [{ endsAt: null }, { endsAt: { gt: now } }] } satisfies Prisma.InstitutionSubscriptionWhereInput;
   const months = Array.from({ length: 6 }, (_, index) => {
     const start = new Date(now.getFullYear(), now.getMonth() - 5 + index, 1);
     const end = new Date(now.getFullYear(), now.getMonth() - 4 + index, 1);
@@ -584,19 +592,14 @@ export async function getPortalOverview(scope: SubscriptionPortalScope): Promise
     id: true, institutionId: true, status: true, startsAt: true, endsAt: true, renewsAt: true, createdAt: true,
     institution: { select: { name: true } }, plan: { select: { name: true } },
   };
-  const [institutionData, institutionCount, recentPayments, paymentStats, subscriptionStats] = await Promise.all([
+  const [institutionData, institutionCount, recentPayments, subscriptionStats] = await Promise.all([
     institutionId ? getPortalInstitutionList(scope) : Promise.resolve(null),
     capture("institution overview", scope.role === "SUPER_ADMIN"
       ? countManagedPlatformInstitutions(prisma.platformInstitution)
       : prisma.platformInstitution.count({ where: { id: institutionId } })),
-    queryPayments(scope, 5),
-    capture("payment overview", Promise.all([
-      prisma.payment.groupBy({ by: ["status"], where: paymentScope, _count: { _all: true } }),
-      prisma.payment.groupBy({ by: ["currency"], where: { ...paymentScope, status: "SUCCEEDED" }, _sum: { amount: true } }),
-      Promise.all(months.map(({ start, end }) => prisma.payment.groupBy({
-        by: ["currency"], where: { ...paymentScope, status: "SUCCEEDED", paidAt: { gte: start, lt: end } }, _sum: { amount: true },
-      }))),
-    ])),
+    scope.role === "INSTITUTION_ADMIN"
+      ? queryPayments(scope, 5)
+      : Promise.resolve({ value: [] as PaymentRow[], error: null, orderIdAvailable: false }),
     capture("subscription overview", Promise.all([
       prisma.institutionSubscription.count({ where: { ...subscriptionScope, ...current } }),
       prisma.institutionSubscription.count({ where: { ...subscriptionScope, status: "PAST_DUE" } }),
@@ -611,8 +614,6 @@ export async function getPortalOverview(scope: SubscriptionPortalScope): Promise
     ])),
   ]);
   const stats = subscriptionStats.value;
-  const payment = paymentStats.value;
-  const counts = new Map((payment?.[0] ?? []).map((item) => [item.status as string, item._count._all]));
   const upcoming = (stats?.[4] ?? []).sort((a, b) => (a.renewsAt ?? a.endsAt)!.getTime() - (b.renewsAt ?? b.endsAt)!.getTime());
   const transactionAvailable = !recentPayments.error;
   return {
@@ -620,19 +621,124 @@ export async function getPortalOverview(scope: SubscriptionPortalScope): Promise
     activeSubscriptions: stats?.[0] ?? null,
     pendingSubscriptions: stats?.[1] ?? null,
     expiredSubscriptions: stats?.[2] ?? null,
-    successfulPayments: payment ? counts.get("SUCCEEDED") ?? 0 : null,
-    pendingPayments: payment ? counts.get("PENDING") ?? 0 : null,
-    failedPayments: payment ? counts.get("FAILED") ?? 0 : null,
-    totalPayments: payment ? [...counts.values()].reduce((sum, count) => sum + count, 0) : null,
-    revenueByCurrency: payment?.[1].map((item) => ({ currency: item.currency, amount: Number(item._sum.amount ?? 0) })) ?? [],
-    revenueAvailable: Boolean(payment),
     subscriptionGrowth: stats ? months.map(({ label }, index) => ({ label, value: stats[3][index] })) : [],
-    monthlyRevenue: payment ? months.map(({ label }, index) => ({ label, values: payment[2][index].map((item) => ({ currency: item.currency, amount: Number(item._sum.amount ?? 0) })) })) : [],
     upcomingRenewals: upcoming.map((item) => ({ institution: item.institution.name, plan: item.plan.name, date: asDate(item.renewsAt ?? item.endsAt) ?? "Unavailable", status: item.status })),
     expiringSubscriptions: (stats?.[5] ?? []).map((item) => ({ institution: item.institution.name, plan: item.plan.name, date: asDate(item.endsAt) ?? "Unavailable", status: item.status })),
     recentActivity: (stats?.[6] ?? []).map((item) => ({ id: item.id, institution: item.institution.name, plan: item.plan.name, status: item.status, date: asDate(item.createdAt) ?? "Unavailable" })),
     recentTransactions: transactionAvailable ? (recentPayments.value ?? []).map((row) => transactionFromRow(row, recentPayments.orderIdAvailable)) : [],
     institution: institutionData?.records[0] ?? null,
-    errors: [institutionCount.error, ...(institutionData?.warnings ?? []), subscriptionStats.error, paymentStats.error, recentPayments.error].filter((error): error is string => Boolean(error)),
+    errors: [institutionCount.error, ...(institutionData?.warnings ?? []), subscriptionStats.error, recentPayments.error].filter((error): error is string => Boolean(error)),
+  };
+}
+
+function validReportDate(value: string | undefined): Date | null {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value ? null : date;
+}
+
+/** Financial report aggregates come from persisted Payment rows only. */
+export async function getPortalRevenueReport(
+  scope: SubscriptionPortalScope,
+  requestedFrom?: string,
+  requestedTo?: string,
+): Promise<PortalRevenueReportData> {
+  const now = new Date();
+  const defaultTo = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const defaultFrom = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 11, 1));
+  const fromDate = validReportDate(requestedFrom) ?? defaultFrom;
+  const parsedTo = validReportDate(requestedTo) ?? defaultTo;
+  const toDate = new Date(parsedTo.getTime() + 24 * 60 * 60 * 1000);
+  const from = fromDate.toISOString().slice(0, 10);
+  const to = new Date(toDate.getTime() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  if (fromDate >= toDate) {
+    return {
+      from, to, successfulPayments: 0, pendingPayments: 0, failedPayments: 0,
+      undatedSuccessfulPayments: null, verifiedRevenueByCurrency: [], monthlyRevenue: [],
+      paymentStatuses: [], revenueByPlan: [], revenueByInstitution: [], available: false,
+      error: "Start date must be before the end date.",
+    };
+  }
+
+  const prisma = portalDb(scope);
+  const paymentScope = institutionPaymentWhere(scope);
+  const startedAt = fromDate;
+  const endedAt = toDate;
+  const results = await capture("revenue report", Promise.all([
+    prisma.payment.groupBy({
+      by: ["status"],
+      where: { ...paymentScope, createdAt: { gte: startedAt, lt: endedAt } },
+      _count: { _all: true },
+    }),
+    prisma.payment.count({
+      where: { ...paymentScope, status: "SUCCEEDED", paidAt: { gte: startedAt, lt: endedAt } },
+    }),
+    prisma.payment.count({ where: { ...paymentScope, status: "SUCCEEDED", paidAt: null } }),
+    prisma.$queryRaw<Array<{ currency: string; amount: unknown }>>`
+      SELECT p.currency, SUM(p.amount) AS amount
+      FROM "Payment" p
+      WHERE p.status = 'SUCCEEDED' AND p."paidAt" >= ${startedAt} AND p."paidAt" < ${endedAt}
+        ${scope.role === "INSTITUTION_ADMIN" ? Prisma.sql`AND EXISTS (SELECT 1 FROM "Invoice" i WHERE i.id = p."invoiceId" AND i."institutionId" = ${scope.institutionId}::uuid)` : Prisma.empty}
+      GROUP BY p.currency ORDER BY p.currency
+    `,
+    prisma.$queryRaw<Array<{ month: string; currency: string; amount: unknown }>>`
+      SELECT to_char(date_trunc('month', p."paidAt"), 'YYYY-MM') AS month, p.currency, SUM(p.amount) AS amount
+      FROM "Payment" p
+      WHERE p.status = 'SUCCEEDED' AND p."paidAt" >= ${startedAt} AND p."paidAt" < ${endedAt}
+        ${scope.role === "INSTITUTION_ADMIN" ? Prisma.sql`AND EXISTS (SELECT 1 FROM "Invoice" i WHERE i.id = p."invoiceId" AND i."institutionId" = ${scope.institutionId}::uuid)` : Prisma.empty}
+      GROUP BY date_trunc('month', p."paidAt"), p.currency ORDER BY month, p.currency
+    `,
+    prisma.$queryRaw<Array<{ plan: string; currency: string; amount: unknown; payments: bigint | number }>>`
+      SELECT COALESCE(sp.name, 'Not linked') AS plan, p.currency, SUM(p.amount) AS amount, COUNT(*) AS payments
+      FROM "Payment" p
+      JOIN "Invoice" i ON i.id = p."invoiceId"
+      LEFT JOIN "InstitutionSubscription" s ON s.id = i."subscriptionId"
+      LEFT JOIN "SubscriptionPlan" sp ON sp.id = s."planId"
+      WHERE p.status = 'SUCCEEDED' AND p."paidAt" >= ${startedAt} AND p."paidAt" < ${endedAt}
+        ${scope.role === "INSTITUTION_ADMIN" ? Prisma.sql`AND i."institutionId" = ${scope.institutionId}::uuid` : Prisma.empty}
+      GROUP BY COALESCE(sp.name, 'Not linked'), p.currency ORDER BY SUM(p.amount) DESC
+    `,
+    prisma.$queryRaw<Array<{ institution: string; currency: string; amount: unknown; payments: bigint | number }>>`
+      SELECT COALESCE(i2.name, 'Institution unavailable') AS institution, p.currency, SUM(p.amount) AS amount, COUNT(*) AS payments
+      FROM "Payment" p
+      JOIN "Invoice" i ON i.id = p."invoiceId"
+      LEFT JOIN "Institution" i2 ON i2.id = i."institutionId"
+      WHERE p.status = 'SUCCEEDED' AND p."paidAt" >= ${startedAt} AND p."paidAt" < ${endedAt}
+        ${scope.role === "INSTITUTION_ADMIN" ? Prisma.sql`AND i."institutionId" = ${scope.institutionId}::uuid` : Prisma.empty}
+      GROUP BY COALESCE(i2.name, 'Institution unavailable'), p.currency ORDER BY SUM(p.amount) DESC
+    `,
+  ]));
+
+  if (!results.value) {
+    return {
+      from, to, successfulPayments: null, pendingPayments: null, failedPayments: null,
+      undatedSuccessfulPayments: null, verifiedRevenueByCurrency: [], monthlyRevenue: [],
+      paymentStatuses: [], revenueByPlan: [], revenueByInstitution: [], available: false,
+      error: results.error,
+    };
+  }
+  const [statuses, successfulPayments, undatedSuccessfulPayments, revenue, monthly, byPlan, byInstitution] = results.value;
+  const statusCounts = new Map(statuses.map((row) => [String(row.status), row._count._all]));
+  const monthlyRows = monthly as Array<{ month: string; currency: string; amount: unknown }>;
+  const monthLabels = new Intl.DateTimeFormat("en-IN", { month: "short", year: "numeric", timeZone: "UTC" });
+  return {
+    from,
+    to,
+    successfulPayments,
+    pendingPayments: statusCounts.get("PENDING") ?? 0,
+    failedPayments: statusCounts.get("FAILED") ?? 0,
+    undatedSuccessfulPayments,
+    verifiedRevenueByCurrency: (revenue as Array<{ currency: string; amount: unknown }>).map((row) => ({ currency: row.currency, amount: Number(row.amount ?? 0) })),
+    monthlyRevenue: monthlyRows.map((row) => ({
+      month: row.month,
+      label: monthLabels.format(new Date(`${row.month}-01T00:00:00.000Z`)),
+      currency: row.currency,
+      amount: Number(row.amount ?? 0),
+    })),
+    paymentStatuses: Array.from(statusCounts, ([status, count]) => ({ status, count })).sort((a, b) => a.status.localeCompare(b.status)),
+    revenueByPlan: (byPlan as Array<{ plan: string; currency: string; amount: unknown; payments: bigint | number }>).map((row) => ({ plan: row.plan, currency: row.currency, amount: Number(row.amount ?? 0), payments: Number(row.payments) })),
+    revenueByInstitution: (byInstitution as Array<{ institution: string; currency: string; amount: unknown; payments: bigint | number }>).map((row) => ({ institution: row.institution, currency: row.currency, amount: Number(row.amount ?? 0), payments: Number(row.payments) })),
+    available: true,
+    error: null,
   };
 }

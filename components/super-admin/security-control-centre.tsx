@@ -55,6 +55,7 @@ type SecurityOverviewData = {
 };
 
 type MfaStatusData = {
+  statusAvailable: boolean;
   isEnrolled: boolean;
   enrolledAt: string | null;
   remainingBackupCodes: number;
@@ -111,8 +112,11 @@ export function SecurityControlCentre({
   const [range, setRange] = useState<string>(initialOverview.appliedFilter.range || "30d");
 
   const [overview, setOverview] = useState<SecurityOverviewData>(initialOverview);
+  const [overviewAvailable, setOverviewAvailable] = useState(true);
   const [overviewLoading, setOverviewLoading] = useState(false);
   const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
 
   const [alerts, setAlerts] = useState<SuspiciousAlertItem[]>([]);
   const [alertsLoading, setAlertsLoading] = useState(false);
@@ -142,15 +146,19 @@ export function SecurityControlCentre({
     backupCodes: string[];
   } | null>(null);
   const [mfaCodeInput, setMfaCodeInput] = useState("");
-  const [mfaVerifyInput, setMfaVerifyInput] = useState("");
+  const [mfaRegenerateInput, setMfaRegenerateInput] = useState("");
+  const [mfaDisableInput, setMfaDisableInput] = useState("");
   const [mfaDisableMode, setMfaDisableMode] = useState<"totp" | "backup">("totp");
   const [regeneratedCodes, setRegeneratedCodes] = useState<string[] | null>(null);
+  const [enrollmentBackupCodes, setEnrollmentBackupCodes] = useState<string[] | null>(null);
+  const [disableConfirmationOpen, setDisableConfirmationOpen] = useState(false);
   const [mfaBusy, setMfaBusy] = useState(false);
   const [mfaMessage, setMfaMessage] = useState<string | null>(null);
   const [mfaError, setMfaError] = useState<string | null>(null);
   const [copiedCodes, setCopiedCodes] = useState(false);
 
   const [policy, setPolicy] = useState<SecurityPasswordPolicy>(initialPolicy);
+  const [policyLoading, setPolicyLoading] = useState(false);
   const [policySaving, setPolicySaving] = useState(false);
   const [policyMessage, setPolicyMessage] = useState<string | null>(null);
   const [policyError, setPolicyError] = useState<string | null>(null);
@@ -165,6 +173,9 @@ export function SecurityControlCentre({
 
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const initialAlertsRequestStartedRef = useRef(false);
+  const refreshInFlightRef = useRef(false);
+  const policyBaselineRef = useRef(initialPolicy);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -203,9 +214,12 @@ export function SecurityControlCentre({
       if (!mountedRef.current) return;
 
       if (!ovRes.ok || !ovJson.success) {
+        setOverviewAvailable(false);
         setOverviewError(ovJson.error || "Failed to load security overview.");
       } else {
+        setOverviewAvailable(true);
         setOverview(ovJson.data);
+        setLastRefreshedAt(new Date().toISOString());
       }
 
       if (!alRes.ok || !alJson.success) {
@@ -216,6 +230,7 @@ export function SecurityControlCentre({
     } catch (err) {
       if (!mountedRef.current) return;
       const msg = err instanceof Error ? err.message : "Network failure loading security overview.";
+      setOverviewAvailable(false);
       setOverviewError(msg);
       setAlertsError(msg);
     } finally {
@@ -223,6 +238,28 @@ export function SecurityControlCentre({
         setOverviewLoading(false);
         setAlertsLoading(false);
       }
+    }
+  }, [buildFilterQuery]);
+
+  const loadAlertsOnly = useCallback(async () => {
+    setAlertsLoading(true);
+    setAlertsError(null);
+    try {
+      const query = buildFilterQuery({});
+      const response = await fetch(`/api/super-admin/security/alerts?${query}`, { cache: "no-store" });
+      const json = await response.json();
+      if (!mountedRef.current) return;
+      if (!response.ok || !json.success) {
+        setAlertsError(json.error || "Failed to load suspicious login alerts.");
+      } else {
+        setAlerts(json.data?.alerts ?? []);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setAlertsError(err instanceof Error ? err.message : "Network failure loading suspicious alerts.");
+      }
+    } finally {
+      if (mountedRef.current) setAlertsLoading(false);
     }
   }, [buildFilterQuery]);
 
@@ -319,10 +356,72 @@ export function SecurityControlCentre({
     [auditCategory, auditPage, auditSearch, buildFilterQuery]
   );
 
+  const loadMfaStatus = useCallback(async () => {
+    setMfaBusy(true);
+    setMfaError(null);
+    try {
+      const response = await fetch("/api/super-admin/security/mfa", { cache: "no-store" });
+      const json = await response.json();
+      if (!mountedRef.current) return false;
+      if (!response.ok || !json.success || !json.data?.statusAvailable) {
+        setMfaStatus((status) => ({ ...status, statusAvailable: false }));
+        setMfaError(json.error || "MFA enrollment status is unavailable.");
+        return false;
+      }
+      setMfaStatus(json.data);
+      return true;
+    } catch (error) {
+      if (mountedRef.current) {
+        setMfaStatus((status) => ({ ...status, statusAvailable: false }));
+        setMfaError(error instanceof Error ? error.message : "Network failure loading MFA status.");
+      }
+      return false;
+    } finally {
+      if (mountedRef.current) setMfaBusy(false);
+    }
+  }, []);
+
+  const loadPasswordPolicy = useCallback(async () => {
+    setPolicyLoading(true);
+    setPolicyError(null);
+    try {
+      const response = await fetch("/api/super-admin/security/password-policy", { cache: "no-store" });
+      const json = await response.json();
+      if (!mountedRef.current) return false;
+      if (!response.ok || !json.success) {
+        setPolicyError(json.error || "Failed to load password policy.");
+        return false;
+      }
+      setPolicy(json.data);
+      policyBaselineRef.current = json.data;
+      return true;
+    } catch (error) {
+      if (mountedRef.current) {
+        setPolicyError(error instanceof Error ? error.message : "Network failure loading password policy.");
+      }
+      return false;
+    } finally {
+      if (mountedRef.current) setPolicyLoading(false);
+    }
+  }, []);
+
   // Sync overview & alerts whenever scope (institution/range) changes
   useEffect(() => {
+    const initialOverviewMatchesScope =
+      overview.appliedFilter.institutionId === (institutionId || null) &&
+      overview.appliedFilter.range === range;
+    if (initialOverviewMatchesScope) {
+      if (!initialAlertsRequestStartedRef.current) {
+        initialAlertsRequestStartedRef.current = true;
+        void loadAlertsOnly();
+      }
+      return;
+    }
+    // This request already includes alerts. Prevent a second alerts-only fetch
+    // when the matching overview state causes this effect to run again.
+    initialAlertsRequestStartedRef.current = true;
     void loadOverviewAndAlerts();
-  }, [loadOverviewAndAlerts]);
+  }, [institutionId, range, overview.appliedFilter.institutionId, overview.appliedFilter.range, loadAlertsOnly, loadOverviewAndAlerts]);
 
   // Lazy-fetch tab data when activated or scope/page changes
   useEffect(() => {
@@ -330,6 +429,42 @@ export function SecurityControlCentre({
     if (activeTab === "sessions") void loadSessions(sessionsPage);
     if (activeTab === "audit") void loadAuditReports(auditPage);
   }, [activeTab, historyPage, sessionsPage, auditPage, loadLoginHistory, loadSessions, loadAuditReports]);
+
+  const handleRefresh = useCallback(async () => {
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
+    setRefreshing(true);
+    try {
+      const requests: Promise<unknown>[] = [loadOverviewAndAlerts()];
+      if (activeTab === "history") requests.push(loadLoginHistory(historyPage));
+      if (activeTab === "sessions") requests.push(loadSessions(sessionsPage));
+      if (activeTab === "mfa") requests.push(loadMfaStatus());
+      if (activeTab === "policy") {
+        if (JSON.stringify(policy) === JSON.stringify(policyBaselineRef.current)) {
+          requests.push(loadPasswordPolicy());
+        } else {
+          setPolicyMessage("Unsaved policy changes were preserved; save them before reloading this section.");
+        }
+      }
+      if (activeTab === "audit") requests.push(loadAuditReports(auditPage));
+      await Promise.all(requests);
+    } finally {
+      refreshInFlightRef.current = false;
+      if (mountedRef.current) setRefreshing(false);
+    }
+  }, [
+    activeTab,
+    auditPage,
+    historyPage,
+    loadAuditReports,
+    loadLoginHistory,
+    loadMfaStatus,
+    loadOverviewAndAlerts,
+    loadPasswordPolicy,
+    loadSessions,
+    policy,
+    sessionsPage,
+  ]);
 
   const handleAcknowledgeAlert = async (alertId: string) => {
     setAcknowledgingId(alertId);
@@ -424,6 +559,8 @@ export function SecurityControlCentre({
         setMfaError(json.error || "Unable to initiate 2FA setup.");
       } else {
         setMfaSetupPayload(json.data);
+        setEnrollmentBackupCodes(null);
+        setRegeneratedCodes(null);
       }
     } catch {
       setMfaError("Network error initiating 2FA setup.");
@@ -445,9 +582,22 @@ export function SecurityControlCentre({
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
-        setMfaError(json.error || "Verification failed.");
+        setMfaError(json.error || "Invalid or expired authenticator code. Enter a current code or restart setup.");
+        setMfaCodeInput("");
       } else {
-        setMfaStatus(json.data);
+        const codes = mfaSetupPayload?.backupCodes ?? [];
+        setMfaStatus(
+          json.data?.statusAvailable
+            ? json.data
+            : {
+                statusAvailable: false,
+                isEnrolled: true,
+                enrolledAt: null,
+                remainingBackupCodes: codes.length,
+                totalBackupCodes: codes.length,
+              }
+        );
+        setEnrollmentBackupCodes(codes);
         setMfaSetupPayload(null);
         setMfaCodeInput("");
         setMfaMessage(json.message || "2FA enabled.");
@@ -469,15 +619,16 @@ export function SecurityControlCentre({
       const res = await fetch("/api/super-admin/security/mfa", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "regenerate_codes", totpCode: mfaVerifyInput.trim() }),
+        body: JSON.stringify({ action: "regenerate_codes", totpCode: mfaRegenerateInput.trim() }),
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
         setMfaError(json.error || "Could not regenerate backup codes.");
+        setMfaRegenerateInput("");
       } else {
         setRegeneratedCodes(json.data.backupCodes);
         setMfaStatus(json.data.status);
-        setMfaVerifyInput("");
+        setMfaRegenerateInput("");
         setMfaMessage(json.message || "Backup recovery codes regenerated.");
       }
     } catch {
@@ -495,8 +646,8 @@ export function SecurityControlCentre({
     try {
       const payload =
         mfaDisableMode === "totp"
-          ? { action: "disable", totpCode: mfaVerifyInput.trim() }
-          : { action: "disable", backupCode: mfaVerifyInput.trim() };
+          ? { action: "disable", totpCode: mfaDisableInput.trim() }
+          : { action: "disable", backupCode: mfaDisableInput.trim() };
       const res = await fetch("/api/super-admin/security/mfa", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -505,10 +656,14 @@ export function SecurityControlCentre({
       const json = await res.json();
       if (!res.ok || !json.success) {
         setMfaError(json.error || "Verification failed.");
+        setMfaDisableInput("");
       } else {
         setMfaStatus(json.data);
         setRegeneratedCodes(null);
-        setMfaVerifyInput("");
+        setEnrollmentBackupCodes(null);
+        setMfaRegenerateInput("");
+        setMfaDisableInput("");
+        setDisableConfirmationOpen(false);
         setMfaMessage(json.message || "Two-factor authentication disabled.");
         await loadOverviewAndAlerts();
       }
@@ -535,12 +690,23 @@ export function SecurityControlCentre({
         setPolicyError(json.error || "Failed to update password policy.");
       } else {
         setPolicy(json.data);
+        policyBaselineRef.current = json.data;
         setPolicyMessage(json.message || "Password policy updated.");
       }
     } catch {
       setPolicyError("Network error saving password policy.");
     } finally {
       setPolicySaving(false);
+    }
+  };
+
+  const handleCopyRecoveryCodes = async (codes: string[]) => {
+    try {
+      await navigator.clipboard.writeText(codes.join("\n"));
+      setCopiedCodes(true);
+      window.setTimeout(() => setCopiedCodes(false), 2500);
+    } catch {
+      setMfaError("Could not copy recovery codes. Select and copy them manually.");
     }
   };
 
@@ -556,6 +722,19 @@ export function SecurityControlCentre({
   const historyTotalPages = Math.max(1, Math.ceil(historyTotal / 15));
   const sessionsTotalPages = Math.max(1, Math.ceil(sessionsTotal / 15));
   const auditTotalPages = Math.max(1, Math.ceil(auditTotal / 20));
+  const visibleRecoveryCodes = enrollmentBackupCodes ?? regeneratedCodes;
+  const activeTabLoading =
+    activeTab === "overview"
+      ? alertsLoading
+      : activeTab === "history"
+        ? historyLoading
+        : activeTab === "sessions"
+          ? sessionsLoading
+          : activeTab === "mfa"
+            ? mfaBusy
+            : activeTab === "policy"
+              ? policyLoading
+              : auditLoading;
   const exportCsvUrl = `/api/super-admin/security/audit-reports?${buildFilterQuery({
     category: auditCategory,
     search: auditSearch.trim(),
@@ -563,7 +742,7 @@ export function SecurityControlCentre({
   })}`;
 
   return (
-    <div className="sa-dashboard">
+    <div className="sa-dashboard sa-security-page">
       {/* Header & Institution / Window Scope Controls */}
       <section className="sa-welcome">
         <div>
@@ -574,36 +753,23 @@ export function SecurityControlCentre({
             {overview.appliedFilter.toStr})
           </p>
         </div>
-        <button
-          type="button"
-          className="sa-secondary-button sa-refresh-button"
-          onClick={() => {
-            void loadOverviewAndAlerts();
-            if (activeTab === "history") void loadLoginHistory(historyPage);
-            if (activeTab === "sessions") void loadSessions(sessionsPage);
-            if (activeTab === "audit") void loadAuditReports(auditPage);
-          }}
-          disabled={overviewLoading}
-        >
-          <RefreshCw size={15} />
-          <span>{overviewLoading ? "Refreshing…" : "Refresh"}</span>
-        </button>
       </section>
 
-      <div className="sa-card sa-panel" style={{ marginBottom: 18 }}>
-        <div className="sa-sec-toolbar" style={{ marginBottom: 0 }}>
+      <div className="sa-card sa-security-toolbar">
+        <div className="sa-sec-toolbar">
           <label>
             Institution Scope
             <select
               aria-label="Filter security monitoring by institution"
               value={institutionId}
+              disabled={overviewLoading || refreshing}
               onChange={(e) => {
                 setInstitutionId(e.target.value);
                 setHistoryPage(1);
                 setSessionsPage(1);
                 setAuditPage(1);
               }}
-              style={{ minWidth: 240 }}
+              className="sa-security-institution-select"
             >
               <option value="">All Institutions (Platform-wide)</option>
               {overview.institutions.map((inst) => (
@@ -620,19 +786,37 @@ export function SecurityControlCentre({
                 key={preset.key}
                 type="button"
                 className={range === preset.key ? "is-active" : undefined}
+                aria-pressed={range === preset.key}
                 onClick={() => setRange(preset.key)}
-                disabled={overviewLoading}
+                disabled={overviewLoading || refreshing}
               >
                 {preset.label}
               </button>
             ))}
+          </div>
+          <div className="sa-security-toolbar-end">
+            {lastRefreshedAt && (
+              <span className="sa-security-refreshed-at">
+                Last refreshed {formatDateTime(lastRefreshedAt)}
+              </span>
+            )}
+            <button
+              type="button"
+              className="sa-secondary-button sa-refresh-button sa-security-refresh-button"
+              onClick={() => void handleRefresh()}
+              disabled={refreshing || overviewLoading || activeTabLoading || policySaving}
+              aria-busy={refreshing}
+            >
+              <RefreshCw size={15} className={refreshing ? "sa-security-refreshing" : undefined} />
+              <span>{refreshing ? "Refreshing…" : "Refresh"}</span>
+            </button>
           </div>
         </div>
       </div>
 
       {bannerMessage && (
         <div
-          className="sa-card sa-panel"
+          className="sa-card sa-security-banner"
           role="status"
           style={{
             marginBottom: 16,
@@ -666,59 +850,91 @@ export function SecurityControlCentre({
       )}
 
       {/* Standardized KPI Row */}
-      <section className="sa-stats sa-dashboard-stats" aria-label="Security metrics summary">
+      <section className="sa-stats sa-dashboard-stats sa-security-kpi-grid" aria-label="Security metrics summary">
         <SuperAdminKpiCard
+          className="sa-security-kpi"
           label="Active Sessions"
           value={overview.kpis.activeSessions}
           note="Across ERP, Teacher & Support"
           icon={MonitorSmartphone}
           tone="blue"
           loading={overviewLoading}
+          empty={!overviewAvailable}
+          emptyText="Unavailable"
+          onClick={() => setActiveTab("sessions")}
         />
         <SuperAdminKpiCard
+          className="sa-security-kpi"
           label="Successful Logins"
           value={overview.kpis.successfulLogins}
           note={`Window: ${range.toUpperCase()}`}
           icon={UserCheck}
           tone="green"
           loading={overviewLoading}
+          empty={!overviewAvailable}
+          emptyText="Unavailable"
+          onClick={() => {
+            setHistoryStatus("SUCCESS");
+            setHistoryPage(1);
+            setActiveTab("history");
+          }}
         />
         <SuperAdminKpiCard
+          className="sa-security-kpi"
           label="Failed Logins"
           value={overview.kpis.failedLogins}
           note="Invalid credential & MFA attempts"
           icon={XCircle}
           tone="orange"
           loading={overviewLoading}
+          empty={!overviewAvailable}
+          emptyText="Unavailable"
+          onClick={() => {
+            setHistoryStatus("FAILED");
+            setHistoryPage(1);
+            setActiveTab("history");
+          }}
         />
         <SuperAdminKpiCard
+          className="sa-security-kpi"
           label="Suspicious Alerts"
           value={overview.kpis.suspiciousAlerts}
           note={`${overview.alertsCountTotal} total detected`}
           icon={ShieldAlert}
           tone="red"
           loading={overviewLoading}
+          empty={!overviewAvailable}
+          emptyText="Unavailable"
+          onClick={() => setActiveTab("overview")}
         />
         <SuperAdminKpiCard
+          className="sa-security-kpi"
           label="Active Lockouts"
           value={overview.kpis.activeLockouts}
-          note="Rate-limited accounts or IPs"
+          note={institutionId ? "Platform-wide metric; not institution scoped" : "Rate-limited accounts or IPs"}
           icon={Lock}
           tone="violet"
           loading={overviewLoading}
+          empty={!overviewAvailable || Boolean(institutionId)}
+          emptyText={overviewAvailable ? "N/A" : "Unavailable"}
+          onClick={!institutionId ? () => setActiveTab("overview") : undefined}
         />
         <SuperAdminKpiCard
+          className="sa-security-kpi"
           label="MFA Enrolled Admins"
           value={overview.kpis.mfaEnrolledAdmins}
           note="Super Admin accounts with 2FA"
           icon={ShieldCheck}
           tone="teal"
           loading={overviewLoading}
+          empty={!overviewAvailable}
+          emptyText="Unavailable"
+          onClick={() => setActiveTab("mfa")}
         />
       </section>
 
       {/* Module Navigation Tabs */}
-      <div className="sa-card sa-panel" style={{ marginTop: 18 }}>
+      <div className="sa-card sa-security-tab-panel">
         <div className="sa-sec-tabs" role="tablist" aria-label="Security Control Centre sections">
           {(
             [
@@ -818,7 +1034,7 @@ export function SecurityControlCentre({
                 <div className="sa-chart-empty">No suspicious authentication alerts detected in this period.</div>
               ) : (
                 <div className="sa-table-wrap">
-                  <table className="sa-table">
+                  <table className="sa-table sa-security-table">
                     <thead>
                       <tr>
                         <th>Severity</th>
@@ -946,7 +1162,7 @@ export function SecurityControlCentre({
             ) : (
               <>
                 <div className="sa-table-wrap">
-                  <table className="sa-table">
+                  <table className="sa-table sa-security-table">
                     <thead>
                       <tr>
                         <th>Timestamp</th>
@@ -1068,7 +1284,7 @@ export function SecurityControlCentre({
             ) : (
               <>
                 <div className="sa-table-wrap">
-                  <table className="sa-table">
+                  <table className="sa-table sa-security-table">
                     <thead>
                       <tr>
                         <th>User</th>
@@ -1154,38 +1370,46 @@ export function SecurityControlCentre({
 
         {/* TAB 4: Two-Factor Authentication (TOTP + QR + Recovery Codes) */}
         {activeTab === "mfa" && (
-          <div style={{ marginTop: 18, maxWidth: 680, display: "grid", gap: 16 }}>
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                flexWrap: "wrap",
-                gap: 12,
-                padding: 16,
-                borderRadius: 10,
-                border: "1px solid var(--sa-border)",
-                background: "#f8fafc",
-              }}
-            >
+          <div className="sa-security-tab-content">
+            <section className="sa-security-mfa-status">
               <div>
-                <h2 style={{ margin: 0, fontSize: 16 }}>Super Admin TOTP Two-Factor Authentication</h2>
-                <p className="sa-muted-copy" style={{ margin: "4px 0 0", fontSize: 12 }}>
-                  Account: {actorEmail} ·{" "}
-                  {mfaStatus.isEnrolled
-                    ? `Enrolled ${formatDateTime(mfaStatus.enrolledAt)} · ${mfaStatus.remainingBackupCodes}/${mfaStatus.totalBackupCodes} recovery codes left`
-                    : "Not currently enrolled"}
+                <span className="sa-eyebrow">Account security</span>
+                <h2>Super Admin two-factor authentication</h2>
+                <p className="sa-muted-copy">
+                  Account: <strong>{actorEmail}</strong>
+                </p>
+                <p className="sa-muted-copy">
+                  {!mfaStatus.statusAvailable
+                    ? "Enrollment status could not be verified. No changes are available until status can be confirmed."
+                    : mfaStatus.isEnrolled
+                      ? `Enrolled ${formatDateTime(mfaStatus.enrolledAt)} · ${mfaStatus.remainingBackupCodes}/${mfaStatus.totalBackupCodes} recovery codes remaining`
+                      : "Two-factor authentication is not currently enrolled."}
                 </p>
               </div>
               <span
                 className={`sa-sec-badge ${
-                  mfaStatus.isEnrolled ? "sa-sec-badge-ok" : "sa-sec-badge-warn"
+                  !mfaStatus.statusAvailable
+                    ? "sa-sec-badge-danger"
+                    : mfaStatus.isEnrolled
+                      ? "sa-sec-badge-ok"
+                      : "sa-sec-badge-warn"
                 }`}
+                aria-live="polite"
               >
-                {mfaStatus.isEnrolled ? <CheckCircle2 size={13} /> : <ShieldOff size={13} />}
-                {mfaStatus.isEnrolled ? "2FA Enabled" : "Not Enrolled"}
+                {!mfaStatus.statusAvailable ? (
+                  <AlertTriangle size={13} />
+                ) : mfaStatus.isEnrolled ? (
+                  <CheckCircle2 size={13} />
+                ) : (
+                  <ShieldOff size={13} />
+                )}
+                {!mfaStatus.statusAvailable
+                  ? "Status Unavailable"
+                  : mfaStatus.isEnrolled
+                    ? "2FA Enabled"
+                    : "Not Enrolled"}
               </span>
-            </div>
+            </section>
 
             {mfaError && (
               <div className="sa-data-error" role="alert">
@@ -1195,170 +1419,219 @@ export function SecurityControlCentre({
             )}
 
             {mfaMessage && (
-              <div
-                style={{
-                  padding: 12,
-                  borderRadius: 8,
-                  border: "1px solid #86efac",
-                  background: "#f0fdf4",
-                  color: "#166534",
-                  fontSize: 13,
-                  fontWeight: 600,
-                }}
-              >
+              <div className="sa-security-success-message" role="status">
                 {mfaMessage}
               </div>
             )}
 
-            {!mfaStatus.isEnrolled && !mfaSetupPayload && (
-              <div>
+            {mfaStatus.isEnrolled && visibleRecoveryCodes && (
+              <section className="sa-security-recovery-codes">
+                <div className="sa-security-recovery-heading">
+                  <div>
+                    <strong>Save your recovery codes now</strong>
+                    <p>These one-time codes are shown only after enrollment or regeneration. Store them securely.</p>
+                  </div>
+                  <button
+                    type="button"
+                    className="sa-secondary-button"
+                    onClick={() => void handleCopyRecoveryCodes(visibleRecoveryCodes)}
+                  >
+                    {copiedCodes ? <Check size={14} /> : <Copy size={14} />}
+                    <span>{copiedCodes ? "Copied" : "Copy codes"}</span>
+                  </button>
+                </div>
+                <div className="sa-sec-codes-grid">
+                  {visibleRecoveryCodes.map((code) => (
+                    <div key={code} className="sa-sec-code-pill">
+                      {code}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {!mfaStatus.statusAvailable && (
+              <div className="sa-security-mfa-actions">
+                <button
+                  type="button"
+                  className="sa-secondary-button"
+                  disabled={mfaBusy}
+                  onClick={() => void loadMfaStatus()}
+                >
+                  <RefreshCw size={14} className={mfaBusy ? "sa-security-refreshing" : undefined} />
+                  <span>{mfaBusy ? "Checking status…" : "Retry status check"}</span>
+                </button>
+              </div>
+            )}
+
+            {mfaStatus.statusAvailable && !mfaStatus.isEnrolled && !mfaSetupPayload && (
+              <section className="sa-security-mfa-cta">
+                <div>
+                  <h3>Protect your administrator account</h3>
+                  <p>Use an authenticator app to add a time-based verification step to Super Admin sign-in.</p>
+                </div>
                 <button
                   type="button"
                   className="sa-primary-button"
                   disabled={mfaBusy}
                   onClick={handleMfaInitiateSetup}
                 >
-                  <KeyRound size={15} />
-                  <span>{mfaBusy ? "Generating QR Code…" : "Begin 2FA Enrollment (QR Code)"}</span>
+                  <KeyRound size={16} aria-hidden="true" />
+                  <span>{mfaBusy ? "Generating QR code…" : "Begin 2FA Enrollment"}</span>
                 </button>
+              </section>
+            )}
+
+            {mfaStatus.statusAvailable && !mfaStatus.isEnrolled && mfaSetupPayload && (
+              <div className="sa-security-mfa-enrollment">
+                <section className="sa-security-mfa-step">
+                  <div>
+                    <span className="sa-security-step-number">1</span>
+                    <h3>Connect your authenticator app</h3>
+                    <p>Scan this QR code using your authenticator app. Keep this page private while the code is visible.</p>
+                  </div>
+                  <div className="sa-security-mfa-qr">
+                    <img
+                      src={mfaSetupPayload.qrCodeDataUrl}
+                      alt="TOTP enrollment QR code for the Super Admin account"
+                    />
+                    <details>
+                      <summary>Can’t scan? Enter setup key manually</summary>
+                      <code>{mfaSetupPayload.secretBase32}</code>
+                    </details>
+                  </div>
+                </section>
+
+                <section className="sa-security-mfa-step">
+                  <div>
+                    <span className="sa-security-step-number">2</span>
+                    <h3>Verify and activate</h3>
+                    <p>Enter the current 6-digit code from the authenticator app. Recovery codes appear only after verification succeeds.</p>
+                  </div>
+                  <form onSubmit={handleMfaConfirmEnroll} className="sa-security-mfa-form">
+                    <label>
+                      Verification code
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        autoComplete="one-time-code"
+                        required
+                        placeholder="123456"
+                        value={mfaCodeInput}
+                        onChange={(e) => setMfaCodeInput(e.target.value.replace(/\D/g, ""))}
+                      />
+                    </label>
+                    <div className="sa-security-mfa-actions">
+                      <button
+                        type="submit"
+                        className="sa-primary-button"
+                        disabled={mfaBusy || mfaCodeInput.length !== 6}
+                      >
+                        {mfaBusy ? "Verifying…" : "Confirm and activate"}
+                      </button>
+                      <button
+                        type="button"
+                        className="sa-secondary-button"
+                        disabled={mfaBusy}
+                        onClick={handleMfaInitiateSetup}
+                      >
+                        <RefreshCw size={14} />
+                        <span>Restart setup</span>
+                      </button>
+                    </div>
+                  </form>
+                </section>
               </div>
             )}
 
-            {!mfaStatus.isEnrolled && mfaSetupPayload && (
-              <div style={{ display: "grid", gap: 16 }}>
-                <div className="sa-sec-qr-box">
-                  <img
-                    src={mfaSetupPayload.qrCodeDataUrl}
-                    alt="Scan this TOTP QR code with Google Authenticator or Authy"
-                    style={{ width: 200, height: 200 }}
-                  />
-                  <div style={{ marginTop: 10, textAlign: "center" }}>
-                    <div style={{ fontSize: 11, color: "var(--sa-muted)" }}>Manual Base32 Secret Key</div>
-                    <code style={{ fontSize: 13, fontWeight: 700, wordBreak: "break-all" }}>
-                      {mfaSetupPayload.secretBase32}
-                    </code>
-                  </div>
-                </div>
-
-                <div>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-                    <strong style={{ fontSize: 13 }}>One-Time Recovery Codes (stored hashed only)</strong>
-                    <button
-                      type="button"
-                      className="sa-secondary-button"
-                      onClick={() => {
-                        navigator.clipboard.writeText(mfaSetupPayload.backupCodes.join("\n"));
-                        setCopiedCodes(true);
-                        setTimeout(() => setCopiedCodes(false), 2500);
-                      }}
-                    >
-                      {copiedCodes ? <Check size={14} /> : <Copy size={14} />}
-                      <span>{copiedCodes ? "Copied" : "Copy Codes"}</span>
-                    </button>
-                  </div>
-                  <div className="sa-sec-codes-grid">
-                    {mfaSetupPayload.backupCodes.map((code) => (
-                      <div key={code} className="sa-sec-code-pill">
-                        {code}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                <form onSubmit={handleMfaConfirmEnroll} className="sa-sec-toolbar">
+            {mfaStatus.statusAvailable && mfaStatus.isEnrolled && (
+              <div className="sa-security-mfa-enrolled">
+                <form onSubmit={handleMfaRegenerateCodes} className="sa-security-mfa-form">
                   <label>
-                    Enter 6-digit Verification Code
+                    Current authenticator code
                     <input
                       type="text"
                       inputMode="numeric"
                       maxLength={6}
                       required
+                      autoComplete="one-time-code"
                       placeholder="123456"
-                      value={mfaCodeInput}
-                      onChange={(e) => setMfaCodeInput(e.target.value.replace(/\D/g, ""))}
-                    />
-                  </label>
-                  <button
-                    type="submit"
-                    className="sa-primary-button"
-                    disabled={mfaBusy || mfaCodeInput.length !== 6}
-                  >
-                    {mfaBusy ? "Verifying…" : "Verify & Enable 2FA"}
-                  </button>
-                </form>
-              </div>
-            )}
-
-            {mfaStatus.isEnrolled && (
-              <div style={{ display: "grid", gap: 18 }}>
-                {regeneratedCodes && (
-                  <div style={{ padding: 14, borderRadius: 10, border: "1px solid #bfdbfe", background: "#eff6ff" }}>
-                    <strong style={{ fontSize: 13, display: "block", marginBottom: 8 }}>
-                      Save Your New Recovery Codes Immediately
-                    </strong>
-                    <div className="sa-sec-codes-grid">
-                      {regeneratedCodes.map((code) => (
-                        <div key={code} className="sa-sec-code-pill">
-                          {code}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <form onSubmit={handleMfaRegenerateCodes} className="sa-sec-toolbar">
-                  <label>
-                    Current 6-Digit Authenticator Code
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={12}
-                      required
-                      placeholder="Enter TOTP or recovery code"
-                      value={mfaVerifyInput}
-                      onChange={(e) => setMfaVerifyInput(e.target.value)}
+                      value={mfaRegenerateInput}
+                      onChange={(e) => setMfaRegenerateInput(e.target.value.replace(/\D/g, ""))}
                     />
                   </label>
                   <button
                     type="submit"
                     className="sa-secondary-button"
-                    disabled={mfaBusy || !/^\d{6}$/.test(mfaVerifyInput.trim())}
+                    disabled={mfaBusy || mfaRegenerateInput.trim().length !== 6}
                   >
-                    Regenerate Recovery Codes
+                    <RefreshCw size={14} />
+                    <span>Regenerate recovery codes</span>
                   </button>
                 </form>
 
-                <form
-                  onSubmit={handleMfaDisable}
-                  style={{
-                    borderTop: "1px solid var(--sa-border)",
-                    paddingTop: 14,
-                    display: "flex",
-                    alignItems: "flex-end",
-                    flexWrap: "wrap",
-                    gap: 10,
-                  }}
-                >
-                  <label style={{ display: "grid", gap: 4, fontSize: 11, fontWeight: 600, color: "var(--sa-muted)" }}>
-                    Verification Mode to Disable 2FA
+                <form onSubmit={handleMfaDisable} className="sa-security-mfa-disable">
+                  <label>
+                    Verification method
                     <select
                       value={mfaDisableMode}
-                      onChange={(e) => setMfaDisableMode(e.target.value as "totp" | "backup")}
-                      style={{ height: 38, borderRadius: 8, border: "1px solid #cbd5e1", padding: "0 10px" }}
+                      onChange={(e) => {
+                        setMfaDisableMode(e.target.value as "totp" | "backup");
+                        setMfaDisableInput("");
+                        setDisableConfirmationOpen(false);
+                      }}
                     >
                       <option value="totp">Use 6-Digit Authenticator Code</option>
                       <option value="backup">Use Emergency Backup Code</option>
                     </select>
                   </label>
-                  <button
-                    type="submit"
-                    className="sa-secondary-button"
-                    style={{ color: "#b91c1c", borderColor: "#fecaca" }}
-                    disabled={mfaBusy || mfaVerifyInput.trim().length < 6}
-                  >
-                    <ShieldOff size={14} />
-                    <span>Disable 2FA</span>
-                  </button>
+                  <label>
+                    {mfaDisableMode === "totp" ? "Current authenticator code" : "Unused recovery code"}
+                    <input
+                      type="text"
+                      inputMode={mfaDisableMode === "totp" ? "numeric" : undefined}
+                      maxLength={mfaDisableMode === "totp" ? 6 : 12}
+                      required
+                      autoComplete="one-time-code"
+                      value={mfaDisableInput}
+                      onChange={(e) =>
+                        setMfaDisableInput(
+                          mfaDisableMode === "totp" ? e.target.value.replace(/\D/g, "") : e.target.value
+                        )
+                      }
+                    />
+                  </label>
+                  {!disableConfirmationOpen ? (
+                    <button
+                      type="button"
+                      className="sa-security-danger-button"
+                      disabled={mfaBusy || mfaDisableInput.trim().length < 6}
+                      onClick={() => setDisableConfirmationOpen(true)}
+                    >
+                      <ShieldOff size={14} />
+                      <span>Disable 2FA</span>
+                    </button>
+                  ) : (
+                    <div className="sa-security-disable-confirmation" role="group" aria-label="Confirm disabling two-factor authentication">
+                      <p>Disabling 2FA reduces account protection. Confirm only if you intend to continue.</p>
+                      <button
+                        type="submit"
+                        className="sa-security-danger-button"
+                        disabled={mfaBusy || mfaDisableInput.trim().length < 6}
+                      >
+                        {mfaBusy ? "Verifying…" : "Confirm and disable"}
+                      </button>
+                      <button
+                        type="button"
+                        className="sa-secondary-button"
+                        disabled={mfaBusy}
+                        onClick={() => setDisableConfirmationOpen(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
                 </form>
               </div>
             )}
@@ -1367,7 +1640,18 @@ export function SecurityControlCentre({
 
         {/* TAB 5: Password & Lockout Policy */}
         {activeTab === "policy" && (
-          <form onSubmit={handleSavePolicy} style={{ marginTop: 18, maxWidth: 740, display: "grid", gap: 16 }}>
+          <form
+            onSubmit={handleSavePolicy}
+            className="sa-security-policy-form"
+            style={{ marginTop: 18, maxWidth: 740, display: "grid", gap: 16 }}
+            aria-busy={policyLoading || policySaving}
+          >
+            {policyLoading && (
+              <div className="sa-security-inline-loading" role="status">
+                <span className="sa-loading-spinner" />
+                <span>Refreshing password policy…</span>
+              </div>
+            )}
             <p className="sa-muted-copy" style={{ margin: 0, fontSize: 12 }}>
               Changes take effect immediately across password change, password reset, setup flows, and brute-force rate limiting.
             </p>
@@ -1499,7 +1783,7 @@ export function SecurityControlCentre({
             </div>
 
             <div>
-              <button type="submit" className="sa-primary-button" disabled={policySaving}>
+              <button type="submit" className="sa-primary-button" disabled={policySaving || policyLoading}>
                 <ShieldCheck size={15} />
                 <span>{policySaving ? "Saving Policy…" : "Save Password & Lockout Policy"}</span>
               </button>
@@ -1568,7 +1852,7 @@ export function SecurityControlCentre({
             ) : (
               <>
                 <div className="sa-table-wrap">
-                  <table className="sa-table">
+                  <table className="sa-table sa-security-table">
                     <thead>
                       <tr>
                         <th>Timestamp</th>

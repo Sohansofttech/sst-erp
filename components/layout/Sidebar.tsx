@@ -8,7 +8,6 @@ import { clearClientSessionCache } from "@/lib/auth/client-session";
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
 import {
   LayoutDashboard,
-  User,
   GraduationCap,
   Calendar,
   CheckCircle2,
@@ -23,7 +22,6 @@ import {
   ShieldCheck,
   AlertTriangle,
   Package,
-  Settings,
   Users2,
   MessageSquare,
   X,
@@ -123,13 +121,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { label: "Invoices & Receipts", href: "/subscriptions/invoices", icon: FileText },
     { label: "Renewals & Upgrades", href: "/subscriptions/renewals", icon: CalendarDays },
     { label: "Revenue & Reports", href: "/subscriptions/reports", icon: CircleDollarSign },
-    { label: "Settings", href: "/subscriptions/settings", icon: Settings },
   ];
 
   const navItems = pathname.startsWith("/subscriptions")
     ? isInstitutionAdmin
       ? subscriptionNavItems.filter(({ href }) =>
-          href !== "/subscriptions/reports" && href !== "/subscriptions/settings"
+          href !== "/subscriptions/reports"
         )
       : subscriptionNavItems
     : isParent

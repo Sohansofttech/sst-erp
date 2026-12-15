@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
@@ -20,6 +20,8 @@ import {
 } from "@/lib/subscriptions/checkout-idempotency";
 import { reconcileSubscriptionOrderByReceipt } from "@/lib/billing/subscription-order-recovery";
 import { isPlanCompatible } from "@/lib/institution-type-config";
+import { billingJson } from "@/lib/billing/api-response";
+import { availablePlanCodeFilter } from "@/lib/subscriptions/plan-availability";
 
 const requestSchema = z.object({
   planId: z.uuid(),
@@ -27,52 +29,109 @@ const requestSchema = z.object({
   idempotencyKey: z.uuid(),
 });
 
-function errorResponse(error: unknown) {
+function elapsedMs(startedAt: number) {
+  return Math.round((performance.now() - startedAt) * 100) / 100;
+}
+
+async function timedOperation<T>(
+  correlationId: string,
+  operation: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  const startedAt = performance.now();
+  try {
+    return await run();
+  } finally {
+    console.info("[SubscriptionBilling][timing]", { correlationId, operation, elapsedMs: elapsedMs(startedAt) });
+  }
+}
+
+function errorResponse(error: unknown, correlationId: string, requestStartedAt: number) {
+  const headers = { "X-Correlation-ID": correlationId };
+  const providerFailure = error instanceof BillingIntegrationError ? error.providerFailure : undefined;
+  const commonLog = {
+    correlationId,
+    operation: "subscription_order.create",
+    code: error instanceof BillingIntegrationError ? error.code : undefined,
+    elapsedMs: elapsedMs(requestStartedAt),
+    upstreamStatus: providerFailure?.upstreamStatus,
+    providerCode: providerFailure?.providerCode,
+    providerDescription: providerFailure?.providerDescription,
+    providerElapsedMs: providerFailure?.elapsedMs,
+    orderOutcome: error instanceof BillingIntegrationError ? error.orderOutcome : undefined,
+  };
+
   if (error instanceof BillingIntegrationError) {
-    return NextResponse.json({ success: false, error: error.message, code: error.code }, { status: error.statusCode });
+    console.error("[SubscriptionBilling] Order request failed", commonLog);
+    return billingJson({ success: false, error: error.message, code: error.code }, { status: error.statusCode, headers });
   }
   if (error instanceof UnauthorizedError) {
-    return NextResponse.json({ success: false, error: error.message }, { status: 401 });
+    console.warn("[SubscriptionBilling] Order request rejected", { ...commonLog, category: "AUTHENTICATION" });
+    return billingJson({ success: false, error: error.message }, { status: 401, headers });
   }
   if (error instanceof ForbiddenError) {
-    return NextResponse.json({ success: false, error: error.message }, { status: 403 });
+    console.warn("[SubscriptionBilling] Order request rejected", { ...commonLog, category: "AUTHORIZATION" });
+    return billingJson({ success: false, error: error.message }, { status: 403, headers });
   }
-  console.error("[SubscriptionBilling] Order creation failed", {
+
+  const databaseCode = error && typeof error === "object" && "code" in error && typeof error.code === "string" && /^P\d{4}$/.test(error.code)
+    ? error.code
+    : null;
+  if (databaseCode) {
+    const unavailable = ["P1000", "P1001", "P1002", "P1008", "P1017", "P2024"].includes(databaseCode);
+    console.error("[SubscriptionBilling] Database operation failed", {
+      ...commonLog,
+      operation: "subscription_order.database",
+      category: "DATABASE_FAILURE",
+      databaseCode,
+    });
+    return billingJson({
+      success: false,
+      error: unavailable ? "Subscription billing records are temporarily unavailable." : "Subscription billing could not be processed.",
+      code: "DATABASE_ERROR",
+    }, { status: unavailable ? 503 : 500, headers });
+  }
+
+  console.error("[SubscriptionBilling] Internal order error", {
+    ...commonLog,
+    category: "INTERNAL_ERROR",
     name: error instanceof Error ? error.name : "UnknownError",
   });
-  return NextResponse.json({ success: false, error: "Could not start the subscription checkout." }, { status: 500 });
+  return billingJson({ success: false, error: "Could not start the subscription checkout.", code: "INTERNAL_ERROR" }, { status: 500, headers });
 }
 
 export async function POST(req: NextRequest) {
+  const correlationId = randomUUID();
+  const requestStartedAt = performance.now();
   let created: { invoiceId: string; paymentId: string; invoiceNumber: string; checkoutRequestId: string } | null = null;
   try {
-    const session = await requireInstitutionAdminSession(req);
+    const session = await timedOperation(correlationId, "auth.require_institution_admin", () => requireInstitutionAdminSession(req));
     const institutionId = z.uuid().safeParse(session.institutionId);
     if (!institutionId.success) {
-      return NextResponse.json({ success: false, error: "Your institution account is not linked to billing." }, { status: 403 });
+      return billingJson({ success: false, error: "Your institution account is not linked to billing." }, { status: 403 });
     }
 
     let rawBody: unknown;
     try {
       rawBody = await req.json();
     } catch {
-      return NextResponse.json({ success: false, error: "Invalid request body." }, { status: 400 });
+      return billingJson({ success: false, error: "Invalid request body." }, { status: 400 });
     }
     const input = requestSchema.safeParse(rawBody);
     if (!input.success) {
-      return NextResponse.json({ success: false, error: "Select a valid subscription plan." }, { status: 400 });
+      return billingJson({ success: false, error: "Select a valid subscription plan." }, { status: 400 });
     }
 
-    const institution = await db.platformInstitution.findFirst({
+    const institution = await timedOperation(correlationId, "db.institution.lookup", () => db.platformInstitution.findFirst({
       where: { id: institutionId.data, archivedAt: null, status: { not: "SUSPENDED" } },
       select: { id: true, type: true },
-    });
+    }));
     if (!institution) {
-      return NextResponse.json({ success: false, error: "This institution is unavailable for subscription billing." }, { status: 403 });
+      return billingJson({ success: false, error: "This institution is unavailable for subscription billing." }, { status: 403 });
     }
 
-    const plan = await db.subscriptionPlan.findFirst({
-      where: { id: input.data.planId, isActive: true, archivedAt: null },
+    const plan = await timedOperation(correlationId, "db.plan.lookup", () => db.subscriptionPlan.findFirst({
+      where: { id: input.data.planId, isActive: true, archivedAt: null, ...availablePlanCodeFilter() },
       select: {
         id: true,
         code: true,
@@ -83,26 +142,26 @@ export async function POST(req: NextRequest) {
         currency: true,
         institutionTypes: true,
       },
-    });
+    }));
     if (!plan) {
-      return NextResponse.json({ success: false, error: "The selected plan is unavailable." }, { status: 404 });
+      return billingJson({ success: false, error: "The selected plan is unavailable." }, { status: 404 });
     }
     if (!isPlanCompatible(plan.institutionTypes, institution.type)) {
-      return NextResponse.json({ success: false, error: "The selected plan is not available for your institution type." }, { status: 409 });
+      return billingJson({ success: false, error: "The selected plan is not available for your institution type." }, { status: 409 });
     }
 
     const renewalSubscriptionId = input.data.renewalSubscriptionId ?? null;
     if (isTrialPlanCode(plan.code) && renewalSubscriptionId) {
-      return NextResponse.json({ success: false, error: "The trial plan cannot be renewed." }, { status: 409 });
+      return billingJson({ success: false, error: "The trial plan cannot be renewed." }, { status: 409 });
     }
 
     const price = Number(plan.price);
     const currency = plan.currency.trim().toUpperCase();
     if (!Number.isFinite(price) || price < 0) {
-      return NextResponse.json({ success: false, error: "This plan has an invalid price." }, { status: 409 });
+      return billingJson({ success: false, error: "This plan has an invalid price." }, { status: 409 });
     }
     if (currency !== "INR") {
-      return NextResponse.json({ success: false, error: "Razorpay subscription checkout currently supports INR plans only." }, { status: 400 });
+      return billingJson({ success: false, error: "Razorpay subscription checkout currently supports INR plans only." }, { status: 400 });
     }
 
     const now = new Date();
@@ -213,7 +272,7 @@ export async function POST(req: NextRequest) {
           paidAt: now,
         });
       });
-      return NextResponse.json({
+      return billingJson({
         success: true,
         data: { free: true, invoiceNumber, subscriptionId: subscription.subscriptionId },
       });
@@ -225,7 +284,7 @@ export async function POST(req: NextRequest) {
     const provider = paymentConfiguration.provider;
     const amount = Math.round(price * 100);
     if (!Number.isSafeInteger(amount) || amount < 100) {
-      return NextResponse.json({ success: false, error: "Razorpay requires a minimum subscription payment of INR 1.00." }, { status: 400 });
+      return billingJson({ success: false, error: "Razorpay requires a minimum subscription payment of INR 1.00." }, { status: 400 });
     }
 
     const requestHash = fingerprintCheckoutRequest({
@@ -240,7 +299,7 @@ export async function POST(req: NextRequest) {
     const intentHash = fingerprintCheckoutIntent({ planId: plan.id, renewalSubscriptionId });
     const idempotencyKeyHash = hashCheckoutIdempotencyKey(institution.id, input.data.idempotencyKey);
     const recentWindowStart = new Date(now.getTime() - 30 * 60 * 1000);
-    const preparation = await db.$transaction(async (tx) => {
+    const preparation = await timedOperation(correlationId, "db.checkout.prepare_transaction", () => db.$transaction(async (tx) => {
       await lockInstitutionForCheckout(tx);
       const requestInclude = {
         invoice: {
@@ -408,10 +467,10 @@ export async function POST(req: NextRequest) {
         invoiceNumber,
         description,
       };
-    });
+    }));
 
     if (preparation.kind === "EXISTING_ORDER") {
-      return NextResponse.json({
+      return billingJson({
         success: true,
         data: {
           free: false,
@@ -430,13 +489,13 @@ export async function POST(req: NextRequest) {
       const request = preparation.request;
       const payment = request.invoice.payments.length === 1 ? request.invoice.payments[0] : null;
       if (request.status === "COMPLETED") {
-        return NextResponse.json({
+        return billingJson({
           success: true,
           data: { free: false, completed: true, invoiceNumber: request.invoice.invoiceNumber },
         });
       }
       if (request.status === "FAILED") {
-        return NextResponse.json(
+        return billingJson(
           {
             success: false,
             error: "This checkout request is closed. Start a new checkout to retry.",
@@ -469,14 +528,14 @@ export async function POST(req: NextRequest) {
           invoiceNumber: request.invoice.invoiceNumber,
           checkoutRequestId: request.id,
         };
-        const order = await createAndPersistOrder({
+        const order = await timedOperation(correlationId, "order.provider_and_persist", () => createAndPersistOrder({
           invoiceNumber: request.invoice.invoiceNumber,
           create: () => createRazorpayOrder({
             amount,
             currency,
             receipt: request.invoice.invoiceNumber,
             notes: { invoice_id: request.invoiceId, institution_id: institution.id },
-          }),
+          }, { correlationId, operation: "razorpay.order.create" }),
           persist: async (orderId) => (await db.payment.updateMany({
             where: {
               id: payment.id,
@@ -490,18 +549,24 @@ export async function POST(req: NextRequest) {
             where: { id: payment.id },
             select: { providerOrderId: true },
           }))?.providerOrderId,
-          onOrderReceived: (orderId) => console.info("[SubscriptionBilling] Razorpay order received", {
-            invoiceNumber: request.invoice.invoiceNumber,
-            invoiceId: request.invoiceId,
-            paymentId: payment.id,
-            orderId,
+          recover: async () => {
+            const orderId = await reconcileSubscriptionOrderByReceipt({
+              invoiceId: request.invoiceId,
+              institutionId: institution.id,
+              correlationId,
+            });
+            return orderId ? { id: orderId, keyId: publicKeyId! } : null;
+          },
+          onOrderReceived: () => console.info("[SubscriptionBilling] Provider order received", {
+            correlationId,
+            operation: "razorpay.order.create",
           }),
-        });
+        }));
         await db.subscriptionCheckoutRequest.updateMany({
           where: { id: request.id, status: { in: ["ORDER_CREATING", "OUTCOME_UNKNOWN"] } },
           data: { status: "ORDER_CREATED" },
         });
-        return NextResponse.json({
+        return billingJson({
           success: true,
           data: {
             free: false,
@@ -521,7 +586,7 @@ export async function POST(req: NextRequest) {
             data: { status: "ORDER_CREATED" },
           });
         }
-        return NextResponse.json({
+        return billingJson({
           success: true,
           data: {
             free: false,
@@ -551,9 +616,10 @@ export async function POST(req: NextRequest) {
       const recoveredOrderId = await reconcileSubscriptionOrderByReceipt({
         invoiceId: request.invoiceId,
         institutionId: institution.id,
+        correlationId,
       });
       if (recoveredOrderId) {
-        return NextResponse.json({
+        return billingJson({
           success: true,
           data: {
             free: false,
@@ -589,14 +655,14 @@ export async function POST(req: NextRequest) {
       checkoutRequestId: preparation.checkoutRequestId,
     };
 
-    const order = await createAndPersistOrder({
+    const order = await timedOperation(correlationId, "order.provider_and_persist", () => createAndPersistOrder({
       invoiceNumber: preparation.invoiceNumber,
       create: () => createRazorpayOrder({
         amount,
         currency,
         receipt: preparation.invoiceNumber,
         notes: { invoice_id: preparation.invoiceId, institution_id: institution.id },
-      }),
+      }, { correlationId, operation: "razorpay.order.create" }),
       persist: async (orderId) => (await db.payment.updateMany({
         where: {
           id: preparation.paymentId,
@@ -610,19 +676,25 @@ export async function POST(req: NextRequest) {
         where: { id: preparation.paymentId },
         select: { providerOrderId: true },
       }))?.providerOrderId,
-      onOrderReceived: (orderId) => console.info("[SubscriptionBilling] Razorpay order received", {
-        invoiceNumber: preparation.invoiceNumber,
-        invoiceId: preparation.invoiceId,
-        paymentId: preparation.paymentId,
-        orderId,
+      recover: async () => {
+        const orderId = await reconcileSubscriptionOrderByReceipt({
+          invoiceId: preparation.invoiceId,
+          institutionId: institution.id,
+          correlationId,
+        });
+        return orderId ? { id: orderId, keyId: publicKeyId! } : null;
+      },
+      onOrderReceived: () => console.info("[SubscriptionBilling] Provider order received", {
+        correlationId,
+        operation: "razorpay.order.create",
       }),
-    });
+    }));
     await db.subscriptionCheckoutRequest.updateMany({
       where: { id: preparation.checkoutRequestId, status: { in: ["ORDER_CREATING", "OUTCOME_UNKNOWN"] } },
       data: { status: "ORDER_CREATED" },
     });
 
-    return NextResponse.json({
+    return billingJson({
       success: true,
       data: {
         free: false,
@@ -633,7 +705,7 @@ export async function POST(req: NextRequest) {
         invoiceNumber: preparation.invoiceNumber,
         description: preparation.description,
       },
-    });
+    }, { headers: { "X-Correlation-ID": correlationId } });
   } catch (error) {
     if (created && error instanceof BillingIntegrationError &&
       ["RAZORPAY_NOT_CONFIGURED", "RAZORPAY_TEST_MODE_REQUIRED"].includes(error.code)) {
@@ -654,14 +726,17 @@ export async function POST(req: NextRequest) {
         }
       }).catch((cleanupError) => {
         console.error("[SubscriptionBilling] Failed to close an incomplete invoice", {
+          correlationId,
+          operation: "checkout.cleanup_configuration_failure",
           name: cleanupError instanceof Error ? cleanupError.name : "UnknownError",
         });
       });
     } else if (
       created &&
       error instanceof BillingIntegrationError &&
-      error.code === "RAZORPAY_REQUEST_FAILED" &&
-      error.statusCode < 500
+      ["RAZORPAY_CREDENTIALS_REJECTED", "RAZORPAY_REQUEST_FAILED"].includes(error.code) &&
+      error.providerFailure !== undefined &&
+      error.providerFailure.upstreamStatus < 500
     ) {
       await db.$transaction(async (tx) => {
         await tx.subscriptionCheckoutRequest.updateMany({
@@ -680,6 +755,8 @@ export async function POST(req: NextRequest) {
         }
       }).catch((cleanupError) => {
         console.error("[SubscriptionBilling] Failed to close a rejected order request", {
+          correlationId,
+          operation: "checkout.cleanup_provider_rejection",
           name: cleanupError instanceof Error ? cleanupError.name : "UnknownError",
         });
       });
@@ -693,10 +770,11 @@ export async function POST(req: NextRequest) {
         });
       });
       console.error("[SubscriptionBilling] Order requires reconciliation", {
-        invoiceNumber: created.invoiceNumber, invoiceId: created.invoiceId, paymentId: created.paymentId,
+        correlationId,
+        operation: "checkout.record_uncertain_outcome",
         code: error instanceof BillingIntegrationError ? error.code : "UNKNOWN",
       });
     }
-    return errorResponse(error);
+    return errorResponse(error, correlationId, requestStartedAt);
   }
 }

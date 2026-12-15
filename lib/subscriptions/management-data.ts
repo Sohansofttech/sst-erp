@@ -1,6 +1,7 @@
 import "server-only";
 import { prisma } from "@/lib/super-admin/prisma";
 import type { PlanCatalogue } from "./management-types";
+import { isInternalTestSubscriptionPlan } from "./plan-availability";
 import {
   DEFAULT_RENEWAL_CONFIG,
   DEFAULT_TRIAL_DURATION_DAYS,
@@ -87,7 +88,7 @@ export async function getPlanCatalogue(): Promise<PlanCatalogue> {
   const catalogue: PlanCatalogue = {
     studentLimitAvailable,
     features,
-    plans: plans.map((plan) => {
+    plans: plans.filter((plan) => !isInternalTestSubscriptionPlan(plan)).map((plan) => {
       const price = Number(plan.price);
       const ext = configMap[plan.id] ?? {};
       const planCategory = inferPlanCategory({

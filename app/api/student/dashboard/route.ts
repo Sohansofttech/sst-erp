@@ -40,7 +40,17 @@ export async function GET(req: NextRequest) {
     // 1. Student details and enrollment
     const student = await db.student.findUnique({
       where: { id: studentId },
-      include: {
+      select: {
+        id: true,
+        institutionId: true,
+        firstName: true,
+        lastName: true,
+        fullName: true,
+        rollNumber: true,
+        admissionNumber: true,
+        currentSemester: true,
+        currentSection: true,
+        currentDivisionId: true,
         institution: {
           select: {
             id: true,
@@ -57,10 +67,13 @@ export async function GET(req: NextRequest) {
           },
         },
         enrollments: {
-          include: {
-            course: true,
-            academicYear: true,
-            class: true,
+          select: {
+            divisionId: true,
+            status: true,
+            isPrimary: true,
+            course: { select: { name: true } },
+            academicYear: { select: { name: true } },
+            class: { select: { name: true } },
             division: { select: { id: true, name: true, code: true, type: true } },
           },
           orderBy: { enrolledDate: "desc" },
@@ -104,7 +117,7 @@ export async function GET(req: NextRequest) {
       upcomingExams,
       activeAssignments,
       notifications,
-      allResults,
+      filteredResults,
       hostelAllocation,
       quizzes,
       studyMaterials,
@@ -159,8 +172,13 @@ export async function GET(req: NextRequest) {
           semester: student.currentSemester,
           isPublished: true,
         },
-        include: {
-          slots: { orderBy: { examDate: "asc" }, select: { id: true } },
+        select: {
+          id: true,
+          title: true,
+          examType: true,
+          startDate: true,
+          endDate: true,
+          slots: { select: { id: true } },
           admitCards: { where: { studentId }, select: { id: true } },
         },
         take: 2,
@@ -190,7 +208,17 @@ export async function GET(req: NextRequest) {
             institutionId: session.institutionId,
           },
         },
-        include: { notification: true },
+        select: {
+          id: true,
+          notification: {
+            select: {
+              title: true,
+              message: true,
+              category: true,
+              createdAt: true,
+            },
+          },
+        },
         orderBy: { notification: { createdAt: "desc" } },
         take: 5,
       }),
@@ -215,7 +243,14 @@ export async function GET(req: NextRequest) {
         },
         orderBy: { publishedAt: "desc" },
         take: 200,
-      }),
+      }).then((results) =>
+        filterPublishedExamResultsForStudent({
+          institutionId: session.institutionId,
+          semester: student.currentSemester,
+          section: student.currentSection,
+          results,
+        })
+      ),
       // 9. Active hostel allocation (if any) - schema-aware query
       (async () => {
         const caps = await detectHostelSchemaCapabilities(db);
@@ -271,9 +306,14 @@ export async function GET(req: NextRequest) {
           institutionId: session.institutionId,
           subject: { semester: student.currentSemester },
         },
-        include: {
+        select: {
+          id: true,
+          title: true,
+          durationMinutes: true,
+          totalPoints: true,
+          createdAt: true,
           subject: { select: { code: true, name: true } },
-          attempts: { where: { studentId }, select: { id: true, score: true, submittedAt: true } },
+          attempts: { where: { studentId }, select: { id: true, score: true } },
           _count: { select: { questions: true } },
         },
         orderBy: { createdAt: "desc" },
@@ -285,7 +325,13 @@ export async function GET(req: NextRequest) {
           institutionId: session.institutionId,
           subject: { semester: student.currentSemester },
         },
-        include: {
+        select: {
+          id: true,
+          title: true,
+          fileType: true,
+          fileUrl: true,
+          unitNumber: true,
+          uploadedAt: true,
           subject: { select: { code: true, name: true } },
         },
         orderBy: { uploadedAt: "desc" },
@@ -297,7 +343,13 @@ export async function GET(req: NextRequest) {
           studentId,
           institutionId: session.institutionId,
         },
-        include: {
+        select: {
+          id: true,
+          assessmentName: true,
+          maxMarks: true,
+          marksObtained: true,
+          weightage: true,
+          conductedDate: true,
           subject: { select: { code: true, name: true } },
         },
         orderBy: { conductedDate: "desc" },
@@ -332,13 +384,6 @@ export async function GET(req: NextRequest) {
 
     const totalOutstanding = Number(feeSummary?._sum?.outstandingAmount || 0);
     const totalPaid = Number(feeSummary?._sum?.paidAmount || 0);
-
-    const filteredResults = await filterPublishedExamResultsForStudent({
-      institutionId: session.institutionId,
-      semester: student.currentSemester,
-      section: student.currentSection,
-      results: allResults,
-    });
 
     const totalCredits = filteredResults.reduce((sum, r) => sum + r.credits, 0);
     const totalWeightedPoints = filteredResults.reduce((sum, r) => sum + r.gradePoint * r.credits, 0);

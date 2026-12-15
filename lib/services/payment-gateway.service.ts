@@ -784,9 +784,17 @@ export class PaymentGatewayService {
           "description" = EXCLUDED."description",
           "updatedAt" = EXCLUDED."updatedAt"
         WHERE
-          COALESCE("PlatformSetting"."value"->>'status', '') = 'PROCESSING'
-          AND NULLIF("PlatformSetting"."value"->>'leaseExpiresAt', '') IS NOT NULL
-          AND ("PlatformSetting"."value"->>'leaseExpiresAt')::timestamptz <= COALESCE(${nowIso}::timestamptz, NOW())
+          "PlatformSetting"."value"->>'eventId' = EXCLUDED."value"->>'eventId'
+          AND "PlatformSetting"."value"->>'institutionId' = EXCLUDED."value"->>'institutionId'
+          AND "PlatformSetting"."value"->>'provider' = EXCLUDED."value"->>'provider'
+          AND (
+            COALESCE("PlatformSetting"."value"->>'status', '') = 'FAILED'
+            OR (
+              COALESCE("PlatformSetting"."value"->>'status', '') = 'PROCESSING'
+              AND NULLIF("PlatformSetting"."value"->>'leaseExpiresAt', '') IS NOT NULL
+              AND ("PlatformSetting"."value"->>'leaseExpiresAt')::timestamptz <= COALESCE(${nowIso}::timestamptz, NOW())
+            )
+          )
         RETURNING "key", "value"
       `;
 
@@ -889,7 +897,7 @@ export class PaymentGatewayService {
   static async releaseWebhookEvent(
     eventId: string,
     claimToken?: string,
-    options?: { now?: Date }
+    options?: { now?: Date; failureCode?: string }
   ): Promise<ReleaseWebhookEventResult> {
     const normalizedEventId = eventId?.trim();
     const normalizedClaimToken = claimToken?.trim();
@@ -899,10 +907,21 @@ export class PaymentGatewayService {
 
     const key = getWebhookEventKey(normalizedEventId);
     const nowIso = options?.now ? options.now.toISOString() : null;
+    const failureCode = options?.failureCode && /^[A-Z0-9_]{1,64}$/.test(options.failureCode)
+      ? options.failureCode
+      : "PROCESSING_FAILED";
 
     try {
-      const deletedRows = await db.$queryRaw<Array<{ key: string }>>`
-        DELETE FROM "PlatformSetting"
+      const failedRows = await db.$queryRaw<Array<{ key: string }>>`
+        UPDATE "PlatformSetting"
+        SET
+          "value" = ("value" - 'claimToken' - 'leaseExpiresAt') || jsonb_build_object(
+            'status', 'FAILED',
+            'failureCode', ${failureCode}::text,
+            'failedAt', to_char(COALESCE(${nowIso}::timestamptz, NOW()) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+          ),
+          "description" = ${`Failed webhook event ${normalizedEventId}`},
+          "updatedAt" = COALESCE(${nowIso}::timestamptz, NOW())
         WHERE "key" = ${key}
           AND COALESCE("value"->>'status', '') = 'PROCESSING'
           AND "value"->>'claimToken' = ${normalizedClaimToken}
@@ -913,7 +932,7 @@ export class PaymentGatewayService {
         RETURNING "key"
       `;
 
-      return { released: Array.isArray(deletedRows) && deletedRows.length === 1 };
+      return { released: Array.isArray(failedRows) && failedRows.length === 1 };
     } catch {
       // Best-effort cleanup; expired leases can still be reclaimed atomically via DB NOW()
       return { released: false };

@@ -26,6 +26,10 @@ interface HeaderProps {
   onMenuToggle: () => void;
 }
 
+export function getStudentSettingsHref(portalType: HeaderProps["portalType"]): string | null {
+  return portalType === "STUDENT" ? "/student/settings" : null;
+}
+
 export const Header: React.FC<HeaderProps> = ({
   portalType,
   userFullName = "User",
@@ -65,6 +69,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   const effectiveAvatarUrl =
     avatarOverride !== undefined ? avatarOverride : userAvatarUrl;
+  const studentSettingsHref = getStudentSettingsHref(portalType);
 
   const handleLogout = async () => {
     try {
@@ -220,9 +225,9 @@ export const Header: React.FC<HeaderProps> = ({
                 <User className="w-3.5 h-3.5 text-[#38BDF8]" />
                 <span>My Profile</span>
               </Link>
-              {portalType === "STUDENT" && (
+              {studentSettingsHref && (
                 <Link
-                  href="/student/settings"
+                  href={studentSettingsHref}
                   role="menuitem"
                   onClick={() => setIsProfileMenuOpen(false)}
                   className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-white/10 hover:text-white transition-colors"

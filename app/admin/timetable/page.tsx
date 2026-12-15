@@ -12,7 +12,6 @@ import { Alert } from "@/components/ui/alert";
 import {
   Clock,
   Plus,
-  Edit2,
   Trash2,
   Calendar,
   Layers,
@@ -21,9 +20,10 @@ import {
   Users,
   Copy,
   AlertTriangle,
-  BookOpen,
   Settings,
   Check,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import {
   TimetableSlot,
@@ -31,6 +31,10 @@ import {
   PeriodConfig,
   SubjectType,
 } from "@/types/institution";
+import {
+  validatePeriodSchedule,
+  type PeriodScheduleEntry,
+} from "@/lib/timetable/period-schedule";
 
 const DAYS_OF_WEEK: TimetableDayOfWeek[] = [
   "Monday",
@@ -41,8 +45,62 @@ const DAYS_OF_WEEK: TimetableDayOfWeek[] = [
   "Saturday",
 ];
 
+function getWeekStart(date: Date): Date {
+  const start = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const daysSinceMonday = (start.getDay() + 6) % 7;
+  start.setDate(start.getDate() - daysSinceMonday);
+  return start;
+}
+
+function shiftWeek(date: Date, amount: number): Date {
+  const next = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  next.setDate(next.getDate() + amount * 7);
+  return next;
+}
+
+function getWeekEnd(date: Date): Date {
+  const end = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  end.setDate(end.getDate() + 5);
+  return end;
+}
+
+function getBreakLabel(label: string): string {
+  const normalized = label.toLowerCase();
+  if (normalized.includes("tea")) return "Tea";
+  if (normalized.includes("lunch")) return "Lunch";
+  return label;
+}
+
+function formatWeekDate(date: Date): string {
+  return new Intl.DateTimeFormat("en", { month: "short", day: "numeric" }).format(date);
+}
+
+function toPeriodConfig(period: PeriodScheduleEntry): PeriodConfig {
+  return {
+    id: period.id,
+    periodNumber: period.periodNumber,
+    label: period.label,
+    startTime: period.startTime,
+    endTime: period.endTime,
+    type: period.type,
+    durationMinutes: period.durationMinutes,
+    isBreak: period.type === "Break",
+  };
+}
+
+type TimetableFacultyOption = {
+  id: string;
+  userId: string;
+  employeeId: string;
+  fullName: string;
+  departmentName: string;
+  designation: string;
+  status: "Active" | "On Leave";
+  divisionLinked: boolean;
+};
+
 export default function TimetablePage() {
-  const { activeDivisionId } = useDivision();
+  const { activeDivisionId, activeDivision } = useDivision();
   const {
     academicYears,
     activeAcademicYear,
@@ -50,14 +108,8 @@ export default function TimetablePage() {
     classes,
     sections,
     subjects,
-    staff,
     periodConfigs,
-    timetableSlots,
-    addTimetableSlot,
-    updateTimetableSlot,
-    deleteTimetableSlot,
-    clearSectionTimetable,
-    copyDaySchedule,
+    updatePeriodConfigs,
     checkTimetableConflicts,
     getSubjectAllocationStats,
     getAvailableRooms,
@@ -71,10 +123,13 @@ export default function TimetablePage() {
     () => academicYears.find((ay) => ay.id === selectedAYId) || academicYears[0],
     [academicYears, selectedAYId]
   );
-
   const [selectedTermId, setSelectedTermId] = useState<string>(
     currentAY?.terms.find((t) => t.isCurrent)?.id || currentAY?.terms[0]?.id || "term-odd-2026"
   );
+  const resolvedSelectedTermId = useMemo(() => {
+    if (currentAY?.terms.some((term) => term.id === selectedTermId)) return selectedTermId;
+    return currentAY?.terms.find((term) => term.isCurrent)?.id || currentAY?.terms[0]?.id || "";
+  }, [currentAY, selectedTermId]);
 
   // View Mode: "class" | "teacher" | "day"
   const [viewMode, setViewMode] = useState<"class" | "teacher" | "day">("class");
@@ -115,16 +170,11 @@ export default function TimetablePage() {
   );
 
   // Selection state for Teacher View
-  const [selectedTeacherId, setSelectedTeacherId] = useState<string>(
-    staff.find((st) => st.status === "Active")?.id || staff[0]?.id || ""
-  );
-  const activeTeacher = useMemo(
-    () => staff.find((st) => st.id === selectedTeacherId),
-    [staff, selectedTeacherId]
-  );
+  const [selectedTeacherId, setSelectedTeacherId] = useState("");
 
   // Selection state for Day Master View
   const [selectedDay, setSelectedDay] = useState<TimetableDayOfWeek>("Monday");
+  const [weekStart, setWeekStart] = useState(() => getWeekStart(new Date()));
 
   // Slot Modal States
   const [isSlotModalOpen, setIsSlotModalOpen] = useState(false);
@@ -144,9 +194,18 @@ export default function TimetablePage() {
 
   // Period Config Modal
   const [isPeriodModalOpen, setIsPeriodModalOpen] = useState(false);
+  const [periodDraft, setPeriodDraft] = useState<PeriodConfig[]>(periodConfigs);
+  const [isLoadingPeriodSchedule, setIsLoadingPeriodSchedule] = useState(false);
+  const [isSavingPeriodSchedule, setIsSavingPeriodSchedule] = useState(false);
+  const [isPeriodScheduleReady, setIsPeriodScheduleReady] = useState(false);
+  const [periodScheduleError, setPeriodScheduleError] = useState<string | null>(null);
+
+  // Clear Day confirmation/persistence state
+  const [isClearingDay, setIsClearingDay] = useState(false);
 
   // Copy Schedule Modal
   const [isCopyModalOpen, setIsCopyModalOpen] = useState(false);
+  const [isCopyingSchedule, setIsCopyingSchedule] = useState(false);
   const [copySourceDay, setCopySourceDay] = useState<TimetableDayOfWeek>("Monday");
   const [copyTargetDay, setCopyTargetDay] = useState<TimetableDayOfWeek>("Tuesday");
 
@@ -163,121 +222,188 @@ export default function TimetablePage() {
 
   // Live Backend Data Integration
   const [liveTimetableSlots, setLiveTimetableSlots] = useState<TimetableSlot[]>([]);
-  const [liveStaffList, setLiveStaffList] = useState<any[]>([]);
+  const [liveStaffList, setLiveStaffList] = useState<TimetableFacultyOption[]>([]);
   const [liveSubjectsList, setLiveSubjectsList] = useState<any[]>([]);
+  const [isLoadingFaculty, setIsLoadingFaculty] = useState(true);
+  const [facultyError, setFacultyError] = useState<string | null>(null);
   const [loadingLive, setLoadingLive] = useState<boolean>(true);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [isSavingSlot, setIsSavingSlot] = useState<boolean>(false);
 
-  // Fetch live timetable slots, staff, and subjects from Supabase backend APIs
+  // Fetch live timetable slots and subjects from the institution-scoped APIs.
   const fetchLiveTimetableData = useCallback(async () => {
     setLoadingLive(true);
     setLiveError(null);
     try {
-      const divQuery =
-        activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID
-          ? `?divisionId=${encodeURIComponent(activeDivisionId)}`
-          : "";
-      const [slotsRes, staffRes, subjectsRes] = await Promise.all([
-        fetch(`/api/admin/timetable${divQuery}`),
-        fetch("/api/admin/staff"),
+      const timetableParams = new URLSearchParams();
+      if (activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID) {
+        timetableParams.set("divisionId", activeDivisionId);
+      }
+      if (viewMode === "teacher" && selectedTeacherId) {
+        timetableParams.set("teacherId", selectedTeacherId);
+      }
+      if (selectedAYId) timetableParams.set("academicYearId", selectedAYId);
+      if (resolvedSelectedTermId) timetableParams.set("academicTermId", resolvedSelectedTermId);
+      if (viewMode !== "teacher") {
+        if (selectedClassId) timetableParams.set("classId", selectedClassId);
+        if (activeClass?.courseId) timetableParams.set("courseId", activeClass.courseId);
+        if (effectiveSectionId) timetableParams.set("sectionId", effectiveSectionId);
+      }
+      const queryString = timetableParams.toString();
+      const timetableUrl = `/api/admin/timetable${queryString ? `?${queryString}` : ""}`;
+      const [slotsRes, subjectsRes] = await Promise.all([
+        fetch(timetableUrl, { credentials: "include", cache: "no-store" }),
         fetch("/api/admin/academics/subjects"),
       ]);
 
-      if (slotsRes.ok) {
-        const slotsJson = await slotsRes.json();
-        if (slotsJson.success && Array.isArray(slotsJson.data)) {
-          const dayMap: Record<string, TimetableDayOfWeek> = {
-            MONDAY: "Monday",
-            TUESDAY: "Tuesday",
-            WEDNESDAY: "Wednesday",
-            THURSDAY: "Thursday",
-            FRIDAY: "Friday",
-            SATURDAY: "Saturday",
-            SUNDAY: "Sunday" as any,
+      const [slotsJson, subjectsJson] = await Promise.all([
+        slotsRes.json().catch(() => null),
+        subjectsRes.ok ? subjectsRes.json().catch(() => null) : Promise.resolve(null),
+      ]);
+      if (!slotsRes.ok) {
+        const apiError =
+          slotsJson && typeof slotsJson === "object" && typeof slotsJson.error === "string"
+            ? slotsJson.error
+            : null;
+        throw new Error(apiError || `Unable to load timetable (HTTP ${slotsRes.status}).`);
+      }
+      if (!slotsJson.success || !Array.isArray(slotsJson.data)) {
+        throw new Error(`Timetable service returned an invalid response (HTTP ${slotsRes.status}).`);
+      }
+
+      const dayMap: Record<string, TimetableDayOfWeek> = {
+        MONDAY: "Monday",
+        TUESDAY: "Tuesday",
+        WEDNESDAY: "Wednesday",
+        THURSDAY: "Thursday",
+        FRIDAY: "Friday",
+        SATURDAY: "Saturday",
+      };
+
+      const mappedSlots: TimetableSlot[] = slotsJson.data
+        .filter((slot: { dayOfWeek?: string }) => slot.dayOfWeek !== "SUNDAY")
+        .map((s: any) => {
+          const rawDay = (s.dayOfWeek || "MONDAY").toUpperCase();
+          const mappedDay = dayMap[rawDay] || "Monday";
+          const teacherUser = s.teacher?.user;
+          const teacherName = teacherUser
+            ? teacherUser.fullName || teacherUser.name
+            : s.teacher?.employeeId || "Faculty Member";
+
+          return {
+            id: s.id,
+            academicYearId: s.academicYearId || selectedAYId,
+            academicYearName: currentAY?.name || "2026-2027",
+            termId: s.academicTermId || resolvedSelectedTermId,
+            termName: "Current Term",
+            courseId: s.courseId || s.course?.id || selectedCourseId,
+            courseName: s.course?.name || "Academic Program",
+            classId: s.sectionRel?.classId || selectedClassId,
+            className: s.sectionRel?.class?.name || s.course?.name || activeClass?.name || "Class",
+            sectionId: s.sectionId || effectiveSectionId,
+            sectionName: s.sectionRel?.name || (s.section ? `Section ${s.section}` : "Section A"),
+            dayOfWeek: mappedDay,
+            periodNumber: 1,
+            periodConfigId: s.periodConfigId || "p-1",
+            startTime: s.startTime || "09:00",
+            endTime: s.endTime || "09:50",
+            subjectId: s.subjectId,
+            subjectCode: s.subject?.code || "SUB",
+            subjectName: s.subject?.name || "Subject",
+            subjectType: (s.subject?.type === "PRACTICAL_LAB" ? "Practical Lab" : "Core Theory") as SubjectType,
+            teacherId: s.teacherId || "",
+            teacherName,
+            teacherEmployeeId: s.teacher?.employeeId,
+            roomNumber: s.roomNumber || "Main Hall",
+            remarks: s.remarks || undefined,
           };
-
-          const mappedSlots: TimetableSlot[] = slotsJson.data.map((s: any) => {
-            const rawDay = (s.dayOfWeek || "MONDAY").toUpperCase();
-            const mappedDay = dayMap[rawDay] || "Monday";
-            const teacherUser = s.teacher?.user;
-            const teacherName = teacherUser ? (teacherUser.fullName || teacherUser.name) : (s.teacher?.employeeId || "Faculty Member");
-
-            return {
-              id: s.id,
-              academicYearId: selectedAYId,
-              academicYearName: currentAY?.name || "2026-2027",
-              termId: selectedTermId,
-              termName: "Current Term",
-              courseId: s.courseId || s.course?.id || selectedCourseId,
-              courseName: s.course?.name || "Academic Program",
-              classId: s.courseId || selectedClassId,
-              className: s.course?.name || activeClass?.name || "Class",
-              sectionId: s.sectionId || effectiveSectionId,
-              sectionName: s.section ? `Section ${s.section}` : "Section A",
-              dayOfWeek: mappedDay,
-              periodNumber: 1,
-              periodConfigId: s.periodConfigId || "p-1",
-              startTime: s.startTime || "09:00",
-              endTime: s.endTime || "09:50",
-              subjectId: s.subjectId,
-              subjectCode: s.subject?.code || "SUB",
-              subjectName: s.subject?.name || "Subject",
-              subjectType: (s.subject?.type === "PRACTICAL_LAB" ? "Practical Lab" : "Core Theory") as SubjectType,
-              teacherId: s.teacherId || s.staffId || "",
-              teacherName,
-              teacherEmployeeId: s.teacher?.employeeId,
-              roomNumber: s.roomNumber || "Main Hall",
-              remarks: s.remarks || undefined,
-            };
-          });
-          setLiveTimetableSlots(mappedSlots);
-        }
-      }
-
-      if (staffRes.ok) {
-        const staffJson = await staffRes.json();
-        if (staffJson.success && Array.isArray(staffJson.data)) {
-          setLiveStaffList(staffJson.data);
-        }
-      }
-
-      if (subjectsRes.ok) {
-        const subjectsJson = await subjectsRes.json();
-        if (subjectsJson.success && Array.isArray(subjectsJson.data)) {
-          setLiveSubjectsList(subjectsJson.data);
-        }
-      }
+        });
+      setLiveTimetableSlots(mappedSlots);
+      setLiveSubjectsList(subjectsJson.success && Array.isArray(subjectsJson.data) ? subjectsJson.data : []);
     } catch (err: any) {
       console.warn("[TimetablePage] Live timetable fetch notice:", err.message);
       setLiveError(err.message || "Failed to load live timetable data from backend.");
+      setLiveTimetableSlots([]);
+      setLiveSubjectsList([]);
     } finally {
       setLoadingLive(false);
     }
-  }, [selectedAYId, currentAY?.name, selectedTermId, selectedCourseId, selectedClassId, activeClass?.name, effectiveSectionId, activeDivisionId]);
+  }, [selectedAYId, currentAY?.name, resolvedSelectedTermId, selectedCourseId, selectedClassId, activeClass, effectiveSectionId, activeDivisionId, viewMode, selectedTeacherId]);
 
   useEffect(() => {
     fetchLiveTimetableData();
   }, [fetchLiveTimetableData]);
+
+  const fetchLiveFaculty = useCallback(async () => {
+    setIsLoadingFaculty(true);
+    setFacultyError(null);
+    setLiveStaffList([]);
+    setSlotTeacherId("");
+    try {
+      const divisionQuery =
+        activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID
+          ? `?divisionId=${encodeURIComponent(activeDivisionId)}`
+          : "";
+      const response = await fetch(`/api/admin/timetable/faculty${divisionQuery}`, {
+        credentials: "include",
+        cache: "no-store",
+      });
+      const result: unknown = await response.json().catch(() => null);
+      const responseBody = result && typeof result === "object"
+        ? result as { success?: unknown; error?: unknown; data?: unknown }
+        : null;
+      if (!response.ok) {
+        throw new Error(
+          typeof responseBody?.error === "string"
+            ? responseBody.error
+            : `Faculty request failed with HTTP ${response.status}.`
+        );
+      }
+      if (responseBody?.success !== true || !Array.isArray(responseBody.data)) {
+        throw new Error(`Faculty service returned an invalid response (HTTP ${response.status}).`);
+      }
+      const faculty = responseBody.data.filter(
+        (candidate): candidate is TimetableFacultyOption =>
+          !!candidate &&
+          typeof candidate === "object" &&
+          typeof (candidate as TimetableFacultyOption).id === "string" &&
+          typeof (candidate as TimetableFacultyOption).userId === "string" &&
+          typeof (candidate as TimetableFacultyOption).employeeId === "string" &&
+          typeof (candidate as TimetableFacultyOption).fullName === "string" &&
+          typeof (candidate as TimetableFacultyOption).departmentName === "string" &&
+          typeof (candidate as TimetableFacultyOption).divisionLinked === "boolean"
+      );
+      if (faculty.length !== responseBody.data.length) {
+        throw new Error("Faculty service returned an invalid faculty record.");
+      }
+      setLiveStaffList(faculty);
+      setSelectedTeacherId((current) =>
+        faculty.some((teacher) => teacher.id === current) ? current : faculty[0]?.id || ""
+      );
+    } catch (error: unknown) {
+      setLiveStaffList([]);
+      setFacultyError(error instanceof Error ? error.message : "Unable to load faculty.");
+    } finally {
+      setIsLoadingFaculty(false);
+    }
+  }, [activeDivisionId]);
+
+  useEffect(() => {
+    void fetchLiveFaculty();
+  }, [fetchLiveFaculty]);
 
   // Live Timetable Slots from database (strict, no mock fallbacks)
   const effectiveTimetableSlots = useMemo(() => {
     return liveTimetableSlots;
   }, [liveTimetableSlots]);
 
-  // Combined Faculty Roster prioritizing live institutional staff
   const effectiveStaff = useMemo(() => {
-    if (liveStaffList.length > 0) {
-      return liveStaffList.map((s) => ({
-        id: s.teacherProfile?.id || s.id,
-        fullName: s.fullName || s.name || "Faculty Member",
-        employeeId: s.teacherProfile?.employeeId || s.staffEmployeeId || `FAC-${s.id.slice(0, 4)}`,
-        department: s.teacherProfile?.department || s.department || "General",
-        designation: s.teacherProfile?.designation || s.designation || "Faculty",
-      }));
-    }
-    return staff;
-  }, [liveStaffList, staff]);
+    return liveStaffList;
+  }, [liveStaffList]);
+  const resolvedSelectedTeacherId = effectiveStaff.some((teacher) => teacher.id === selectedTeacherId)
+    ? selectedTeacherId
+    : effectiveStaff[0]?.id || "";
+  const activeTeacher = effectiveStaff.find((teacher) => teacher.id === resolvedSelectedTeacherId);
 
   // Combined Curriculum Subjects prioritizing live institutional subjects
   const effectiveSubjects = useMemo(() => {
@@ -301,50 +427,48 @@ export default function TimetablePage() {
   const classSectionSlots = useMemo(() => {
     return effectiveTimetableSlots.filter((slot) => {
       const matchAY = !selectedAYId || slot.academicYearId === selectedAYId;
-      const matchTerm = !selectedTermId || slot.termId === selectedTermId;
+      const matchTerm = !resolvedSelectedTermId || slot.termId === resolvedSelectedTermId;
       const matchClass = slot.classId === selectedClassId;
       const matchSection = slot.sectionId === effectiveSectionId;
       return matchAY && matchTerm && matchClass && matchSection;
     });
-  }, [effectiveTimetableSlots, selectedAYId, selectedTermId, selectedClassId, effectiveSectionId]);
+  }, [effectiveTimetableSlots, selectedAYId, resolvedSelectedTermId, selectedClassId, effectiveSectionId]);
 
   // Filtered Slots for selected Teacher
   const teacherSlots = useMemo(() => {
     return effectiveTimetableSlots.filter((slot) => {
       const matchAY = !selectedAYId || slot.academicYearId === selectedAYId;
-      const matchTerm = !selectedTermId || slot.termId === selectedTermId;
-      const matchTeacher = slot.teacherId === selectedTeacherId;
+      const matchTerm = !resolvedSelectedTermId || slot.termId === resolvedSelectedTermId;
+      const matchTeacher = slot.teacherId === resolvedSelectedTeacherId;
       return matchAY && matchTerm && matchTeacher;
     });
-  }, [effectiveTimetableSlots, selectedAYId, selectedTermId, selectedTeacherId]);
+  }, [effectiveTimetableSlots, selectedAYId, resolvedSelectedTermId, resolvedSelectedTeacherId]);
 
-  // Overall KPI statistics
-  const kpiStats = useMemo(() => {
-    const termSlots = effectiveTimetableSlots.filter((s) => {
-      const matchAY = !selectedAYId || s.academicYearId === selectedAYId;
-      const matchTerm = !selectedTermId || s.termId === selectedTermId;
-      return matchAY && matchTerm;
-    });
-
-    const totalSlots = termSlots.length;
-    const uniqueTeachers = new Set(termSlots.map((s) => s.teacherId)).size;
-    const uniqueRooms = new Set(termSlots.map((s) => s.roomNumber.trim().toLowerCase())).size;
-
-    // Total weekly hours
-    const totalMinutes = termSlots.reduce((acc, slot) => {
-      const [sh, sm] = slot.startTime.split(":").map(Number);
-      const [eh, em] = slot.endTime.split(":").map(Number);
-      return acc + Math.max(0, eh * 60 + em - (sh * 60 + sm));
+  const sectionStats = useMemo(() => {
+    const scheduledTeachers = new Set(
+      classSectionSlots.map((slot) => slot.teacherId).filter(Boolean)
+    ).size;
+    const availablePeriods = DAYS_OF_WEEK.length * periodConfigs.filter((period) => !period.isBreak).length;
+    const freePeriods = Math.max(0, availablePeriods - classSectionSlots.length);
+    const totalMinutes = classSectionSlots.reduce((total, slot) => {
+      const [startHour, startMinute] = slot.startTime.split(":").map(Number);
+      const [endHour, endMinute] = slot.endTime.split(":").map(Number);
+      return total + Math.max(0, endHour * 60 + endMinute - (startHour * 60 + startMinute));
     }, 0);
-    const totalHours = (totalMinutes / 60).toFixed(1);
 
-    return { totalSlots, uniqueTeachers, uniqueRooms, totalHours };
-  }, [effectiveTimetableSlots, selectedAYId, selectedTermId]);
+    return {
+      sessions: classSectionSlots.length,
+      freePeriods,
+      scheduledTeachers,
+      weeklyHours: (totalMinutes / 60).toFixed(1),
+    };
+  }, [classSectionSlots, periodConfigs]);
 
   // Subjects belonging to active class
   const classSubjects = useMemo(() => {
-    return effectiveSubjects.filter((s: any) => !selectedClassId || s.courseId === selectedClassId || !s.courseId);
-  }, [effectiveSubjects, selectedClassId]);
+    const activeCourseId = activeClass?.courseId || selectedCourseId;
+    return effectiveSubjects.filter((s: any) => !activeCourseId || s.courseId === activeCourseId || !s.courseId);
+  }, [effectiveSubjects, activeClass, selectedCourseId]);
 
   // Available room suggestions
   const availableRoomsList = useMemo(() => getAvailableRooms(), [getAvailableRooms]);
@@ -356,7 +480,7 @@ export default function TimetablePage() {
     return checkTimetableConflicts({
       id: editingSlot?.id,
       academicYearId: selectedAYId,
-      termId: selectedTermId,
+      termId: resolvedSelectedTermId,
       dayOfWeek: slotDay,
       startTime: slotStartTime,
       endTime: slotEndTime,
@@ -369,7 +493,7 @@ export default function TimetablePage() {
     isSlotModalOpen,
     editingSlot,
     selectedAYId,
-    selectedTermId,
+    resolvedSelectedTermId,
     slotDay,
     slotStartTime,
     slotEndTime,
@@ -472,18 +596,24 @@ export default function TimetablePage() {
 
     try {
       const res = await fetch("/api/admin/timetable", {
-        method: "POST",
+        method: editingSlot ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          sectionId: effectiveSectionId || "A",
+          ...(editingSlot ? { id: editingSlot.id } : {}),
+          academicYearId: selectedAYId,
+          academicTermId: resolvedSelectedTermId,
+          sectionId: effectiveSectionId || undefined,
           section: activeSection?.name || "A",
           subjectId: slotSubjectId,
           teacherId: slotTeacherId,
+          periodConfigId: slotPeriodConfigId,
           dayOfWeek: normDay,
           startTime: slotStartTime,
           endTime: slotEndTime,
           roomNumber: slotRoomNumber.trim(),
+          remarks: slotRemarks.trim(),
           courseId: activeClass?.courseId || selectedCourseId,
+          semester: activeClass?.semester,
         }),
       });
 
@@ -492,7 +622,12 @@ export default function TimetablePage() {
         throw new Error(data.error || "Failed to schedule slot.");
       }
 
-      showToast("success", `Scheduled slot on ${slotDay} (${slotStartTime}-${slotEndTime}).`);
+      showToast(
+        "success",
+        editingSlot
+          ? `Updated slot on ${slotDay} (${slotStartTime}-${slotEndTime}).`
+          : `Scheduled slot on ${slotDay} (${slotStartTime}-${slotEndTime}).`
+      );
       setIsSlotModalOpen(false);
       await fetchLiveTimetableData();
     } catch (err: any) {
@@ -525,48 +660,200 @@ export default function TimetablePage() {
     }
   };
 
+  const handleOpenPeriodModal = async () => {
+    setIsPeriodModalOpen(true);
+    setIsPeriodScheduleReady(false);
+    setPeriodScheduleError(null);
+    setPeriodDraft(periodConfigs);
+
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(selectedAYId)) {
+      setPeriodScheduleError("Select a saved academic year before loading or saving bell schedule changes.");
+      return;
+    }
+
+    setIsLoadingPeriodSchedule(true);
+    try {
+      const response = await fetch(
+        `/api/admin/timetable/periods?academicYearId=${encodeURIComponent(selectedAYId)}`,
+        { credentials: "include", cache: "no-store" }
+      );
+      const result = await response.json();
+      if (!response.ok || !result.success || !Array.isArray(result.data)) {
+        throw new Error(result.error || "Unable to load the bell schedule.");
+      }
+      setPeriodDraft(result.data.map((period: PeriodScheduleEntry) => toPeriodConfig(period)));
+      setIsPeriodScheduleReady(true);
+    } catch (error: unknown) {
+      setPeriodScheduleError(error instanceof Error ? error.message : "Unable to load the bell schedule.");
+    } finally {
+      setIsLoadingPeriodSchedule(false);
+    }
+  };
+
+  const handleSavePeriodSchedule = async () => {
+    const entries = periodDraft.map((period) => ({
+      ...period,
+      isBreak: period.type === "Break",
+    }));
+    const validation = validatePeriodSchedule(entries);
+    if (!validation.valid) {
+      setPeriodScheduleError(validation.error);
+      return;
+    }
+
+    setIsSavingPeriodSchedule(true);
+    setPeriodScheduleError(null);
+    try {
+      const response = await fetch("/api/admin/timetable/periods", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ academicYearId: selectedAYId, periods: entries }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success || !Array.isArray(result.data)) {
+        throw new Error(result.error || "Unable to save the bell schedule.");
+      }
+      const savedPeriods = result.data.map((period: PeriodScheduleEntry) => toPeriodConfig(period));
+      setPeriodDraft(savedPeriods);
+      updatePeriodConfigs(savedPeriods);
+      setIsPeriodScheduleReady(true);
+      showToast("success", "Bell schedule saved. Existing timetable sessions were not changed.");
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : "Unable to save the bell schedule.";
+      setPeriodScheduleError(message);
+      showToast("error", message);
+    } finally {
+      setIsSavingPeriodSchedule(false);
+    }
+  };
+
   // Clear entire day for section
-  const handleClearDay = (day: TimetableDayOfWeek) => {
+  const handleClearDay = async (day: TimetableDayOfWeek) => {
+    const isUuid = (value: string) =>
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
     if (
-      window.confirm(
-        `Are you sure you want to clear all scheduled slots for ${day} in ${activeClass?.name} (${activeSection?.name})?`
-      )
+      !isUuid(selectedClassId) ||
+      !isUuid(effectiveSectionId) ||
+      !isUuid(selectedAYId) ||
+      (resolvedSelectedTermId !== "" && !isUuid(resolvedSelectedTermId))
     ) {
-      clearSectionTimetable(selectedClassId, effectiveSectionId, day, selectedAYId, selectedTermId);
-      showToast("info", `Cleared all slots for ${day}.`);
+      showToast("error", "Select a saved class, section, academic year and term before clearing a day.");
+      return;
+    }
+
+    const dayDate = new Date(
+      weekStart.getFullYear(),
+      weekStart.getMonth(),
+      weekStart.getDate() + DAYS_OF_WEEK.indexOf(day)
+    );
+    const dateLabel = dayDate.toLocaleDateString(undefined, {
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    });
+    const scopeLabel = `${activeClass?.name || "Selected class"} / ${activeSection?.name || "Selected section"}`;
+    const confirmation = [
+      `Delete timetable sessions for ${scopeLabel}?`,
+      `Day: ${day} (${dateLabel})`,
+      `Academic year: ${currentAY?.name || selectedAYId}`,
+      `Term: ${currentAY?.terms.find((term) => term.id === resolvedSelectedTermId)?.name || "Unspecified"}`,
+      "Only records explicitly assigned to this class, section, day, year and term will be deleted.",
+    ].join("\n");
+    if (!window.confirm(confirmation)) return;
+
+    const params = new URLSearchParams({
+      classId: selectedClassId,
+      sectionId: effectiveSectionId,
+      dayOfWeek: day.toUpperCase(),
+      academicYearId: selectedAYId,
+    });
+    if (resolvedSelectedTermId) params.set("academicTermId", resolvedSelectedTermId);
+    if (activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID) {
+      params.set("divisionId", activeDivisionId);
+    }
+
+    setIsClearingDay(true);
+    try {
+      const response = await fetch(`/api/admin/timetable/clear-day?${params.toString()}`, {
+        method: "DELETE",
+        credentials: "include",
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || "Unable to clear the selected day.");
+      }
+
+      const { deletedCount, retainedUnscopedCount } = result.data;
+      if (retainedUnscopedCount > 0) {
+        showToast(
+          "warning",
+          `Deleted ${deletedCount} saved sessions. ${retainedUnscopedCount} legacy sessions without a complete year/term assignment were retained.`
+        );
+      } else {
+        showToast("info", `Deleted ${deletedCount} session${deletedCount === 1 ? "" : "s"} for ${dateLabel}.`);
+      }
+      await fetchLiveTimetableData();
+    } catch (error: unknown) {
+      showToast("error", error instanceof Error ? error.message : "Unable to clear the selected day.");
+    } finally {
+      setIsClearingDay(false);
     }
   };
 
   // Execute Copy Day Schedule
-  const handleExecuteCopy = () => {
+  const handleExecuteCopy = async () => {
     if (copySourceDay === copyTargetDay) {
       showToast("warning", "Source day and target day must be different.");
       return;
     }
 
-    const res = copyDaySchedule(
-      copySourceDay,
-      copyTargetDay,
-      selectedClassId,
-      effectiveSectionId,
-      selectedAYId,
-      selectedTermId
-    );
+    setIsCopyingSchedule(true);
+    try {
+      const params = new URLSearchParams();
+      if (activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID) {
+        params.set("divisionId", activeDivisionId);
+      }
+      const query = params.toString();
+      const response = await fetch(`/api/admin/timetable${query ? `?${query}` : ""}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({
+          action: "duplicate-day",
+          sourceDay: copySourceDay.toUpperCase(),
+          targetDay: copyTargetDay.toUpperCase(),
+          classId: selectedClassId,
+          sectionId: effectiveSectionId,
+          academicYearId: selectedAYId,
+          academicTermId: resolvedSelectedTermId,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || "Unable to duplicate the schedule.");
+      }
 
-    if (res.copiedCount > 0) {
-      showToast(
-        "success",
-        `Successfully replicated ${res.copiedCount} period slots from ${copySourceDay} to ${copyTargetDay}.${
-          res.conflictCount > 0 ? ` (${res.conflictCount} slots skipped due to venue or faculty conflicts)` : ""
-        }`
-      );
-    } else if (res.conflictCount > 0) {
-      showToast("error", `Could not copy schedule: All ${res.conflictCount} slots encountered teacher/venue conflicts.`);
-    } else {
-      showToast("warning", `No slots found on ${copySourceDay} to copy.`);
+      const { copiedCount, conflictCount } = result.data;
+      if (copiedCount > 0) {
+        showToast(
+          "success",
+          `Copied ${copiedCount} periods from ${copySourceDay} to ${copyTargetDay}.${
+            conflictCount > 0 ? ` ${conflictCount} periods were skipped because of conflicts.` : ""
+          }`
+        );
+      } else if (conflictCount > 0) {
+        showToast("warning", `All ${conflictCount} periods were skipped because of scheduling conflicts.`);
+      } else {
+        showToast("warning", `No periods were scheduled on ${copySourceDay}.`);
+      }
+      setIsCopyModalOpen(false);
+      await fetchLiveTimetableData();
+    } catch (error: unknown) {
+      showToast("error", error instanceof Error ? error.message : "Unable to duplicate the schedule.");
+    } finally {
+      setIsCopyingSchedule(false);
     }
-
-    setIsCopyModalOpen(false);
   };
 
   return (
@@ -606,7 +893,7 @@ export default function TimetablePage() {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => setIsPeriodModalOpen(true)}
+            onClick={() => void handleOpenPeriodModal()}
             className="gap-1.5 text-slate-700 hover:text-slate-900 border-slate-300"
           >
             <Settings className="h-4 w-4 text-slate-500" />
@@ -624,28 +911,20 @@ export default function TimetablePage() {
             Duplicate Day Schedule
           </Button>
 
-          <Button
-            onClick={() => handleOpenAddSlot()}
-            disabled={!effectiveSectionId}
-            className="gap-2 bg-[#F5A000] hover:bg-[#F5A000]/90 text-white shadow-sm"
-          >
-            <Plus className="h-4 w-4" />
-            Schedule Period Slot
-          </Button>
         </div>
       </div>
 
       {/* Top Academic Year, Term & View Mode Controls Bar */}
       <Card className="border-slate-200 shadow-sm bg-white">
-        <CardContent className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-3">
+        <CardContent className="p-4 space-y-3">
+          <div className="flex flex-wrap items-end gap-3">
             {/* Academic Year Selector */}
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-600">Academic Year:</span>
+            <div className="min-w-[170px]">
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Academic Year</label>
               <select
                 value={selectedAYId}
                 onChange={(e) => setSelectedAYId(e.target.value)}
-                className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#F5A000]"
+                className="w-full text-xs font-semibold bg-white border border-slate-200 rounded-lg px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#F5A000]/40"
               >
                 {academicYears.map((ay) => (
                   <option key={ay.id} value={ay.id}>
@@ -655,13 +934,22 @@ export default function TimetablePage() {
               </select>
             </div>
 
+            <div className="min-w-[140px]">
+              <span className="block text-[11px] font-semibold text-slate-500 mb-1">Division</span>
+              <div className="flex h-[34px] items-center rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-700">
+                {activeDivisionId === ALL_DIVISIONS_ID
+                  ? "All divisions"
+                  : activeDivision?.name || "Division"}
+              </div>
+            </div>
+
             {/* Academic Term Selector */}
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-slate-600">Term / Sem:</span>
+            <div className="min-w-[150px]">
+              <label className="block text-[11px] font-semibold text-slate-500 mb-1">Term</label>
               <select
-                value={selectedTermId}
+                value={resolvedSelectedTermId}
                 onChange={(e) => setSelectedTermId(e.target.value)}
-                className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#F5A000]"
+                className="w-full text-xs font-semibold bg-white border border-slate-200 rounded-lg px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#F5A000]/40"
               >
                 {currentAY?.terms.map((t) => (
                   <option key={t.id} value={t.id}>
@@ -670,15 +958,62 @@ export default function TimetablePage() {
                 ))}
               </select>
             </div>
+
+            <div className="flex items-end gap-1">
+              <div className="mr-1">
+                <span className="block text-[11px] font-semibold text-slate-500 mb-1">Week</span>
+                <div className="flex h-[34px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-2">
+                  <button
+                    type="button"
+                    onClick={() => setWeekStart((current) => shiftWeek(current, -1))}
+                    className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                    aria-label="Previous week"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <span className="whitespace-nowrap text-xs font-semibold text-slate-700">
+                    {formatWeekDate(weekStart)}
+                    {" – "}
+                    {formatWeekDate(getWeekEnd(weekStart))}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setWeekStart((current) => shiftWeek(current, 1))}
+                    className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                    aria-label="Next week"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setWeekStart(getWeekStart(new Date()))}
+                className="h-[34px] text-xs"
+              >
+                This week
+              </Button>
+            </div>
+
+            <Button
+              onClick={() => handleOpenAddSlot()}
+              disabled={!effectiveSectionId}
+              className="ml-auto h-[34px] gap-2 bg-[#123B5A] hover:bg-[#0D2F49] text-white shadow-sm"
+            >
+              <Plus className="h-4 w-4" />
+              Add Schedule
+            </Button>
           </div>
 
           {/* View Mode Tabs */}
-          <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl self-start lg:self-center">
+          <div className="flex flex-wrap items-center gap-1 border-t border-slate-100 pt-3">
             <button
               onClick={() => setViewMode("class")}
               className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
                 viewMode === "class"
-                  ? "bg-white text-[#123B5A] shadow-xs"
+                  ? "bg-[#123B5A] text-white shadow-sm"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
@@ -689,7 +1024,7 @@ export default function TimetablePage() {
               onClick={() => setViewMode("teacher")}
               className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
                 viewMode === "teacher"
-                  ? "bg-white text-[#123B5A] shadow-xs"
+                  ? "bg-[#123B5A] text-white shadow-sm"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
@@ -700,7 +1035,7 @@ export default function TimetablePage() {
               onClick={() => setViewMode("day")}
               className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
                 viewMode === "day"
-                  ? "bg-white text-[#123B5A] shadow-xs"
+                  ? "bg-[#123B5A] text-white shadow-sm"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
@@ -710,69 +1045,6 @@ export default function TimetablePage() {
           </div>
         </CardContent>
       </Card>
-
-      {/* KPI Overview Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="border-slate-200 shadow-sm bg-white hover:border-slate-300 transition-colors">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-                Scheduled Periods
-              </p>
-              <h3 className="text-2xl font-bold text-slate-900 mt-1">{kpiStats.totalSlots}</h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">Active term sessions</p>
-            </div>
-            <div className="h-11 w-11 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
-              <Clock className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-slate-200 shadow-sm bg-white hover:border-slate-300 transition-colors">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-                Weekly Teaching Hours
-              </p>
-              <h3 className="text-2xl font-bold text-teal-600 mt-1">{kpiStats.totalHours} hrs</h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">Contact hours scheduled</p>
-            </div>
-            <div className="h-11 w-11 rounded-xl bg-teal-50 text-teal-600 flex items-center justify-center">
-              <BookOpen className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-slate-200 shadow-sm bg-white hover:border-slate-300 transition-colors">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-                Teaching Faculty
-              </p>
-              <h3 className="text-2xl font-bold text-indigo-600 mt-1">{kpiStats.uniqueTeachers}</h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">Assigned to timetables</p>
-            </div>
-            <div className="h-11 w-11 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-              <Users className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-slate-200 shadow-sm bg-white hover:border-slate-300 transition-colors">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-                Venues & Labs Utilized
-              </p>
-              <h3 className="text-2xl font-bold text-amber-600 mt-1">{kpiStats.uniqueRooms}</h3>
-              <p className="text-[11px] text-slate-500 mt-0.5">Assigned classrooms & labs</p>
-            </div>
-            <div className="h-11 w-11 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
-              <Building className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
 
       {/* =========================================================================
           VIEW 1: CLASS & SECTION WEEKLY GRID
@@ -866,7 +1138,7 @@ export default function TimetablePage() {
                         selectedClassId,
                         effectiveSectionId,
                         selectedAYId,
-                        selectedTermId
+                        resolvedSelectedTermId
                       );
 
                       return (
@@ -893,68 +1165,159 @@ export default function TimetablePage() {
             </CardContent>
           </Card>
 
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {[
+              {
+                label: "Total sessions",
+                value: sectionStats.sessions,
+                detail: `${sectionStats.weeklyHours} teaching hours this week`,
+                icon: Clock,
+                tone: "text-blue-700 bg-blue-50",
+              },
+              {
+                label: "Free periods",
+                value: sectionStats.freePeriods,
+                detail: "Across Monday–Saturday",
+                icon: Calendar,
+                tone: "text-amber-700 bg-amber-50",
+              },
+              {
+                label: "Scheduled teachers",
+                value: sectionStats.scheduledTeachers,
+                detail: "Assigned to this section",
+                icon: Users,
+                tone: "text-indigo-700 bg-indigo-50",
+              },
+            ].map((metric) => (
+              <Card key={metric.label} className="border-slate-200 bg-white shadow-sm">
+                <CardContent className="flex items-center justify-between p-4">
+                  <div>
+                    <p className="text-xs font-medium text-slate-500">{metric.label}</p>
+                    {loadingLive ? (
+                      <div className="mt-2 h-7 w-14 animate-pulse rounded bg-slate-100" />
+                    ) : (
+                      <p className="mt-1 text-2xl font-semibold tracking-tight text-slate-900">
+                        {liveError ? "—" : metric.value}
+                      </p>
+                    )}
+                    <p className="mt-1 text-[11px] text-slate-500">{metric.detail}</p>
+                  </div>
+                  <div className={`flex h-10 w-10 items-center justify-center rounded-xl ${metric.tone}`}>
+                    <metric.icon className="h-5 w-5" />
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+
           {/* Weekly Timetable Grid Table */}
           <Card className="border-slate-200 shadow-sm bg-white overflow-hidden">
-            <CardHeader className="p-4 border-b border-slate-100 flex flex-row items-center justify-between">
-              <div>
+            <CardHeader className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
                 <CardTitle className="text-base font-semibold text-slate-900 flex items-center gap-2">
-                  <span>Weekly Schedule Matrix: {activeClass?.name} — {activeSection?.name}</span>
+                  <span className="truncate">Weekly timetable: {activeClass?.name} — {activeSection?.name}</span>
                   <Badge variant="teal">
                     {classSectionSlots.length} sessions active
                   </Badge>
                 </CardTitle>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Click on any empty cell to schedule a period; click on existing session to modify.
+                  Recurring weekly template · Select an open period to add a session or a card to edit.
                 </p>
               </div>
 
-              <div className="text-xs text-slate-400">
-                Term: {currentAY?.terms.find((t) => t.id === selectedTermId)?.name}
+              <div className="shrink-0 text-xs text-slate-500">
+                {currentAY?.terms.find((t) => t.id === resolvedSelectedTermId)?.name || "Selected term"}
               </div>
             </CardHeader>
 
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
+            {!loadingLive && !liveError && effectiveSectionId && classSectionSlots.length === 0 && (
+              <div className="mx-4 mt-4 flex flex-col gap-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/80 p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-sm font-semibold text-slate-800">No sessions scheduled for this section yet</p>
+                  <p className="mt-1 text-xs text-slate-500">Start by adding a session, or choose an open period in the grid.</p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => handleOpenAddSlot()}
+                  className="gap-1.5 bg-[#123B5A] text-white hover:bg-[#0D2F49]"
+                >
+                  <Plus className="h-4 w-4" />
+                  Add first session
+                </Button>
+              </div>
+            )}
+
+            {loadingLive ? (
+              <div className="space-y-3 p-4" role="status" aria-label="Loading timetable">
+                <div className="h-9 animate-pulse rounded-lg bg-slate-100" />
+                {DAYS_OF_WEEK.map((day) => (
+                  <div key={day} className="grid grid-cols-4 gap-2">
+                    <div className="h-20 animate-pulse rounded-lg bg-slate-100" />
+                    <div className="h-20 animate-pulse rounded-lg bg-slate-50" />
+                    <div className="h-20 animate-pulse rounded-lg bg-slate-100" />
+                    <div className="h-20 animate-pulse rounded-lg bg-slate-50" />
+                  </div>
+                ))}
+              </div>
+            ) : liveError ? (
+              <div className="m-4 flex flex-col gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 sm:flex-row sm:items-center sm:justify-between" role="alert">
+                <p className="text-sm text-rose-800">{liveError}</p>
+                <Button type="button" size="sm" variant="outline" onClick={() => void fetchLiveTimetableData()}>
+                  Retry
+                </Button>
+              </div>
+            ) : !effectiveSectionId ? (
+              <div className="p-10 text-center">
+                <p className="text-sm font-semibold text-slate-700">Select a section to view its timetable</p>
+                <p className="mt-1 text-xs text-slate-500">Choose a course, class and section above.</p>
+              </div>
+            ) : (
+            <div className="max-w-full overflow-x-auto overscroll-x-contain">
+              <table className="w-full min-w-[1120px] table-fixed border-collapse text-left text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200">
-                    <th className="p-3 font-bold text-slate-700 w-28 text-center border-r border-slate-200 uppercase tracking-wider text-[11px]">
+                    <th className="w-[88px] border-r border-slate-200 p-2 text-center text-[10px] font-bold uppercase tracking-wider text-slate-700">
                       Day / Period
                     </th>
                     {periodConfigs.map((p) => (
                       <th
                         key={p.id}
-                        className={`p-2.5 font-semibold text-center border-r border-slate-200 ${
-                          p.isBreak ? "bg-amber-50/70 text-amber-900 w-24" : "text-slate-800 min-w-[150px]"
+                        className={`border-r border-slate-200 px-2 py-2 text-center font-semibold ${
+                          p.isBreak ? "w-9 bg-amber-50 text-amber-900" : "w-[132px] text-slate-800"
                         }`}
                       >
-                        <div className="font-bold">{p.label}</div>
-                        <div className="text-[10px] text-slate-500 font-mono mt-0.5">
+                        <div className="font-bold" title={p.label}>{p.isBreak ? getBreakLabel(p.label) : p.label}</div>
+                        <div className="mt-0.5 font-mono text-[9px] text-slate-500">
                           {p.startTime} - {p.endTime}
                         </div>
                         {p.isBreak && (
-                          <span className="inline-block mt-0.5 text-[9px] uppercase tracking-wider font-bold text-amber-700 bg-amber-100/60 px-1.5 rounded">
+                          <span className="mt-1 inline-block rounded bg-amber-100 px-1 text-[8px] font-bold uppercase tracking-wider text-amber-700">
                             Break
                           </span>
                         )}
                       </th>
                     ))}
-                    <th className="p-3 text-center text-slate-600 font-semibold w-20">
-                      Actions
+                    <th className="w-12 p-2 text-center text-[10px] font-semibold text-slate-500">
+                      Clear
                     </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
-                  {DAYS_OF_WEEK.map((day) => {
+                  {DAYS_OF_WEEK.map((day, dayIndex) => {
                     const daySlots = classSectionSlots.filter((s) => s.dayOfWeek === day);
+                    const dayDate = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + dayIndex);
 
                     return (
-                      <tr key={day} className="hover:bg-slate-50/40 transition-colors">
+                      <tr key={day} className="transition-colors hover:bg-slate-50/40">
                         {/* Day Column */}
-                        <td className="p-3 font-bold text-slate-900 text-center bg-slate-50/60 border-r border-slate-200">
-                          <div className="text-sm font-bold text-[#123B5A]">{day.slice(0, 3)}</div>
-                          <div className="text-[10px] font-normal text-slate-500">{day}</div>
-                          <span className="inline-block mt-1 text-[10px] text-slate-500 font-mono">
-                            {daySlots.length} slots
+                        <td className="border-r border-slate-200 bg-slate-50/70 px-2 py-2 text-center">
+                          <div className="text-xs font-bold text-[#123B5A]">{day.slice(0, 3)}</div>
+                          <div className="mt-0.5 text-[10px] font-medium text-slate-500">
+                            {formatWeekDate(dayDate)}
+                          </div>
+                          <span className="mt-1 inline-block rounded-full bg-white px-1.5 py-0.5 text-[9px] font-medium text-slate-500">
+                            {daySlots.length}
                           </span>
                         </td>
 
@@ -964,13 +1327,13 @@ export default function TimetablePage() {
                             return (
                               <td
                                 key={p.id}
-                                className="p-2 text-center bg-amber-50/30 border-r border-slate-200 align-middle"
+                                className="w-9 border-r border-slate-200 bg-amber-50/60 p-0 text-center align-middle"
                               >
                                 <div
-                                  className="text-[10px] font-semibold text-amber-700/80 inline-block uppercase tracking-wider select-none [writing-mode:vertical-rl]"
+                                  className="mx-auto select-none text-[9px] font-semibold uppercase tracking-wider text-amber-700/80 [writing-mode:vertical-rl]"
                                   style={{ writingMode: "vertical-rl" }}
                                 >
-                                  {p.label}
+                                  {getBreakLabel(p.label)}
                                 </div>
                               </td>
                             );
@@ -988,79 +1351,73 @@ export default function TimetablePage() {
                           return (
                             <td
                               key={p.id}
-                              className="p-1.5 border-r border-slate-200 align-top h-24"
+                              className="h-[116px] border-r border-slate-200 p-1 align-top"
                             >
                               {slot ? (
-                                <div className="h-full rounded-lg border border-slate-200 p-2 bg-white shadow-2xs hover:shadow-sm hover:border-[#123B5A] transition-all flex flex-col justify-between group">
-                                  <div>
-                                    <div className="flex items-center justify-between gap-1 mb-1">
-                                      <span className="font-mono font-bold text-[#123B5A] text-xs">
-                                        {slot.subjectCode}
-                                      </span>
-                                      <span
-                                        className={`px-1.5 py-0.2 rounded text-[9px] font-semibold ${
+                                <div
+                                  className="relative h-full"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditSlot(slot)}
+                                    className="group flex h-full w-full flex-col justify-between rounded-lg border border-slate-200 bg-white p-2 text-left shadow-sm transition hover:border-blue-300 hover:bg-blue-50/30 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                                    aria-label={`Edit ${slot.subjectName}, ${activeClass?.name} ${activeSection?.name}, ${slot.teacherName}, room ${slot.roomNumber}, ${slot.startTime} to ${slot.endTime}`}
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="flex items-center justify-between gap-1">
+                                        <span className="truncate text-[10px] font-bold text-[#123B5A]">{slot.subjectCode}</span>
+                                        <span className={`shrink-0 rounded px-1 py-0.5 text-[8px] font-semibold ${
                                           slot.subjectType === "Practical / Lab"
                                             ? "bg-purple-100 text-purple-700"
                                             : slot.subjectType === "Department Elective"
-                                            ? "bg-amber-100 text-amber-700"
-                                            : "bg-blue-100 text-blue-700"
-                                        }`}
-                                      >
-                                        {slot.subjectType === "Practical / Lab"
-                                          ? "Lab"
-                                          : slot.subjectType === "Department Elective"
-                                          ? "Elective"
-                                          : "Theory"}
-                                      </span>
+                                              ? "bg-amber-100 text-amber-700"
+                                              : "bg-blue-100 text-blue-700"
+                                        }`}>
+                                          {slot.subjectType === "Practical / Lab" ? "Lab" : slot.subjectType === "Department Elective" ? "Elective" : "Theory"}
+                                        </span>
+                                      </div>
+                                      <p className="mt-1 line-clamp-1 text-[11px] font-semibold leading-tight text-slate-800" title={slot.subjectName}>
+                                        {slot.subjectName}
+                                      </p>
+                                      <p className="mt-1 truncate text-[9px] font-medium text-slate-500">
+                                        {activeClass?.name} · {activeSection?.name}
+                                      </p>
                                     </div>
-                                    <h5
-                                      className="font-medium text-slate-800 text-[11px] line-clamp-1"
-                                      title={slot.subjectName}
-                                    >
-                                      {slot.subjectName}
-                                    </h5>
-                                  </div>
 
-                                  <div className="mt-1.5 pt-1.5 border-t border-slate-100 space-y-0.5 text-[10px] text-slate-500">
-                                    <div className="flex items-center gap-1 text-slate-700 truncate" title={slot.teacherName}>
-                                      <User className="h-2.5 w-2.5 text-slate-400 shrink-0" />
-                                      <span className="truncate">{slot.teacherName}</span>
+                                    <div className="min-w-0 space-y-0.5 border-t border-slate-100 pt-1 pr-5 text-[9px] text-slate-600">
+                                      <div className="flex items-center gap-1 truncate" title={slot.teacherName}>
+                                        <User className="h-2.5 w-2.5 shrink-0 text-slate-400" />
+                                        <span className="truncate">{slot.teacherName}</span>
+                                      </div>
+                                      <div className="flex items-center justify-between gap-1">
+                                        <span className="flex min-w-0 items-center gap-1 truncate" title={slot.roomNumber}>
+                                          <Building className="h-2.5 w-2.5 shrink-0 text-slate-400" />
+                                          <span className="truncate font-mono">{slot.roomNumber}</span>
+                                        </span>
+                                        <span className="shrink-0 font-medium text-blue-700">Edit</span>
+                                      </div>
                                     </div>
-                                    <div className="flex items-center gap-1 text-slate-600 truncate" title={slot.roomNumber}>
-                                      <Building className="h-2.5 w-2.5 text-slate-400 shrink-0" />
-                                      <span className="truncate font-mono">{slot.roomNumber}</span>
-                                    </div>
-                                  </div>
-
-                                  {/* Hover Actions */}
-                                  <div className="mt-1.5 flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                                    <button data-icon-only="true"
-                                      type="button"
-                                      onClick={() => handleOpenEditSlot(slot)}
-                                      className="p-1 text-slate-500 hover:text-blue-600 rounded hover:bg-slate-100"
-                                      title="Edit Session"
-                                    >
-                                      <Edit2 className="h-3 w-3" />
-                                    </button>
-                                    <button data-icon-only="true"
-                                      type="button"
-                                      onClick={() => handleDeleteSlot(slot.id, slot.subjectCode, day)}
-                                      className="p-1 text-slate-400 hover:text-red-600 rounded hover:bg-red-50"
-                                      title="Delete Session"
-                                    >
-                                      <Trash2 className="h-3 w-3" />
-                                    </button>
-                                  </div>
+                                  </button>
+                                  <button
+                                    data-icon-only="true"
+                                    type="button"
+                                    onClick={() => handleDeleteSlot(slot.id, slot.subjectCode, day)}
+                                    className="absolute bottom-1 right-1 rounded p-1 text-slate-400 transition hover:bg-red-50 hover:text-red-600"
+                                    title="Delete Session"
+                                    aria-label={`Delete ${slot.subjectName} on ${day}`}
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
                                 </div>
                               ) : (
                                 <button
                                   type="button"
                                   onClick={() => handleOpenAddSlot(day, p)}
-                                  className="w-full h-full min-h-[70px] rounded-lg border border-dashed border-slate-200 hover:border-[#123B5A] hover:bg-blue-50/40 text-slate-400 hover:text-[#123B5A] flex flex-col items-center justify-center gap-1 transition-all group"
+                                  className="group flex h-full min-h-[108px] w-full flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-slate-200 text-slate-400 transition hover:border-blue-300 hover:bg-blue-50/60 hover:text-[#123B5A]"
                                   title={`Schedule period for ${day} ${p.label}`}
                                 >
-                                  <Plus className="h-3.5 w-3.5 group-hover:scale-110 transition-transform" />
-                                  <span className="text-[10px] font-medium">Assign</span>
+                                  <Plus className="h-4 w-4 transition-transform group-hover:scale-110" />
+                                  <span className="rounded-md bg-white px-2 py-1 text-[10px] font-semibold shadow-sm">+ Add</span>
                                 </button>
                               )}
                             </td>
@@ -1072,8 +1429,8 @@ export default function TimetablePage() {
                           <button data-icon-only="true"
                             type="button"
                             onClick={() => handleClearDay(day)}
-                            disabled={daySlots.length === 0}
-                            className={`p-1.5 rounded transition-colors text-xs ${
+                            disabled={daySlots.length === 0 || isClearingDay}
+                            className={`rounded p-1.5 text-xs transition-colors ${
                               daySlots.length > 0
                                 ? "text-slate-400 hover:text-red-600 hover:bg-red-50"
                                 : "text-slate-200 cursor-not-allowed"
@@ -1089,6 +1446,7 @@ export default function TimetablePage() {
                 </tbody>
               </table>
             </div>
+            )}
           </Card>
         </div>
       )}
@@ -1105,16 +1463,46 @@ export default function TimetablePage() {
                   Select Faculty Member
                 </label>
                 <select
-                  value={selectedTeacherId}
+                  value={resolvedSelectedTeacherId}
                   onChange={(e) => setSelectedTeacherId(e.target.value)}
-                  className="w-full text-xs font-medium bg-slate-50 border border-slate-200 rounded-md p-2.5 text-slate-800 focus:outline-none focus:ring-1 focus:ring-[#F5A000]"
+                  disabled={isLoadingFaculty || effectiveStaff.length === 0}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-800 shadow-sm transition focus:border-[#123B5A] focus:outline-none focus:ring-2 focus:ring-[#123B5A]/15 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400"
                 >
-                  {staff.map((st) => (
+                  {isLoadingFaculty && <option value="">Loading faculty…</option>}
+                  {!isLoadingFaculty && effectiveStaff.length === 0 && (
+                    <option value="">
+                      {facultyError ? "Faculty could not be loaded" : "No active faculty available"}
+                    </option>
+                  )}
+                  {effectiveStaff.map((st) => (
                     <option key={st.id} value={st.id}>
-                      {st.fullName} ({st.employeeId}) — {st.designation} ({st.status})
+                      {st.fullName} · {st.employeeId} · {st.departmentName}
+                      {!st.divisionLinked ? " · Division link needed" : ""}
                     </option>
                   ))}
                 </select>
+                {facultyError && (
+                  <div className="mt-2 flex items-center justify-between gap-3 text-xs text-rose-700" role="alert">
+                    <span>{facultyError}</span>
+                    <button
+                      type="button"
+                      onClick={() => void fetchLiveFaculty()}
+                      className="shrink-0 font-semibold underline underline-offset-2"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+                {!isLoadingFaculty && !facultyError && effectiveStaff.length === 0 && (
+                  <p className="mt-2 text-xs text-slate-500">
+                    No active faculty profiles are assigned to this division.
+                  </p>
+                )}
+                {activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID && (
+                  <p className="mt-2 text-xs leading-relaxed text-slate-500">
+                    Institution-wide admins may see unlinked faculty marked in the list. They are not assigned automatically; ask an authorized administrator to review the department/division mapping. Division-scoped users only see faculty linked to their authorized division.
+                  </p>
+                )}
               </div>
 
               {activeTeacher && (
@@ -1154,6 +1542,49 @@ export default function TimetablePage() {
               </span>
             </CardHeader>
 
+            {isLoadingFaculty || loadingLive ? (
+              <div className="space-y-3 p-5" role="status" aria-label="Loading faculty schedule">
+                <div className="h-8 animate-pulse rounded bg-slate-100" />
+                <div className="h-24 animate-pulse rounded bg-slate-100" />
+                <div className="h-24 animate-pulse rounded bg-slate-100" />
+              </div>
+            ) : facultyError || liveError ? (
+              <div className="p-8 text-center" role="alert">
+                <p className="text-sm font-semibold text-slate-700">
+                  {facultyError ? "Faculty list could not be loaded." : "Faculty schedule could not be loaded."}
+                </p>
+                <p className="mt-1 text-xs text-rose-700">{facultyError || liveError}</p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="mt-3"
+                  onClick={() => {
+                    if (facultyError) void fetchLiveFaculty();
+                    if (liveError) void fetchLiveTimetableData();
+                  }}
+                >
+                  Retry
+                </Button>
+              </div>
+            ) : !activeTeacher ? (
+              <div className="p-8 text-center" role="status">
+                <p className="text-sm font-semibold text-slate-700">
+                  {facultyError ? "Faculty schedule is unavailable." : "No faculty schedule to display."}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {facultyError || "Choose a division with active faculty profiles to view teaching periods."}
+                </p>
+              </div>
+            ) : teacherSlots.length === 0 ? (
+              <div className="p-8 text-center" role="status">
+                <p className="text-sm font-semibold text-slate-700">
+                  No timetable sessions are scheduled for {activeTeacher.fullName}.
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  There are no sessions for the selected academic year and term.
+                </p>
+              </div>
+            ) : (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
@@ -1233,6 +1664,7 @@ export default function TimetablePage() {
                 </tbody>
               </table>
             </div>
+            )}
           </Card>
         </div>
       )}
@@ -1307,7 +1739,7 @@ export default function TimetablePage() {
                         s.sectionId === sec.id &&
                         s.dayOfWeek === selectedDay &&
                         (!selectedAYId || s.academicYearId === selectedAYId) &&
-                        (!selectedTermId || s.termId === selectedTermId)
+                        (!resolvedSelectedTermId || s.termId === resolvedSelectedTermId)
                     );
 
                     return (
@@ -1376,7 +1808,7 @@ export default function TimetablePage() {
                 Target: {activeClass?.name} — {activeSection?.name}
               </span>
               <span className="text-blue-700 text-[11px]">
-                Term: {currentAY?.terms.find((t) => t.id === selectedTermId)?.name}
+                Term: {currentAY?.terms.find((t) => t.id === resolvedSelectedTermId)?.name}
               </span>
             </div>
             <Badge variant="teal">{slotDay}</Badge>
@@ -1466,7 +1898,7 @@ export default function TimetablePage() {
                   selectedClassId,
                   effectiveSectionId,
                   selectedAYId,
-                  selectedTermId
+                  resolvedSelectedTermId
                 );
                 return (
                   <option key={sub.id} value={sub.id}>
@@ -1486,15 +1918,40 @@ export default function TimetablePage() {
               <select
                 value={slotTeacherId}
                 onChange={(e) => setSlotTeacherId(e.target.value)}
+                disabled={isLoadingFaculty || effectiveStaff.length === 0}
                 className="w-full text-xs font-medium bg-white border border-slate-300 rounded-md p-2.5 focus:outline-none focus:ring-1 focus:ring-[#F5A000]"
               >
-                <option value="">-- Select Instructor --</option>
-                {effectiveStaff.map((st: any) => (
+                <option value="">
+                  {isLoadingFaculty
+                    ? "Loading faculty..."
+                    : effectiveStaff.length === 0
+                    ? "No active faculty available"
+                    : "-- Select Instructor --"}
+                </option>
+                {effectiveStaff.map((st) => (
                   <option key={st.id} value={st.id}>
-                    {st.fullName} ({st.employeeId || st.staffEmployeeId || "FAC"}) {st.status === "On Leave" ? "• On Leave" : ""}
+                    {st.fullName} ({st.employeeId}) {st.status === "On Leave" ? "• On Leave" : ""}
+                    {!st.divisionLinked ? " · Division link needed" : ""}
                   </option>
                 ))}
               </select>
+              {facultyError && (
+                <p className="mt-1 text-xs text-rose-700" role="alert">
+                  {facultyError}{" "}
+                  <button
+                    type="button"
+                    onClick={() => void fetchLiveFaculty()}
+                    className="font-semibold underline underline-offset-2"
+                  >
+                    Retry
+                  </button>
+                </p>
+              )}
+              {activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID && (
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                  Unlinked faculty may appear as &quot;Division link needed&quot; for institution-wide admins; assigning a session does not create a division link. Ask an authorized administrator to review the mapping.
+                </p>
+              )}
             </div>
 
             {/* Room / Venue Selector */}
@@ -1562,10 +2019,10 @@ export default function TimetablePage() {
             </Button>
             <Button
               type="submit"
-              disabled={!currentFormConflicts.canProceed}
+              disabled={!currentFormConflicts.canProceed || isSavingSlot}
               className="bg-[#F5A000] hover:bg-[#F5A000]/90 text-white"
             >
-              {editingSlot ? "Update Session" : "Confirm & Schedule"}
+              {isSavingSlot ? "Saving..." : editingSlot ? "Update Session" : "Confirm & Schedule"}
             </Button>
           </div>
         </form>
@@ -1582,52 +2039,138 @@ export default function TimetablePage() {
       >
         <div className="space-y-4">
           <p className="text-xs text-slate-600 leading-relaxed">
-            Standard institutional period timings applied across degrees and cohort sections. Timetables dynamically check start and end time boundaries.
+            Edit the periods and break windows for academic year {currentAY?.name || selectedAYId}. Saving changes the bell schedule only; existing timetable sessions are not rewritten.
           </p>
 
-          <div className="border border-slate-200 rounded-lg overflow-hidden">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead className="bg-slate-50 border-b border-slate-200">
-                <tr>
-                  <th className="p-2.5 font-bold text-slate-700">Period</th>
-                  <th className="p-2.5 font-bold text-slate-700">Label</th>
-                  <th className="p-2.5 font-bold text-slate-700">Start Time</th>
-                  <th className="p-2.5 font-bold text-slate-700">End Time</th>
-                  <th className="p-2.5 font-bold text-slate-700 text-center">Type</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {periodConfigs.map((p) => (
-                  <tr key={p.id} className={p.isBreak ? "bg-amber-50/40" : ""}>
-                    <td className="p-2.5 font-mono font-bold text-[#123B5A]">
-                      {p.isBreak ? "Break" : `P-${p.periodNumber}`}
-                    </td>
-                    <td className="p-2.5 font-medium text-slate-800">{p.label}</td>
-                    <td className="p-2.5 font-mono text-slate-600">{p.startTime}</td>
-                    <td className="p-2.5 font-mono text-slate-600">{p.endTime}</td>
-                    <td className="p-2.5 text-center">
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                          p.isBreak
-                            ? "bg-amber-100 text-amber-800"
-                            : "bg-blue-50 text-blue-800"
-                        }`}
-                      >
-                        {p.type}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          {periodScheduleError && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800" role="alert">
+              <div className="flex items-center justify-between gap-3">
+                <span>{periodScheduleError}</span>
+                {!isPeriodScheduleReady && (
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenPeriodModal()}
+                    className="shrink-0 font-semibold underline underline-offset-2"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
-          <div className="flex items-center justify-end pt-3 border-t border-slate-200">
-            <Button
-              variant="outline"
-              onClick={() => setIsPeriodModalOpen(false)}
-            >
+          {isLoadingPeriodSchedule ? (
+            <div className="space-y-2" role="status" aria-label="Loading bell schedule">
+              {[1, 2, 3, 4].map((row) => (
+                <div key={row} className="h-11 animate-pulse rounded bg-slate-100" />
+              ))}
+            </div>
+          ) : periodDraft.length === 0 ? (
+            <p className="rounded-lg border border-slate-200 bg-slate-50 p-5 text-center text-sm text-slate-600">
+              No periods are configured for this academic year.
+            </p>
+          ) : (
+            <div className="max-h-[55vh] overflow-auto rounded-lg border border-slate-200">
+              <table className="w-full min-w-[680px] border-collapse text-left text-xs">
+                <thead className="sticky top-0 border-b border-slate-200 bg-slate-50">
+                  <tr>
+                    <th className="p-2.5 font-bold text-slate-700">Period</th>
+                    <th className="p-2.5 font-bold text-slate-700">Label</th>
+                    <th className="p-2.5 font-bold text-slate-700">Start</th>
+                    <th className="p-2.5 font-bold text-slate-700">End</th>
+                    <th className="p-2.5 font-bold text-slate-700">Type</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {periodDraft.map((period) => (
+                    <tr key={period.id} className={period.type === "Break" ? "bg-amber-50/40" : ""}>
+                      <td className="p-2.5 font-mono font-bold text-[#123B5A]">
+                        {period.type === "Break" ? "Break" : `P-${period.periodNumber}`}
+                      </td>
+                      <td className="p-2">
+                        <Input
+                          aria-label={`${period.label} label`}
+                          value={period.label}
+                          onChange={(event) =>
+                            setPeriodDraft((current) =>
+                              current.map((item) =>
+                                item.id === period.id ? { ...item, label: event.target.value } : item
+                              )
+                            )
+                          }
+                        />
+                      </td>
+                      <td className="p-2">
+                        <Input
+                          aria-label={`${period.label} start time`}
+                          type="time"
+                          value={period.startTime}
+                          onChange={(event) =>
+                            setPeriodDraft((current) =>
+                              current.map((item) =>
+                                item.id === period.id ? { ...item, startTime: event.target.value } : item
+                              )
+                            )
+                          }
+                        />
+                      </td>
+                      <td className="p-2">
+                        <Input
+                          aria-label={`${period.label} end time`}
+                          type="time"
+                          value={period.endTime}
+                          onChange={(event) =>
+                            setPeriodDraft((current) =>
+                              current.map((item) =>
+                                item.id === period.id ? { ...item, endTime: event.target.value } : item
+                              )
+                            )
+                          }
+                        />
+                      </td>
+                      <td className="p-2">
+                        <select
+                          aria-label={`${period.label} period type`}
+                          value={period.type}
+                          onChange={(event) =>
+                            setPeriodDraft((current) =>
+                              current.map((item) =>
+                                item.id === period.id
+                                  ? {
+                                      ...item,
+                                      type: event.target.value as PeriodConfig["type"],
+                                      isBreak: event.target.value === "Break",
+                                    }
+                                  : item
+                              )
+                            )
+                          }
+                          className="w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-xs"
+                        >
+                          <option value="Teaching">Teaching</option>
+                          <option value="Break">Break</option>
+                          <option value="Assembly">Assembly</option>
+                          <option value="Lab">Lab</option>
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-3 border-t border-slate-200 pt-3">
+            <Button type="button" variant="outline" onClick={() => setIsPeriodModalOpen(false)}>
               Close
+            </Button>
+            <Button
+              type="button"
+              onClick={() => void handleSavePeriodSchedule()}
+              disabled={!isPeriodScheduleReady || isLoadingPeriodSchedule || isSavingPeriodSchedule || periodDraft.length === 0}
+              className="bg-[#F5A000] text-white hover:bg-[#F5A000]/90"
+            >
+              {isSavingPeriodSchedule ? "Saving..." : "Save Bell Schedule"}
             </Button>
           </div>
         </div>
@@ -1692,9 +2235,10 @@ export default function TimetablePage() {
             </Button>
             <Button
               onClick={handleExecuteCopy}
+              disabled={isCopyingSchedule || !selectedClassId || !effectiveSectionId}
               className="bg-[#F5A000] hover:bg-[#F5A000]/90 text-white"
             >
-              Replicate Schedule
+              {isCopyingSchedule ? "Copying..." : "Replicate Schedule"}
             </Button>
           </div>
         </div>

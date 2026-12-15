@@ -8,20 +8,49 @@ export async function createAndPersistOrder(input: {
   create: () => Promise<Order>;
   persist: (orderId: string) => Promise<number>;
   lookup: () => Promise<string | null | undefined>;
+  recover?: () => Promise<Order | null>;
   onOrderReceived: (orderId: string) => void;
 }): Promise<Order> {
   let order: Order;
   try {
     order = await input.create();
   } catch (error) {
-    if (error instanceof BillingIntegrationError &&
-      ["RAZORPAY_NOT_CONFIGURED", "RAZORPAY_TEST_MODE_REQUIRED"].includes(error.code)) {
-      throw error;
+    // Preserve definitive provider rejections. Transport failures and upstream
+    // 5xx responses remain uncertain because Razorpay may have accepted the order.
+    if (error instanceof BillingIntegrationError && (
+      ["RAZORPAY_NOT_CONFIGURED", "RAZORPAY_TEST_MODE_REQUIRED"].includes(error.code) ||
+      (error.providerFailure !== undefined && error.providerFailure.upstreamStatus < 500)
+    )) throw error;
+
+    let recoveryError: unknown;
+    if (input.recover) {
+      try {
+        const recoveredOrder = await input.recover();
+        if (recoveredOrder) {
+          input.onOrderReceived(recoveredOrder.id);
+          return recoveredOrder;
+        }
+      } catch (cause) {
+        recoveryError = cause;
+      }
     }
+
+    const causeCode = error instanceof BillingIntegrationError ? error.code : "UNCLASSIFIED_ERROR";
+    const recoveryCode = recoveryError instanceof BillingIntegrationError
+      ? recoveryError.code
+      : recoveryError ? "RECOVERY_ERROR" : undefined;
     throw new BillingIntegrationError(
       `The order outcome is unknown. Do not retry checkout; contact support with invoice ${input.invoiceNumber}.`,
       503,
       "ORDER_OUTCOME_UNKNOWN",
+      undefined,
+      {
+        causeCode,
+        causeName: error instanceof Error ? error.name : "UnknownError",
+        recoveryAttempted: Boolean(input.recover),
+        recoveryFound: false,
+        ...(recoveryCode ? { recoveryCode } : {}),
+      },
     );
   }
 

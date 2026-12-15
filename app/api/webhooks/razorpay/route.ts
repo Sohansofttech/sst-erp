@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import db from "@/lib/db";
@@ -15,6 +15,7 @@ import {
 } from "@/lib/billing/subscription-settlement";
 import { markFeePaymentFailed, settleCapturedFeePayment } from "@/lib/services/fee-payment.service";
 import { attachKnownSubscriptionOrder } from "@/lib/billing/subscription-order-recovery";
+import { billingJson } from "@/lib/billing/api-response";
 
 const SUBSCRIPTION_WEBHOOK_PROVIDER = "RAZORPAY_SUBSCRIPTION";
 
@@ -36,6 +37,16 @@ const webhookHeaderSchema = z.object({
 });
 const paymentPayloadSchema = z.object({
   payment: z.object({ entity: paymentEntitySchema }),
+  order: z.object({
+    entity: z.object({
+      id: z.string().regex(/^order_[A-Za-z0-9]+$/),
+      amount: z.number().int().positive(),
+      amount_paid: z.number().int().nonnegative(),
+      amount_due: z.number().int().nonnegative(),
+      currency: z.string().length(3),
+      status: z.string(),
+    }),
+  }).optional(),
 });
 
 function buildDeterministicEventId(
@@ -66,32 +77,41 @@ export async function POST(req: NextRequest) {
 
   try {
     if (!verifyWebhookSignature(rawBody, req.headers.get("x-razorpay-signature"))) {
-      return NextResponse.json({ success: false, error: "Invalid webhook signature." }, { status: 401 });
+      return billingJson({ success: false, error: "Invalid webhook signature." }, { status: 401 });
     }
     let decoded: unknown;
     try {
       decoded = JSON.parse(rawBody);
     } catch {
-      return NextResponse.json({ success: false, error: "Invalid webhook payload." }, { status: 400 });
+      return billingJson({ success: false, error: "Invalid webhook payload." }, { status: 400 });
     }
     const header = webhookHeaderSchema.safeParse(decoded);
     if (!header.success) {
-      return NextResponse.json({ success: false, error: "Invalid webhook payload." }, { status: 400 });
+      return billingJson({ success: false, error: "Invalid webhook payload." }, { status: 400 });
     }
-    if (header.data.event === "order.paid") {
-      return NextResponse.json({ success: true, ignored: true });
-    }
-    if (!["payment.captured", "payment.failed"].includes(header.data.event)) {
-      return NextResponse.json({ success: true, ignored: true });
+    if (!["payment.captured", "payment.failed", "order.paid"].includes(header.data.event)) {
+      return billingJson({ success: true, ignored: true });
     }
     const parsed = paymentPayloadSchema.safeParse(header.data.payload);
     if (!parsed.success) {
-      return NextResponse.json({ success: false, error: "Invalid payment webhook payload." }, { status: 400 });
+      return billingJson({ success: false, error: "Invalid payment webhook payload." }, { status: 400 });
     }
     const payment = parsed.data.payment.entity;
-    const isCaptureEvent = header.data.event === "payment.captured";
+    const order = parsed.data.order?.entity;
+    const isCaptureEvent = header.data.event === "payment.captured" || header.data.event === "order.paid";
+    if (header.data.event === "order.paid" && (
+      !order ||
+      order.id !== payment.order_id ||
+      order.status !== "paid" ||
+      order.amount !== payment.amount ||
+      order.amount_paid !== payment.amount ||
+      order.amount_due !== 0 ||
+      order.currency.toUpperCase() !== payment.currency.toUpperCase()
+    )) {
+      return billingJson({ success: false, error: "Paid order details do not match the captured payment." }, { status: 409 });
+    }
     if (isCaptureEvent && (payment.status !== "captured" || payment.captured !== true)) {
-      return NextResponse.json({ success: false, error: "Payment is not captured." }, { status: 409 });
+      return billingJson({ success: false, error: "Payment is not captured." }, { status: 409 });
     }
 
     if (isCaptureEvent) {
@@ -109,7 +129,7 @@ export async function POST(req: NextRequest) {
           providerPayment.status !== "captured" ||
           providerPayment.captured !== true
         ) {
-          return NextResponse.json(
+          return billingJson(
             { success: false, error: "Captured fee payment does not match the server-created order." },
             { status: 409 },
           );
@@ -121,7 +141,7 @@ export async function POST(req: NextRequest) {
           currency: payment.currency,
           paymentMethod: providerPayment.method,
         });
-        return NextResponse.json({ success: true, alreadyProcessed: feePayment.status === "SUCCESS" });
+        return billingJson({ success: true, alreadyProcessed: feePayment.status === "SUCCESS" });
       }
     } else {
       const feePayment = await db.feePayment.findFirst({
@@ -130,7 +150,7 @@ export async function POST(req: NextRequest) {
       });
       if (feePayment) {
         await markFeePaymentFailed(payment.order_id);
-        return NextResponse.json({ success: true });
+        return billingJson({ success: true });
       }
     }
 
@@ -160,7 +180,7 @@ export async function POST(req: NextRequest) {
       }
     }
     if (!orderPayment || orderPayment.provider !== getRazorpayProvider()) {
-      return NextResponse.json({ success: false, error: "The payment order was not found." }, { status: 404 });
+      return billingJson({ success: false, error: "The payment order was not found." }, { status: 404 });
     }
 
     const institutionId = orderPayment.invoice.institutionId;
@@ -176,7 +196,7 @@ export async function POST(req: NextRequest) {
       (noteInstitutionId && noteInstitutionId !== institutionId) ||
       (noteInvoiceId && noteInvoiceId !== orderPayment.invoice.id)
     ) {
-      return NextResponse.json({ success: false, error: "Webhook payment notes do not match this order." }, { status: 409 });
+      return billingJson({ success: false, error: "Webhook payment notes do not match this order." }, { status: 409 });
     }
 
     const eventId = buildDeterministicEventId(
@@ -194,10 +214,10 @@ export async function POST(req: NextRequest) {
     );
 
     if (claim.status === "DUPLICATE") {
-      return NextResponse.json({ success: true, duplicate: true });
+      return billingJson({ success: true, duplicate: true });
     }
     if (claim.status === "IN_PROGRESS") {
-      return NextResponse.json(
+      return billingJson(
         { success: false, retryable: true, error: "Webhook event is currently being processed." },
         { status: 409 },
       );
@@ -239,10 +259,12 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    return NextResponse.json({ success: true });
+    return billingJson({ success: true });
   } catch (error) {
     if (claimedEventId && claimedToken) {
-      const release = await PaymentGatewayService.releaseWebhookEvent(claimedEventId, claimedToken);
+      const release = await PaymentGatewayService.releaseWebhookEvent(claimedEventId, claimedToken, {
+        failureCode: error instanceof BillingIntegrationError ? error.code : "PROCESSING_FAILED",
+      });
       if (!release.released) {
         console.warn("[RazorpayWebhook] Processing claim could not be released after failure", {
           eventId: claimedEventId,
@@ -250,11 +272,11 @@ export async function POST(req: NextRequest) {
       }
     }
     if (error instanceof BillingIntegrationError) {
-      return NextResponse.json({ success: false, error: error.message }, { status: error.statusCode });
+      return billingJson({ success: false, error: error.message }, { status: error.statusCode });
     }
     console.error("[RazorpayWebhook] Processing failed", {
       name: error instanceof Error ? error.name : "UnknownError",
     });
-    return NextResponse.json({ success: false, error: "Could not process Razorpay webhook." }, { status: 500 });
+    return billingJson({ success: false, error: "Could not process Razorpay webhook." }, { status: 500 });
   }
 }

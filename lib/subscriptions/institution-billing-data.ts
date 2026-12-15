@@ -1,19 +1,36 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 
 import db from "@/lib/db";
 import { countInstitutionStudents } from "@/lib/billing/student-usage";
 import { hasStudentLimitColumn } from "@/lib/subscriptions/management-data";
 import { planCompatibilityWhere } from "@/lib/institution-type-config";
+import { availablePlanCodeFilter } from "@/lib/subscriptions/plan-availability";
 
-export async function getInstitutionBillingData(institutionId: string) {
-  const institution = await db.platformInstitution.findFirst({
-    where: { id: institutionId, archivedAt: null },
-    select: { id: true, type: true },
-  });
+async function timedQuery<T>(correlationId: string, operation: string, query: () => Promise<T>) {
+  const startedAt = performance.now();
+  try {
+    return await query();
+  } finally {
+    console.info("[SubscriptionPlans][timing]", {
+      correlationId,
+      operation,
+      elapsedMs: Math.round((performance.now() - startedAt) * 100) / 100,
+    });
+  }
+}
+
+export async function getInstitutionBillingData(institutionId: string, correlationId = randomUUID()) {
+  const [institution, studentLimitAvailable] = await Promise.all([
+    timedQuery(correlationId, "institution.lookup", () => db.platformInstitution.findFirst({
+      where: { id: institutionId, archivedAt: null },
+      select: { id: true, name: true, type: true },
+    })),
+    timedQuery(correlationId, "schema.student_limit_capability", hasStudentLimitColumn),
+  ]);
   if (!institution) return null;
 
   const now = new Date();
-  const studentLimitAvailable = await hasStudentLimitColumn();
   const planSelect = {
     name: true,
     price: true,
@@ -23,9 +40,9 @@ export async function getInstitutionBillingData(institutionId: string) {
     storageLimitMb: true,
     ...(studentLimitAvailable ? { studentLimit: true } : {}),
   } as const;
-  const [plans, subscriptions, invoices, registeredStudents, currentSubscription] = await Promise.all([
-    db.subscriptionPlan.findMany({
-      where: { isActive: true, archivedAt: null, ...planCompatibilityWhere(institution.type) },
+  const [plans, subscriptions, registeredStudents, currentSubscription] = await Promise.all([
+    timedQuery(correlationId, "plans.available", () => db.subscriptionPlan.findMany({
+      where: { isActive: true, archivedAt: null, ...availablePlanCodeFilter(), ...planCompatibilityWhere(institution.type) },
       orderBy: { price: "asc" },
       take: 100,
       select: {
@@ -43,8 +60,8 @@ export async function getInstitutionBillingData(institutionId: string) {
           include: { feature: { select: { name: true } } },
         },
       },
-    }),
-    db.institutionSubscription.findMany({
+    })),
+    timedQuery(correlationId, "subscriptions.history", () => db.institutionSubscription.findMany({
       where: { institutionId: institution.id },
       orderBy: { createdAt: "desc" },
       take: 50,
@@ -56,20 +73,9 @@ export async function getInstitutionBillingData(institutionId: string) {
         endsAt: true,
         plan: { select: planSelect },
       },
-    }),
-    db.invoice.findMany({
-      where: { institutionId: institution.id },
-      orderBy: { createdAt: "desc" },
-      take: 50,
-      include: {
-        payments: {
-          orderBy: { createdAt: "desc" },
-          select: { amount: true, currency: true, status: true, provider: true, createdAt: true },
-        },
-      },
-    }),
-    countInstitutionStudents(db, institution.id),
-    db.institutionSubscription.findFirst({
+    })),
+    timedQuery(correlationId, "students.capacity_count", () => countInstitutionStudents(db, institution.id)),
+    timedQuery(correlationId, "subscription.current", () => db.institutionSubscription.findFirst({
       where: {
         institutionId: institution.id,
         status: { in: ["ACTIVE", "TRIALING"] },
@@ -78,10 +84,11 @@ export async function getInstitutionBillingData(institutionId: string) {
       },
       orderBy: { startsAt: "desc" },
       select: { plan: { select: planSelect } },
-    }),
+    })),
   ]);
 
   return {
+    institutionName: institution.name,
     usage: {
       registeredStudents,
       studentLimitAvailable,
@@ -122,21 +129,43 @@ export async function getInstitutionBillingData(institutionId: string) {
       startsAt: subscription.startsAt.toISOString(),
       endsAt: subscription.endsAt?.toISOString() ?? null,
     })),
-    invoices: invoices.map((invoice) => ({
-      id: invoice.id,
-      invoiceNumber: invoice.invoiceNumber,
-      description: invoice.description,
-      total: Number(invoice.total),
-      currency: invoice.currency,
-      status: invoice.status,
-      createdAt: invoice.createdAt.toISOString(),
-      payments: invoice.payments.map((payment) => ({
-        amount: Number(payment.amount),
-        currency: payment.currency,
-        status: payment.status,
-        provider: payment.provider,
-        createdAt: payment.createdAt.toISOString(),
-      })),
-    })),
+    invoices: [],
   };
+}
+
+export async function getInstitutionBillingInvoices(institutionId: string) {
+  const invoices = await timedQuery(randomUUID(), "invoices.history_deferred", () => db.invoice.findMany({
+    where: { institutionId },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+    select: {
+      id: true,
+      invoiceNumber: true,
+      description: true,
+      total: true,
+      currency: true,
+      status: true,
+      createdAt: true,
+      payments: {
+        orderBy: { createdAt: "desc" },
+        select: { amount: true, currency: true, status: true, provider: true, createdAt: true },
+      },
+    },
+  }));
+  return invoices.map((invoice) => ({
+    id: invoice.id,
+    invoiceNumber: invoice.invoiceNumber,
+    description: invoice.description,
+    total: Number(invoice.total),
+    currency: invoice.currency,
+    status: invoice.status,
+    createdAt: invoice.createdAt.toISOString(),
+    payments: invoice.payments.map((payment) => ({
+      amount: Number(payment.amount),
+      currency: payment.currency,
+      status: payment.status,
+      provider: payment.provider,
+      createdAt: payment.createdAt.toISOString(),
+    })),
+  }));
 }

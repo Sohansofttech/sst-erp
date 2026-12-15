@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  getSuperAdminSupportNotifications,
+  markSuperAdminSupportNotificationRead,
+} from "../lib/super-admin/support-notifications";
+
+test("support notifications deduplicate ticket events and track read state per platform admin", async () => {
+  const previousClients = globalThis.rolePrismaClients;
+  const previousUrl = process.env.SUPER_ADMIN_DATABASE_URL;
+  const createdAt = new Date("2026-03-01T10:00:00.000Z");
+  const events = [
+    { entityId: "ticket-a", createdAt },
+    { entityId: "ticket-a", createdAt: new Date("2026-03-01T10:01:00.000Z") },
+    { entityId: "ticket-b", createdAt: new Date("2026-03-01T09:00:00.000Z") },
+  ];
+  const tickets = [
+    { id: "ticket-a", ticketNumber: "TKT-001", subject: "Login issue", priority: "HIGH", createdAt, institution: { name: "North College" } },
+    { id: "ticket-b", ticketNumber: "TKT-002", subject: "Timetable issue", priority: "NORMAL", createdAt, institution: { name: "South College" } },
+  ];
+  let ticketBRead = false;
+  let creates = 0;
+  const client = {
+    $queryRaw: async () => [{ unreadCount: BigInt(ticketBRead ? 0 : 1) }],
+    platformAuditLog: {
+      findMany: async (args: { where: { action: string } }) =>
+        args.where.action === "SUPPORT_TICKET_CREATED"
+          ? events
+          : ticketBRead ? [{ entityId: "ticket-b" }] : [{ entityId: "ticket-a" }],
+      findFirst: async (args: { where: { action: string; entityId: string } }) => {
+        if (args.where.action === "SUPPORT_TICKET_CREATED") return { id: "event" };
+        return args.where.entityId === "ticket-b" && ticketBRead ? { id: "read" } : null;
+      },
+      create: async () => {
+        creates++;
+        ticketBRead = true;
+      },
+    },
+    supportTicket: {
+      findMany: async () => tickets,
+      findUnique: async ({ where }: { where: { id: string } }) =>
+        tickets.find((ticket) => ticket.id === where.id)
+          ? { id: where.id, institutionId: "institution-id" }
+          : null,
+    },
+  };
+  Object.defineProperty(globalThis, "rolePrismaClients", { configurable: true, writable: true, value: { SUPER_ADMIN: client } });
+  process.env.SUPER_ADMIN_DATABASE_URL = "postgresql://localhost/test";
+  try {
+    const result = await getSuperAdminSupportNotifications("admin-id");
+    assert.equal(result.unreadCount, 1);
+    assert.equal(result.notifications.length, 2, "repeated event rows must appear once");
+    assert.equal(result.notifications.find((item) => item.ticketId === "ticket-a")?.isRead, true);
+    assert.equal(result.notifications.find((item) => item.ticketId === "ticket-b")?.isRead, false);
+
+    assert.equal(await markSuperAdminSupportNotificationRead("admin-id", "ticket-b"), true);
+    assert.equal(creates, 1);
+    assert.equal(await markSuperAdminSupportNotificationRead("admin-id", "ticket-b"), true);
+    assert.equal(creates, 1, "marking a notification read twice must not create duplicate read events");
+  } finally {
+    globalThis.rolePrismaClients = previousClients;
+    if (previousUrl === undefined) delete process.env.SUPER_ADMIN_DATABASE_URL;
+    else process.env.SUPER_ADMIN_DATABASE_URL = previousUrl;
+  }
+});

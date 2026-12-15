@@ -129,6 +129,17 @@ export function isAdminPortalRole(role?: string | null): boolean {
   return (ADMIN_PORTAL_ROLES as readonly string[]).includes(upper);
 }
 
+export function isAdminRouteRoleAllowed(
+  userRole: string,
+  assignedRoles: readonly string[],
+  allowedRoles?: readonly string[],
+): boolean {
+  if (isFullAdminRole(userRole)) return true;
+  if (!allowedRoles) return false;
+  const assigned = new Set(assignedRoles.map((role) => role.toUpperCase()));
+  return allowedRoles.some((role) => assigned.has(role.toUpperCase()));
+}
+
 export function getRoleLandingRoute(role?: string | null): string {
   const upper = (role || "").toUpperCase();
   switch (upper) {

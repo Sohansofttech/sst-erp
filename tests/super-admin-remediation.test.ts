@@ -11,6 +11,7 @@ import {
   resolveDashboardDateRange,
 } from "../lib/super-admin/date-range";
 import {
+  buildDashboardHref,
   buildDashboardCacheKey,
   fetchDashboardSummaryWithCache,
   getCachedDashboardSummary,
@@ -47,6 +48,7 @@ import {
   confirmAdminMfaEnrollment,
   disableAdminMfa,
   generateTotpCode,
+  getAdminMfaStatus,
   regenerateAdminBackupCodes,
   setupAdminMfa,
   verifyAdminMfaLogin,
@@ -244,6 +246,36 @@ test("Dashboard cache stores entries with TTL, deduplicates concurrent fetches, 
   );
 });
 
+test("dashboard navigation preserves validated filter state in the URL", () => {
+  assert.equal(buildDashboardHref(null), "/super-admin");
+  assert.equal(buildDashboardHref({ range: "30d", from: "", to: "" }), "/super-admin?range=30d");
+  assert.equal(
+    buildDashboardHref({ range: "custom", from: "2026-05-01", to: "2026-05-31" }),
+    "/super-admin?range=custom&from=2026-05-01&to=2026-05-31"
+  );
+  assert.equal(buildDashboardHref({ range: "custom", from: "bad", to: "2026-05-31" }), "/super-admin");
+  assert.equal(buildDashboardHref({ range: "custom", from: "2026-02-30", to: "2026-05-31" }), "/super-admin");
+});
+
+test("invalidating dashboard state prevents an older in-flight response from repopulating the cache", async () => {
+  invalidateSuperAdminDashboardCache();
+  const filters = { range: "7d", from: "2026-06-09", to: "2026-06-15" };
+  const sample = makeDummySummary("7d", filters.from, filters.to);
+  let completeFetch!: (response: Response) => void;
+  const fetcher = (() => new Promise<Response>((resolve) => { completeFetch = resolve; })) as typeof fetch;
+
+  const pending = fetchDashboardSummaryWithCache(filters, { fetcher });
+  await Promise.resolve();
+  invalidateSuperAdminDashboardCache();
+  completeFetch(new Response(JSON.stringify({ success: true, data: sample }), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  }));
+  await pending;
+
+  assert.equal(getCachedDashboardSummary(filters), null);
+});
+
 test("Super Admin loading boundaries use skeletons instead of full-screen BrandLoadingScreen", () => {
   const root = process.cwd();
   const loadingFiles = [
@@ -374,6 +406,39 @@ test("TOTP 2FA lifecycle covers setup, enrollment, verification, recovery codes,
     { failClosedOnDbError: false }
   );
   assert.equal(okDisable.success, true);
+});
+
+test("MFA status distinguishes a confirmed unenrolled account from an unavailable database", async () => {
+  const previousPrisma = global.prisma;
+  const previousConsoleError = console.error;
+
+  try {
+    console.error = () => undefined;
+    global.prisma = {
+      platformAdminMfa: {
+        findUnique: async () => {
+          throw new Error("simulated database failure");
+        },
+      },
+    } as never;
+
+    const unavailable = await getAdminMfaStatus("mfa-status-unavailable-test");
+    assert.equal(unavailable.statusAvailable, false);
+    assert.equal(unavailable.isEnrolled, false);
+
+    global.prisma = {
+      platformAdminMfa: {
+        findUnique: async () => null,
+      },
+    } as never;
+
+    const unenrolled = await getAdminMfaStatus("mfa-status-unenrolled-test");
+    assert.equal(unenrolled.statusAvailable, true);
+    assert.equal(unenrolled.isEnrolled, false);
+  } finally {
+    global.prisma = previousPrisma;
+    console.error = previousConsoleError;
+  }
 });
 
 test("Password policy enforces configurable complexity rules and normalizes inputs", () => {

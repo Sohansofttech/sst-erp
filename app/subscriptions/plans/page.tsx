@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { connection } from "next/server";
 import { PlanManagement } from "@/components/subscriptions/Management";
 import { getSubscriptionPortalScope } from "@/lib/subscriptions/portal-data";
 import { getPlanCatalogue } from "@/lib/subscriptions/management-data";
@@ -7,10 +9,29 @@ import { BillingIntegrationError, getSubscriptionRazorpayConfiguration } from "@
 
 export const instant = false;
 
+async function timedPageOperation<T>(correlationId: string, operation: string, run: () => Promise<T>): Promise<T> {
+  const startedAt = performance.now();
+  try {
+    return await run();
+  } finally {
+    console.info("[SubscriptionPlans][timing]", {
+      correlationId,
+      operation,
+      elapsedMs: Math.round((performance.now() - startedAt) * 100) / 100,
+    });
+  }
+}
+
 export default async function SubscriptionPlansPage() {
-  const scope = await getSubscriptionPortalScope();
+  await connection();
+  const correlationId = randomUUID();
+  const scope = await timedPageOperation(correlationId, "scope.resolve", getSubscriptionPortalScope);
   if (scope.role === "INSTITUTION_ADMIN") {
-    const data = await getInstitutionBillingData(scope.institutionId);
+    const data = await timedPageOperation(
+      correlationId,
+      "institution_billing.load",
+      () => getInstitutionBillingData(scope.institutionId, correlationId),
+    );
     if (!data) {
       return <p className="sc-data-notice">Your institution billing profile is unavailable. Contact your Super Admin.</p>;
     }
@@ -23,6 +44,6 @@ export default async function SubscriptionPlansPage() {
     }
     return <InstitutionSubscriptions {...data} paymentConfiguration={paymentConfiguration} />;
   }
-  const catalogue = await getPlanCatalogue();
+  const catalogue = await timedPageOperation(correlationId, "plans.catalogue.load", getPlanCatalogue);
   return <PlanManagement catalogue={catalogue} />;
 }

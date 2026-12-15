@@ -9,6 +9,7 @@ import {
   verifyPassword,
   type PasswordValidationResult,
 } from "@/lib/auth/password-security";
+import { measureSecurityTiming } from "@/lib/security/security-timing";
 
 export const PASSWORD_POLICY_SETTING_KEY = "security.password_policy";
 const PWD_HISTORY_KEY_PREFIX = "security.pwd_history:";
@@ -101,10 +102,10 @@ export async function getSecurityPasswordPolicy(): Promise<SecurityPasswordPolic
   }
 
   try {
-    const setting = await db.platformSetting.findUnique({
+    const setting = await measureSecurityTiming("alerts.passwordPolicy.findUnique", () => db.platformSetting.findUnique({
       where: { key: PASSWORD_POLICY_SETTING_KEY },
       select: { value: true, updatedAt: true },
-    });
+    }), "ROOT");
     const normalized = normalizeSecurityPasswordPolicy(setting?.value);
     if (!normalized.updatedAt && setting?.updatedAt) {
       normalized.updatedAt = setting.updatedAt.toISOString();

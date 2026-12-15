@@ -9,7 +9,6 @@ import { SuperAdminDashboardSkeleton } from "@/components/super-admin/dashboard-
 import {
   fetchDashboardSummaryWithCache,
   persistDashboardFilters,
-  readPersistedDashboardFilters,
   setCachedDashboardSummary,
   type DashboardFilterParams,
 } from "@/components/super-admin/dashboard-cache";
@@ -39,13 +38,11 @@ export function AdminDashboard({
   unavailable: initialUnavailable = false,
   initialError = null,
   filters: initialFilters = { from: "", to: "", range: "12m" },
-  hasExplicitSearchParams = false,
 }: {
   summary: DashboardSummary | null;
   unavailable?: boolean;
   initialError?: string | null;
   filters?: { from: string; to: string; range: string };
-  hasExplicitSearchParams?: boolean;
 }) {
   const todayStr = useMemo(() => toUtcDateString(new Date()), []);
   const defaultBounds = useMemo(() => getDefaultPresetBounds("12m"), []);
@@ -79,33 +76,11 @@ export function AdminDashboard({
       );
     }
 
-    if (!hasExplicitSearchParams) {
-      const persisted = readPersistedDashboardFilters();
-      if (
-        persisted &&
-        (persisted.range !== (initialFilters.range || "12m") ||
-          (persisted.range === "custom" &&
-            (persisted.from !== initialFilters.from || persisted.to !== initialFilters.to)))
-      ) {
-        const resolved = resolveDashboardDateRange({
-          range: persisted.range,
-          from: persisted.from,
-          to: persisted.to,
-        });
-        if (resolved.valid) {
-          setDraftFrom(resolved.fromStr);
-          setDraftTo(resolved.toStr);
-          void loadFilters(
-            {
-              range: resolved.range,
-              from: resolved.range === "custom" ? resolved.fromStr : "",
-              to: resolved.range === "custom" ? resolved.toStr : "",
-            },
-            { displayFrom: resolved.fromStr, displayTo: resolved.toStr, forceRefresh: false }
-          );
-        }
-      }
-    }
+    persistDashboardFilters({
+      range: initialFilters.range || "12m",
+      from: initialFilters.range === "custom" ? initialFilters.from : "",
+      to: initialFilters.range === "custom" ? initialFilters.to : "",
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -417,6 +392,7 @@ export function AdminDashboard({
             icon={item.icon}
             tone={item.tone}
             href={item.href}
+            iconPosition="left"
           />
         ))}
       </section>

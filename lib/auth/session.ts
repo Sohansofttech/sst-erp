@@ -167,7 +167,21 @@ export async function requireAuth(req?: NextRequest): Promise<SessionUser> {
     }
 
     const liveRole = (userRecord.role || session.role || "").toUpperCase();
-    if (liveRole !== "SUPER_ADMIN" && session.institutionId && userRecord.institutionId !== session.institutionId) {
+    let liveInstitutionId = userRecord.institutionId;
+    if (liveRole === "STUDENT" && !liveInstitutionId) {
+      const student = await db.student.findUnique({
+        where: { userId: userRecord.id },
+        select: { institutionId: true },
+      });
+      liveInstitutionId = student?.institutionId ?? null;
+    }
+    if (
+      liveRole === "STUDENT" &&
+      (!liveInstitutionId || session.institutionId !== liveInstitutionId)
+    ) {
+      throw new ForbiddenError("Student session is not bound to its active institution.");
+    }
+    if (liveRole !== "SUPER_ADMIN" && session.institutionId && liveInstitutionId !== session.institutionId) {
       throw new ForbiddenError("Tenant violation: session institution does not match live user account.");
     }
 

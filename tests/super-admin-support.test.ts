@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { getSupportDashboard, ticketCategory } from "../lib/super-admin/support";
+import { getSupportDashboard, supportKpiHref, ticketCategory } from "../lib/super-admin/support";
 import { serializeTicketDescription } from "../lib/services/support-ticket.service";
 
 test("support dashboard filters categories before pagination and keeps global counts", async () => {
@@ -34,9 +34,26 @@ test("support dashboard filters categories before pagination and keeps global co
   };
   let listWhere: Where | undefined;
   let batches = 0;
+  let globalCountQueries = 0;
   let fail = false;
   const client = {
     supportTicket: {
+      groupBy: async () => {
+        if (fail) throw new Error("database unavailable");
+        globalCountQueries++;
+        const counts = new Map<string, { status: string; priority: string; amount: number }>();
+        for (const ticket of tickets) {
+          const key = `${ticket.status}:${ticket.priority}`;
+          const group = counts.get(key) ?? { status: ticket.status, priority: ticket.priority, amount: 0 };
+          group.amount++;
+          counts.set(key, group);
+        }
+        return [...counts.values()].map(({ status, priority, amount }) => ({
+          status,
+          priority,
+          _count: { _all: amount },
+        }));
+      },
       count: async (args?: { where: Where }) => {
         if (fail) throw new Error("database unavailable");
         return tickets.filter((ticket) => matches(ticket, args?.where)).length;
@@ -61,6 +78,7 @@ test("support dashboard filters categories before pagination and keeps global co
     assert.equal(result.tickets.length, 20);
     assert.equal(result.tickets[0].id, "ticket-41");
     assert.ok(result.tickets.every((ticket) => ticketCategory(ticket.description) === "Timetable"));
+    assert.equal(globalCountQueries, 1, "global support KPIs must use one grouped query");
     assert.equal(batches, 2, "category filtering must cover all batches, not only the first page");
     assert.deepEqual(result.counts, { all: 550, open: 275, inProgress: 0, resolved: 275, highPriority: 275 });
     const legacy = await getSupportDashboard({ search: "", category: "Other", page: 1 });
@@ -78,6 +96,25 @@ test("support dashboard filters categories before pagination and keeps global co
         { institution: { name: { contains: "North", mode: "insensitive" } } },
       ],
     });
+    const highPriority = await getSupportDashboard({ search: "", status: "OPEN", priority: "HIGH_PRIORITY", page: 1 });
+    assert.equal(highPriority.total, 275);
+    assert.deepEqual(listWhere, {
+      status: "OPEN",
+      priority: { in: ["HIGH", "URGENT"] },
+    });
+    const activeFilters = { search: "North College", status: "OPEN" as const, priority: "NORMAL" as const, category: "Timetable", page: 3 };
+    assert.equal(
+      supportKpiHref(activeFilters, "high-priority"),
+      "/super-admin/support?q=North+College&category=Timetable&status=OPEN&priority=HIGH_PRIORITY",
+    );
+    assert.equal(
+      supportKpiHref(activeFilters, "all"),
+      "/super-admin/support?q=North+College&category=Timetable",
+    );
+    assert.equal(
+      supportKpiHref(activeFilters, "resolved"),
+      "/super-admin/support?q=North+College&category=Timetable&status=RESOLVED&priority=NORMAL",
+    );
     fail = true;
     await assert.rejects(getSupportDashboard({ search: "", page: 1 }), /database unavailable/);
   } finally {

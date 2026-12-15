@@ -4,6 +4,7 @@ import { useFormStatus } from "react-dom";
 import { LogOut } from "lucide-react";
 import { signOut } from "@/lib/super-admin/session-actions";
 import { InlineBrandSpinner } from "@/components/shared/BrandLoadingScreen";
+import { clearSuperAdminDashboardClientState } from "@/components/super-admin/dashboard-cache";
 
 function LogoutSubmitButton({ className }: { className: string }) {
   const { pending } = useFormStatus();
@@ -17,7 +18,7 @@ function LogoutSubmitButton({ className }: { className: string }) {
 
 export function LogoutButton({ className = "" }: { className?: string }) {
   return (
-    <form action={signOut}>
+    <form action={signOut} onSubmit={clearSuperAdminDashboardClientState}>
       <LogoutSubmitButton className={className} />
     </form>
   );

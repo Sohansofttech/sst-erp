@@ -10,6 +10,7 @@ import {
   BillingIntegrationError,
   verifyWebhookSignature,
 } from "../lib/billing/razorpay";
+import { createAndPersistOrder } from "../lib/billing/order-persistence";
 import {
   markSubscriptionPaymentFailed,
   settleCapturedSubscriptionPayment,
@@ -1144,6 +1145,7 @@ test("billing handoff creates a host-only session, consumes once, and rejects st
   const consumeResponse = await consumeBillingHandoffPost(consumeRequest());
   const consumeResult = await consumeResponse.json();
   assert.equal(consumeResponse.status, 200, JSON.stringify(consumeResult));
+  assert.equal(consumeResult.data.redirectUrl, "/subscriptions/plans");
   const sessionCookie = consumeResponse.cookies.get("erp_billing_session");
   assert.ok(sessionCookie?.value);
   assert.equal(consumeResponse.cookies.get(AUTH_COOKIE_NAME), undefined);
@@ -1283,6 +1285,7 @@ test("order + verify flow settles valid payment once, reuses pending order, bloc
 
   let orderCreateCalls = 0;
   let loseOrderResponse = true;
+  let rejectNextCredentialRequest = false;
   let mockOrderId = "order_SecAudit001";
   let mockProviderOrder: Record<string, unknown> | null = null;
   let currentPaymentResponse: Record<string, unknown> = {
@@ -1311,6 +1314,13 @@ test("order + verify flow settles valid payment once, reuses pending order, bloc
         receipt: string;
         notes: Record<string, string>;
       };
+      if (rejectNextCredentialRequest) {
+        rejectNextCredentialRequest = false;
+        return new Response(JSON.stringify({ error: { code: "BAD_REQUEST_ERROR", description: "Authentication failed" } }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       mockProviderOrder = {
         id: mockOrderId,
         amount: request.amount,
@@ -1356,6 +1366,17 @@ test("order + verify flow settles valid payment once, reuses pending order, bloc
   );
   assert.equal(incompatiblePlanRes.status, 409);
 
+  rejectNextCredentialRequest = true;
+  const credentialRejectRes = await orderPost(
+    makeAuthRequest("http://localhost/api/admin/subscriptions/order", "POST", billingCookie, {
+      planId: fx.paidPlanId,
+      idempotencyKey: randomUUID(),
+    }, "erp_billing_session"),
+  );
+  assert.equal(credentialRejectRes.status, 502);
+  assert.equal((await credentialRejectRes.json()).code, "RAZORPAY_CREDENTIALS_REJECTED");
+  assert.ok(credentialRejectRes.headers.get("x-correlation-id"));
+
   // Create order even if extra client price/amount fields are supplied (server ignores tampered price/amount)
   const idempotencyKey = randomUUID();
   const uncertainOrderRes = await orderPost(
@@ -1367,8 +1388,10 @@ test("order + verify flow settles valid payment once, reuses pending order, bloc
       currency: "USD",
     }, "erp_billing_session"),
   );
-  assert.equal(uncertainOrderRes.status, 503);
-  assert.equal((await uncertainOrderRes.json()).code, "ORDER_OUTCOME_UNKNOWN");
+  const recoveredOrder = await uncertainOrderRes.json();
+  assert.equal(uncertainOrderRes.status, 200, JSON.stringify(recoveredOrder));
+  assert.equal(recoveredOrder.data.orderId, mockOrderId);
+  assert.equal(orderCreateCalls, 2);
 
   const orderRes1 = await orderPost(
     makeAuthRequest("http://localhost/api/admin/subscriptions/order", "POST", billingCookie, {
@@ -1409,7 +1432,7 @@ test("order + verify flow settles valid payment once, reuses pending order, bloc
   const orderJson2 = await orderRes2.json();
   assert.equal(orderJson2.data.reused, true);
   assert.equal(orderJson2.data.orderId, mockOrderId);
-  assert.equal(orderCreateCalls, 1);
+  assert.equal(orderCreateCalls, 2);
   await harness.pg.query(
     `UPDATE "Payment" SET "providerOrderId" = NULL WHERE "providerOrderId" = $1`,
     [mockOrderId],
@@ -1789,6 +1812,30 @@ test("webhook fencing deduplicates retries, serializes concurrent duplicates, re
   const dupJson = await dupRes.json();
   assert.equal(dupJson.duplicate, true);
 
+  const orderPaidRes = await webhookPost(makeWebhookReq({
+    event: "order.paid",
+    payload: {
+      payment: { entity: {
+        id: "pay_RetrySuccess02",
+        order_id: orderId,
+        amount: 299900,
+        currency: "INR",
+        status: "captured",
+        captured: true,
+        notes: { institution_id: fx.institutionId, invoice_id: invoiceId },
+      } },
+      order: { entity: {
+        id: orderId,
+        amount: 299900,
+        amount_paid: 299900,
+        amount_due: 0,
+        currency: "INR",
+        status: "paid",
+      } },
+    },
+  }, "evt_order_paid_02"));
+  assert.equal(orderPaidRes.status, 200);
+
   // Late payment.failed webhook arriving after SUCCEEDED leaves SUCCEEDED & ACTIVE intact
   const lateFailRes = await webhookPost(
     makeWebhookReq(
@@ -1932,6 +1979,39 @@ test("stale worker cannot overwrite newer reclaimed webhook claim in PlatformSet
   assert.deepEqual(validComplete, { completed: true });
 });
 
+test("failed webhook processing remains recorded and can be retried idempotently", async (t) => {
+  const harness = await createPGliteHarness();
+  patchDbWithHarness(t, harness);
+  const eventId = `sub_razorpay:evt_failed_${randomUUID()}`;
+  const firstClaim = await PaymentGatewayService.beginWebhookEvent(
+    eventId,
+    "inst-1",
+    "RAZORPAY_SUBSCRIPTION",
+    { requirePersistence: true },
+  );
+  assert.equal(firstClaim.status, "CLAIMED");
+  if (firstClaim.status !== "CLAIMED") return;
+
+  assert.deepEqual(
+    await PaymentGatewayService.releaseWebhookEvent(eventId, firstClaim.claimToken, { failureCode: "PROCESSING_FAILED" }),
+    { released: true },
+  );
+  const stored = await harness.pg.query<{ value: { status: string; failureCode: string } }>(
+    `SELECT "value" FROM "PlatformSetting" WHERE "key" = $1`,
+    [`webhook_event:${eventId}`],
+  );
+  assert.equal(stored.rows[0]?.value.status, "FAILED");
+  assert.equal(stored.rows[0]?.value.failureCode, "PROCESSING_FAILED");
+
+  const retryClaim = await PaymentGatewayService.beginWebhookEvent(
+    eventId,
+    "inst-1",
+    "RAZORPAY_SUBSCRIPTION",
+    { requirePersistence: true },
+  );
+  assert.equal(retryClaim.status, "CLAIMED");
+});
+
 test("portal subscription GET blocks unauthenticated/student roles, live creds rejected, legacy unverified activation disabled, UI checkout guards enforce lock", async (t) => {
   const harness = await createPGliteHarness();
   patchDbWithHarness(t, harness);
@@ -2058,4 +2138,23 @@ test("billing session cookie is isolated from ERP cookies and scoped to central 
   assert.notEqual(BILLING_SESSION_COOKIE_NAME, "sst_session");
   for (const p of ["/subscriptions", "/subscriptions/plans", "/billing-handoff", "/api/admin/subscriptions/order"]) assert.equal(isBillingPortalPath(p), true, p);
   for (const p of ["/admin/subscriptions", "/subscription", "/api/auth/me", "/api/subscription/handoff", "/subscriptionsx"]) assert.equal(isBillingPortalPath(p), false, p);
+});
+
+test("order persistence preserves definitive Razorpay credential rejections instead of returning unknown 503", async () => {
+  const rejected = new BillingIntegrationError(
+    "Razorpay rejected the test credentials.",
+    502,
+    "RAZORPAY_CREDENTIALS_REJECTED",
+    { upstreamStatus: 401, providerCode: "BAD_REQUEST_ERROR", providerDescription: "Authentication failed", elapsedMs: 42 },
+  );
+  await assert.rejects(
+    createAndPersistOrder({
+      invoiceNumber: "TEST-ORDER",
+      create: async () => { throw rejected; },
+      persist: async () => 0,
+      lookup: async () => null,
+      onOrderReceived: () => assert.fail("No order exists after provider authentication rejection."),
+    }),
+    (error: unknown) => error === rejected,
+  );
 });
