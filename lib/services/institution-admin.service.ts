@@ -12117,8 +12117,8 @@ export async function getCampusServicesOverview(institutionId: string) {
     },
     bookings: {
       totalBookings: totalResourceBookings,
-      totalAllocations: transportAllocations.length,
-      allocations: transportAllocations,
+      totalAllocations: resourceBookings.length,
+      allocations: resourceBookings,
     },
     resourceBookings: {
       totalBookings: resourceBookings.length,
