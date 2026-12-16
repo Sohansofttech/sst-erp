@@ -5,6 +5,7 @@ import { createTimetableSlot } from "@/lib/services/institution-admin.service";
 import type { DayOfWeek, Prisma } from "@prisma/client";
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
+import { isInternalDatabaseError } from "@/lib/api/response";
 
 
 const toMinutes = (time: unknown) => {
@@ -29,6 +30,17 @@ const academicScopeFilters = (academicYearId?: string, academicTermId?: string) 
 ];
 
 const VALID_DAYS = new Set(["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"]);
+
+function databaseUnavailableResponse() {
+  return NextResponse.json(
+    {
+      success: false,
+      error: "Timetable data is temporarily unavailable due to a database configuration issue. Please contact your system administrator.",
+      code: "TIMETABLE_DATABASE_UNAVAILABLE",
+    },
+    { status: 503 }
+  );
+}
 
 type DuplicateDayRequest = {
   sourceDay?: string;
@@ -290,6 +302,9 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (error) {
+    if (isInternalDatabaseError(error)) {
+      return databaseUnavailableResponse();
+    }
     return handleAdminApiError(error);
   }
 }
@@ -446,6 +461,9 @@ export async function POST(req: NextRequest) {
       data: slot,
     });
   } catch (error) {
+    if (isInternalDatabaseError(error)) {
+      return databaseUnavailableResponse();
+    }
     return handleAdminApiError(error);
   }
 }
@@ -610,6 +628,9 @@ export async function PUT(req: NextRequest) {
       data: slot,
     });
   } catch (error) {
+    if (isInternalDatabaseError(error)) {
+      return databaseUnavailableResponse();
+    }
     return handleAdminApiError(error);
   }
 }
@@ -637,6 +658,9 @@ export async function DELETE(req: NextRequest) {
 
     return NextResponse.json({ success: true, message: "Timetable slot removed." });
   } catch (error) {
+    if (isInternalDatabaseError(error)) {
+      return databaseUnavailableResponse();
+    }
     return handleAdminApiError(error);
   }
 }

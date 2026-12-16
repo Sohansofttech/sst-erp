@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useRef, Suspense } from "react";
+import React, { useState, useEffect, useCallback, useRef, Suspense, useMemo } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -103,6 +103,29 @@ export default function FeesFinancePage() {
   const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState<any | null>(null);
+  const [offlineFeeStudentId, setOfflineFeeStudentId] = useState("");
+  const [offlineFeeInvoiceId, setOfflineFeeInvoiceId] = useState("");
+
+  const studentsWithOutstandingDues = useMemo(() => {
+    const map = new Map<string, { id: string; fullName: string; rollNumber?: string }>();
+    for (const inv of invoices) {
+      if (inv.outstandingAmount > 0 && inv.student) {
+        map.set(inv.student.id, {
+          id: inv.student.id,
+          fullName: inv.student.fullName,
+          rollNumber: inv.student.rollNumber,
+        });
+      }
+    }
+    return [...map.values()];
+  }, [invoices]);
+
+  const outstandingInvoicesForSelectedStudent = useMemo(() => {
+    if (!offlineFeeStudentId) return [];
+    return invoices.filter(
+      (inv) => inv.studentId === offlineFeeStudentId && inv.outstandingAmount > 0,
+    );
+  }, [invoices, offlineFeeStudentId]);
 
   // Concession & Refund & Structure state
   const [concessionInvoiceId, setConcessionInvoiceId] = useState("");
@@ -307,9 +330,27 @@ export default function FeesFinancePage() {
     }
   };
 
+  const handleOpenOfflineCollection = () => {
+    setSelectedInvoice(null);
+    setOfflineFeeStudentId("");
+    setOfflineFeeInvoiceId("");
+    setPaymentAmount("");
+    setPaymentReference("");
+    setPaymentBankName("");
+    setPaymentInstrumentDate(() => new Date().toISOString().slice(0, 10));
+    paymentIdempotencyKeyRef.current = null;
+    setIsPaymentModalOpen(true);
+  };
+
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedInvoice || !paymentAmount) return;
+
+    // Resolve invoice: pre-selected (from invoice table) or offline selection.
+    let invoice = selectedInvoice;
+    if (!invoice && offlineFeeInvoiceId) {
+      invoice = invoices.find((inv) => inv.id === offlineFeeInvoiceId);
+    }
+    if (!invoice || !paymentAmount) return;
 
     const canonicalMethod =
       paymentMethod === "NET_BANKING"
@@ -357,8 +398,8 @@ export default function FeesFinancePage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          studentId: selectedInvoice.studentId,
-          invoiceId: selectedInvoice.id,
+          studentId: invoice.studentId,
+          invoiceId: invoice.id,
           amount: paymentAmount,
           paymentMethod: canonicalMethod,
           methodDetails,
@@ -370,6 +411,8 @@ export default function FeesFinancePage() {
         paymentIdempotencyKeyRef.current = null;
         setIsPaymentModalOpen(false);
         setSelectedInvoice(null);
+        setOfflineFeeStudentId("");
+        setOfflineFeeInvoiceId("");
         setPaymentReference("");
         setPaymentBankName("");
         if (data.data?.status === "PENDING") {
@@ -416,6 +459,14 @@ export default function FeesFinancePage() {
             onClick={() => setIsInvoiceModalOpen(true)}
           >
             Generate Fee Invoice
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            leftIcon={<DollarSign className="w-4 h-4" />}
+            onClick={handleOpenOfflineCollection}
+          >
+            Collect Offline Fee
           </Button>
         </div>
       </div>
@@ -1433,20 +1484,77 @@ export default function FeesFinancePage() {
       <Modal
         isOpen={isPaymentModalOpen}
         onClose={() => setIsPaymentModalOpen(false)}
-        title={`Record Payment for ${selectedInvoice?.invoiceNumber}`}
+        title={
+          selectedInvoice
+            ? `Record Payment for ${selectedInvoice.invoiceNumber}`
+            : "Collect Offline Fee"
+        }
       >
         <form onSubmit={handleRecordPayment} className="space-y-4">
-          <div className="p-3 bg-[#F8FAFC] rounded-lg text-xs space-y-1">
-            <p>
-              <strong>Student:</strong> {selectedInvoice?.student?.fullName}
-            </p>
-            <p>
-              <strong>Invoice Amount:</strong> ₹{selectedInvoice?.totalAmount?.toLocaleString("en-IN")}
-            </p>
-            <p className="text-[#DC2626]">
-              <strong>Outstanding Due:</strong> ₹{selectedInvoice?.outstandingAmount?.toLocaleString("en-IN")}
-            </p>
-          </div>
+          {selectedInvoice ? (
+            <div className="p-3 bg-[#F8FAFC] rounded-lg text-xs space-y-1">
+              <p>
+                <strong>Student:</strong> {selectedInvoice.student?.fullName}
+              </p>
+              <p>
+                <strong>Invoice Amount:</strong> ₹{" "}
+                {selectedInvoice.totalAmount?.toLocaleString("en-IN")}
+              </p>
+              <p className="text-[#DC2626]">
+                <strong>Outstanding Due:</strong> ₹{" "}
+                {selectedInvoice.outstandingAmount?.toLocaleString("en-IN")}
+              </p>
+            </div>
+          ) : (
+            <div className="p-3 bg-[#F8FAFC] rounded-lg text-xs space-y-1">
+              <div>
+                <label className="text-xs font-semibold text-[#1E293B] block mb-1">
+                  Select Student *
+                </label>
+                <select
+                  value={offlineFeeStudentId}
+                  onChange={(e) => {
+                    setOfflineFeeStudentId(e.target.value);
+                    setOfflineFeeInvoiceId("");
+                  }}
+                  required
+                  className="w-full text-xs p-2 border border-[#CBD5E1] rounded-lg bg-white"
+                >
+                  <option value="">-- Choose Student --</option>
+                  {studentsWithOutstandingDues.map((s: { id: string; fullName: string; rollNumber?: string }) => (
+                    <option key={s.id} value={s.id}>
+                      {s.fullName} ({s.rollNumber})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {offlineFeeStudentId && (
+                <div className="mt-3">
+                  <label className="text-xs font-semibold text-[#1E293B] block mb-1">
+                    Select Outstanding Invoice *
+                  </label>
+                  <select
+                    value={offlineFeeInvoiceId}
+                    onChange={(e) => {
+                      const inv = invoices.find((i) => i.id === e.target.value);
+                      if (inv) setSelectedInvoice(inv);
+                      setOfflineFeeInvoiceId(e.target.value);
+                    }}
+                    required
+                    className="w-full text-xs p-2 border border-[#CBD5E1] rounded-lg bg-white"
+                  >
+                    <option value="">-- Choose Invoice --</option>
+                    {outstandingInvoicesForSelectedStudent.map((inv: { id: string; invoiceNumber: string; title: string; outstandingAmount: number }) => (
+                      <option key={inv.id} value={inv.id}>
+                        {inv.invoiceNumber} — {inv.title} (Due ₹{" "}
+                        {inv.outstandingAmount?.toLocaleString("en-IN")})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
 
           <div>
             <label className="text-xs font-semibold text-[#1E293B] block mb-1">

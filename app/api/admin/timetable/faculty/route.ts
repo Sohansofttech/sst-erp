@@ -4,6 +4,18 @@ import { resolveAuthorizedDivisionFilter } from "@/lib/security/division-context
 import { handleAdminApiError } from "@/lib/security/admin-auth";
 import { requireReadReq } from "@/lib/security/support-access";
 import { resolveFacultyDivision } from "@/lib/timetable/faculty-scope";
+import { isInternalDatabaseError } from "@/lib/api/response";
+
+function databaseUnavailableResponse() {
+  return NextResponse.json(
+    {
+      success: false,
+      error: "Faculty data is temporarily unavailable due to a database configuration issue. Please contact your system administrator.",
+      code: "FACULTY_DATABASE_UNAVAILABLE",
+    },
+    { status: 503 }
+  );
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -114,6 +126,9 @@ export async function GET(req: NextRequest) {
       { headers: { "Cache-Control": "private, no-store" } }
     );
   } catch (error) {
+    if (isInternalDatabaseError(error)) {
+      return databaseUnavailableResponse();
+    }
     return handleAdminApiError(error);
   }
 }

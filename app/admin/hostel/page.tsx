@@ -64,17 +64,15 @@ async function getInstitutionManagementData(auth: VerifiedAdminAuth) {
   today.setHours(0, 0, 0, 0);
   const tomorrow = new Date(today);
   tomorrow.setDate(tomorrow.getDate() + 1);
-  const [caps, stats, rawBlocks, blockOccupancy, allocations, attendanceResult, leaveResult, openMaintenanceResult, assignedMaintenanceResult, inProgressMaintenanceResult, inOutRaw] = await Promise.all([
+  const [caps, stats, rawBlocks, blockOccupancy, allocations, attendanceResult, leaveResult, maintenanceResult, inOutRaw] = await Promise.all([
     detectHostelSchemaCapabilities(),
     getHostelDashboardStats(institutionId),
     getHostelBlocks(institutionId),
     getHostelBlockOccupancy(institutionId),
     getHostelAllocations(institutionId),
-    getHostelAttendance(institutionId, { startDate: today, endDate: tomorrow }),
+    getHostelAttendance(institutionId, { startDate: today, endDate: tomorrow, take: 10 }),
     getHostelLeaveRequests(institutionId, { status: "PENDING", take: 10 }),
-    getHostelMaintenanceTickets(institutionId, { status: "OPEN", take: 10 }),
-    getHostelMaintenanceTickets(institutionId, { status: "ASSIGNED", take: 10 }),
-    getHostelMaintenanceTickets(institutionId, { status: "IN_PROGRESS", take: 10 }),
+    getHostelMaintenanceTickets(institutionId, { take: 30 }),
     getCampusInOutLogs(institutionId, 10, 0),
   ]);
 
@@ -146,11 +144,7 @@ async function getInstitutionManagementData(auth: VerifiedAdminAuth) {
     reviewedAt: request.approvalRequest?.reviewedAt ?? undefined,
     reviewNotes: request.approvalRequest?.adminRemarks ?? undefined,
   }));
-  const tickets = [
-    ...openMaintenanceResult.tickets,
-    ...assignedMaintenanceResult.tickets,
-    ...inProgressMaintenanceResult.tickets,
-  ].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).map((ticket) => ({
+  const tickets = maintenanceResult.tickets.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(0, 30).map((ticket) => ({
     ...ticket,
     ticketNumber: `MT-${String(ticket.id).slice(0, 6).toUpperCase()}`,
     reportedBy: { fullName: ticket.reportedBy?.fullName || "Staff" },
