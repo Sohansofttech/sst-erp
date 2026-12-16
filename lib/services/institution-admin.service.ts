@@ -256,16 +256,9 @@ export async function getDashboardMetrics(
       auditRes,
       subRes,
     ] = await Promise.allSettled([
-      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.students", "database_client_call", () => scopedDivisionId ? db.$queryRaw`
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.students", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count,
-               COUNT(*) FILTER (WHERE status = 'ACTIVE' OR status IS NULL)::int as active_count,
-               COUNT(*) FILTER (WHERE "createdAt" >= NOW() - INTERVAL '30 days')::int as current_term_count,
-               COUNT(*) FILTER (WHERE "createdAt" < NOW() - INTERVAL '30 days')::int as prior_term_count
-        FROM students
-        WHERE "institutionId" = ${institutionId} AND "currentDivisionId"::text = ${scopedDivisionId}
-      ` : db.$queryRaw`
-        SELECT COUNT(*)::int as count,
-               COUNT(*) FILTER (WHERE status = 'ACTIVE' OR status IS NULL)::int as active_count,
+               COUNT(*) FILTER (WHERE status = 'ACTIVE')::int as active_count,
                COUNT(*) FILTER (WHERE "createdAt" >= NOW() - INTERVAL '30 days')::int as current_term_count,
                COUNT(*) FILTER (WHERE "createdAt" < NOW() - INTERVAL '30 days')::int as prior_term_count
         FROM students

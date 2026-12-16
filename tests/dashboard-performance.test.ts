@@ -127,3 +127,83 @@ test("multi-division dashboard uses grouped queries and never cross-tenant data"
     Reflect.set(Module, "_load", originalLoad);
   }
 });
+
+test("getDashboardMetrics students query does not filter by currentDivisionId", async () => {
+  const originalLoad = Reflect.get(Module, "_load");
+  const capturedSql: string[] = [];
+
+  const dbStub: any = {
+    $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const sql = strings.join(" ");
+      capturedSql.push(sql);
+      return [{ count: 241, active_count: 241, current_term_count: 0, prior_term_count: 0 }];
+    },
+  };
+
+  Reflect.set(Module, "_load", function (this: unknown, request: string, ...args: unknown[]) {
+    if (request === "@/lib/db" || request === "../db") return { __esModule: true, default: dbStub };
+    if (request.includes("subscription.service")) {
+      return { getInstitutionSubscriptionStatus: async () => ({ status: "ACTIVE" }) };
+    }
+    return Reflect.apply(originalLoad, this, [request, ...args]);
+  });
+
+  try {
+    const svc: any = await import("../lib/services/institution-admin.service");
+
+    // Called WITH a divisionId (the scenario that previously returned 0)
+    const result = await svc.getDashboardMetrics(INST, "test-correlation", "d1-division-uuid");
+
+    assert.equal(result.connected, true);
+    assert.equal(result.stats.totalStudents, 241, "total students should be 241 regardless of division filter");
+    assert.equal(result.stats.activeStudents, 241, "active students should be 241");
+
+    const studentsSql = capturedSql.find((s) => s.includes("FROM students"));
+    assert.ok(studentsSql, "students query was captured");
+    assert.ok(!studentsSql.includes("currentDivisionId"), "students query must NOT filter by currentDivisionId");
+    assert.ok(!studentsSql.includes("OR status IS NULL"), "active_count must not include OR status IS NULL");
+    assert.ok(studentsSql.includes("status = 'ACTIVE'"), "active_count must use status = 'ACTIVE'");
+    assert.ok(studentsSql.includes(`"institutionId" = ${INST}`), "students query must be institution-scoped");
+  } finally {
+    Reflect.set(Module, "_load", originalLoad);
+  }
+});
+
+test("getDashboardMetrics returns consistent student count with and without divisionId", async () => {
+  const originalLoad = Reflect.get(Module, "_load");
+  const results: any[] = [];
+
+  const dbStub: any = {
+    $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      const sql = strings.join(" ");
+      if (sql.includes("FROM students")) {
+        results.push({ sql, hasDivisionFilter: sql.includes("currentDivisionId") });
+      }
+      return [{ count: 241, active_count: 241, current_term_count: 0, prior_term_count: 0 }];
+    },
+  };
+
+  Reflect.set(Module, "_load", function (this: unknown, request: string, ...args: unknown[]) {
+    if (request === "@/lib/db" || request === "../db") return { __esModule: true, default: dbStub };
+    if (request.includes("subscription.service")) {
+      return { getInstitutionSubscriptionStatus: async () => ({ status: "ACTIVE" }) };
+    }
+    return Reflect.apply(originalLoad, this, [request, ...args]);
+  });
+
+  try {
+    const svc: any = await import("../lib/services/institution-admin.service");
+
+    // Without divisionId
+    await svc.getDashboardMetrics(INST, "corr-1", undefined);
+    // With divisionId
+    await svc.getDashboardMetrics(INST, "corr-2", "some-division-id");
+
+    assert.equal(results.length, 2, "two student queries captured");
+    for (const r of results) {
+      assert.equal(r.hasDivisionFilter, false, "student query must not include currentDivisionId filter");
+    }
+  } finally {
+    Reflect.set(Module, "_load", originalLoad);
+  }
+});

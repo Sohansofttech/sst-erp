@@ -19,6 +19,29 @@ const TYPE_MAP: Record<PeriodType, PeriodKind> = {
 };
 const TYPE_VALUES = new Set<PeriodKind>(["Teaching", "Break", "Assembly", "Lab"]);
 
+function isPeriodConfigTableMissing(error: unknown): boolean {
+  if (!error) return false;
+  const msg = error instanceof Error ? error.message : String(error);
+  const code = (error as Record<string, unknown>)?.code;
+  return (
+    code === "P2021" ||
+    msg.includes('relation "period_configs"') ||
+    msg.includes('Table `public.period_configs` does not exist') ||
+    msg.includes('period_configs" does not exist')
+  );
+}
+
+function periodConfigUnavailableResponse() {
+  return NextResponse.json(
+    {
+      success: false,
+      error: "Bell schedule tables are not installed on this database. Please contact your system administrator to apply the pending period configuration migration.",
+      code: "PERIOD_CONFIG_TABLE_MISSING",
+    },
+    { status: 503 }
+  );
+}
+
 function toPeriodScheduleEntry(value: unknown): PeriodScheduleEntry | null {
   if (!value || typeof value !== "object") return null;
   const period = value as Record<string, unknown>;
@@ -102,6 +125,9 @@ export async function GET(req: NextRequest) {
       { headers: { "Cache-Control": "private, no-store" } }
     );
   } catch (error) {
+    if (isPeriodConfigTableMissing(error)) {
+      return periodConfigUnavailableResponse();
+    }
     return handleAdminApiError(error);
   }
 }
@@ -185,6 +211,9 @@ export async function PUT(req: NextRequest) {
     });
     return NextResponse.json({ success: true, data: saved.map(toResponsePeriod) });
   } catch (error) {
+    if (isPeriodConfigTableMissing(error)) {
+      return periodConfigUnavailableResponse();
+    }
     return handleAdminApiError(error);
   }
 }
