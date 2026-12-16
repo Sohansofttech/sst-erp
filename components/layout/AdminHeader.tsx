@@ -15,6 +15,7 @@ import {
   Sparkles,
   ExternalLink,
   KeyRound,
+  Settings,
 } from "lucide-react";
 import { NotificationDropdown } from "@/components/shared/NotificationDropdown";
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
@@ -326,14 +327,16 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                     >
                       <User className="w-3.5 h-3.5 text-[#64748B]" /> Institution Profile
                     </Link>
-                    <Link
-                      role="menuitem"
-                      href="/admin/roles-permissions"
-                      onClick={() => setShowProfileMenu(false)}
-                      className="sst-btn-glass flex w-full items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium text-[#1E293B] transition-all"
-                    >
-                      <Sparkles className="w-3.5 h-3.5 text-[#F5A000]" /> Roles & Access
-                    </Link>
+                    {!isInstitutionAdminRole && (
+                      <Link
+                        role="menuitem"
+                        href="/admin/roles-permissions"
+                        onClick={() => setShowProfileMenu(false)}
+                        className="sst-btn-glass flex w-full items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium text-[#1E293B] transition-all"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-[#F5A000]" /> Roles & Access
+                      </Link>
+                    )}
                   </>
                 )}
                 <button
@@ -347,6 +350,16 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                 >
                   <KeyRound className="w-3.5 h-3.5 text-[#F5A000]" /> Security & Password
                 </button>
+                {isInstitutionAdminRole && (
+                  <Link
+                    role="menuitem"
+                    href="/admin/settings"
+                    onClick={() => setShowProfileMenu(false)}
+                    className="sst-btn-glass flex w-full items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium text-[#1E293B] transition-all"
+                  >
+                    <Settings className="w-3.5 h-3.5 text-[#64748B]" /> Institution Settings
+                  </Link>
+                )}
                 <button
                   type="button"
                   role="menuitem"

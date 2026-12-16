@@ -201,22 +201,90 @@ test("P3-DIV-01: reports GET enforces division scoping on academics, library, ca
 
 test("P3-QRY-04: GET /api/admin/roles never calls permission.createMany while POST INITIALIZE_PERMISSIONS does", async () => {
   let createManyCalls = 0;
+  const createdPermissionCodes: string[] = [];
+  let roleFindManyCalls = 0;
+  let failRoleQuery = false;
+  let failAssignmentCount = false;
+  let institutionId = INST_ID;
+  let roleToFind: any = null;
+  let roleRows: any[] = [];
+  let permissionRows: any[] = [];
+  const rolePermissionAssignments: any[] = [];
+  let assignmentCountRows: any[] = [];
+  let transactionCalls = 0;
   const db = {
-    role: { findMany: async () => [] },
-    permission: {
-      findMany: async () => [],
-      createMany: async () => {
-        createManyCalls++;
-        return { count: 1 };
+    role: {
+      findMany: async ({ where }: any) => {
+        roleFindManyCalls++;
+        assert.equal(where.institutionId, INST_ID);
+        if (failRoleQuery) throw new Error("roles table unavailable");
+        return roleRows.map((role) => ({
+          ...role,
+          permissions: rolePermissionAssignments.filter((assignment) => assignment.roleId === role.id),
+        }));
+      },
+      findFirst: async ({ where }: any) => {
+        assert.equal(where.institutionId, institutionId);
+        return roleToFind;
       },
     },
-    userRoleAssignment: { groupBy: async () => [] },
+    permission: {
+      findMany: async () => permissionRows,
+      createMany: async ({ data }: any) => {
+        createManyCalls++;
+        createdPermissionCodes.push(...data.map((permission: any) => permission.code));
+        return { count: data.length };
+      },
+    },
+    userRoleAssignment: {
+      groupBy: async () => {
+        if (failAssignmentCount) throw new Error("assignment count unavailable");
+        return assignmentCountRows;
+      },
+    },
+    rolePermission: {
+      findMany: async ({ where }: any) => rolePermissionAssignments.filter((assignment) => assignment.roleId === where.roleId),
+    },
+    $transaction: async (callback: (tx: any) => Promise<unknown>) => {
+      transactionCalls++;
+      const tx = {
+        role: {
+          create: async ({ data }: any) => {
+            const created = {
+              id: "77777777-7777-4777-8777-777777777777",
+              ...data,
+              isSystem: false,
+            };
+            roleRows.push(created);
+            return created;
+          },
+          update: async ({ where, data }: any) => {
+            const role = roleRows.find((candidate) => candidate.id === where.id_institutionId.id);
+            if (!role) throw new Error("mock role disappeared during update");
+            Object.assign(role, data);
+            return role;
+          },
+        },
+        rolePermission: {
+          deleteMany: async ({ where }: any) => {
+            for (let index = rolePermissionAssignments.length - 1; index >= 0; index--) {
+              if (rolePermissionAssignments[index].roleId === where.roleId) rolePermissionAssignments.splice(index, 1);
+            }
+          },
+          createMany: async ({ data }: any) => {
+            rolePermissionAssignments.push(...data);
+            return { count: data.length };
+          },
+        },
+      };
+      return callback(tx);
+    },
   };
 
   const restore = mockModules({
     "@/lib/db": { __esModule: true, default: db, db },
     "@/lib/security/admin-auth": {
-      resolveAdminContext: async () => ({ institutionId: INST_ID, userId: "admin-1" }),
+      resolveAdminContext: async () => ({ institutionId, userId: "admin-1" }),
       handleAdminApiError: (e: any) => new Response(JSON.stringify({ error: e.message }), { status: 500 }),
     },
     "@/lib/security/support-access": { requireReadReq: async () => {}, requireWriteReq: async () => {} },
@@ -228,6 +296,95 @@ test("P3-QRY-04: GET /api/admin/roles never calls permission.createMany while PO
     const getRes = await GET(new NextRequest("http://localhost/api/admin/roles"));
     assert.equal(getRes.status, 200);
     assert.equal(createManyCalls, 0);
+    assert.deepEqual((await getRes.json()).data, { roles: [], permissions: [] });
+    assert.equal(roleFindManyCalls, 1);
+
+    institutionId = "not-an-institution-id";
+    const invalidInstitutionRes = await GET(new NextRequest("http://localhost/api/admin/roles"));
+    assert.equal(invalidInstitutionRes.status, 400);
+    assert.equal(roleFindManyCalls, 1, "invalid tenant context must not query or invent roles");
+
+    institutionId = INST_ID;
+    failRoleQuery = true;
+    const failedRoleQueryRes = await GET(new NextRequest("http://localhost/api/admin/roles"));
+    assert.equal(failedRoleQueryRes.status, 500, "role database errors must be returned, not converted to empty data");
+    failRoleQuery = false;
+
+    failAssignmentCount = true;
+    roleRows = [{ id: "role-1", name: "Custom", code: "CUSTOM", permissions: [] }];
+    const failedCountRes = await GET(new NextRequest("http://localhost/api/admin/roles"));
+    assert.equal(failedCountRes.status, 500, "failed staff counts must not be reported as zero");
+    failAssignmentCount = false;
+
+    roleToFind = { id: "55555555-5555-4555-8555-555555555555", institutionId: INST_ID, code: "ACCOUNTANT", isSystem: false };
+    const builtInRoleUpdate = await (await import("../app/api/admin/roles/route")).PUT(
+      new NextRequest("http://localhost/api/admin/roles", {
+        method: "PUT",
+        body: JSON.stringify({ id: "55555555-5555-4555-8555-555555555555", name: "Changed" }),
+      })
+    );
+    assert.equal(builtInRoleUpdate.status, 403, "built-in departmental roles are protected even without isSystem metadata");
+    assert.equal(transactionCalls, 0);
+
+    const customRoleId = "66666666-6666-4666-8666-666666666666";
+    roleRows = [{ id: customRoleId, institutionId: INST_ID, name: "Custom", code: "CUSTOM", isSystem: false }];
+    roleToFind = { id: customRoleId, institutionId: INST_ID, code: "CUSTOM", isSystem: false };
+    assignmentCountRows = [{ roleId: customRoleId, _count: { _all: 2 } }];
+    permissionRows = [{ id: "44444444-4444-4444-8444-444444444444", code: "admissions:read" }];
+    const savedPermissions = await (await import("../app/api/admin/roles/route")).PUT(
+      new NextRequest("http://localhost/api/admin/roles", {
+        method: "PUT",
+        body: JSON.stringify({ id: customRoleId, permissionIds: ["44444444-4444-4444-8444-444444444444"] }),
+      })
+    );
+    assert.equal(savedPermissions.status, 200, "supported custom role permissions should persist");
+    const rolesAfterSave = await GET(new NextRequest("http://localhost/api/admin/roles"));
+    const savedRole = (await rolesAfterSave.json()).data.roles.find((role: any) => role.id === customRoleId);
+    assert.equal(savedRole.userCount, 2, "staff counts should use actual institution-scoped assignments");
+    assert.deepEqual(savedRole.permissions.map((assignment: any) => assignment.permissionId), ["44444444-4444-4444-8444-444444444444"]);
+
+    const roleDetailsUpdate = await (await import("../app/api/admin/roles/route")).PUT(
+      new NextRequest("http://localhost/api/admin/roles", {
+        method: "PUT",
+        body: JSON.stringify({ id: customRoleId, name: "Updated Custom Role", description: "Updated scope" }),
+      })
+    );
+    assert.equal(roleDetailsUpdate.status, 200, "custom role details should be editable");
+    const rolesAfterEdit = await GET(new NextRequest("http://localhost/api/admin/roles"));
+    const editedRole = (await rolesAfterEdit.json()).data.roles.find((role: any) => role.id === customRoleId);
+    assert.equal(editedRole.name, "Updated Custom Role");
+    assert.equal(editedRole.permissions.length, 1, "editing details must retain saved permissions");
+
+    permissionRows = [{ id: "88888888-8888-4888-8888-888888888888", code: "security:visitor:read" }];
+    const transactionsBeforeUnsupportedPermission = transactionCalls;
+    const unsupportedPermissionUpdate = await (await import("../app/api/admin/roles/route")).PUT(
+      new NextRequest("http://localhost/api/admin/roles", {
+        method: "PUT",
+        body: JSON.stringify({ id: customRoleId, permissionIds: ["88888888-8888-4888-8888-888888888888"] }),
+      })
+    );
+    assert.equal(unsupportedPermissionUpdate.status, 400, "new permissions without API enforcement cannot be assigned");
+    assert.equal(transactionCalls, transactionsBeforeUnsupportedPermission, "unsupported grants must not start a write transaction");
+    assert.deepEqual(rolePermissionAssignments.map((assignment) => assignment.permissionId), ["44444444-4444-4444-8444-444444444444"]);
+
+    roleToFind = null;
+    permissionRows = [];
+    const reservedCodeCreate = await POST(
+      new NextRequest("http://localhost/api/admin/roles", {
+        method: "POST",
+        body: JSON.stringify({ name: "Warden", code: "HOSTEL_WARDEN" }),
+      })
+    );
+    assert.equal(reservedCodeCreate.status, 403, "built-in role codes cannot be created as tenant custom roles");
+
+    const customRoleCreate = await POST(
+      new NextRequest("http://localhost/api/admin/roles", {
+        method: "POST",
+        body: JSON.stringify({ name: "Admissions Coordinator", code: "ADMISSIONS_COORDINATOR", description: "Admissions support" }),
+      })
+    );
+    assert.equal(customRoleCreate.status, 200, "custom roles should be created through the authorized API");
+    assert.equal((await customRoleCreate.json()).data.institutionId, INST_ID);
 
     const postRes = await POST(
       new NextRequest("http://localhost/api/admin/roles", {
@@ -237,6 +394,9 @@ test("P3-QRY-04: GET /api/admin/roles never calls permission.createMany while PO
     );
     assert.equal(postRes.status, 200);
     assert.equal(createManyCalls, 1);
+    assert.equal(createdPermissionCodes.includes("expense:read"), true);
+    assert.equal(createdPermissionCodes.includes("fees:import"), true);
+    assert.equal(createdPermissionCodes.includes("security:visitor:read"), false);
   } finally {
     restore();
   }

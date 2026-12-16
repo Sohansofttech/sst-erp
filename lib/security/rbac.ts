@@ -15,6 +15,13 @@ export const FULL_ADMIN_ROLES = [
 
 export const RESERVED_PRIVILEGED_ROLE_CODES = new Set<string>(FULL_ADMIN_ROLES);
 
+export const BUILT_IN_ROLE_CODES = new Set<string>([
+  ...FULL_ADMIN_ROLES,
+  ...DEPARTMENTAL_ROLES,
+  "SECURITY_GUARD",
+  "SECURITY_SUPERVISOR",
+]);
+
 export const ADMIN_PORTAL_ROLES = [
   ...FULL_ADMIN_ROLES,
   ...DEPARTMENTAL_ROLES,

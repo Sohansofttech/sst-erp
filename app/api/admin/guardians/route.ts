@@ -8,6 +8,8 @@ import {
   archiveGuardian,
   restoreGuardian,
   getGuardianDependencies,
+  linkGuardianToStudent,
+  unlinkGuardianFromStudent,
 } from "@/lib/services/institution-admin.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 
@@ -41,9 +43,26 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId, userId: actorUserId } = await resolveAdminContext(req);
     await requireWriteReq(req, institutionId);
     const body = await req.json();
+
+    if (body.action === "LINK_STUDENT") {
+      if (!body.guardianId || typeof body.guardianId !== "string" || !isValidUuid(body.guardianId) || !isValidUuid(body.studentId)) {
+        return NextResponse.json(
+          { success: false, error: "Valid guardian and student IDs are required to link a guardian." },
+          { status: 400 }
+        );
+      }
+      const data = await linkGuardianToStudent(
+        institutionId,
+        body.guardianId,
+        body.studentId,
+        typeof body.relationship === "string" ? body.relationship : undefined,
+        actorUserId
+      );
+      return NextResponse.json({ success: true, message: "Guardian linked to student.", data });
+    }
 
     if (!body.fullName || !body.relationship || !body.phone || !body.email) {
       return NextResponse.json(
@@ -68,6 +87,7 @@ export async function DELETE(req: NextRequest) {
     const { institutionId, userId: actorUserId } = await resolveAdminContext(req);
     await requireWriteReq(req, institutionId);
     const id = req.nextUrl.searchParams.get("id");
+    const studentId = req.nextUrl.searchParams.get("studentId");
     const force = req.nextUrl.searchParams.get("force") === "true";
 
     if (!id || typeof id !== "string" || !id.trim()) {
@@ -83,6 +103,22 @@ export async function DELETE(req: NextRequest) {
         { success: false, error: "Invalid Guardian ID format. Must be a valid UUID or GRD-xxxx identifier." },
         { status: 400 }
       );
+    }
+
+    if (studentId !== null) {
+      const cleanStudentId = studentId.trim();
+      if (!isValidUuid(cleanStudentId)) {
+        return NextResponse.json(
+          { success: false, error: "A valid student ID is required to unlink a guardian relationship." },
+          { status: 400 }
+        );
+      }
+      const result = await unlinkGuardianFromStudent(institutionId, cleanId, cleanStudentId, actorUserId);
+      return NextResponse.json({
+        success: true,
+        message: result.removedCount > 0 ? "Guardian unlinked from student." : "Guardian was not linked to this student.",
+        data: result,
+      });
     }
 
     const result = await archiveGuardian(institutionId, cleanId, actorUserId, force);

@@ -9,10 +9,11 @@ import {
 } from "@/lib/services/institution-admin.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { parsePaginationParams, buildPaginationMeta, PaginationValidationError } from "@/lib/pagination";
+import { getScopedWardenUserId } from "@/lib/hostel/warden-scope";
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, {
+    const { institutionId, userId, userRole } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.HOSTEL_READ,
     });
     await requireReadReq(req, institutionId);
@@ -23,7 +24,8 @@ export async function GET(req: NextRequest) {
     });
 
     const blockId = req.nextUrl.searchParams.get("blockId");
-    const beds = await getHostelBeds(institutionId, blockId || undefined);
+    const wardenUserId = getScopedWardenUserId(userRole, userId);
+    const beds = await getHostelBeds(institutionId, blockId || undefined, undefined, wardenUserId);
 
     // Group beds by room
     const roomsMap = new Map<string, any>();
@@ -54,7 +56,12 @@ export async function GET(req: NextRequest) {
       room.totalBeds++;
     }
 
-    const rooms = Array.from(roomsMap.values());
+    const rooms = Array.from(roomsMap.values()).map((room: any) => ({
+      ...room,
+      currentOccupancy: room.occupiedBeds,
+      roomType: room.block?.type || "STANDARD",
+      status: room.totalBeds > 0 && room.occupiedBeds >= room.totalBeds ? "FULL" : "AVAILABLE",
+    }));
     const total = rooms.length;
     const paginatedRooms = rooms.slice(skip, skip + take);
 
@@ -73,7 +80,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId } = await resolveAdminContext(req, {
+    const { institutionId, userId, userRole } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.HOSTEL_WRITE,
     });
     await requireWriteReq(req, institutionId);
@@ -88,6 +95,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const wardenUserId = getScopedWardenUserId(userRole, userId);
     const room = await createHostelRoom(institutionId, {
       blockId,
       roomNumber: roomNumber.trim(),
@@ -95,6 +103,7 @@ export async function POST(req: NextRequest) {
       floor: floor ? Number(floor) : undefined,
       notes: notes?.trim() || undefined,
       actorUserId: userId,
+      wardenUserId,
     });
 
     return NextResponse.json({
@@ -109,7 +118,7 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId, userId } = await resolveAdminContext(req, {
+    const { institutionId, userId, userRole } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.HOSTEL_WRITE,
     });
     await requireWriteReq(req, institutionId);
@@ -124,12 +133,14 @@ export async function PUT(req: NextRequest) {
       );
     }
 
+    const wardenUserId = getScopedWardenUserId(userRole, userId);
     const room = await updateHostelRoom(institutionId, roomId, {
       roomNumber: roomNumber?.trim(),
       capacity: capacity ? Number(capacity) : undefined,
       floor: floor !== undefined ? (floor ? Number(floor) : null) : undefined,
       notes: notes?.trim() || undefined,
       actorUserId: userId,
+      wardenUserId,
     });
 
     return NextResponse.json({
@@ -144,7 +155,7 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const { institutionId, userId } = await resolveAdminContext(req, {
+    const { institutionId, userId, userRole } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.HOSTEL_WRITE,
     });
     await requireWriteReq(req, institutionId);
@@ -157,7 +168,8 @@ export async function DELETE(req: NextRequest) {
       );
     }
 
-    await deleteHostelRoom(institutionId, roomId, userId);
+    const wardenUserId = getScopedWardenUserId(userRole, userId);
+    await deleteHostelRoom(institutionId, roomId, userId, wardenUserId);
 
     return NextResponse.json({
       success: true,

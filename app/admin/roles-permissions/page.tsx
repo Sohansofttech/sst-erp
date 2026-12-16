@@ -1,18 +1,19 @@
 "use client";
 
 import React, { useState, useEffect, useCallback, useMemo } from "react";
-import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
 import { Modal } from "@/components/ui/modal";
 import { Alert } from "@/components/ui/alert";
 import {
+  ASSIGNABLE_PERMISSION_DEFINITIONS,
   groupDbPermissionsByCategory,
+  isPermissionBackendEnforced,
   isValidPermissionUuid,
   type DbPermissionRow,
+  type GroupedPermissionItem,
 } from "@/lib/security/permission-catalog";
-import { RESERVED_PRIVILEGED_ROLE_CODES } from "@/lib/security/rbac";
+import { BUILT_IN_ROLE_CODES, PERMISSIONS } from "@/lib/security/rbac";
 import {
   ShieldAlert,
   Plus,
@@ -21,6 +22,7 @@ import {
   Square,
   Shield,
   Lock,
+  Pencil,
 } from "lucide-react";
 
 interface RoleViewModel {
@@ -38,50 +40,68 @@ export default function RolesPermissionsPage() {
   const [dbPermissions, setDbPermissions] = useState<DbPermissionRow[]>([]);
   const [selectedRoleId, setSelectedRoleId] = useState<string>("");
   const [isNewRoleModalOpen, setIsNewRoleModalOpen] = useState(false);
+  const [isEditRoleModalOpen, setIsEditRoleModalOpen] = useState(false);
   const [newRoleName, setNewRoleName] = useState("");
   const [newRoleCode, setNewRoleCode] = useState("");
   const [newRoleDesc, setNewRoleDesc] = useState("");
+  const [editRoleName, setEditRoleName] = useState("");
+  const [editRoleDesc, setEditRoleDesc] = useState("");
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
 
   const loadRolesData = useCallback(async (preferredRoleId?: string) => {
     try {
-      setIsLoading(true);
       const res = await fetch("/api/admin/roles", { cache: "no-store" });
       const json = await res.json();
-      if (!json.success) {
-        setErrorMessage(json.error || "Failed to load roles and permissions.");
-        return;
+      if (!res.ok || json.success !== true) {
+        throw new Error(json.error || "The roles and permissions request failed.");
+      }
+      if (!Array.isArray(json.data?.roles) || !Array.isArray(json.data?.permissions)) {
+        throw new Error("The server returned an incomplete roles or permission catalog response.");
       }
 
-      const rawPermissions: DbPermissionRow[] = Array.isArray(json.data?.permissions)
-        ? json.data.permissions
-        : [];
+      const rawPermissions: DbPermissionRow[] = json.data.permissions;
+      if (
+        rawPermissions.some(
+          (permission) =>
+            !isValidPermissionUuid(permission?.id) || !String(permission?.code || "").trim()
+        )
+      ) {
+        throw new Error("The permission catalog contains an invalid database record. Retry after it is corrected.");
+      }
       setDbPermissions(rawPermissions);
 
-      const rawRoles = Array.isArray(json.data?.roles) ? json.data.roles : [];
-      const mapped: RoleViewModel[] = rawRoles.map((r: any) => ({
-        id: String(r.id),
-        name: String(r.name || ""),
-        code: String(r.code || ""),
-        description: r.description || "",
-        isSystemRole:
-          Boolean(r.isSystem) ||
-          RESERVED_PRIVILEGED_ROLE_CODES.has(String(r.code || "").toUpperCase()),
-        userCount:
-          typeof r.userCount === "number"
-            ? r.userCount
-            : Number(r._count?.userAssignments ?? 0),
-        permissions: Array.from(
-          new Set<string>(
-            (r.permissions || [])
-              .map((p: any) => p.permissionId || p.permission?.id || p.id)
-              .filter((id: unknown): id is string => isValidPermissionUuid(id))
-          )
-        ),
-      }));
+      const mapped: RoleViewModel[] = json.data.roles.map((r: any) => {
+        if (
+          !isValidPermissionUuid(r?.id) ||
+          !String(r?.name || "").trim() ||
+          !String(r?.code || "").trim() ||
+          !Number.isSafeInteger(r?.userCount) ||
+          r.userCount < 0 ||
+          !Array.isArray(r?.permissions)
+        ) {
+          throw new Error("The server returned an incomplete role record. Retry after it is corrected.");
+        }
+        const permissionIds = r.permissions.map(
+          (assignment: any) => assignment.permissionId || assignment.permission?.id || assignment.id
+        );
+        if (permissionIds.some((id: unknown) => !isValidPermissionUuid(id))) {
+          throw new Error(`Role ${r.name} contains a permission assignment with an invalid ID.`);
+        }
+
+        return {
+          id: String(r.id),
+          name: String(r.name),
+          code: String(r.code),
+          description: r.description || "",
+          isSystemRole: Boolean(r.isSystem) || BUILT_IN_ROLE_CODES.has(String(r.code).toUpperCase()),
+          userCount: r.userCount,
+          permissions: Array.from(new Set<string>(permissionIds)),
+        };
+      });
 
       setRoles(mapped);
       setSelectedRoleId((prev) => {
@@ -93,9 +113,12 @@ export default function RolesPermissionsPage() {
         }
         return mapped[0]?.id || "";
       });
+      setErrorMessage("");
+      return true;
     } catch (err: any) {
       console.error("Error loading roles:", err);
-      setErrorMessage(err?.message || "Network error loading roles and permissions.");
+      setLoadError(err?.message || "Could not load roles and permissions.");
+      return false;
     } finally {
       setIsLoading(false);
     }
@@ -120,6 +143,28 @@ export default function RolesPermissionsPage() {
     [permissionCategories]
   );
 
+  const missingEnforcedPermissionCodes = useMemo(() => {
+    const registeredCodes = new Set(dbPermissions.map((permission) => permission.code.toLowerCase()));
+    const knownCodes = new Set([
+      ...Object.values(PERMISSIONS),
+      ...ASSIGNABLE_PERMISSION_DEFINITIONS.map((definition) => definition.code),
+    ].filter((code) => code !== PERMISSIONS.ADMIN_ALL && isPermissionBackendEnforced(code)));
+    return Array.from(knownCodes)
+      .filter((code) => !registeredCodes.has(code.toLowerCase()))
+      .sort();
+  }, [dbPermissions]);
+
+  const unsupportedPermissionCodes = useMemo(
+    () =>
+      Array.from(new Set([
+        ...Object.values(PERMISSIONS),
+        ...ASSIGNABLE_PERMISSION_DEFINITIONS.map((definition) => definition.code),
+      ]))
+        .filter((code) => code !== PERMISSIONS.ADMIN_ALL && !isPermissionBackendEnforced(code))
+        .sort(),
+    []
+  );
+
   const selectedRole = roles.find((r) => r.id === selectedRoleId) || roles[0] || null;
 
   const persistRolePermissions = async (role: RoleViewModel, candidateIds: string[], fallbackMsg: string) => {
@@ -138,6 +183,8 @@ export default function RolesPermissionsPage() {
 
     try {
       setIsSaving(true);
+      setErrorMessage("");
+      setSaveSuccess(false);
       const res = await fetch("/api/admin/roles", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -147,7 +194,7 @@ export default function RolesPermissionsPage() {
         }),
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         setRoles((prev) =>
           prev.map((r) =>
             r.id === role.id ? { ...r, permissions: sanitizedPermissionIds } : r
@@ -158,11 +205,9 @@ export default function RolesPermissionsPage() {
         setTimeout(() => setSaveSuccess(false), 2500);
       } else {
         setErrorMessage(data.error || fallbackMsg);
-        setTimeout(() => setErrorMessage(""), 4000);
       }
     } catch (err: any) {
       setErrorMessage(err?.message || "Network error updating permissions.");
-      setTimeout(() => setErrorMessage(""), 4000);
     } finally {
       setIsSaving(false);
     }
@@ -172,6 +217,13 @@ export default function RolesPermissionsPage() {
     if (!selectedRole || isSaving) return;
     if (!isValidPermissionUuid(permissionId)) {
       setErrorMessage("Selected permission is missing a valid catalog identifier. Refresh and retry.");
+      return;
+    }
+    const permission = permissionCategories
+      .flatMap((category) => category.permissions)
+      .find((item) => item.id === permissionId);
+    if (!permission?.isSupported) {
+      setErrorMessage("This permission is unavailable because its API enforcement is not implemented or verified.");
       return;
     }
     const currentPermissions = (selectedRole.permissions || []).filter((id) =>
@@ -184,9 +236,12 @@ export default function RolesPermissionsPage() {
     await persistRolePermissions(selectedRole, updated, "Failed to update role permissions.");
   };
 
-  const handleToggleCategory = async (categoryPermissions: { id: string }[]) => {
+  const handleToggleCategory = async (categoryPermissions: GroupedPermissionItem[]) => {
     if (!selectedRole || isSaving) return;
-    const catIds = categoryPermissions.map((p) => p.id).filter(isValidPermissionUuid);
+    const catIds = categoryPermissions
+      .filter((permission) => permission.isSupported)
+      .map((permission) => permission.id)
+      .filter(isValidPermissionUuid);
     if (catIds.length === 0) return;
 
     const currentPermissions = (selectedRole.permissions || []).filter((id) =>
@@ -199,6 +254,47 @@ export default function RolesPermissionsPage() {
       : Array.from(new Set([...currentPermissions, ...catIds]));
 
     await persistRolePermissions(selectedRole, updated, "Failed to update category permissions.");
+  };
+
+  const handleUpdateRoleDetails = async () => {
+    if (!selectedRole || selectedRole.isSystemRole || isSaving) return;
+    if (!editRoleName.trim()) {
+      setErrorMessage("A custom role name is required.");
+      return;
+    }
+
+    try {
+      setIsSaving(true);
+      setErrorMessage("");
+      setSaveSuccess(false);
+      const res = await fetch("/api/admin/roles", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: selectedRole.id,
+          name: editRoleName.trim(),
+          description: editRoleDesc.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to update custom role details.");
+      }
+
+      setRoles((current) =>
+        current.map((role) =>
+          role.id === selectedRole.id
+            ? { ...role, name: editRoleName.trim(), description: editRoleDesc.trim() }
+            : role
+        )
+      );
+      setIsEditRoleModalOpen(false);
+      setSaveSuccess(true);
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Network error updating custom role details.");
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleCreateRole = async (e?: React.FormEvent) => {
@@ -217,8 +313,10 @@ export default function RolesPermissionsPage() {
         }),
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         const createdId = data.data?.id ? String(data.data.id) : undefined;
+        setIsLoading(true);
+        setLoadError("");
         await loadRolesData(createdId);
         setIsNewRoleModalOpen(false);
         setNewRoleName("");
@@ -227,11 +325,9 @@ export default function RolesPermissionsPage() {
         setErrorMessage("");
       } else {
         setErrorMessage(data.error || "Failed to create role.");
-        setTimeout(() => setErrorMessage(""), 4000);
       }
     } catch (err: any) {
       setErrorMessage(err?.message || "Network error creating role.");
-      setTimeout(() => setErrorMessage(""), 4000);
     } finally {
       setIsSaving(false);
     }
@@ -263,7 +359,7 @@ export default function RolesPermissionsPage() {
       <Alert
         variant="info"
         title="Role-Based Access Control (RBAC) Governance"
-        icon={<ShieldAlert className="w-5 h-5 text-[#F5A000]" />}
+        icon={<ShieldAlert className="w-5 h-5 text-[var(--admin-primary-btn)]" />}
       >
         <p className="text-xs leading-relaxed text-[#1E293B]">
           Institutional roles establish granular permission boundaries across admissions, student imports, finance, hostel, and transport operations. Permission updates take effect automatically on the next session refresh.
@@ -271,217 +367,295 @@ export default function RolesPermissionsPage() {
       </Alert>
 
       {saveSuccess && selectedRole && (
-        <Alert variant="success" title="Permission Grant Updated">
-          Role permissions for <strong>{selectedRole.name}</strong> were updated and persisted.
+        <Alert variant="success" title="Role Changes Saved">
+          Changes to <strong>{selectedRole.name}</strong> were updated and persisted.
         </Alert>
       )}
 
       {errorMessage && (
-        <Alert variant="error" title="Action Prohibited">
+        <Alert variant="error" title="Role or permission update failed">
           {errorMessage}
         </Alert>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Column: Roles Selector (4 Cols) */}
-        <div className="lg:col-span-4 space-y-3">
-          <div className="flex items-center justify-between px-1">
-            <h3 className="text-sm font-bold text-[#1E293B] uppercase tracking-wider">
-              Security Roles ({roles.length})
-            </h3>
-            <span className="text-xs text-[#64748B]">Select to edit</span>
+      {loadError && (
+        <Alert variant="error" title="Roles and permissions could not be loaded">
+          <div className="space-y-3">
+            <p>{loadError}</p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setIsLoading(true);
+                setLoadError("");
+                void loadRolesData();
+              }}
+            >
+              Retry loading roles
+            </Button>
           </div>
+        </Alert>
+      )}
 
-          {isLoading ? (
-            <div className="space-y-2" aria-label="Loading roles">
-              <div className="h-24 rounded-xl bg-white border border-[#E2E8F0] animate-pulse" />
-              <div className="h-24 rounded-xl bg-white border border-[#E2E8F0] animate-pulse" />
-            </div>
-          ) : roles.length === 0 ? (
-            <div className="p-5 rounded-xl border border-dashed border-[#CBD5E1] bg-white text-xs text-[#64748B]">
-              No institutional roles found yet. Use &ldquo;Create Custom Role&rdquo; to define a departmental role.
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {roles.map((role) => {
-                const isSelected = role.id === selectedRole?.id;
-                return (
-                  <button
-                    data-button-style="preserve"
-                    key={role.id}
-                    type="button"
-                    onClick={() => setSelectedRoleId(role.id)}
-                    className={`w-full text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
-                      isSelected
-                        ? "bg-[#123B5A] text-white border-[#123B5A] shadow-md ring-2 ring-[#F5A000]/40"
-                        : "bg-white text-[#1E293B] border-[#E2E8F0] hover:border-[#F5A000]/40 hover:bg-[#F8FAFC]"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-sm">{role.name}</span>
-                      <span
-                        className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold shrink-0 ${
-                          isSelected ? "bg-white/20 text-white" : "bg-[#F1F5F9] text-[#64748B]"
-                        }`}
-                      >
+      {!isLoading && !loadError && missingEnforcedPermissionCodes.length > 0 && (
+        <Alert variant="warning" title="Enforced permissions are missing database records">
+          These permissions have backend checks but are unavailable until their catalog records are added: {missingEnforcedPermissionCodes.join(", ")}.
+        </Alert>
+      )}
+
+      {!isLoading && !loadError && unsupportedPermissionCodes.length > 0 && (
+        <Alert variant="info" title="Some permission codes are not assignable">
+          Backend authorization is not implemented or verified for: {unsupportedPermissionCodes.join(", ")}.
+        </Alert>
+      )}
+
+      <section className="space-y-4 rounded-[6px] border border-[#E2E8F0] bg-white p-4 shadow-xs sm:p-5">
+        <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <h2 className="text-sm font-bold uppercase tracking-wide text-[#1E293B]">
+              Security Roles <span className="text-[#64748B]">{isLoading ? "(Loading)" : loadError ? "(Unavailable)" : `(${roles.length})`}</span>
+            </h2>
+            <p className="mt-1 text-xs text-[#64748B]">Select a role to review its database assignments.</p>
+          </div>
+          {selectedRole && <span className="text-xs text-[#64748B]">Role counts are loaded from this institution&apos;s records.</span>}
+        </div>
+
+        {isLoading ? (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Loading roles">
+          {[0, 1, 2, 3].map((item) => <div key={item} className="h-36 animate-pulse rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC]" />)}
+          </div>
+        ) : !loadError && roles.length === 0 ? (
+          <div className="rounded-[6px] border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-6 text-center">
+            <p className="text-sm font-semibold text-[#1E293B]">No institutional roles are registered.</p>
+            <p className="mt-1 text-xs text-[#64748B]">Create a custom role to begin assigning institution-scoped permissions.</p>
+          </div>
+        ) : roles.length > 0 ? (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {roles.map((role) => {
+              const isSelected = role.id === selectedRole?.id;
+              return (
+                <button
+                  key={role.id}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => setSelectedRoleId(role.id)}
+                  className={`flex h-full min-h-36 min-w-0 flex-col justify-between rounded-[6px] border p-4 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--admin-primary-btn)] ${
+                    isSelected
+                      ? "border-[#123B5A] bg-[#123B5A] text-white shadow-sm"
+                      : "border-[#E2E8F0] bg-white text-[#1E293B] hover:border-[#94A3B8] hover:bg-[#F8FAFC]"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="min-w-0 break-words text-sm font-bold">{role.name}</span>
+                      <span className={`max-w-[45%] shrink-0 break-all rounded-[6px] px-2 py-0.5 text-right font-mono text-[10px] font-bold ${isSelected ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"}`}>
                         {role.code}
                       </span>
                     </div>
-
-                    <p
-                      className={`text-xs mt-1 line-clamp-2 ${
-                        isSelected ? "text-[#E2E8F0]" : "text-[#64748B]"
-                      }`}
-                    >
-                      {role.description || "Institutional role assignment"}
+                    <p className={`mt-2 line-clamp-2 break-words text-xs ${isSelected ? "text-white opacity-80" : "text-[#64748B]"}`}>
+                      {role.description || "No role description provided."}
                     </p>
+                    {role.isSystemRole && (
+                      <span className={`mt-3 inline-flex items-center gap-1 rounded-[6px] px-2 py-1 text-[10px] font-semibold ${isSelected ? "bg-white/20 text-white" : "bg-slate-100 text-slate-700"}`}>
+                        <Lock className="h-3 w-3" /> Built-in role
+                      </span>
+                    )}
+                  </div>
+                  <div className={`mt-4 grid grid-cols-2 gap-2 border-t pt-3 text-xs ${isSelected ? "border-white/30 text-white" : "border-slate-100 text-[#64748B]"}`}>
+                    <span className="flex items-center gap-1"><Users className="h-3.5 w-3.5 shrink-0" />{role.userCount} staff</span>
+                    <span className="text-right font-semibold">{role.permissions.length} assignments</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
+      </section>
 
-                    <div className="mt-3 flex items-center justify-between text-xs pt-2 border-t border-current/10">
-                      <span className="flex items-center gap-1 font-medium">
-                        <Users className="w-3.5 h-3.5" />
-                        {role.userCount} Assigned Staff
-                      </span>
-                      <span className="font-semibold">
-                        {role.permissions.length} Grants
-                      </span>
+      {selectedRole && (
+        <section className="flex flex-col gap-4 rounded-[6px] border border-[#E2E8F0] bg-white p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between sm:p-5">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-bold text-[#1E293B]">{selectedRole.name}</h2>
+              <span className={`rounded-[6px] border px-2 py-1 text-[11px] font-semibold ${selectedRole.isSystemRole ? "border-slate-200 bg-slate-100 text-slate-700" : "border-slate-200 bg-white text-slate-700"}`}>
+                {selectedRole.isSystemRole ? "Protected built-in" : "Custom role"}
+              </span>
+              <span className="rounded-[6px] bg-slate-100 px-2 py-1 font-mono text-[10px] text-slate-600">{selectedRole.code}</span>
+            </div>
+            <p className="mt-1 max-w-3xl text-xs text-[#64748B]">{selectedRole.description || "No role description provided."}</p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-4 text-xs text-[#475569]">
+            <span><strong className="text-[#1E293B]">{selectedRole.userCount}</strong> assigned staff</span>
+            <span><strong className="text-[#1E293B]">{selectedRole.permissions.length}</strong> permission assignments</span>
+            {!selectedRole.isSystemRole && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                leftIcon={<Pencil className="h-3.5 w-3.5" />}
+                disabled={isSaving || Boolean(loadError)}
+                onClick={() => {
+                  setEditRoleName(selectedRole.name);
+                  setEditRoleDesc(selectedRole.description);
+                  setIsEditRoleModalOpen(true);
+                }}
+              >
+                Edit details
+              </Button>
+            )}
+          </div>
+        </section>
+      )}
+
+      <section className="min-w-0 space-y-4 rounded-[6px] border border-[#E2E8F0] bg-white p-4 shadow-xs sm:p-5">
+        <div className="flex flex-col gap-2 border-b border-[#E2E8F0] pb-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <Shield className="mt-0.5 h-5 w-5 shrink-0 text-[var(--admin-primary-btn)]" />
+            <div>
+              <h2 className="text-base font-bold text-[#1E293B]">Permission workspace</h2>
+              <p className="mt-1 text-xs text-[#64748B]">
+                {selectedRole ? `${selectedRole.permissions.length} stored permission assignments for ${selectedRole.name}. Changes save immediately; assignments without verified backend enforcement are labeled and not active.` : "Select a role to view its permissions."}
+              </p>
+            </div>
+          </div>
+          {selectedRole && <span className="rounded-[6px] border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700">{selectedRole.isSystemRole ? "Read-only system role" : "Editable custom role"}</span>}
+        </div>
+
+        {isLoading ? (
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2" aria-label="Loading permission catalog">
+            {[0, 1, 2, 3].map((item) => <div key={item} className="h-64 animate-pulse rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC]" />)}
+          </div>
+        ) : loadError ? (
+          <p className="rounded-[6px] bg-red-50 p-4 text-sm text-red-800">Permissions are hidden until the role and permission data can be loaded successfully.</p>
+        ) : !selectedRole ? (
+          <p className="rounded-[6px] border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-6 text-center text-sm text-[#64748B]">
+            {roles.length === 0 ? "No role is available to configure." : "Choose a role above to view its permission assignments."}
+          </p>
+        ) : permissionCategories.length === 0 ? (
+          <p className="rounded-[6px] border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-6 text-center text-sm text-[#64748B]">
+            The database permission catalog is empty. No permissions are shown as assignable.
+          </p>
+        ) : (
+          <>
+            {selectedRole.isSystemRole && (
+              <div className="flex items-center gap-2 rounded-[6px] border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                <Lock className="h-4 w-4 shrink-0 text-amber-700" />
+                <span>This built-in role is protected. Its permission assignments are read-only.</span>
+              </div>
+            )}
+            <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
+              {permissionCategories.map((category, categoryIndex) => {
+                const supportedPermissions = category.permissions.filter((permission) => permission.isSupported);
+                const selectedCount = supportedPermissions.filter((permission) => selectedRole.permissions.includes(permission.id)).length;
+                const allSelected = supportedPermissions.length > 0 && selectedCount === supportedPermissions.length;
+                const isReadOnlyRole = selectedRole.isSystemRole || isSaving || Boolean(loadError);
+
+                return (
+                  <section
+                    key={category.id}
+                    className={`min-w-0 rounded-[6px] border border-[#E2E8F0] bg-white p-4 ${
+                      permissionCategories.length % 2 === 1 && categoryIndex === permissionCategories.length - 1
+                        ? "lg:col-span-2"
+                        : ""
+                    }`}
+                  >
+                    <div className="flex flex-col gap-2 border-b border-[#F1F5F9] pb-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div>
+                        <h3 className="text-sm font-bold text-[#123B5A]">{category.name}</h3>
+                        <p className="mt-1 text-xs text-[#64748B]">{category.description}</p>
+                        <p className="mt-2 text-[11px] text-[#64748B]">{selectedCount} of {supportedPermissions.length} supported grants selected</p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={isReadOnlyRole || supportedPermissions.length === 0}
+                        onClick={() => handleToggleCategory(category.permissions)}
+                        className="shrink-0 text-xs text-[var(--admin-primary-btn)]"
+                      >
+                        {allSelected ? "Deselect All" : "Select All"}
+                      </Button>
                     </div>
-                  </button>
+
+                    <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {category.permissions.map((permission) => {
+                        const isAssigned = selectedRole.permissions.includes(permission.id);
+                        const isGranted = permission.isSupported && isAssigned;
+                        const hasUnenforcedStoredGrant = !permission.isSupported && isAssigned;
+                        const isDisabled = isReadOnlyRole || !permission.isSupported;
+                        return (
+                          <button
+                            key={permission.id}
+                            type="button"
+                            disabled={isDisabled}
+                            aria-pressed={isGranted}
+                            aria-label={`${permission.name} (${permission.code})${permission.isSupported ? "" : hasUnenforcedStoredGrant ? ", stored assignment is not enforced" : ", not assignable"}`}
+                            data-permission-code={permission.code}
+                            onClick={() => void handleTogglePermission(permission.id)}
+                            className={`flex h-full min-h-24 min-w-0 items-start gap-2.5 rounded-[6px] border p-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--admin-primary-btn)] ${
+                              isDisabled ? "cursor-not-allowed opacity-75" : "cursor-pointer"
+                            } ${
+                              isGranted
+                                ? "border-[var(--admin-primary-btn)] bg-white text-[#1E293B]"
+                                : "border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:bg-[#F1F5F9]"
+                            }`}
+                          >
+                            <span className="mt-0.5 shrink-0" aria-hidden="true">
+                              {isGranted ? <CheckSquare className="h-4 w-4 text-[var(--admin-primary-btn)]" /> : <Square className="h-4 w-4 text-slate-400" />}
+                            </span>
+                            <span className="min-w-0 space-y-1 text-xs">
+                              <span className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-bold text-[#1E293B]">{permission.name}</span>
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">{permission.code}</span>
+                                {!permission.isSupported && <span className="rounded-[6px] bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">{hasUnenforcedStoredGrant ? "Stored, not enforced" : "Not assignable"}</span>}
+                              </span>
+                              <span className="block text-[11px] leading-relaxed text-[#64748B]">{permission.description}</span>
+                              {permission.supportNote && <span className="block text-[11px] font-medium text-amber-800">{permission.supportNote}</span>}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
                 );
               })}
             </div>
-          )}
+          </>
+        )}
+      </section>
+
+      <Modal
+        isOpen={isEditRoleModalOpen}
+        onClose={() => setIsEditRoleModalOpen(false)}
+        title="Edit Custom Role"
+        description="Update the name and purpose of this institution-scoped custom role."
+        maxWidth="md"
+        footer={
+          <>
+            <Button type="button" variant="outline" size="sm" disabled={isSaving} onClick={() => setIsEditRoleModalOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="button" variant="primary" size="sm" disabled={isSaving} onClick={() => void handleUpdateRoleDetails()}>
+              {isSaving ? "Saving..." : "Save Details"}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <Input label="Role Name" required value={editRoleName} onChange={(event) => setEditRoleName(event.target.value)} />
+          <div>
+            <label className="mb-1 block text-[13px] font-medium text-[#1E293B]" htmlFor="edit-role-description">Role Purpose / Description</label>
+            <textarea
+              id="edit-role-description"
+              rows={3}
+              value={editRoleDesc}
+              onChange={(event) => setEditRoleDesc(event.target.value)}
+              className="w-full rounded-[6px] border border-[#CBD5E1] p-2.5 text-xs text-[#1E293B] focus:border-[var(--admin-primary-btn)] focus:outline-none"
+            />
+          </div>
         </div>
-
-        {/* Right Column: Permission Categories Matrix (8 Cols) */}
-        <div className="lg:col-span-8 space-y-4">
-          <Card>
-            <CardHeader className="bg-[#F8FAFC]">
-              <div className="flex items-center justify-between w-full gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <Shield className="w-5 h-5 text-[#F5A000]" />
-                    <CardTitle>
-                      Permissions Granted to {selectedRole?.name || "Selected Role"}
-                    </CardTitle>
-                  </div>
-                  <p className="text-xs text-[#64748B] mt-0.5">
-                    {selectedRole?.permissions?.length || 0} total database permissions enabled for this role
-                  </p>
-                </div>
-                {selectedRole && (
-                  <Badge variant={selectedRole.isSystemRole ? "navy" : "teal"} size="md">
-                    {selectedRole.isSystemRole ? "System Built-In Role" : "Custom User Role"}
-                  </Badge>
-                )}
-              </div>
-            </CardHeader>
-            <CardContent className="p-6 space-y-6">
-              {isLoading ? (
-                <div className="p-8 text-center text-sm text-[#64748B]">
-                  Loading database permission catalog...
-                </div>
-              ) : !selectedRole ? (
-                <div className="p-8 text-center text-sm text-[#64748B]">
-                  No security role selected. Choose a role from the left or create a custom role to configure permissions.
-                </div>
-              ) : permissionCategories.length === 0 ? (
-                <div className="p-8 text-center text-sm text-[#64748B]">
-                  No assignable permissions are currently available in the permission catalog.
-                </div>
-              ) : (
-                <>
-                  {selectedRole.isSystemRole && (
-                    <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
-                      <Lock className="w-4 h-4 shrink-0 text-amber-700" />
-                      <span>
-                        This is a protected system role. Create or select a custom role to modify granular permissions.
-                      </span>
-                    </div>
-                  )}
-                  {permissionCategories.map((cat) => {
-                    const catIds = cat.permissions.map((p) => p.id);
-                    const selectedCount = catIds.filter((id) =>
-                      selectedRole.permissions.includes(id)
-                    ).length;
-                    const allSelected = catIds.length > 0 && selectedCount === catIds.length;
-                    const isReadOnly = selectedRole.isSystemRole || isSaving;
-
-                    return (
-                      <div
-                        key={cat.id}
-                        className="p-4 rounded-xl border border-[#E2E8F0] bg-white space-y-3"
-                      >
-                        <div className="flex items-center justify-between border-b border-[#F1F5F9] pb-2">
-                          <div>
-                            <h4 className="text-sm font-bold text-[#123B5A]">{cat.name}</h4>
-                            <p className="text-xs text-[#64748B]">{cat.description}</p>
-                          </div>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            disabled={isReadOnly}
-                            onClick={() => handleToggleCategory(cat.permissions)}
-                            className="text-xs text-[#F5A000]"
-                          >
-                            {allSelected ? "Deselect All" : "Select Category"}
-                          </Button>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
-                          {cat.permissions.map((perm) => {
-                            const isGranted = selectedRole.permissions.includes(perm.id);
-                            return (
-                              <button
-                                key={perm.id}
-                                type="button"
-                                disabled={isReadOnly}
-                                aria-pressed={isGranted}
-                                data-permission-code={perm.code}
-                                onClick={() => handleTogglePermission(perm.id)}
-                                className={`text-left p-2.5 rounded-lg border transition-all flex items-start gap-2.5 ${
-                                  isReadOnly
-                                    ? "opacity-75 cursor-not-allowed"
-                                    : "cursor-pointer"
-                                } ${
-                                  isGranted
-                                    ? "bg-[#EFF6FF] border-[#BFDBFE] text-[#123B5A]"
-                                    : "bg-[#F8FAFC] border-[#E2E8F0] text-[#64748B] hover:bg-[#F1F5F9]"
-                                }`}
-                              >
-                                <div className="mt-0.5">
-                                  {isGranted ? (
-                                    <CheckSquare className="w-4 h-4 text-[#F5A000] shrink-0" />
-                                  ) : (
-                                    <Square className="w-4 h-4 text-[#CBD5E1] shrink-0" />
-                                  )}
-                                </div>
-                                <div className="space-y-0.5 text-xs min-w-0">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="font-bold text-[#1E293B]">
-                                      {perm.name}
-                                    </span>
-                                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-                                      {perm.code}
-                                    </span>
-                                  </div>
-                                  <span className="text-[11px] leading-tight block text-[#64748B]">
-                                    {perm.description}
-                                  </span>
-                                </div>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </>
-              )}
-            </CardContent>
-          </Card>
-        </div>
-      </div>
+      </Modal>
 
       {/* Modal: Create Custom Role */}
       <Modal
@@ -533,7 +707,7 @@ export default function RolesPermissionsPage() {
               value={newRoleDesc}
               onChange={(e) => setNewRoleDesc(e.target.value)}
               placeholder="Scope of authority, assigned duties, and security boundaries"
-              className="w-full rounded-lg border border-[#CBD5E1] p-2.5 text-xs text-[#1E293B] focus:border-[#F5A000] focus:outline-none"
+              className="w-full rounded-[6px] border border-[#CBD5E1] p-2.5 text-xs text-[#1E293B] focus:border-[var(--admin-primary-btn)] focus:outline-none"
             />
           </div>
         </div>

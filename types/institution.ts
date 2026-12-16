@@ -79,6 +79,7 @@ export interface Course {
   degreeType: DegreeType;
   departmentId: string;
   departmentName?: string;
+  divisionId?: string | null;
   durationYears: number;
   totalSemesters: number;
   totalCredits: number;
@@ -94,6 +95,7 @@ export interface ClassItem {
   courseName?: string;
   academicYearId: string;
   academicYearName?: string;
+  divisionId?: string | null;
   stream: string; // e.g. "Core", "Artificial Intelligence", "Data Science"
   semester: number;
   sectionsCount: number;
@@ -294,6 +296,7 @@ export interface StudentItem {
   className: string;
   sectionId?: string;
   sectionName?: string;
+  currentSemester?: number;
   batch: string; // e.g. "2024-2028"
 
   admissionDate: string;
@@ -323,6 +326,7 @@ export type GuardianRelationship = "Father" | "Mother" | "Local Guardian" | "Leg
 
 export interface GuardianItem {
   id: string; // e.g. "GRD-001"
+  legacyGuardianId?: string;
   guardianId: string; // e.g. "GRD-001"
   fullName: string;
   relationship: GuardianRelationship;
@@ -368,10 +372,12 @@ export interface StaffItem {
   designation: string; // e.g. "Professor & HOD", "Assistant Professor"
   departmentId: string;
   departmentName: string;
-  employmentType: StaffEmploymentType;
+  employmentType: StaffEmploymentType | "Unspecified";
   joiningDate: string;
   qualification: string;
   assignedRoleId: string;
+  assignedRoleIds?: string[];
+  assignedRoleCodes?: string[];
   assignedRoleName: string;
   status: StaffStatus;
   gender: "Male" | "Female" | "Other";
@@ -599,7 +605,7 @@ export interface ExamSubjectSlot {
   invigilatorEmployeeId?: string;
   invigilatorDepartment?: string;
   instructions?: string;
-  status: "Scheduled" | "Completed" | "Cancelled";
+  status: ExamStatus;
 }
 
 export interface ExaminationItem {

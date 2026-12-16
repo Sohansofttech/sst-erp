@@ -73,7 +73,10 @@ export default function ClassesSectionsPage() {
         fetch("/api/admin/academics/academic-years").then((r) => r.json()).catch(() => ({})),
       ]);
       if (clsRes.success) {
-        setClasses(clsRes.data || []);
+        setClasses((clsRes.data || []).map((classRecord: ClassItem & { academicYear?: { name: string } | null }) => ({
+          ...classRecord,
+          academicYearName: classRecord.academicYear?.name || classRecord.academicYearName || undefined,
+        })));
       }
       if (crsRes.success) {
         setCourses(crsRes.data || []);
@@ -320,12 +323,13 @@ export default function ClassesSectionsPage() {
             Manage classes, academic streams, and section allocations.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
           <Button
             variant="outline"
             size="sm"
             onClick={() => handleOpenAddSection()}
             leftIcon={<Plus className="w-4 h-4" />}
+            className="w-full shrink-0 sm:w-auto"
           >
             Add Section
           </Button>
@@ -334,6 +338,7 @@ export default function ClassesSectionsPage() {
             size="sm"
             onClick={handleOpenAddClass}
             leftIcon={<Plus className="w-4 h-4" />}
+            className="w-full shrink-0 sm:w-auto"
           >
             Create Class
           </Button>
@@ -341,23 +346,29 @@ export default function ClassesSectionsPage() {
       </div>
 
       {/* Tab Switcher */}
-      <div className="flex overflow-x-auto border-b border-[#E2E8F0]">
+      <div className="flex gap-1 overflow-x-auto border-b border-[#E2E8F0]" role="tablist" aria-label="Classes and sections views">
         <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "classes"}
           onClick={() => setActiveTab("classes")}
-          className={`shrink-0 whitespace-nowrap px-5 py-2.5 text-sm font-bold border-b-2 transition-colors cursor-pointer ${
+          className={`shrink-0 whitespace-nowrap rounded-t-md border-b-2 px-5 py-2.5 text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#F5A000] ${
             activeTab === "classes"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
+              ? "border-[#F5A000] bg-white text-[#123B5A]"
+              : "border-transparent text-[#64748B] hover:bg-slate-50 hover:text-[#1E293B]"
           }`}
         >
           Classes Master ({classes.length})
         </button>
         <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "sections"}
           onClick={() => setActiveTab("sections")}
-          className={`shrink-0 whitespace-nowrap px-5 py-2.5 text-sm font-bold border-b-2 transition-colors cursor-pointer ${
+          className={`shrink-0 whitespace-nowrap rounded-t-md border-b-2 px-5 py-2.5 text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#F5A000] ${
             activeTab === "sections"
-              ? "border-[#F5A000] text-[#F5A000]"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
+              ? "border-[#F5A000] bg-white text-[#123B5A]"
+              : "border-transparent text-[#64748B] hover:bg-slate-50 hover:text-[#1E293B]"
           }`}
         >
           Sections & Batches ({sections.length})
@@ -374,16 +385,25 @@ export default function ClassesSectionsPage() {
             </div>
           </CardHeader>
           <CardContent className="p-0">
-            <Table>
+            <Table className="min-w-[1120px] table-fixed">
+              <colgroup>
+                <col style={{ width: "10%" }} />
+                <col style={{ width: "21%" }} />
+                <col style={{ width: "15%" }} />
+                <col style={{ width: "14%" }} />
+                <col style={{ width: "12%" }} />
+                <col style={{ width: "13%" }} />
+                <col style={{ width: "15%" }} />
+              </colgroup>
               <TableHeader>
-                <TableRow>
+                <TableRow className="h-11">
                   <TableHead>Class Code</TableHead>
                   <TableHead>Class Name</TableHead>
                   <TableHead>{isCollege ? "Program / Course" : (isMontessori ? "Stage / Group" : "Grade Standard")}</TableHead>
                   <TableHead>Stream / Track</TableHead>
                   <TableHead>Semester / Term</TableHead>
                   <TableHead>Academic Year</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
+                  <TableHead className="whitespace-nowrap text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -391,40 +411,40 @@ export default function ClassesSectionsPage() {
                   const classSections = sections.filter((s) => s.classId === cls.id);
                   return (
                     <TableRow key={cls.id}>
-                      <TableCell>
-                        <span className="font-mono text-xs font-bold bg-[#123B5A] text-white px-2 py-0.5 rounded whitespace-nowrap inline-block">
+                      <TableCell className="align-middle">
+                        <span className="inline-block whitespace-nowrap rounded bg-[#123B5A] px-2 py-0.5 font-mono text-xs font-bold text-white">
                           {cls.code}
                         </span>
                       </TableCell>
-                      <TableCell className="font-bold text-[#1E293B]">
-                        <div>
-                          <span>{cls.name}</span>
-                          <span className="text-[11px] text-[#64748B] block font-normal">
+                      <TableCell className="align-middle font-bold text-[#1E293B]">
+                        <div className="min-w-0">
+                          <span className="break-words">{cls.name}</span>
+                          <span className="mt-0.5 block text-[11px] font-normal text-[#64748B]">
                             {classSections.length} Sections configured
                           </span>
                         </div>
                       </TableCell>
-                      <TableCell>
-                        <span className="text-xs text-[#F5A000] font-medium">
+                      <TableCell className="align-middle">
+                        <span className="break-words text-xs font-medium text-[#F5A000]">
                           {(cls as any).gradeLevel || cls.courseName || ((cls as any).course?.name) || "General"}
                         </span>
                       </TableCell>
-                      <TableCell>
-                        <Badge variant="teal" size="sm">
+                      <TableCell className="align-middle">
+                        <Badge variant="teal" size="sm" className="max-w-full whitespace-normal break-words">
                           {cls.stream || (cls as any).gradeLevel || "General"}
                         </Badge>
                       </TableCell>
-                      <TableCell>
-                        <span className="text-xs font-semibold text-[#123B5A]">
+                      <TableCell className="align-middle">
+                        <span className="whitespace-nowrap text-xs font-semibold text-[#123B5A]">
                           {cls.semester ? `Sem ${cls.semester}` : ((cls as any).gradeLevel ? "Annual" : "N/A")}
                         </span>
                       </TableCell>
-                      <TableCell>
-                        <span className="text-xs text-[#64748B]">
-                          {cls.academicYearName}
+                      <TableCell className="align-middle">
+                        <span className="whitespace-nowrap text-xs text-[#64748B]">
+                          {cls.academicYearName || "Not Assigned"}
                         </span>
                       </TableCell>
-                      <TableCell className="text-right whitespace-nowrap">
+                      <TableCell className="whitespace-nowrap text-right align-middle">
                         <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
                           <Button
                             variant="ghost"

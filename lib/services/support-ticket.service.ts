@@ -81,14 +81,64 @@ export interface SupportTicketItem {
   lastReplyAt?: Date;
 }
 
+export const ALLOWED_TICKET_CATEGORIES: readonly TicketCategory[] = [
+  "Login & Authentication",
+  "Student Management",
+  "Faculty Management",
+  "Academic Configuration",
+  "Attendance",
+  "Timetable",
+  "Examination & Results",
+  "Fees & Payments",
+  "Email & Notifications",
+  "Database & Technical Issues",
+  "Data Correction",
+  "Other",
+] as const;
+
+export const ALLOWED_TICKET_PRIORITIES: readonly TicketPriority[] = [
+  "LOW",
+  "NORMAL",
+  "HIGH",
+  "URGENT",
+] as const;
+
+export function sanitizeSupportAttachmentUrl(url?: string | null): string | undefined {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function escapeSupportHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 /**
  * Format description string with embedded JSON metadata for 100% database schema compatibility
  */
 export function serializeTicketDescription(description: string, meta: TicketMetadata): string {
+  const safeAttachmentUrl = sanitizeSupportAttachmentUrl(meta.attachmentUrl);
   const header = JSON.stringify({
     category: meta.category || "Other",
     relatedModule: meta.relatedModule || "General",
-    attachmentUrl: meta.attachmentUrl || null,
+    attachmentUrl: safeAttachmentUrl || null,
     attachmentName: meta.attachmentName || null,
     creatorName: meta.creatorName || null,
     creatorEmail: meta.creatorEmail || null,
@@ -107,8 +157,14 @@ export function parseTicketDescription(raw: string): { description: string; meta
       const jsonStr = raw.slice("---META---\n".length, metaEnd);
       const body = raw.slice(metaEnd + "\n---BODY---\n".length);
       try {
-        const metadata = JSON.parse(jsonStr) as TicketMetadata;
-        return { description: body, metadata };
+        const parsedMeta = JSON.parse(jsonStr) as TicketMetadata;
+        return {
+          description: body,
+          metadata: {
+            ...parsedMeta,
+            attachmentUrl: sanitizeSupportAttachmentUrl(parsedMeta.attachmentUrl),
+          },
+        };
       } catch {
         // Fallback on parse failure
       }
@@ -256,6 +312,7 @@ export async function createSupportTicket(params: {
   try {
     const appUrl = getAppBaseUrl();
     const superAdminSupportUrl = `${appUrl}/super-admin/support/${ticket.id}`;
+    const safeUrl = sanitizeSupportAttachmentUrl(attachmentUrl);
     await sendEmail({
       to: process.env.SUPPORT_NOTIFICATION_EMAIL || "support@sohansofttech.com",
       subject: `[${ticket.ticketNumber}] New Ticket: ${subject.trim()} — ${inst.name}`,
@@ -263,17 +320,17 @@ export async function createSupportTicket(params: {
         <div style="font-family: Arial, sans-serif; padding: 20px; background-color: #f8fafc; color: #1e293b;">
           <div style="max-width: 600px; margin: auto; background: #fff; border-radius: 8px; border: 1px solid #e2e8f0; padding: 24px;">
             <h2 style="margin: 0 0 16px 0; color: #123b5a;">New Institution Support Ticket</h2>
-            <p style="margin: 0 0 12px 0;"><strong>Ticket Number:</strong> ${ticket.ticketNumber}</p>
-            <p style="margin: 0 0 12px 0;"><strong>Institution:</strong> ${inst.name}</p>
-            <p style="margin: 0 0 12px 0;"><strong>Category:</strong> ${category}</p>
-            <p style="margin: 0 0 12px 0;"><strong>Priority:</strong> <span style="font-weight: 700; color: ${priority === 'URGENT' || priority === 'HIGH' ? '#dc2626' : '#2563eb'};">${priority}</span></p>
-            <p style="margin: 0 0 12px 0;"><strong>Related Module:</strong> ${relatedModule || 'General'}</p>
+            <p style="margin: 0 0 12px 0;"><strong>Ticket Number:</strong> ${escapeSupportHtml(ticket.ticketNumber)}</p>
+            <p style="margin: 0 0 12px 0;"><strong>Institution:</strong> ${escapeSupportHtml(inst.name)}</p>
+            <p style="margin: 0 0 12px 0;"><strong>Category:</strong> ${escapeSupportHtml(category)}</p>
+            <p style="margin: 0 0 12px 0;"><strong>Priority:</strong> <span style="font-weight: 700; color: ${priority === 'URGENT' || priority === 'HIGH' ? '#dc2626' : '#2563eb'};">${escapeSupportHtml(priority)}</span></p>
+            <p style="margin: 0 0 12px 0;"><strong>Related Module:</strong> ${escapeSupportHtml(relatedModule || 'General')}</p>
             <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 16px 0;" />
             <h3 style="margin: 0 0 8px 0; font-size: 15px;">Description:</h3>
-            <p style="white-space: pre-wrap; background: #f1f5f9; padding: 12px; border-radius: 6px; font-size: 13px; line-height: 1.5;">${description.trim()}</p>
-            ${attachmentUrl ? `<p style="margin: 12px 0;"><strong>Attachment:</strong> <a href="${attachmentUrl}">${attachmentName || 'View Attachment'}</a></p>` : ''}
+            <p style="white-space: pre-wrap; background: #f1f5f9; padding: 12px; border-radius: 6px; font-size: 13px; line-height: 1.5;">${escapeSupportHtml(description.trim())}</p>
+            ${safeUrl ? `<p style="margin: 12px 0;"><strong>Attachment:</strong> <a href="${escapeSupportHtml(safeUrl)}">${escapeSupportHtml(attachmentName || 'View Attachment')}</a></p>` : ''}
             <div style="margin-top: 24px; text-align: center;">
-              <a href="${superAdminSupportUrl}" style="background-color: #f5a000; color: #fff; text-decoration: none; padding: 10px 20px; border-radius: 6px; font-weight: 700; display: inline-block;">View in Super Admin Portal &rarr;</a>
+              <a href="${escapeSupportHtml(superAdminSupportUrl)}" style="background-color: #f5a000; color: #fff; text-decoration: none; padding: 10px 20px; border-radius: 6px; font-weight: 700; display: inline-block;">View in Super Admin Portal &rarr;</a>
             </div>
           </div>
         </div>
@@ -350,12 +407,33 @@ export async function getInstitutionTickets(params: {
     baseWhere.priority = priority;
   }
 
+  const andClauses: any[] = [];
+  if (category && category !== "ALL") {
+    const categoryJsonToken = JSON.stringify({ category }).slice(1, -1); // `"category":"..."`
+    if (category === "Other") {
+      andClauses.push({
+        OR: [
+          { description: { contains: categoryJsonToken } },
+          { NOT: { description: { startsWith: "---META---\n" } } },
+        ],
+      });
+    } else {
+      andClauses.push({ description: { contains: categoryJsonToken } });
+    }
+  }
+
   if (search?.trim()) {
-    baseWhere.OR = [
-      { ticketNumber: { contains: search.trim(), mode: "insensitive" } },
-      { subject: { contains: search.trim(), mode: "insensitive" } },
-      { description: { contains: search.trim(), mode: "insensitive" } },
-    ];
+    andClauses.push({
+      OR: [
+        { ticketNumber: { contains: search.trim(), mode: "insensitive" } },
+        { subject: { contains: search.trim(), mode: "insensitive" } },
+        { description: { contains: search.trim(), mode: "insensitive" } },
+      ],
+    });
+  }
+
+  if (andClauses.length > 0) {
+    baseWhere.AND = andClauses;
   }
 
   const [rawTickets, total, allCount, openCount, inProgCount, waitingCount, resolvedCount, closedCount] =

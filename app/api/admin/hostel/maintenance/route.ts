@@ -5,16 +5,32 @@ import {
   createMaintenanceTicket,
   updateMaintenanceTicket,
   getMaintenanceTickets,
+  getHostelAssignableStaff,
+  detectHostelSchemaCapabilities,
 } from "@/lib/services/institution-admin.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { parsePaginationParams, buildPaginationMeta, PaginationValidationError } from "@/lib/pagination";
+import { getScopedWardenUserId } from "@/lib/hostel/warden-scope";
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, {
+    const { institutionId, userId, userRole } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.HOSTEL_READ,
     });
     await requireReadReq(req, institutionId);
+
+    if (req.nextUrl.searchParams.get("resource") === "assignees") {
+      const assignees = await getHostelAssignableStaff(institutionId);
+      return NextResponse.json({ success: true, data: assignees });
+    }
+
+    const schema = await detectHostelSchemaCapabilities();
+    if (!schema.hostelMaintenanceTables) {
+      return NextResponse.json(
+        { success: false, error: "Hostel maintenance data is unavailable because the required database tables are not installed." },
+        { status: 503 }
+      );
+    }
 
     const { page, take, skip } = parsePaginationParams(req.nextUrl.searchParams, {
       defaultTake: 50,
@@ -29,6 +45,7 @@ export async function GET(req: NextRequest) {
     const reportedById = req.nextUrl.searchParams.get("reportedById") || undefined;
     const assignedToId = req.nextUrl.searchParams.get("assignedToId") || undefined;
 
+    const wardenUserId = getScopedWardenUserId(userRole, userId);
     const { tickets, total } = await getMaintenanceTickets(institutionId, {
       blockId,
       roomId,
@@ -37,6 +54,7 @@ export async function GET(req: NextRequest) {
       category,
       reportedById,
       assignedToId,
+      wardenUserId,
       take,
       skip,
     });
@@ -56,7 +74,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId } = await resolveAdminContext(req, {
+    const { institutionId, userId, userRole } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.HOSTEL_WRITE,
     });
     if (!userId) {
@@ -84,6 +102,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const wardenUserId = getScopedWardenUserId(userRole, userId);
     const ticket = await createMaintenanceTicket(institutionId, {
       blockId: blockId || undefined,
       roomId: roomId || undefined,
@@ -93,6 +112,7 @@ export async function POST(req: NextRequest) {
       description: description.trim(),
       category: category as any,
       priority: (priority as any) || "MEDIUM",
+      wardenUserId,
     });
 
     return NextResponse.json({
@@ -107,7 +127,7 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId, userId } = await resolveAdminContext(req, {
+    const { institutionId, userId, userRole } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.HOSTEL_WRITE,
     });
     if (!userId) {
@@ -142,6 +162,7 @@ export async function PUT(req: NextRequest) {
       );
     }
 
+    const wardenUserId = getScopedWardenUserId(userRole, userId);
     const updated = await updateMaintenanceTicket(institutionId, ticketId, {
       status: status as any,
       assignedToId: assignedToId || undefined,
@@ -149,6 +170,7 @@ export async function PUT(req: NextRequest) {
       estimatedCost: estimatedCost !== undefined ? Number(estimatedCost) : undefined,
       actualCost: actualCost !== undefined ? Number(actualCost) : undefined,
       actorUserId: userId,
+      wardenUserId,
     });
 
     return NextResponse.json({

@@ -2,25 +2,39 @@ import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import {
+  detectHostelSchemaCapabilities,
   getHostelBlocks,
   createHostelBlock,
 } from "@/lib/services/institution-admin.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { parsePaginationParams, buildPaginationMeta, PaginationValidationError } from "@/lib/pagination";
+import { createWardenScopeForbiddenError, getScopedWardenUserId } from "@/lib/hostel/warden-scope";
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, {
+    const { institutionId, userId, userRole } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.HOSTEL_READ,
     });
     await requireReadReq(req, institutionId);
+
+    const caps = await detectHostelSchemaCapabilities();
+    if (!caps.hostelInfrastructureTables) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Hostel building, room, and bed tables are not installed on this database.",
+        },
+        { status: 503 },
+      );
+    }
 
     const { page, take, skip } = parsePaginationParams(req.nextUrl.searchParams, {
       defaultTake: 50,
       maxTake: 100,
     });
 
-    const blocks = await getHostelBlocks(institutionId);
+    const wardenUserId = getScopedWardenUserId(userRole, userId);
+    const blocks = await getHostelBlocks(institutionId, wardenUserId);
     const total = blocks.length;
     const paginatedBlocks = blocks.slice(skip, skip + take);
 
@@ -39,9 +53,12 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId } = await resolveAdminContext(req, {
+    const { institutionId, userId, userRole } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.HOSTEL_WRITE,
     });
+    if (getScopedWardenUserId(userRole, userId)) {
+      throw createWardenScopeForbiddenError("Forbidden: Only Institution Admins can create hostel buildings or blocks.");
+    }
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 

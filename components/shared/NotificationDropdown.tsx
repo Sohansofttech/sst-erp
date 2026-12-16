@@ -36,21 +36,34 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
   );
   const [unreadOverride, setUnreadOverride] = useState<number | undefined>(initialUnreadCount);
   const [loading, setLoading] = useState(false);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const fetchNotifications = async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
       setLoading(true);
-      const res = await fetch("/api/shared/notifications");
-      const json = await res.json();
-      if (json.success && json.data) {
-        setNotifications(json.data);
-        setUnreadOverride(undefined);
+      setFetchError(null);
+      const res = await fetch("/api/shared/notifications", {
+        credentials: "include",
+        signal: controller.signal,
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+        throw new Error(json?.error || "Unable to load notifications.");
       }
-    } catch (err) {
-      console.error(err);
+      setNotifications(json.data);
+      setUnreadOverride(undefined);
+    } catch (err: any) {
+      if (err?.name === "AbortError") return;
+      setFetchError(err?.message || "Unable to load notifications.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   };
 
@@ -71,6 +84,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
     window.addEventListener("notificationsUpdated", handleRefresh);
     window.addEventListener("activeChildChanged", handleRefresh);
     return () => {
+      abortRef.current?.abort();
       document.removeEventListener("mousedown", handleClickOutside);
       window.removeEventListener("notificationsUpdated", handleRefresh);
       window.removeEventListener("activeChildChanged", handleRefresh);
@@ -87,31 +101,45 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
 
   const markRead = async (id: string) => {
     try {
-      await fetch("/api/shared/notifications", {
+      const res = await fetch("/api/shared/notifications", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ notificationRecipientId: id }),
       });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || json?.success === false) {
+        setFetchError(json?.error || "Unable to mark notification as read.");
+        return;
+      }
       setNotifications((prev) =>
         prev.map((n) => (n.id === id ? { ...n, isRead: true } : n))
       );
       setUnreadOverride((prev) => (prev !== undefined ? Math.max(0, prev - 1) : undefined));
     } catch (err) {
       console.error(err);
+      setFetchError("Unable to mark notification as read.");
     }
   };
 
   const markAllRead = async () => {
     try {
-      await fetch("/api/shared/notifications", {
+      const res = await fetch("/api/shared/notifications", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ markAll: true }),
       });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || json?.success === false) {
+        setFetchError(json?.error || "Unable to mark all notifications as read.");
+        return;
+      }
       setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
       setUnreadOverride(0);
     } catch (err) {
       console.error(err);
+      setFetchError("Unable to mark all notifications as read.");
     }
   };
 
@@ -137,10 +165,12 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
   return (
     <div className={`relative ${className}`} ref={dropdownRef}>
       <button
+        type="button"
+        data-button-style="preserve"
         onClick={handleToggle}
         className={
           buttonClassName ||
-          "relative p-2 text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9] rounded-lg transition-colors focus:outline-none cursor-pointer"
+          "relative p-2 text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9] rounded-[6px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A] cursor-pointer"
         }
         aria-label="Notifications"
         aria-haspopup="true"
@@ -160,7 +190,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
           id="notification-dropdown-panel"
           role="region"
           aria-label="Notifications List"
-          className="absolute right-0 mt-2 w-80 sm:w-96 rounded-xl bg-white shadow-xl border border-[#E2E8F0] z-50 overflow-hidden animate-in fade-in-50 duration-150"
+          className="absolute right-0 mt-2 w-80 sm:w-96 rounded-[6px] bg-white shadow-xl border border-[#E2E8F0] z-50 overflow-hidden animate-in fade-in-50 duration-150"
         >
           <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#EEF1F5] flex items-center justify-between">
             <div>
@@ -173,8 +203,10 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
             </div>
             {unreadCount > 0 && (
               <button
+                type="button"
+                data-button-style="preserve"
                 onClick={markAllRead}
-                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap px-2 py-1 text-[11px] text-[#123B5A] hover:text-[#0F2F48] font-semibold hover:underline cursor-pointer"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap px-2 py-1 text-[11px] text-[#123B5A] hover:text-[#0F2F48] font-semibold hover:underline cursor-pointer rounded-[6px]"
               >
                 <CheckCheck className="w-3.5 h-3.5" />
                 Mark all read
@@ -183,7 +215,11 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
           </div>
 
           <div className="max-h-80 overflow-y-auto divide-y divide-[#E2E8F0]">
-            {loading ? (
+            {fetchError ? (
+              <div className="p-6 text-center text-xs text-red-700 bg-red-50/70">
+                {fetchError}
+              </div>
+            ) : loading ? (
               <div className="p-6 text-center text-xs text-[#64748B]">
                 Loading notifications...
               </div>
@@ -228,12 +264,16 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                       </span>
                     </div>
                     {!item.isRead && (
-                      <button data-icon-only="true"
+                      <button
+                        type="button"
+                        data-icon-only="true"
+                        data-button-style="preserve"
                         onClick={() => markRead(item.id)}
                         title="Mark as read"
-                        className="p-1 text-[#788391] hover:text-[#16A34A] rounded transition-colors shrink-0 cursor-pointer"
+                        aria-label="Mark notification as read"
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#E2E8F0] bg-white p-0 text-[#64748B] transition-colors hover:border-[#16A34A]/40 hover:bg-emerald-50 hover:text-[#16A34A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A] cursor-pointer leading-none"
                       >
-                        <Check className="w-4 h-4" />
+                        <Check className="h-3.5 w-3.5 shrink-0 block mx-auto" aria-hidden="true" />
                       </button>
                     )}
                   </div>

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
+import { handleAdminApiError } from "@/lib/security/admin-auth";
+import { isValidUuid, resolveDivisionContext } from "@/lib/security/division-context";
 import { getDashboardMetrics } from "@/lib/services/institution-admin.service";
 import {
   finishInstitutionAdminDashboardTimer,
@@ -14,13 +15,22 @@ export async function GET(req: NextRequest) {
   let responseStatus = 500;
 
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const context = await resolveDivisionContext(req, undefined, { allowUnscoped: true });
+    const { institutionId } = context;
     await requireReadReq(req, institutionId);
-    const data = await getDashboardMetrics(institutionId, correlationId);
+    const requestedDiv = req.nextUrl.searchParams.get("divisionId");
+    const targetDivisionId =
+      requestedDiv && isValidUuid(requestedDiv)
+        ? requestedDiv
+        : context.activeDivisionId && !context.isInstitutionWideAdmin
+        ? context.activeDivisionId
+        : undefined;
+    const data = await getDashboardMetrics(institutionId, correlationId, targetDivisionId);
 
     const response = NextResponse.json({
       success: true,
       institutionId,
+      divisionId: targetDivisionId || "ALL_DIVISIONS",
       data,
     }, {
       headers: {

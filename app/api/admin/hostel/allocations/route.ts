@@ -9,10 +9,11 @@ import {
 } from "@/lib/services/institution-admin.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { parsePaginationParams, buildPaginationMeta, PaginationValidationError } from "@/lib/pagination";
+import { getScopedWardenUserId } from "@/lib/hostel/warden-scope";
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, {
+    const { institutionId, userId, userRole } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.HOSTEL_READ,
     });
     await requireReadReq(req, institutionId);
@@ -23,7 +24,8 @@ export async function GET(req: NextRequest) {
     });
 
     const divisionId = req.nextUrl.searchParams.get("divisionId") || undefined;
-    const allocations = await getHostelAllocations(institutionId, divisionId);
+    const wardenUserId = getScopedWardenUserId(userRole, userId);
+    const allocations = await getHostelAllocations(institutionId, divisionId, wardenUserId);
 
     const total = allocations.length;
     const paginatedAllocations = allocations.slice(skip, skip + take);
@@ -43,7 +45,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId } = await resolveAdminContext(req, {
+    const { institutionId, userId, userRole } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.HOSTEL_WRITE,
     });
     await requireWriteReq(req, institutionId);
@@ -58,10 +60,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const wardenUserId = getScopedWardenUserId(userRole, userId);
     const allocation = await createHostelAllocationV2(institutionId, {
       studentId,
       bedId,
       actorUserId: userId,
+      wardenUserId,
     });
 
     return NextResponse.json({
@@ -76,7 +80,7 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId, userId } = await resolveAdminContext(req, {
+    const { institutionId, userId, userRole } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.HOSTEL_WRITE,
     });
     await requireWriteReq(req, institutionId);
@@ -91,9 +95,11 @@ export async function PUT(req: NextRequest) {
       );
     }
 
+    const wardenUserId = getScopedWardenUserId(userRole, userId);
     const transferred = await transferHostelAllocationV2(institutionId, allocationId, {
       newBedId,
       actorUserId: userId,
+      wardenUserId,
     });
 
     return NextResponse.json({
@@ -108,7 +114,7 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const { institutionId, userId } = await resolveAdminContext(req, {
+    const { institutionId, userId, userRole } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.HOSTEL_WRITE,
     });
     await requireWriteReq(req, institutionId);
@@ -121,7 +127,8 @@ export async function DELETE(req: NextRequest) {
       );
     }
 
-    await vacateHostelBedV2(institutionId, allocationId, userId);
+    const wardenUserId = getScopedWardenUserId(userRole, userId);
+    await vacateHostelBedV2(institutionId, allocationId, userId, wardenUserId);
 
     return NextResponse.json({
       success: true,

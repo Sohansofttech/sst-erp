@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
+import { PERMISSIONS } from "@/lib/security/rbac";
 import {
   getCampusInOutLogs,
   getCampusInOutLogsCount,
@@ -13,6 +14,14 @@ import {
   updateSecurityStaffRole,
   revokeSecurityStaff,
 } from "@/lib/services/institution-admin.service";
+import {
+  deleteGateCheckpoint,
+  GateValidationError,
+  getGateCheckpoints,
+  getGateManagementOverview,
+  getGateReportsAndActivity,
+  saveGateCheckpoint,
+} from "@/lib/services/gate-management.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import {
   buildPaginationMeta,
@@ -20,16 +29,50 @@ import {
   parsePaginationParams,
 } from "@/lib/pagination";
 
-
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId, userId } = await resolveAdminContext(req);
+    const { institutionId } = await resolveAdminContext(req, {
+      requiredPermission: PERMISSIONS.SECURITY_GATE_READ || "security:gate:read",
+    });
     await requireReadReq(req, institutionId);
     const tab = req.nextUrl.searchParams.get("tab") || "visitors";
     const { page, take, skip } = parsePaginationParams(req.nextUrl.searchParams, {
       defaultTake: 50,
       maxTake: 100,
     });
+
+    if (tab === "overview") {
+      const date = req.nextUrl.searchParams.get("date") || undefined;
+      const overview = await getGateManagementOverview(institutionId, date);
+      return NextResponse.json({
+        success: true,
+        data: overview,
+      });
+    }
+
+    if (tab === "checkpoints") {
+      const checkpoints = await getGateCheckpoints(institutionId);
+      return NextResponse.json({
+        success: true,
+        data: checkpoints,
+      });
+    }
+
+    if (tab === "reports") {
+      const startDate = req.nextUrl.searchParams.get("startDate") || undefined;
+      const endDate = req.nextUrl.searchParams.get("endDate") || undefined;
+      const gateName = req.nextUrl.searchParams.get("gateName") || undefined;
+      const reports = await getGateReportsAndActivity(institutionId, {
+        startDate,
+        endDate,
+        gateName,
+        take,
+      });
+      return NextResponse.json({
+        success: true,
+        data: reports,
+      });
+    }
 
     if (tab === "campus_logs") {
       const [logs, total] = await Promise.all([
@@ -61,7 +104,7 @@ export async function GET(req: NextRequest) {
       pagination: buildPaginationMeta(page, take, totalVisitors),
     });
   } catch (error) {
-    if (error instanceof PaginationValidationError) {
+    if (error instanceof PaginationValidationError || error instanceof GateValidationError) {
       return NextResponse.json({ success: false, error: error.message }, { status: 400 });
     }
     return handleAdminApiError(error);
@@ -70,7 +113,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId } = await resolveAdminContext(req);
+    const { institutionId, userId, actorDisplayName } = await resolveAdminContext(req);
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
@@ -78,11 +121,39 @@ export async function POST(req: NextRequest) {
       if (!body.studentId || !body.logType) {
         return NextResponse.json(
           { success: false, error: "studentId and logType (ENTRY/EXIT) are required." },
-          { status: 400 }
+          { status: 400 },
         );
       }
-      const log = await createCampusInOutLog(institutionId, body);
+      if (!["ENTRY", "EXIT"].includes(body.logType)) {
+        return NextResponse.json(
+          { success: false, error: "logType must be ENTRY or EXIT." },
+          { status: 400 },
+        );
+      }
+      const log = await createCampusInOutLog(institutionId, {
+        studentId: body.studentId,
+        logType: body.logType,
+        gateName: body.gateName,
+        verifiedBy: body.verifiedBy || actorDisplayName || "Security Desk",
+      });
       return NextResponse.json({ success: true, data: log });
+    }
+
+    if (body.type === "SAVE_CHECKPOINT") {
+      const saved = await saveGateCheckpoint(institutionId, {
+        id: body.id,
+        name: body.name,
+        code: body.code,
+        location: body.location,
+        gateType: body.gateType,
+        status: body.status,
+        actorUserId: userId,
+      });
+      return NextResponse.json({
+        success: true,
+        message: `Gate checkpoint "${saved.name}" saved.`,
+        data: saved,
+      });
     }
 
     if (body.type === "SECURITY_STAFF_CREATE") {
@@ -91,14 +162,14 @@ export async function POST(req: NextRequest) {
       if (!fullName || !email || !role) {
         return NextResponse.json(
           { success: false, error: "fullName, email, and role are required." },
-          { status: 400 }
+          { status: 400 },
         );
       }
 
       if (!["SECURITY_SUPERVISOR", "SECURITY_GUARD"].includes(role)) {
         return NextResponse.json(
           { success: false, error: "Invalid security role. Must be SECURITY_SUPERVISOR or SECURITY_GUARD." },
-          { status: 400 }
+          { status: 400 },
         );
       }
 
@@ -124,17 +195,24 @@ export async function POST(req: NextRequest) {
           success: false,
           error: "visitorName, phoneNumber, purpose and hostName are required.",
         },
-        { status: 400 }
+        { status: 400 },
       );
     }
 
-    const pass = await createVisitorPass(institutionId, { ...body, issuedByUserId: userId });
+    const pass = await createVisitorPass(institutionId, {
+      ...body,
+      issuedByUserId: userId,
+      issuedBy: actorDisplayName || "Security Desk",
+    });
     return NextResponse.json({ success: true, data: pass });
   } catch (error: any) {
+    if (error instanceof GateValidationError) {
+      return NextResponse.json({ success: false, error: error.message }, { status: 400 });
+    }
     if (error?.statusCode === 409) {
       return NextResponse.json(
         { success: false, error: error.message },
-        { status: 409 }
+        { status: 409 },
       );
     }
     return handleAdminApiError(error);
@@ -147,27 +225,44 @@ export async function PUT(req: NextRequest) {
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
-    if (body.type === "SECURITY_STAFF_UPDATE_ROLE") {
-      const { userId, role } = body;
+    if (body.type === "SAVE_CHECKPOINT") {
+      const saved = await saveGateCheckpoint(institutionId, {
+        id: body.id,
+        name: body.name,
+        code: body.code,
+        location: body.location,
+        gateType: body.gateType,
+        status: body.status,
+        actorUserId: userId,
+      });
+      return NextResponse.json({
+        success: true,
+        message: `Gate checkpoint "${saved.name}" updated.`,
+        data: saved,
+      });
+    }
 
-      if (!userId || !role) {
+    if (body.type === "SECURITY_STAFF_UPDATE_ROLE") {
+      const { userId: targetUserId, role } = body;
+
+      if (!targetUserId || !role) {
         return NextResponse.json(
           { success: false, error: "userId and role are required." },
-          { status: 400 }
+          { status: 400 },
         );
       }
 
       if (!["SECURITY_SUPERVISOR", "SECURITY_GUARD"].includes(role)) {
         return NextResponse.json(
           { success: false, error: "Invalid security role. Must be SECURITY_SUPERVISOR or SECURITY_GUARD." },
-          { status: 400 }
+          { status: 400 },
         );
       }
 
       const updated = await updateSecurityStaffRole(institutionId, {
-        userId,
+        userId: targetUserId,
         newRole: role,
-        actorUserId: (req as any).user?.userId,
+        actorUserId: userId,
       });
 
       return NextResponse.json({
@@ -178,18 +273,18 @@ export async function PUT(req: NextRequest) {
     }
 
     if (body.type === "SECURITY_STAFF_REVOKE") {
-      const { userId } = body;
+      const { userId: targetUserId } = body;
 
-      if (!userId) {
+      if (!targetUserId) {
         return NextResponse.json(
           { success: false, error: "userId is required." },
-          { status: 400 }
+          { status: 400 },
         );
       }
 
       const result = await revokeSecurityStaff(institutionId, {
-        userId,
-        actorUserId: (req as any).user?.userId,
+        userId: targetUserId,
+        actorUserId: userId,
       });
 
       return NextResponse.json({
@@ -204,13 +299,16 @@ export async function PUT(req: NextRequest) {
     if (!passId) {
       return NextResponse.json(
         { success: false, error: "passId is required for check-out." },
-        { status: 400 }
+        { status: 400 },
       );
     }
 
     const pass = await checkoutVisitorPass(institutionId, passId, userId);
     return NextResponse.json({ success: true, data: pass, message: "Visitor checked out successfully." });
   } catch (error) {
+    if (error instanceof GateValidationError) {
+      return NextResponse.json({ success: false, error: error.message }, { status: 400 });
+    }
     return handleAdminApiError(error);
   }
 }
@@ -221,19 +319,27 @@ export async function DELETE(req: NextRequest) {
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
-    if (body.type === "SECURITY_STAFF_REVOKE") {
-      const { userId } = body;
+    if (body.type === "DELETE_CHECKPOINT") {
+      const result = await deleteGateCheckpoint(institutionId, String(body.id || ""), userId);
+      return NextResponse.json({
+        success: true,
+        message: `Checkpoint "${result.checkpoint.name}" deleted.`,
+      });
+    }
 
-      if (!userId) {
+    if (body.type === "SECURITY_STAFF_REVOKE") {
+      const { userId: targetUserId } = body;
+
+      if (!targetUserId) {
         return NextResponse.json(
           { success: false, error: "userId is required." },
-          { status: 400 }
+          { status: 400 },
         );
       }
 
       const result = await revokeSecurityStaff(institutionId, {
-        userId,
-        actorUserId: (req as any).user?.userId,
+        userId: targetUserId,
+        actorUserId: userId,
       });
 
       return NextResponse.json({
@@ -244,9 +350,12 @@ export async function DELETE(req: NextRequest) {
 
     return NextResponse.json(
       { success: false, error: "Invalid operation." },
-      { status: 400 }
+      { status: 400 },
     );
   } catch (error) {
+    if (error instanceof GateValidationError) {
+      return NextResponse.json({ success: false, error: error.message }, { status: 400 });
+    }
     return handleAdminApiError(error);
   }
 }

@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import React from "react";
 import Link from "next/link";
@@ -49,7 +49,7 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
 }) => {
   if (loading) {
     return (
-      <div className="w-full bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl p-4 animate-pulse">
+      <div className="w-full bg-[#F8FAFC] border border-[#E2E8F0] rounded-[6px] p-4 animate-pulse">
         <div className="h-4 bg-[#E2E8F0] rounded w-1/4 mb-2"></div>
         <div className="h-6 bg-[#CBD5E1] rounded w-1/2"></div>
       </div>
@@ -97,14 +97,15 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
                 </p>
                 <p className="text-[11px] text-red-700">
                   Started {startDateFormatted}
-                  {subscription.endsAt ? ` Â· Scheduled end ${expiryDateFormatted}` : ""}
+                  {subscription.endsAt ? ` • Scheduled end ${expiryDateFormatted}` : ""}
                 </p>
               </div>
             </div>
-            <Link href="/admin/subscriptions">
-              <Button className="bg-red-700 hover:bg-red-800 text-white font-semibold text-xs h-9 px-4">
-                <CreditCard className="w-4 h-4 mr-1.5" /> Review Subscription
-              </Button>
+            <Link
+              href="/admin/subscriptions"
+              className="inline-flex items-center justify-center rounded-[6px] bg-red-700 hover:bg-red-800 text-white font-semibold text-xs h-9 px-4 transition-colors"
+            >
+              <CreditCard className="w-4 h-4 mr-1.5" /> Review Subscription
             </Link>
           </div>
         </CardContent>
@@ -161,19 +162,20 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
                 </p>
                 <div className="flex flex-wrap items-center gap-4 pt-1 text-[11px] text-[#92400E]">
                   <span><strong>Start Date:</strong> {startDateFormatted}</span>
-                  <span>â€¢</span>
+                  <span>•</span>
                   <span><strong>Expiry Date:</strong> {expiryDateFormatted}</span>
-                  <span>â€¢</span>
+                  <span>•</span>
                   <span><strong>Remaining Days:</strong> 0 days</span>
                 </div>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0 self-end md:self-center">
-              <Link href="/admin/subscriptions">
-                <Button className="bg-[#F5A000] hover:bg-[#D98E00] text-white font-bold text-xs h-9 px-4 shadow-sm">
-                  <CreditCard className="w-4 h-4 mr-1.5" /> Upgrade / Activate Subscription
-                </Button>
+              <Link
+                href="/admin/subscriptions"
+                className="inline-flex items-center justify-center rounded-[6px] bg-[#F5A000] hover:bg-[#D98E00] text-white font-bold text-xs h-9 px-4 shadow-sm transition-colors"
+              >
+                <CreditCard className="w-4 h-4 mr-1.5" /> Upgrade / Activate Subscription
               </Link>
             </div>
           </div>
@@ -225,10 +227,11 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0 self-start lg:self-center">
-              <Link href="/admin/subscriptions">
-                <Button className="bg-[#F5A000] hover:bg-[#D98E00] text-white font-bold text-xs h-9 px-4 shadow-sm">
-                  View Subscription & Upgrade <ArrowRight className="w-3.5 h-3.5 ml-1.5" />
-                </Button>
+              <Link
+                href="/admin/subscriptions"
+                className="inline-flex items-center justify-center rounded-[6px] bg-[#F5A000] hover:bg-[#D98E00] text-white font-bold text-xs h-9 px-4 shadow-sm transition-colors"
+              >
+                View Subscription & Upgrade <ArrowRight className="w-3.5 h-3.5 ml-1.5" />
               </Link>
             </div>
           </div>

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useInstitution } from "@/lib/store";
 import { useDebounce } from "@/lib/hooks/use-debounce";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -64,17 +65,23 @@ export default function GuardiansPage() {
     unlinkStudentFromGuardian,
   } = useInstitution();
 
+  // Search & Filters
+  const [searchQuery, setSearchQuery] = useState("");
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      const qParam = new URLSearchParams(window.location.search).get("search");
+      if (qParam) setSearchQuery(qParam);
+    }
     refreshGuardians();
   }, [refreshGuardians]);
 
-  // Search & Filters
-  const [searchQuery, setSearchQuery] = useState("");
   const debouncedSearchQuery = useDebounce(searchQuery, 300);
   const [relationshipFilter, setRelationshipFilter] = useState("ALL");
   const [emergencyFilter, setEmergencyFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const [multiChildOnly, setMultiChildOnly] = useState(false);
   const [directoryView, setDirectoryView] = useState<"active" | "archived">("active");
+  const [portalStatusOverrides, setPortalStatusOverrides] = useState<Record<string, any>>({});
 
   // Modals
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
@@ -102,7 +109,8 @@ export default function GuardiansPage() {
         </span>
       );
     }
-    const status = g.portalStatus || (g.portalAccess ? "ACTIVE" : "NOT_CREATED");
+    const overlay = portalStatusOverrides[g.id];
+    const status = overlay?.portalStatus || g.portalStatus || (overlay?.portalAccess ?? g.portalAccess ? "ACTIVE" : "NOT_CREATED");
     switch (status) {
       case "ACTIVE":
         return <Badge variant="success" size="sm">Active Portal</Badge>;
@@ -130,20 +138,24 @@ export default function GuardiansPage() {
 
   const refreshBatchStatus = useCallback(async () => {
     try {
-      const res = await fetch("/api/admin/credentials?type=batch&entityType=PARENT");
+      const res = await fetch("/api/admin/credentials?type=batch&entityType=PARENT", {
+        credentials: "include",
+      });
       if (!res.ok) return;
       const json = await res.json();
       if (json.success && json.data) {
+        const nextMap: Record<string, any> = {};
         Object.entries(json.data as Record<string, any>).forEach(([id, statusInfo]) => {
-          updateGuardianRef.current(id, {
+          nextMap[id] = {
             portalStatus: statusInfo.portalStatus,
             portalAccess: statusInfo.isActive,
             hasVerifiedRelationship: statusInfo.hasVerifiedRelationship,
             portalUserId: statusInfo.userId,
             portalEmail: statusInfo.email || undefined,
             lastLoginAt: statusInfo.lastLoginAt,
-          });
+          };
         });
+        setPortalStatusOverrides(nextMap);
       }
     } catch (err) {
       console.warn("Failed to fetch batch guardian credential status:", err);
@@ -253,10 +265,11 @@ export default function GuardiansPage() {
         (emergencyFilter === "NO" && !g.isEmergencyContact);
 
       const matchesStatus = statusFilter === "ALL" || g.status === statusFilter;
+      const matchesMultiChild = !multiChildOnly || (g.studentIds && g.studentIds.length > 1);
 
-      return matchesSearch && matchesRelationship && matchesEmergency && matchesStatus;
+      return matchesSearch && matchesRelationship && matchesEmergency && matchesStatus && matchesMultiChild;
     });
-  }, [guardians, students, directoryView, debouncedSearchQuery, relationshipFilter, emergencyFilter, statusFilter]);
+  }, [guardians, students, directoryView, debouncedSearchQuery, relationshipFilter, emergencyFilter, statusFilter, multiChildOnly]);
 
   const handleOpenArchiveModal = async (g: GuardianItem) => {
     setArchivingGuardian(g);
@@ -438,12 +451,11 @@ export default function GuardiansPage() {
         return;
       }
     } else {
-      const studentIds = formData.initialStudentId ? [formData.initialStudentId] : [];
-      let createdServerGuardian: any = null;
       try {
         const res = await fetch("/api/admin/guardians", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          credentials: "include",
           body: JSON.stringify({
             fullName: formData.fullName.trim(),
             relationship: formData.relationship,
@@ -453,42 +465,17 @@ export default function GuardiansPage() {
             studentId: formData.initialStudentId || undefined,
           }),
         });
-        const json = await res.json();
-        if (res.ok && json.success) {
-          createdServerGuardian = json.data;
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success) {
+          showToast("error", json?.error || "Failed to register guardian on server.");
+          return;
         }
-      } catch (err) {
-        console.warn("POST /api/admin/guardians error:", err);
+        await refreshGuardians();
+        showToast("success", `Guardian "${formData.fullName.trim()}" registered successfully.`);
+      } catch (err: any) {
+        showToast("error", err?.message || "Network error registering guardian.");
+        return;
       }
-
-      const realGuardianId = createdServerGuardian?.id;
-      const realUserId = createdServerGuardian?.userId;
-
-      const created = addGuardian({
-        id: realGuardianId,
-        fullName: formData.fullName.trim(),
-        relationship: formData.relationship,
-        phone: formData.phone.trim(),
-        alternatePhone: formData.alternatePhone.trim() || undefined,
-        email: formData.email.trim().toLowerCase(),
-        addressLine: formData.addressLine.trim(),
-        city: formData.city.trim(),
-        state: formData.state.trim(),
-        postalCode: formData.postalCode.trim(),
-        occupation: formData.occupation.trim(),
-        company: formData.company.trim() || undefined,
-        isEmergencyContact: formData.isEmergencyContact,
-        status: formData.status,
-        studentIds,
-      });
-
-      if (realUserId) {
-        updateGuardian(created.id, {
-          portalUserId: realUserId,
-        });
-      }
-
-      showToast("success", `Guardian "${created.fullName}" registered with ID: ${created.guardianId}`);
     }
 
     setIsFormModalOpen(false);
@@ -598,67 +585,63 @@ export default function GuardiansPage() {
         </div>
       </div>
 
-      {/* KPI Stat Cards */}
+      {/* Interactive KPI Stat Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="border-slate-200 shadow-sm bg-white hover:border-slate-300 transition-colors">
-          <CardContent className="p-5 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-                Total Guardians
-              </p>
-              <h3 className="text-2xl font-bold text-slate-900 mt-1">{stats.total}</h3>
-              <p className="text-xs text-slate-500 mt-0.5">Registered family contacts</p>
-            </div>
-            <div className="h-12 w-12 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
-              <Users className="h-6 w-6" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-slate-200 shadow-sm bg-white hover:border-slate-300 transition-colors">
-          <CardContent className="p-5 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-                Active Contacts
-              </p>
-              <h3 className="text-2xl font-bold text-teal-600 mt-1">{stats.active}</h3>
-              <p className="text-xs text-slate-500 mt-0.5">Verified communication status</p>
-            </div>
-            <div className="h-12 w-12 rounded-xl bg-teal-50 text-teal-600 flex items-center justify-center">
-              <CheckCircle2 className="h-6 w-6" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-slate-200 shadow-sm bg-white hover:border-slate-300 transition-colors">
-          <CardContent className="p-5 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-                Emergency Contacts
-              </p>
-              <h3 className="text-2xl font-bold text-amber-600 mt-1">{stats.emergency}</h3>
-              <p className="text-xs text-slate-500 mt-0.5">Designated urgent responder</p>
-            </div>
-            <div className="h-12 w-12 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
-              <ShieldAlert className="h-6 w-6" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-slate-200 shadow-sm bg-white hover:border-slate-300 transition-colors">
-          <CardContent className="p-5 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-                Multi-Child Guardians
-              </p>
-              <h3 className="text-2xl font-bold text-indigo-600 mt-1">{stats.multiChild}</h3>
-              <p className="text-xs text-slate-500 mt-0.5">2+ enrolled siblings linked</p>
-            </div>
-            <div className="h-12 w-12 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-              <HeartHandshake className="h-6 w-6" />
-            </div>
-          </CardContent>
-        </Card>
+        <InteractiveSummaryCard
+          label="Total Guardians"
+          value={stats.total}
+          description="Registered family contacts"
+          icon={<Users className="h-5 w-5" />}
+          accent="navy"
+          selected={statusFilter === "ALL" && emergencyFilter === "ALL" && !multiChildOnly}
+          onClick={() => {
+            setStatusFilter("ALL");
+            setEmergencyFilter("ALL");
+            setMultiChildOnly(false);
+          }}
+          ariaLabel="Show all guardians"
+          className="rounded-[6px]"
+        />
+        <InteractiveSummaryCard
+          label="Active Contacts"
+          value={stats.active}
+          description="Verified active status"
+          icon={<CheckCircle2 className="h-5 w-5" />}
+          accent="teal"
+          selected={statusFilter === "Active" && !multiChildOnly && emergencyFilter === "ALL"}
+          onClick={() => {
+            setMultiChildOnly(false);
+            setEmergencyFilter("ALL");
+            setStatusFilter((prev) => (prev === "Active" ? "ALL" : "Active"));
+          }}
+          ariaLabel="Filter guardians to active contacts"
+          className="rounded-[6px]"
+        />
+        <InteractiveSummaryCard
+          label="Emergency Contacts"
+          value={stats.emergency}
+          description="Designated urgent responders"
+          icon={<ShieldAlert className="h-5 w-5" />}
+          accent="amber"
+          selected={emergencyFilter === "YES"}
+          onClick={() => {
+            setMultiChildOnly(false);
+            setEmergencyFilter((prev) => (prev === "YES" ? "ALL" : "YES"));
+          }}
+          ariaLabel="Filter guardians to emergency contacts"
+          className="rounded-[6px]"
+        />
+        <InteractiveSummaryCard
+          label="Multi-Child Guardians"
+          value={stats.multiChild}
+          description="2+ enrolled siblings linked"
+          icon={<HeartHandshake className="h-5 w-5" />}
+          accent="indigo"
+          selected={multiChildOnly}
+          onClick={() => setMultiChildOnly((prev) => !prev)}
+          ariaLabel="Filter guardians with multiple linked students"
+          className="rounded-[6px]"
+        />
       </div>
 
       {/* Filter and Search Bar */}
@@ -722,18 +705,22 @@ export default function GuardiansPage() {
           {(searchQuery ||
             relationshipFilter !== "ALL" ||
             emergencyFilter !== "ALL" ||
-            statusFilter !== "ALL") && (
+            statusFilter !== "ALL" ||
+            multiChildOnly) && (
             <div className="flex items-center gap-2 pt-2 border-t border-slate-100 text-xs text-slate-600">
               <span className="font-semibold">Filtered results: {filteredGuardians.length}</span>
               <span className="text-slate-300">•</span>
               <button
+                type="button"
+                data-button-style="preserve"
                 onClick={() => {
                   setSearchQuery("");
                   setRelationshipFilter("ALL");
                   setEmergencyFilter("ALL");
                   setStatusFilter("ALL");
+                  setMultiChildOnly(false);
                 }}
-                className="text-blue-600 hover:underline font-medium"
+                className="text-blue-600 hover:underline font-medium cursor-pointer"
               >
                 Reset All Filters
               </button>
@@ -796,7 +783,15 @@ export default function GuardiansPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filteredGuardians.length === 0 ? (
+              {isGuardiansLoading && guardians.length === 0 ? (
+                <TableRow>
+                  <TableCell colSpan={10} className="text-center py-8 text-xs text-slate-500">
+                    Loading guardians...
+                  </TableCell>
+                </TableRow>
+              ) : guardiansError ? (
+                <TableEmpty colSpan={10} message={guardiansError || "Unable to load guardians."} />
+              ) : filteredGuardians.length === 0 ? (
                 <TableEmpty colSpan={10} message="No guardian records match your query." />
               ) : (
                 filteredGuardians.map((g) => {
@@ -808,7 +803,14 @@ export default function GuardiansPage() {
                     <TableRow key={g.id} className="hover:bg-slate-50/60 transition-colors">
                       {/* ID */}
                       <TableCell className="font-mono text-xs font-semibold text-[#123B5A] whitespace-nowrap">
-                        {g.guardianId}
+                        <button
+                          type="button"
+                          data-button-style="preserve"
+                          onClick={() => setViewingGuardian(g)}
+                          className="hover:underline cursor-pointer"
+                        >
+                          {g.guardianId}
+                        </button>
                       </TableCell>
 
                       {/* Name & Initials */}
@@ -890,14 +892,15 @@ export default function GuardiansPage() {
                         ) : (
                           <div className="flex flex-wrap gap-1 max-w-[200px]">
                             {linkedStudentList.map((st) => (
-                              <span
+                              <Link
                                 key={st.id}
-                                title={`${st.fullName} (${st.rollNumber}) - ${st.className}`}
-                                className="inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs px-2 py-0.5 rounded transition-colors"
+                                href={`/admin/students?search=${encodeURIComponent(st.rollNumber || st.studentId || st.fullName)}`}
+                                title={`Open ${st.fullName} (${st.rollNumber}) in Students Directory`}
+                                className="inline-flex items-center gap-1 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs px-2 py-0.5 rounded-[6px] transition-colors"
                               >
                                 <GraduationCap className="h-3 w-3 text-slate-500" />
                                 <span className="font-medium truncate max-w-[120px]">{st.fullName}</span>
-                              </span>
+                              </Link>
                             ))}
                           </div>
                         )}

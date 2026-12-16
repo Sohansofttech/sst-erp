@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import type { Prisma } from "@prisma/client";
+import type { GuardianRelationship, Prisma } from "@prisma/client";
 import db from "@/lib/db";
 import { measureInstitutionAdminDashboardOperation } from "./institution-admin-performance";
 import { sendAnnouncementNotification, sendPasswordSetupInvitation, sendRoleCredentialInvitation, getAppBaseUrl, getRolePortalLoginUrl } from "./email.service";
@@ -24,6 +24,7 @@ import {
 import { issueReceiptForPayment } from "./fee-receipt.service";
 import { assertUserRegistrationCapacity } from "@/lib/billing/user-capacity";
 import { buildFeeInvoiceScopeWhere } from "@/lib/services/fee-collection.service";
+import { createWardenScopeForbiddenError } from "@/lib/hostel/warden-scope";
 import {
   applyProfileCorrectionInTransaction,
   parseProfileCorrectionSummary,
@@ -230,7 +231,9 @@ export async function recordAuditLog(
 export async function getDashboardMetrics(
   institutionId: string,
   correlationId = crypto.randomUUID(),
+  divisionId?: string,
 ) {
+  const scopedDivisionId = divisionId && isValidUuid(divisionId) ? divisionId : null;
   try {
     // 1. Real Student Counts (raw SQL avoids Prisma StudentStatus enum casting error)
     // 1. Run independent metrics queries concurrently via Promise.allSettled
@@ -253,7 +256,14 @@ export async function getDashboardMetrics(
       auditRes,
       subRes,
     ] = await Promise.allSettled([
-      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.students", "database_client_call", () => db.$queryRaw`
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.students", "database_client_call", () => scopedDivisionId ? db.$queryRaw`
+        SELECT COUNT(*)::int as count,
+               COUNT(*) FILTER (WHERE status = 'ACTIVE' OR status IS NULL)::int as active_count,
+               COUNT(*) FILTER (WHERE "createdAt" >= NOW() - INTERVAL '30 days')::int as current_term_count,
+               COUNT(*) FILTER (WHERE "createdAt" < NOW() - INTERVAL '30 days')::int as prior_term_count
+        FROM students
+        WHERE "institutionId" = ${institutionId} AND "currentDivisionId"::text = ${scopedDivisionId}
+      ` : db.$queryRaw`
         SELECT COUNT(*)::int as count,
                COUNT(*) FILTER (WHERE status = 'ACTIVE' OR status IS NULL)::int as active_count,
                COUNT(*) FILTER (WHERE "createdAt" >= NOW() - INTERVAL '30 days')::int as current_term_count,
@@ -267,7 +277,11 @@ export async function getDashboardMetrics(
         WHERE "institutionId" = ${institutionId}
           AND role IN ('TEACHER', 'ADMIN', 'STAFF')
       `),
-      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.courses", "database_client_call", () => db.$queryRaw`
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.courses", "database_client_call", () => scopedDivisionId ? db.$queryRaw`
+        SELECT COUNT(*)::int as count
+        FROM courses
+        WHERE "institutionId" = ${institutionId} AND "divisionId"::text = ${scopedDivisionId}
+      ` : db.$queryRaw`
         SELECT COUNT(*)::int as count
         FROM courses
         WHERE "institutionId" = ${institutionId}
@@ -285,17 +299,37 @@ export async function getDashboardMetrics(
         FROM admission_applications
         WHERE "institutionId" = ${institutionId} AND status = 'SUBMITTED'
       `),
-      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_payments", "database_client_call", () => db.$queryRaw`
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_payments", "database_client_call", () => scopedDivisionId ? db.$queryRaw`
+        SELECT COALESCE(SUM(fp.amount), 0)::float as total
+        FROM fee_payments fp
+        INNER JOIN fee_invoices fi ON fp."feeInvoiceId" = fi.id
+        WHERE fp."institutionId" = ${institutionId} AND fp.status = 'SUCCESS'
+          AND (fi."divisionId"::text = ${scopedDivisionId} OR fi."studentId" IN (SELECT id FROM students WHERE "institutionId" = ${institutionId} AND "currentDivisionId"::text = ${scopedDivisionId}))
+      ` : db.$queryRaw`
         SELECT COALESCE(SUM(amount), 0)::float as total
         FROM fee_payments
         WHERE "institutionId" = ${institutionId} AND status = 'SUCCESS'
       `),
-      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_invoice_total", "database_client_call", () => db.$queryRaw`
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_invoice_total", "database_client_call", () => scopedDivisionId ? db.$queryRaw`
+        SELECT COALESCE(SUM("paidAmount"), 0)::float as total_paid
+        FROM fee_invoices
+        WHERE "institutionId" = ${institutionId}
+          AND ("divisionId"::text = ${scopedDivisionId} OR "studentId" IN (SELECT id FROM students WHERE "institutionId" = ${institutionId} AND "currentDivisionId"::text = ${scopedDivisionId}))
+      ` : db.$queryRaw`
         SELECT COALESCE(SUM("paidAmount"), 0)::float as total_paid
         FROM fee_invoices
         WHERE "institutionId" = ${institutionId}
       `),
-      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_invoice_breakdown", "database_client_call", () => db.$queryRaw`
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_invoice_breakdown", "database_client_call", () => scopedDivisionId ? db.$queryRaw`
+        SELECT
+          COALESCE(SUM("totalAmount"), 0)::float as total_invoiced,
+          COALESCE(SUM("paidAmount"), 0)::float as total_collected,
+          COALESCE(SUM("outstandingAmount") FILTER (WHERE status = 'UNPAID' OR status = 'PARTIAL' OR (status != 'PAID' AND "dueDate" >= NOW())), 0)::float as pending_due,
+          COALESCE(SUM("outstandingAmount") FILTER (WHERE status = 'OVERDUE' OR (status != 'PAID' AND "dueDate" < NOW())), 0)::float as overdue_due
+        FROM fee_invoices
+        WHERE "institutionId" = ${institutionId}
+          AND ("divisionId"::text = ${scopedDivisionId} OR "studentId" IN (SELECT id FROM students WHERE "institutionId" = ${institutionId} AND "currentDivisionId"::text = ${scopedDivisionId}))
+      ` : db.$queryRaw`
         SELECT
           COALESCE(SUM("totalAmount"), 0)::float as total_invoiced,
           COALESCE(SUM("paidAmount"), 0)::float as total_collected,
@@ -304,7 +338,19 @@ export async function getDashboardMetrics(
         FROM fee_invoices
         WHERE "institutionId" = ${institutionId}
       `),
-      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.attendance", "database_client_call", () => db.$queryRaw`
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.attendance", "database_client_call", () => scopedDivisionId ? db.$queryRaw`
+        SELECT COUNT(*)::int as total_records,
+               COUNT(*) FILTER (WHERE UPPER(status) IN ('PRESENT', 'LATE', 'ON_DUTY', 'HALF_DAY', 'ABSENT'))::int as countable,
+               (
+                 COUNT(*) FILTER (WHERE UPPER(status) IN ('PRESENT', 'LATE', 'ON_DUTY')) +
+                 0.5 * COUNT(*) FILTER (WHERE UPPER(status) = 'HALF_DAY')
+               )::float as attended_credits,
+               COUNT(*) FILTER (WHERE UPPER(status) = 'ABSENT')::int as absent_count,
+               COUNT(*) FILTER (WHERE UPPER(status) IN ('EXCUSED', 'ON_LEAVE'))::int as excused_count
+        FROM attendance_records
+        WHERE "institutionId" = ${institutionId}
+          AND "studentId" IN (SELECT id FROM students WHERE "institutionId" = ${institutionId} AND "currentDivisionId"::text = ${scopedDivisionId})
+      ` : db.$queryRaw`
         SELECT COUNT(*)::int as total_records,
                COUNT(*) FILTER (WHERE UPPER(status) IN ('PRESENT', 'LATE', 'ON_DUTY', 'HALF_DAY', 'ABSENT'))::int as countable,
                (
@@ -1401,6 +1447,21 @@ export async function getStudents(
         guardianLinks: {
           include: { guardianAccount: true },
         },
+        guardians: {
+          select: {
+            guardianId: true,
+            guardian: {
+              select: {
+                id: true,
+                user: {
+                  select: {
+                    guardianAccount: { select: { id: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       skip: safeSkip,
@@ -1945,7 +2006,7 @@ export async function getGuardians(
   options?: { includeArchived?: boolean }
 ) {
   try {
-    const [accounts, archivedSetting] = await Promise.all([
+    const [accounts, legacyGuardians, archivedSetting] = await Promise.all([
       db.guardianAccount.findMany({
         where: { institutionId },
         select: {
@@ -1958,6 +2019,10 @@ export async function getGuardians(
           address: true,
           createdAt: true,
           guardianLinks: {
+            where: {
+              institutionId,
+              student: { is: { institutionId } },
+            },
             select: {
               id: true,
               studentId: true,
@@ -1986,7 +2051,38 @@ export async function getGuardians(
           },
         },
         orderBy: { createdAt: "desc" },
-        take: 500,
+      }),
+      db.guardian.findMany({
+        where: { institutionId },
+        include: {
+          user: {
+            select: {
+              id: true,
+              email: true,
+              isActive: true,
+              status: true,
+              passwordHash: true,
+              lastLoginAt: true,
+            },
+          },
+          students: {
+            select: {
+              studentId: true,
+              relationship: true,
+              isEmergencyContact: true,
+              canPickup: true,
+              student: {
+                select: {
+                  id: true,
+                  fullName: true,
+                  rollNumber: true,
+                  admissionNumber: true,
+                },
+              },
+            },
+          },
+        },
+        orderBy: { createdAt: "desc" },
       }),
       db.platformSetting
         .findUnique({
@@ -1999,62 +2095,199 @@ export async function getGuardians(
       ? (archivedSetting?.value as any[])
       : [];
     const archivedMap = new Map(archivedList.map((a: any) => [a.id, a]));
+    const byUser = new Map<string, any>();
+    const mapped: any[] = [];
 
-    if (accounts) {
-      const mapped = accounts.map((ga) => {
-        const archiveRecord =
-          archivedMap.get(ga.id) ||
-          (ga.userId ? archivedMap.get(ga.userId) : null);
-        const verifiedCount = ga.guardianLinks.filter((gl) => gl.isVerified).length;
-        const hasUser = !!ga.user;
-        const hasPassword = !!ga.user?.passwordHash && ga.user.passwordHash.startsWith("$2");
-        const isActive = !!ga.user?.isActive && ga.user?.status === "ACTIVE";
+    for (const account of accounts) {
+      const archiveRecord = archivedMap.get(account.id) || (account.userId ? archivedMap.get(account.userId) : null);
+      const verifiedCount = account.guardianLinks.filter((link) => link.isVerified).length;
+      const hasPassword = !!account.user?.passwordHash && account.user.passwordHash.startsWith("$2");
+      const isActive = !!account.user?.isActive && account.user?.status === "ACTIVE";
+      let portalStatus: "ACTIVE" | "PENDING_SETUP" | "DISABLED" | "NOT_CREATED" | "UNVERIFIED" = "NOT_CREATED";
+      if (verifiedCount === 0) portalStatus = "UNVERIFIED";
+      else if (!account.user) portalStatus = "NOT_CREATED";
+      else if (!hasPassword) portalStatus = "PENDING_SETUP";
+      else portalStatus = isActive ? "ACTIVE" : "DISABLED";
 
-        let portalStatus: "ACTIVE" | "PENDING_SETUP" | "DISABLED" | "NOT_CREATED" | "UNVERIFIED" = "NOT_CREATED";
-        if (verifiedCount === 0) {
-          portalStatus = "UNVERIFIED";
-        } else if (!hasUser) {
-          portalStatus = "NOT_CREATED";
-        } else if (!hasPassword) {
-          portalStatus = "PENDING_SETUP";
-        } else {
-          portalStatus = isActive ? "ACTIVE" : "DISABLED";
-        }
-
-        return {
-          id: ga.id,
-          guardianUniqueId: `GRD-${ga.id.slice(-4)}`,
-          fullName: ga.fullName,
-          phone: ga.phone,
-          email: ga.user?.email || null,
-          occupation: ga.occupation,
-          relationship: ga.relationship,
-          isArchived: Boolean(archiveRecord),
-          archivedAt: archiveRecord?.archivedAt || null,
-          archivedBy: archiveRecord?.archivedBy || null,
-          archiveReason: archiveRecord?.reason || null,
-          userId: ga.userId,
-          portalUserId: ga.userId,
-          portalAccess: isActive && verifiedCount > 0,
-          portalStatus,
-          hasVerifiedRelationship: verifiedCount > 0,
-          lastLoginAt: ga.user?.lastLoginAt || null,
-          students: ga.guardianLinks.map((gl) => ({
-            studentId: gl.studentId,
-            student: gl.student,
-            isVerified: gl.isVerified,
-            canAccessPortal: gl.canAccessPortal,
-            relationship: gl.relationship,
-          })),
-          createdAt: ga.createdAt,
-        };
-      });
-      return options?.includeArchived ? mapped : mapped.filter((row) => !row.isArchived);
+      const row = {
+        id: account.id,
+        guardianUniqueId: `GRD-${account.id.slice(-4)}`,
+        fullName: account.fullName,
+        phone: account.phone,
+        email: account.user?.email || null,
+        occupation: account.occupation,
+        relationship: account.relationship,
+        isArchived: Boolean(archiveRecord),
+        archivedAt: archiveRecord?.archivedAt || null,
+        archivedBy: archiveRecord?.archivedBy || null,
+        archiveReason: archiveRecord?.reason || null,
+        status: archiveRecord ? "ARCHIVED" : "ACTIVE",
+        userId: account.userId,
+        portalUserId: account.userId,
+        portalAccess: isActive && verifiedCount > 0,
+        portalStatus,
+        hasVerifiedRelationship: verifiedCount > 0,
+        lastLoginAt: account.user?.lastLoginAt || null,
+        isEmergencyContact: false,
+        students: account.guardianLinks.map((link) => ({
+          studentId: link.studentId,
+          student: link.student,
+          isVerified: link.isVerified,
+          canAccessPortal: link.canAccessPortal,
+          relationship: link.relationship,
+          isEmergencyContact: false,
+        })),
+        createdAt: account.createdAt,
+      };
+      mapped.push(row);
+      if (account.userId) byUser.set(account.userId, row);
     }
+
+    for (const guardian of legacyGuardians) {
+      const archiveRecord = archivedMap.get(guardian.id) || (guardian.userId ? archivedMap.get(guardian.userId) : null);
+      const hasPassword = !!guardian.user?.passwordHash && guardian.user.passwordHash.startsWith("$2");
+      const isActive = !!guardian.user?.isActive && guardian.user?.status === "ACTIVE";
+      const hasUser = !!guardian.user;
+      const students = guardian.students.map((link) => ({
+        studentId: link.studentId,
+        student: link.student,
+        isVerified: false,
+        canAccessPortal: false,
+        relationship: link.relationship,
+        isEmergencyContact: link.isEmergencyContact,
+      }));
+      const legacyRow = {
+        id: guardian.id,
+        legacyGuardianId: guardian.id,
+        guardianUniqueId: guardian.guardianUniqueId,
+        fullName: guardian.fullName,
+        phone: guardian.phone,
+        alternatePhone: guardian.alternatePhone,
+        email: guardian.email || guardian.user?.email || null,
+        addressLine: guardian.addressLine,
+        city: guardian.city,
+        state: guardian.state,
+        postalCode: guardian.postalCode,
+        occupation: guardian.occupation,
+        company: guardian.company,
+        relationship: guardian.relationship,
+        isArchived: Boolean(archiveRecord),
+        archivedAt: archiveRecord?.archivedAt || null,
+        archivedBy: archiveRecord?.archivedBy || null,
+        archiveReason: archiveRecord?.reason || null,
+        status: archiveRecord ? "ARCHIVED" : guardian.status,
+        userId: guardian.userId,
+        portalUserId: guardian.userId,
+        portalAccess: false,
+        portalStatus: hasUser ? hasPassword && isActive ? "ACTIVE" : "UNVERIFIED" : "NOT_CREATED",
+        hasVerifiedRelationship: false,
+        lastLoginAt: guardian.user?.lastLoginAt || null,
+        isEmergencyContact: students.some((link) => link.isEmergencyContact),
+        students,
+        createdAt: guardian.createdAt,
+      };
+
+      const existing = guardian.userId ? byUser.get(guardian.userId) : undefined;
+      if (!existing) {
+        mapped.push(legacyRow);
+        if (guardian.userId) byUser.set(guardian.userId, legacyRow);
+        continue;
+      }
+
+      existing.legacyGuardianId = guardian.id;
+      existing.isEmergencyContact = Boolean(existing.isEmergencyContact || legacyRow.isEmergencyContact);
+      if (!existing.addressLine) existing.addressLine = guardian.addressLine;
+      if (!existing.city) existing.city = guardian.city;
+      if (!existing.state) existing.state = guardian.state;
+      if (!existing.postalCode) existing.postalCode = guardian.postalCode;
+      const studentMap = new Map<string, any>(existing.students.map((link: any) => [link.studentId, link]));
+      for (const link of students) {
+        const current = studentMap.get(link.studentId);
+        studentMap.set(link.studentId, current ? { ...link, ...current, isEmergencyContact: Boolean(current.isEmergencyContact || link.isEmergencyContact) } : link);
+      }
+      existing.students = [...studentMap.values()];
+      existing.isArchived = Boolean(existing.isArchived || legacyRow.isArchived);
+      if (existing.isArchived) existing.status = "ARCHIVED";
+    }
+
+    const visible = options?.includeArchived ? mapped : mapped.filter((row) => !row.isArchived);
+    return visible;
   } catch (err: any) {
-    console.warn("GuardianAccount lookup error:", err.message);
+    console.warn("Guardian records lookup error:", err.message);
+    throw err;
   }
-  return [];
+}
+
+function toGuardianRelationshipEnum(value: string | undefined): GuardianRelationship {
+  const normalized = String(value || "OTHER").trim().toUpperCase().replace(/[ -]+/g, "_");
+  return (["FATHER", "MOTHER", "LOCAL_GUARDIAN", "LEGAL_GUARDIAN", "OTHER"].includes(normalized)
+    ? normalized
+    : "OTHER") as GuardianRelationship;
+}
+
+export async function linkGuardianToStudent(
+  institutionId: string,
+  guardianId: string,
+  studentId: string,
+  relationship?: string,
+  actorUserId?: string
+) {
+  return db.$transaction(async (tx: any) => {
+    const account = isValidUuid(guardianId)
+      ? await tx.guardianAccount.findFirst({ where: { institutionId, id: guardianId }, select: { id: true, userId: true, fullName: true } })
+      : null;
+    const legacy = account?.userId
+      ? await tx.guardian.findFirst({ where: { institutionId, userId: account.userId }, select: { id: true, userId: true, fullName: true } })
+      : !account && isValidUuid(guardianId)
+        ? await tx.guardian.findFirst({ where: { institutionId, id: guardianId }, select: { id: true, userId: true, fullName: true } })
+        : null;
+    if (!account && !legacy) throw new Error("Guardian not found or access denied.");
+
+    const student = await tx.student.findFirst({ where: { id: studentId, institutionId }, select: { id: true, fullName: true } });
+    if (!student) throw new Error("Student not found or access denied.");
+
+    if (account) {
+      await tx.guardianLink.upsert({
+        where: { guardianAccountId_studentId: { guardianAccountId: account.id, studentId: student.id } },
+        update: {},
+        create: {
+          institutionId,
+          guardianAccountId: account.id,
+          studentId: student.id,
+          relationship: relationship || "GUARDIAN",
+          isVerified: false,
+          canAccessPortal: false,
+          isPrimary: false,
+        },
+      });
+    }
+    if (legacy) {
+      await tx.studentGuardian.upsert({
+        where: { studentId_guardianId: { studentId: student.id, guardianId: legacy.id } },
+        update: {},
+        create: {
+          institutionId,
+          studentId: student.id,
+          guardianId: legacy.id,
+          relationship: toGuardianRelationshipEnum(relationship),
+          isEmergencyContact: false,
+          canPickup: true,
+        },
+      });
+    }
+
+    await recordAuditLog(tx, {
+      institutionId,
+      actorUserId: actorUserId || null,
+      userId: account?.userId || legacy?.userId || null,
+      action: "GUARDIAN_STUDENT_LINKED",
+      entityType: "GUARDIAN_LINK",
+      entityId: account?.id || legacy?.id || null,
+      newValuesJson: JSON.stringify({ studentId: student.id }),
+    });
+
+    return { guardianId: account?.id || legacy?.id, studentId: student.id, guardianName: account?.fullName || legacy?.fullName, studentName: student.fullName };
+  });
 }
 
 export async function createGuardian(
@@ -2326,6 +2559,7 @@ export async function updateGuardian(
     company?: string;
     isEmergencyContact?: boolean;
     status?: string;
+    legacyGuardianId?: string;
   },
   actorUserId?: string
 ) {
@@ -2362,6 +2596,85 @@ export async function updateGuardian(
       },
     });
     guardianAccount = candidates.find((ga) => ga.id.toLowerCase().endsWith(suffix)) || null;
+  }
+
+  let legacyGuardian = guardianAccount?.userId
+    ? await db.guardian.findFirst({ where: { institutionId, userId: guardianAccount.userId }, include: { user: true } })
+    : isValidUuid(cleanId)
+      ? await db.guardian.findFirst({ where: { institutionId, id: cleanId }, include: { user: true } })
+      : null;
+  if (!legacyGuardian && !guardianAccount && cleanId.startsWith("GRD-")) {
+    const suffix = cleanId.slice(4).toLowerCase();
+    const candidates = await db.guardian.findMany({ where: { institutionId }, include: { user: true } });
+    legacyGuardian = candidates.find((guardian) => guardian.id.toLowerCase().endsWith(suffix)) || null;
+  }
+
+  if (!guardianAccount && legacyGuardian) {
+    let normalizedEmail: string | undefined;
+    if (data.email !== undefined) {
+      normalizedEmail = String(data.email).trim().toLowerCase();
+      if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[a-zA-Z0-9._-]+$/.test(normalizedEmail)) {
+        throw new Error("Please enter a valid email address.");
+      }
+      const conflictingUser = await db.user.findFirst({
+        where: { email: { equals: normalizedEmail, mode: "insensitive" }, ...(legacyGuardian.userId ? { id: { not: legacyGuardian.userId } } : {}) },
+        select: { id: true },
+      });
+      if (conflictingUser) throw new Error(`Email address "${normalizedEmail}" is already registered to another user account.`);
+    }
+
+    const updatedLegacy = await db.$transaction(async (tx: any) => {
+      const updatedGuardian = await tx.guardian.update({
+        where: { id: legacyGuardian.id },
+        data: {
+          ...(data.fullName ? { fullName: data.fullName.trim() } : {}),
+          ...(data.phone ? { phone: data.phone.trim() } : {}),
+          ...(data.relationship ? { relationship: toGuardianRelationshipEnum(data.relationship) } : {}),
+          ...(data.alternatePhone !== undefined ? { alternatePhone: data.alternatePhone || null } : {}),
+          ...(normalizedEmail ? { email: normalizedEmail } : {}),
+          ...(data.addressLine !== undefined ? { addressLine: data.addressLine || null } : {}),
+          ...(data.city !== undefined ? { city: data.city || null } : {}),
+          ...(data.state !== undefined ? { state: data.state || null } : {}),
+          ...(data.postalCode !== undefined ? { postalCode: data.postalCode || null } : {}),
+          ...(data.occupation !== undefined ? { occupation: data.occupation || null } : {}),
+          ...(data.company !== undefined ? { company: data.company || null } : {}),
+        },
+      });
+      let updatedUser = legacyGuardian.user;
+      if (legacyGuardian.userId) {
+        updatedUser = await tx.user.update({
+          where: { id: legacyGuardian.userId },
+          data: {
+            ...(normalizedEmail ? { email: normalizedEmail } : {}),
+            ...(data.fullName ? { fullName: data.fullName.trim(), name: data.fullName.trim() } : {}),
+            ...(data.phone ? { phone: data.phone.trim() } : {}),
+          },
+        });
+      }
+      await recordAuditLog(tx, {
+        institutionId,
+        userId: legacyGuardian.userId,
+        actorUserId,
+        action: "GUARDIAN_UPDATED",
+        entityType: "GUARDIAN",
+        entityId: legacyGuardian.id,
+        newValuesJson: JSON.stringify({ fullName: data.fullName, email: normalizedEmail, phone: data.phone }),
+      });
+      return { guardian: updatedGuardian, user: updatedUser };
+    });
+    return {
+      id: updatedLegacy.guardian.id,
+      legacyGuardianId: updatedLegacy.guardian.id,
+      guardianUniqueId: updatedLegacy.guardian.guardianUniqueId,
+      fullName: updatedLegacy.guardian.fullName,
+      phone: updatedLegacy.guardian.phone,
+      alternatePhone: updatedLegacy.guardian.alternatePhone,
+      email: updatedLegacy.guardian.email || updatedLegacy.user?.email || null,
+      occupation: updatedLegacy.guardian.occupation,
+      relationship: updatedLegacy.guardian.relationship,
+      userId: updatedLegacy.guardian.userId,
+      students: [],
+    };
   }
 
   if (!guardianAccount) {
@@ -2415,6 +2728,29 @@ export async function updateGuardian(
         },
       },
     });
+
+    if (data.legacyGuardianId) {
+      const linkedLegacy = await tx.guardian.findFirst({
+        where: { id: data.legacyGuardianId, institutionId, userId: guardianAccount.userId },
+      });
+      if (!linkedLegacy) throw new Error("Guardian not found or access denied.");
+      await tx.guardian.update({
+        where: { id: linkedLegacy.id },
+        data: {
+          ...(data.fullName ? { fullName: data.fullName.trim() } : {}),
+          ...(data.phone ? { phone: data.phone.trim() } : {}),
+          ...(data.relationship ? { relationship: toGuardianRelationshipEnum(data.relationship) } : {}),
+          ...(data.alternatePhone !== undefined ? { alternatePhone: data.alternatePhone || null } : {}),
+          ...(normalizedEmail ? { email: normalizedEmail } : {}),
+          ...(data.addressLine !== undefined ? { addressLine: data.addressLine || null } : {}),
+          ...(data.city !== undefined ? { city: data.city || null } : {}),
+          ...(data.state !== undefined ? { state: data.state || null } : {}),
+          ...(data.postalCode !== undefined ? { postalCode: data.postalCode || null } : {}),
+          ...(data.occupation !== undefined ? { occupation: data.occupation || null } : {}),
+          ...(data.company !== undefined ? { company: data.company || null } : {}),
+        },
+      });
+    }
 
     // B. Synchronize User login & notification email
     let updatedUser = guardianAccount.user;
@@ -2553,6 +2889,24 @@ export async function getStaff(
         .catch(() => []),
     ]);
 
+    // The authenticated user/teacher records are the canonical directory source.
+    // Staff is optional enrichment and must never make those records disappear.
+    const staffProfilesByUserId = new Map<string, any>();
+    const staffUserIds = users.map((user) => user.id);
+    if (staffUserIds.length > 0) {
+      try {
+        const staffProfiles = await db.staff.findMany({
+          where: { institutionId, userId: { in: staffUserIds } },
+          include: { department: { select: { name: true } } },
+        });
+        for (const profile of staffProfiles) {
+          if (profile.userId) staffProfilesByUserId.set(profile.userId, profile);
+        }
+      } catch {
+        console.warn("[getStaff] Optional Staff profile details unavailable; retaining institution user records.");
+      }
+    }
+
     const assignmentsByUser = new Map<string, Array<{ id: string; name: string; code: string }>>();
     for (const a of roleAssignments as any[]) {
       if (!a.role) continue;
@@ -2576,6 +2930,7 @@ export async function getStaff(
 
     const staffRows = users.map((u) => {
       let teacherProfile = u.teacherProfile;
+      const persistedStaffProfile = staffProfilesByUserId.get(u.id);
       const isTeacherRole = u.role === "TEACHER" || u.role === "HOD";
 
       if (isTeacherRole && !teacherProfile) {
@@ -2598,31 +2953,39 @@ export async function getStaff(
             id: teacherProfile.id,
             institutionId: teacherProfile.institutionId,
             userId: u.id,
-            staffEmployeeId: teacherProfile.employeeId,
+            staffEmployeeId: persistedStaffProfile?.staffEmployeeId || teacherProfile.employeeId,
             firstName,
             lastName,
             fullName: u.fullName || `${firstName} ${lastName}`,
             email: u.email,
             phone: u.phone || "",
-            designation: teacherProfile.designation,
-            department: teacherProfile.department,
-            departmentId: teacherProfile.department,
-            status: u.isActive ? "ACTIVE" : "INACTIVE",
+            designation: persistedStaffProfile?.designation || teacherProfile.designation,
+            department: persistedStaffProfile?.department?.name || teacherProfile.department,
+            departmentId: persistedStaffProfile?.departmentId || teacherProfile.department,
+            joiningDate: persistedStaffProfile?.joiningDate || null,
+            employmentType: persistedStaffProfile?.employmentType || null,
+            status: !u.isActive || u.status !== "ACTIVE"
+              ? "INACTIVE"
+              : persistedStaffProfile?.status === "ON_LEAVE" ? "ON_LEAVE" : "ACTIVE",
           }
         : {
-            id: u.id,
+            id: persistedStaffProfile?.id || u.id,
             institutionId: u.institutionId,
             userId: u.id,
-            staffEmployeeId: `ADM-${u.id.slice(0, 6)}`,
-            firstName,
-            lastName,
-            fullName: u.fullName || `${firstName} ${lastName}`,
+            staffEmployeeId: persistedStaffProfile?.staffEmployeeId || `ADM-${u.id.slice(0, 6)}`,
+            firstName: persistedStaffProfile?.firstName || firstName,
+            lastName: persistedStaffProfile?.lastName || lastName,
+            fullName: persistedStaffProfile?.fullName || u.fullName || `${firstName} ${lastName}`,
             email: u.email,
-            phone: u.phone || "",
-            designation: ROLE_META[u.role || ""]?.designation || "Staff Member",
-            department: ROLE_META[u.role || ""]?.department || "Administration",
-            departmentId: ROLE_META[u.role || ""]?.department || "Administration",
-            status: u.isActive ? "ACTIVE" : "INACTIVE",
+            phone: u.phone || persistedStaffProfile?.phone || "",
+            designation: persistedStaffProfile?.designation || ROLE_META[u.role || ""]?.designation || "Staff Member",
+            department: persistedStaffProfile?.department?.name || ROLE_META[u.role || ""]?.department || "Administration",
+            departmentId: persistedStaffProfile?.departmentId || ROLE_META[u.role || ""]?.department || "Administration",
+            joiningDate: persistedStaffProfile?.joiningDate || null,
+            employmentType: persistedStaffProfile?.employmentType || null,
+            status: !u.isActive || u.status !== "ACTIVE"
+              ? "INACTIVE"
+              : persistedStaffProfile?.status === "ON_LEAVE" ? "ON_LEAVE" : "ACTIVE",
           };
 
       const archiveRecord =
@@ -2644,8 +3007,8 @@ export async function getStaff(
       ? staffRows
       : staffRows.filter((row) => !row.isArchived && row.isActive !== false);
   } catch (err: any) {
-    console.warn("[getStaff] Query failed, returning empty list:", err?.message);
-    return [];
+    console.warn("[getStaff] Institution-scoped directory query failed.");
+    throw err;
   }
 }
 
@@ -2695,6 +3058,7 @@ export async function createStaff(
     employeeId?: string;
     roleIds?: string[];
     actorUserId?: string;
+    requireNewUser?: boolean;
   }
 ) {
   const email = data.email.trim().toLowerCase();
@@ -2713,6 +3077,11 @@ export async function createStaff(
     if (userRecord) {
       if (userRecord.institutionId && userRecord.institutionId !== institutionId) {
         const err: any = new Error("Email is already registered under another institution.");
+        err.statusCode = 409;
+        throw err;
+      }
+      if (data.requireNewUser) {
+        const err: any = new Error("An account with this email already exists. Assign the existing eligible staff or Warden account instead of creating a duplicate.");
         err.statusCode = 409;
         throw err;
       }
@@ -2815,7 +3184,11 @@ export async function createStaff(
       actorUserId: data.actorUserId || null,
       userId: userRecord.id,
       action: "STAFF_CREATED",
-      entityType: isFacultyRole ? (data.role === "HOD" ? "HOD" : "TEACHER") : (data.role === "ADMIN" ? "ADMIN" : "STAFF"),
+      entityType: data.role === "HOSTEL_WARDEN"
+        ? "HOSTEL_WARDEN"
+        : isFacultyRole
+          ? (data.role === "HOD" ? "HOD" : "TEACHER")
+          : (data.role === "ADMIN" ? "ADMIN" : "STAFF"),
       entityId: teacherRecord?.id || userRecord.id,
       newValuesJson: JSON.stringify({
         email,
@@ -3992,6 +4365,7 @@ export async function getClasses(institutionId: string, divisionId?: string) {
       where: whereClause,
       include: {
         course: true,
+        academicYear: { select: { id: true, name: true } },
         sections: true,
         division: true,
       },
@@ -5354,6 +5728,15 @@ export async function getResultBatches(institutionId: string) {
                 rollNumber: true,
                 currentSemester: true,
                 currentSection: true,
+                currentClass: {
+                  select: {
+                    id: true,
+                    name: true,
+                    courseId: true,
+                    course: { select: { id: true, name: true } },
+                  },
+                },
+                currentSectionRel: { select: { id: true, name: true } },
               },
             },
             subject: {
@@ -5373,11 +5756,8 @@ export async function getResultBatches(institutionId: string) {
 
     return schedules.map((s) => {
       const results = s.results || [];
-      const totalEvaluated = results.length;
-      const passedCount = results.filter((r) => r.isPassed).length;
-      const passPercentage = totalEvaluated > 0 ? Math.round((passedCount / totalEvaluated) * 100) : 0;
-      const totalMarksSum = results.reduce((acc, r) => acc + (r.totalMarks || 0), 0);
-      const averageMarks = totalEvaluated > 0 ? Math.round(totalMarksSum / totalEvaluated) : 0;
+      const totalMarksSum = results.reduce((acc, r) => acc + (r.totalMarks ?? 0), 0);
+      const averageMarks = results.length > 0 ? Math.round(totalMarksSum / results.length) : null;
 
       const studentMap = new Map<string, any>();
       for (const r of results) {
@@ -5385,13 +5765,20 @@ export async function getResultBatches(institutionId: string) {
         if (!studentMap.has(sid)) {
           studentMap.set(sid, {
             studentId: sid,
-            rollNumber: r.student?.rollNumber || "01",
-            rollNo: r.student?.rollNumber || "01",
-            studentName: r.student ? `${r.student.firstName} ${r.student.lastName}`.trim() : "Student",
+            rollNumber: r.student?.rollNumber ?? "",
+            rollNo: r.student?.rollNumber ?? "",
+            studentName: r.student?.fullName || (r.student ? `${r.student.firstName} ${r.student.lastName}`.trim() : ""),
+            classId: r.student?.currentClass?.id ?? "",
+            className: r.student?.currentClass?.name ?? "",
+            courseId: r.student?.currentClass?.course?.id ?? "",
+            courseName: r.student?.currentClass?.course?.name ?? "",
+            sectionId: r.student?.currentSectionRel?.id ?? "",
+            sectionName: r.student?.currentSectionRel?.name ?? r.student?.currentSection ?? "",
             subjectResults: [],
-            sgpa: 8.0,
-            cgpa: 8.0,
-            totalCreditsEarned: 20,
+            sgpa: null,
+            cgpa: null,
+            totalCreditsRegistered: 0,
+            totalCreditsEarned: 0,
             hasBacklogs: false,
             backlogSubjects: [],
           });
@@ -5400,23 +5787,45 @@ export async function getResultBatches(institutionId: string) {
         sObj.subjectResults.push({
           subjectId: r.subjectId,
           subjectCode: r.subject?.code || "",
-          subjectName: r.subject?.name || "Subject",
-          internalMarks: r.internalMarks || 0,
-          externalMarks: r.externalMarks || 0,
-          totalMarks: r.totalMarks || 0,
-          totalWeightedScore: r.totalMarks || 0,
-          maxMarks: r.maxMarks || 100,
-          grade: r.grade || (r.isPassed ? "B" : "F"),
-          gradePoint: r.gradePoint || (r.isPassed ? 7 : 0),
-          credits: r.credits || 3,
+          subjectName: r.subject?.name ?? "",
+          internalMarks: r.internalMarks,
+          externalMarks: r.externalMarks,
+          totalMarks: r.totalMarks,
+          maxMarks: r.maxMarks,
+          grade: r.grade,
+          gradePoint: r.gradePoint,
+          credits: r.credits ?? r.subject?.credits ?? 0,
           isPassed: r.isPassed,
         });
+        sObj.totalCreditsRegistered += r.credits ?? r.subject?.credits ?? 0;
+        if (r.isPassed) sObj.totalCreditsEarned += r.credits ?? r.subject?.credits ?? 0;
         if (!r.isPassed) {
           sObj.hasBacklogs = true;
           sObj.backlogSubjects.push(r.subject?.code || r.subject?.name);
         }
       }
-      const studentResults = Array.from(studentMap.values());
+      const studentResults = Array.from(studentMap.values()).map((student) => {
+        const creditsWithGrades = student.subjectResults.filter((subject: any) => Number.isFinite(subject.gradePoint) && subject.credits > 0);
+        const gradedCredits = creditsWithGrades.reduce((sum: number, subject: any) => sum + subject.credits, 0);
+        const qualityPoints = creditsWithGrades.reduce((sum: number, subject: any) => sum + subject.gradePoint * subject.credits, 0);
+        const sgpa = gradedCredits > 0 ? qualityPoints / gradedCredits : null;
+        const passedSubjectsCount = student.subjectResults.filter((subject: any) => subject.isPassed).length;
+        return {
+          ...student,
+          sgpa,
+          totalCreditPoints: qualityPoints,
+          totalSubjects: student.subjectResults.length,
+          passedSubjectsCount,
+          backlogSubjectsCount: student.backlogSubjects.length,
+          backlogSubjectCodes: student.backlogSubjects,
+          isAllPassed: student.subjectResults.length > 0 && passedSubjectsCount === student.subjectResults.length,
+          classification: student.backlogSubjects.length ? "Backlog / Needs Re-evaluation" : "—",
+        };
+      });
+      const passedStudentCount = studentResults.filter((student) => student.isAllPassed).length;
+      const batchPassPercentage = studentResults.length > 0 ? Math.round((passedStudentCount / studentResults.length) * 100) : null;
+      const validSgpas = studentResults.map((student) => student.sgpa).filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+      const batchAverageSgpa = validSgpas.length ? validSgpas.reduce((sum, value) => sum + value, 0) / validSgpas.length : null;
 
       return {
         id: s.id,
@@ -5431,19 +5840,20 @@ export async function getResultBatches(institutionId: string) {
         isPublished: s.isPublished,
         publishedAt: s.isPublished ? (results[0]?.publishedAt || s.createdAt) : null,
         createdAt: s.createdAt,
-        totalStudents: totalEvaluated,
-        passedStudents: passedCount,
-        passPercentage,
+        totalStudents: studentResults.length,
+        passedStudents: passedStudentCount,
+        passPercentage: batchPassPercentage,
         averageMarks,
+        batchAverageSgpa,
         studentResults,
         results: results.map((r) => ({
           id: r.id,
           studentId: r.studentId,
-          rollNo: r.student?.rollNumber || "01",
-          studentName: r.student ? `${r.student.firstName} ${r.student.lastName}`.trim() : "Student",
+          rollNo: r.student?.rollNumber ?? "",
+          studentName: r.student?.fullName || (r.student ? `${r.student.firstName} ${r.student.lastName}`.trim() : ""),
           subjectId: r.subjectId,
           subjectCode: r.subject?.code || "",
-          subjectName: r.subject?.name || "Subject",
+          subjectName: r.subject?.name ?? "",
           internalMarks: r.internalMarks,
           externalMarks: r.externalMarks,
           totalMarks: r.totalMarks,
@@ -5458,7 +5868,7 @@ export async function getResultBatches(institutionId: string) {
     });
   } catch (err: any) {
     console.warn("getResultBatches query error:", err.message);
-    return [];
+    throw err;
   }
 }
 
@@ -5734,10 +6144,10 @@ export async function getIssuedCertificates(institutionId: string) {
         template: true,
       },
       orderBy: { issuedAt: "desc" },
-      take: 100,
     });
-  } catch {
-    return [];
+  } catch (error) {
+    console.error("getIssuedCertificates query error:", error);
+    throw error;
   }
 }
 
@@ -6938,7 +7348,11 @@ const ALLOCATION_STUDENT_SELECT = {
   currentSection: true,
 } as const;
 
-export async function getHostelAllocations(institutionId: string, divisionId?: string) {
+export async function getHostelAllocations(
+  institutionId: string,
+  divisionId?: string,
+  wardenUserId?: string,
+) {
   try {
     const caps = await detectHostelSchemaCapabilities();
     
@@ -6948,12 +7362,16 @@ export async function getHostelAllocations(institutionId: string, divisionId?: s
         where: {
           institutionId,
           ...(divisionId ? { student: { currentDivisionId: divisionId } } : {}),
+          ...(wardenUserId ? { bed: { room: { block: { wardenUserId } } } } : {}),
         },
         include: { student: { select: ALLOCATION_STUDENT_SELECT } },
         orderBy: { allocatedDate: "desc" },
       });
       return list || [];
     } else {
+      if (wardenUserId) {
+        return [];
+      }
       // Legacy schema: hostelName, roomNumber, bedNumber, wardenName, wardenContact
       // Use parameterized raw SQL to select only legacy columns that exist
       const rows = divisionId
@@ -7885,7 +8303,7 @@ export async function transferHostelAllocation(
 // NEW: HOSTEL BLOCKS, ROOMS, BEDS
 // ============================================================================
 
-export async function getHostelBlocks(institutionId: string) {
+export async function getHostelBlocks(institutionId: string, wardenUserId?: string) {
   try {
     const caps = await detectHostelSchemaCapabilities();
     
@@ -7895,7 +8313,10 @@ export async function getHostelBlocks(institutionId: string) {
     }
     
     const blocks = await db.hostelBlock.findMany({
-      where: { institutionId },
+      where: {
+        institutionId,
+        ...(wardenUserId ? { wardenUserId } : {}),
+      },
       include: {
         warden: { select: { id: true, institutionId: true, fullName: true, email: true, phone: true } },
         rooms: {
@@ -8065,6 +8486,7 @@ export async function createHostelRoom(
     floor?: number;
     notes?: string;
     actorUserId?: string;
+    wardenUserId?: string;
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
@@ -8081,6 +8503,9 @@ export async function createHostelRoom(
   const block = await db.hostelBlock.findFirst({ where: { id: data.blockId, institutionId } });
   if (!block) {
     throw new Error("Hostel block not found in this institution.");
+  }
+  if (data.wardenUserId && block.wardenUserId !== data.wardenUserId) {
+    throw createWardenScopeForbiddenError("Forbidden: You can only add rooms to your assigned hostel blocks.");
   }
   // Check duplicate room number in block
   const existing = await db.hostelRoom.findFirst({
@@ -8130,6 +8555,7 @@ export async function updateHostelRoom(
     floor?: number | null;
     notes?: string | null;
     actorUserId?: string;
+    wardenUserId?: string;
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
@@ -8139,9 +8565,15 @@ export async function updateHostelRoom(
     );
   }
   
-  const room = await db.hostelRoom.findFirst({ where: { id: roomId, institutionId } });
+  const room = await db.hostelRoom.findFirst({
+    where: { id: roomId, institutionId },
+    include: data.wardenUserId ? { block: { select: { wardenUserId: true } } } : undefined,
+  }) as any;
   if (!room) {
     throw new Error("Hostel room not found or access denied.");
+  }
+  if (data.wardenUserId && room.block?.wardenUserId !== data.wardenUserId) {
+    throw createWardenScopeForbiddenError("Forbidden: You can only update rooms in your assigned hostel blocks.");
   }
   if (data.roomNumber && data.roomNumber !== room.roomNumber) {
     const existing = await db.hostelRoom.findFirst({
@@ -8201,7 +8633,12 @@ export async function updateHostelRoom(
   return updated;
 }
 
-export async function deleteHostelRoom(institutionId: string, roomId: string, actorUserId?: string) {
+export async function deleteHostelRoom(
+  institutionId: string,
+  roomId: string,
+  actorUserId?: string,
+  wardenUserId?: string,
+) {
   const caps = await detectHostelSchemaCapabilities();
   if (!caps.hostelInfrastructureTables) {
     throw new Error(
@@ -8209,9 +8646,15 @@ export async function deleteHostelRoom(institutionId: string, roomId: string, ac
     );
   }
   
-  const room = await db.hostelRoom.findFirst({ where: { id: roomId, institutionId } });
+  const room = await db.hostelRoom.findFirst({
+    where: { id: roomId, institutionId },
+    include: wardenUserId ? { block: { select: { wardenUserId: true } } } : undefined,
+  }) as any;
   if (!room) {
     throw new Error("Hostel room not found or access denied.");
+  }
+  if (wardenUserId && room.block?.wardenUserId !== wardenUserId) {
+    throw createWardenScopeForbiddenError("Forbidden: You can only delete rooms in your assigned hostel blocks.");
   }
   const occupiedCount = await db.hostelBed.count({
     where: { roomId, status: "OCCUPIED" },
@@ -8231,7 +8674,12 @@ export async function deleteHostelRoom(institutionId: string, roomId: string, ac
   return { success: true };
 }
 
-export async function getHostelBeds(institutionId: string, blockId?: string, roomId?: string) {
+export async function getHostelBeds(
+  institutionId: string,
+  blockId?: string,
+  roomId?: string,
+  wardenUserId?: string,
+) {
   const caps = await detectHostelSchemaCapabilities();
   if (!caps.hostelInfrastructureTables) {
     console.warn("Hostel infrastructure tables not found. Migration required. Returning empty result.");
@@ -8240,7 +8688,12 @@ export async function getHostelBeds(institutionId: string, blockId?: string, roo
   
   const where: any = { institutionId };
   if (roomId) where.roomId = roomId;
-  else if (blockId) where.room = { blockId };
+  if (blockId || wardenUserId) {
+    where.room = {
+      ...(blockId ? { blockId } : {}),
+      ...(wardenUserId ? { block: { wardenUserId } } : {}),
+    };
+  }
   const beds = await db.hostelBed.findMany({
     where,
     include: {
@@ -8256,13 +8709,27 @@ export async function updateBedStatus(
   institutionId: string,
   bedId: string,
   status: "VACANT" | "OCCUPIED" | "MAINTENANCE" | "RESERVED",
-  actorUserId?: string
+  actorUserId?: string,
+  wardenUserId?: string,
 ) {
   const caps = await detectHostelSchemaCapabilities();
   if (!caps.hostelInfrastructureTables) {
     throw new Error(
       "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
     );
+  }
+
+  if (wardenUserId) {
+    const existingBed = await db.hostelBed.findFirst({
+      where: { id: bedId, institutionId },
+      include: { room: { include: { block: { select: { wardenUserId: true } } } } },
+    });
+    if (!existingBed) {
+      throw new Error("Bed not found or access denied.");
+    }
+    if (existingBed.room?.block?.wardenUserId !== wardenUserId) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only update bed status in your assigned hostel blocks.");
+    }
   }
   
   const bed = await db.hostelBed.update({
@@ -8290,6 +8757,7 @@ export async function createHostelAllocationV2(
     studentId: string;
     bedId: string;
     actorUserId?: string;
+    wardenUserId?: string;
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
@@ -8310,6 +8778,9 @@ export async function createHostelAllocationV2(
   });
   if (!bed) {
     throw new Error("Bed not found in this institution.");
+  }
+  if (data.wardenUserId && bed.room?.block?.wardenUserId !== data.wardenUserId) {
+    throw createWardenScopeForbiddenError("Forbidden: You can only allocate beds in your assigned hostel blocks.");
   }
   if (bed.status !== "VACANT") {
     throw new Error(`Bed ${bed.bedNumber} in ${bed.room.block.name} Room ${bed.room.roomNumber} is not available (status: ${bed.status}).`);
@@ -8364,7 +8835,8 @@ export async function createHostelAllocationV2(
 export async function vacateHostelBedV2(
   institutionId: string,
   allocationId: string,
-  adminUserId?: string
+  adminUserId?: string,
+  wardenUserId?: string,
 ) {
   const caps = await detectHostelSchemaCapabilities();
   if (!caps.hostelAllocationExtended || !caps.hostelInfrastructureTables) {
@@ -8380,6 +8852,9 @@ export async function vacateHostelBedV2(
   });
   if (!allocation) {
     throw new Error("Hostel allocation not found or access denied.");
+  }
+  if (wardenUserId && allocation.bed?.room?.block?.wardenUserId !== wardenUserId) {
+    throw createWardenScopeForbiddenError("Forbidden: You can only vacate allocations in your assigned hostel blocks.");
   }
   await db.$transaction(async (tx) => {
     await tx.hostelAllocation.update({
@@ -8427,6 +8902,7 @@ export async function transferHostelAllocationV2(
   data: {
     newBedId: string;
     actorUserId?: string;
+    wardenUserId?: string;
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
@@ -8457,6 +8933,13 @@ export async function transferHostelAllocationV2(
   });
   if (!allocation) {
     throw new Error("Active hostel allocation not found or access denied.");
+  }
+  if (
+    data.wardenUserId &&
+    (allocation.bed?.room?.block?.wardenUserId !== data.wardenUserId ||
+      newBed.room?.block?.wardenUserId !== data.wardenUserId)
+  ) {
+    throw createWardenScopeForbiddenError("Forbidden: You can only transfer residents within your assigned hostel blocks.");
   }
   const oldBed = allocation.bed;
   const updated = await db.$transaction(async (tx) => {
@@ -8516,25 +8999,38 @@ export async function transferHostelAllocationV2(
 // HOSTEL ATTENDANCE
 // ============================================================================
 
+const HOSTEL_ATTENDANCE_STATUSES = ["PRESENT", "ABSENT", "ON_LEAVE", "OUT_PASS", "LATE"] as const;
+
 export async function recordHostelAttendance(
   institutionId: string,
   data: {
     studentId: string;
     date: Date;
-    status: "PRESENT" | "ABSENT" | "ON_LEAVE" | "OUT_PASS";
+    status: (typeof HOSTEL_ATTENDANCE_STATUSES)[number];
     markedById: string;
     notes?: string;
+    wardenUserId?: string;
   }
 ) {
-  if (!data.studentId || !data.date || !data.status) {
-    throw new Error("Student ID, date, and status are required.");
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelAttendanceTables) {
+    throw new Error(
+      "Hostel attendance tables not found. The hostel migration has not been applied to this database."
+    );
+  }
+  if (!data.studentId || !data.date || !(HOSTEL_ATTENDANCE_STATUSES as readonly string[]).includes(data.status)) {
+    throw new Error("Student ID, date, and a valid status are required.");
   }
   // Verify student has active hostel allocation
   const allocation = await db.hostelAllocation.findFirst({
     where: { institutionId, studentId: data.studentId, status: "ACTIVE" },
-  });
+    include: { bed: { include: { room: { include: { block: { select: { wardenUserId: true } } } } } } },
+  }) as any;
   if (!allocation) {
     throw new Error("Student does not have an active hostel allocation.");
+  }
+  if (data.wardenUserId && allocation.bed?.room?.block?.wardenUserId !== data.wardenUserId) {
+    throw createWardenScopeForbiddenError("Forbidden: You can only mark attendance for residents in your assigned hostel blocks.");
   }
   const record = await db.hostelAttendance.upsert({
     where: {
@@ -8573,20 +9069,30 @@ export async function recordHostelAttendanceBatch(
   institutionId: string,
   data: {
     date: Date;
-    records: { studentId: string; status: "PRESENT" | "ABSENT" | "ON_LEAVE" | "OUT_PASS"; notes?: string }[];
+    records: { studentId: string; status: (typeof HOSTEL_ATTENDANCE_STATUSES)[number]; notes?: string }[];
     markedById: string;
+    wardenUserId?: string;
   }
 ) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelAttendanceTables) {
+    throw new Error(
+      "Hostel attendance tables not found. The hostel migration has not been applied to this database."
+    );
+  }
   if (!data.date || !data.records?.length || !data.markedById) {
     throw new Error("Date, records, and markedById are required.");
   }
   // Verify all students have active allocations
   const studentIds = data.records.map((r) => r.studentId);
-  const allocations = await db.hostelAllocation.findMany({
-    where: { institutionId, studentId: { in: studentIds }, status: "ACTIVE" },
-    select: { studentId: true },
-  });
-  const allocatedStudentIds = new Set(allocations.map((a) => a.studentId));
+    const allocations = await db.hostelAllocation.findMany({
+      where: { institutionId, studentId: { in: studentIds }, status: "ACTIVE" },
+      include: { bed: { include: { room: { include: { block: { select: { wardenUserId: true } } } } } } },
+    }) as any[];
+    const allocatedStudentIds = new Set(allocations.map((a) => a.studentId));
+    if (data.wardenUserId && allocations.some((allocation) => allocation.bed?.room?.block?.wardenUserId !== data.wardenUserId)) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only mark attendance for residents in your assigned hostel blocks.");
+    }
   const results = [];
   for (const r of data.records) {
     if (!allocatedStudentIds.has(r.studentId)) {
@@ -8628,6 +9134,117 @@ export async function recordHostelAttendanceBatch(
   return results;
 }
 
+export async function updateHostelAttendanceRecord(
+  institutionId: string,
+  recordId: string,
+  data: {
+    status: string;
+    markedById: string;
+    notes?: string;
+    wardenUserId?: string;
+  }
+) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelAttendanceTables) {
+    throw new Error(
+      "Hostel attendance tables not found. The hostel migration has not been applied to this database."
+    );
+  }
+  if (!recordId || !(HOSTEL_ATTENDANCE_STATUSES as readonly string[]).includes(data.status)) {
+    throw new Error("A valid attendance record and status are required.");
+  }
+
+  const record = await db.hostelAttendance.findFirst({
+    where: { id: recordId, institutionId },
+  });
+  if (!record) {
+    throw new Error("Attendance record not found or access denied.");
+  }
+
+  if (data.wardenUserId) {
+    const allocation = await db.hostelAllocation.findFirst({
+      where: { institutionId, studentId: record.studentId, status: "ACTIVE" },
+      include: { bed: { include: { room: { include: { block: { select: { wardenUserId: true } } } } } } },
+    }) as any;
+    if (allocation?.bed?.room?.block?.wardenUserId !== data.wardenUserId) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only update attendance for residents in your assigned hostel blocks.");
+    }
+  }
+
+  const updated = await db.hostelAttendance.update({
+    where: { id: recordId },
+    data: {
+      status: data.status,
+      markedById: data.markedById,
+      ...(data.notes !== undefined ? { notes: data.notes } : {}),
+    },
+    include: { student: { select: ALLOCATION_STUDENT_SELECT }, markedBy: { select: { id: true, fullName: true } } },
+  });
+  await recordAuditLog(db, {
+    institutionId,
+    userId: data.markedById,
+    action: "HOSTEL_ATTENDANCE_UPDATED",
+    entityType: "HOSTEL_ATTENDANCE",
+    entityId: recordId,
+    newValuesJson: JSON.stringify({ studentId: record.studentId, status: data.status }),
+  });
+  return updated;
+}
+
+export async function bulkUpdateHostelAttendanceRecords(
+  institutionId: string,
+  recordIds: string[],
+  data: {
+    status: string;
+    markedById: string;
+    wardenUserId?: string;
+  }
+) {
+  const caps = await detectHostelSchemaCapabilities();
+  if (!caps.hostelAttendanceTables) {
+    throw new Error(
+      "Hostel attendance tables not found. The hostel migration has not been applied to this database."
+    );
+  }
+  const uniqueRecordIds = [...new Set(recordIds.filter((id) => typeof id === "string" && id))];
+  if (!uniqueRecordIds.length || !(HOSTEL_ATTENDANCE_STATUSES as readonly string[]).includes(data.status)) {
+    throw new Error("At least one attendance record and a valid status are required.");
+  }
+
+  const records = await db.hostelAttendance.findMany({
+    where: { id: { in: uniqueRecordIds }, institutionId },
+    select: { id: true, studentId: true },
+  });
+  if (records.length !== uniqueRecordIds.length) {
+    throw new Error("One or more attendance records were not found or access denied.");
+  }
+
+  if (data.wardenUserId) {
+    const allocations = await db.hostelAllocation.findMany({
+      where: { institutionId, studentId: { in: records.map((record) => record.studentId) }, status: "ACTIVE" },
+      include: { bed: { include: { room: { include: { block: { select: { wardenUserId: true } } } } } } },
+    }) as any[];
+    const wardenByStudent = new Map(allocations.map((allocation) => [allocation.studentId, allocation.bed?.room?.block?.wardenUserId]));
+    if (records.some((record) => wardenByStudent.get(record.studentId) !== data.wardenUserId)) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only update attendance for residents in your assigned hostel blocks.");
+    }
+  }
+
+  const result = await db.hostelAttendance.updateMany({
+    where: { id: { in: uniqueRecordIds }, institutionId },
+    data: { status: data.status, markedById: data.markedById },
+  });
+  await recordAuditLog(db, {
+    institutionId,
+    userId: data.markedById,
+    action: "HOSTEL_ATTENDANCE_BULK_UPDATED",
+    entityType: "HOSTEL_ATTENDANCE",
+    entityId: `bulk-${result.count}`,
+    newValuesJson: JSON.stringify({ count: result.count, status: data.status }),
+  });
+  return { updatedCount: result.count };
+}
+
 export async function getHostelAttendanceLogs(
   institutionId: string,
   filters?: {
@@ -8635,6 +9252,8 @@ export async function getHostelAttendanceLogs(
     startDate?: Date;
     endDate?: Date;
     status?: string;
+    blockId?: string;
+    wardenUserId?: string;
     take?: number;
     skip?: number;
   }
@@ -8648,15 +9267,54 @@ export async function getHostelAttendanceLogs(
   const where: any = { institutionId };
   if (filters?.studentId) where.studentId = filters.studentId;
   if (filters?.status) where.status = filters.status;
+  if (filters?.wardenUserId || filters?.blockId) {
+    where.student = {
+      hostelAllocation: {
+        status: "ACTIVE",
+        bed: {
+          room: {
+            block: {
+              ...(filters.wardenUserId ? { wardenUserId: filters.wardenUserId } : {}),
+              ...(filters.blockId ? { id: filters.blockId } : {}),
+            },
+          },
+        },
+      },
+    };
+  }
   if (filters?.startDate || filters?.endDate) {
     where.date = {};
     if (filters.startDate) where.date.gte = filters.startDate;
     if (filters.endDate) where.date.lte = filters.endDate;
   }
+  const studentSelect: any = caps.hostelInfrastructureTables
+    ? {
+        ...ALLOCATION_STUDENT_SELECT,
+        hostelAllocation: {
+          select: {
+            bed: {
+              select: {
+                id: true,
+                bedNumber: true,
+                room: {
+                  select: {
+                    id: true,
+                    roomNumber: true,
+                    floor: true,
+                    block: { select: { id: true, name: true, type: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }
+    : ALLOCATION_STUDENT_SELECT;
+
   const [logs, total] = await Promise.all([
     db.hostelAttendance.findMany({
       where,
-      include: { student: { select: ALLOCATION_STUDENT_SELECT }, markedBy: { select: { id: true, fullName: true } } },
+      include: { student: { select: studentSelect }, markedBy: { select: { id: true, fullName: true } } },
       orderBy: { date: "desc" },
       take: filters?.take || 50,
       skip: filters?.skip || 0,
@@ -8767,6 +9425,7 @@ export async function reviewHostelLeaveRequest(
     status: "APPROVED" | "REJECTED";
     adminRemarks?: string;
     adminUserId: string;
+    wardenUserId?: string;
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
@@ -8786,6 +9445,20 @@ export async function reviewHostelLeaveRequest(
   });
   if (!leaveRequest) {
     throw new Error("Leave request not found or access denied.");
+  }
+  if (data.wardenUserId) {
+    const activeAlloc = await db.hostelAllocation.findFirst({
+      where: {
+        institutionId,
+        studentId: leaveRequest.studentId,
+        status: "ACTIVE",
+        bed: { room: { block: { wardenUserId: data.wardenUserId } } },
+      },
+      select: { id: true },
+    });
+    if (!activeAlloc) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only review leave requests for residents in your assigned hostel blocks.");
+    }
   }
   if (leaveRequest.status !== "PENDING") {
     throw new Error(`Leave request is already ${leaveRequest.status.toLowerCase()}.`);
@@ -8834,8 +9507,10 @@ export async function getHostelLeaveRequests(
     studentId?: string;
     status?: string;
     leaveType?: string;
+    blockId?: string;
     startDate?: Date;
     endDate?: Date;
+    wardenUserId?: string;
     take?: number;
     skip?: number;
   }
@@ -8850,6 +9525,21 @@ export async function getHostelLeaveRequests(
   if (filters?.studentId) where.studentId = filters.studentId;
   if (filters?.status) where.status = filters.status;
   if (filters?.leaveType) where.leaveType = filters.leaveType;
+  if (filters?.wardenUserId || filters?.blockId) {
+    where.student = {
+      hostelAllocation: {
+        status: "ACTIVE",
+        bed: {
+          room: {
+            block: {
+              ...(filters.wardenUserId ? { wardenUserId: filters.wardenUserId } : {}),
+              ...(filters.blockId ? { id: filters.blockId } : {}),
+            },
+          },
+        },
+      },
+    };
+  }
   if (filters?.startDate || filters?.endDate) {
     where.departureDate = {};
     if (filters.startDate) where.departureDate.gte = filters.startDate;
@@ -8886,6 +9576,7 @@ export async function createMaintenanceTicket(
     description: string;
     category: "PLUMBING" | "ELECTRICAL" | "CARPENTRY" | "CLEANING" | "HVAC" | "OTHER";
     priority?: "LOW" | "MEDIUM" | "HIGH" | "URGENT";
+    wardenUserId?: string;
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
@@ -8899,18 +9590,33 @@ export async function createMaintenanceTicket(
   if (!data.reportedById || !data.title?.trim() || !data.description?.trim() || !data.category) {
     throw new Error("Reported by, title, description, and category are required.");
   }
-  // Verify block/room/bed belong to institution
+  // Verify block/room/bed belong to institution (and assigned Warden block if scoped)
   if (data.blockId) {
     const block = await db.hostelBlock.findFirst({ where: { id: data.blockId, institutionId } });
     if (!block) throw new Error("Block not found in this institution.");
+    if (data.wardenUserId && block.wardenUserId !== data.wardenUserId) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only report maintenance for your assigned hostel blocks.");
+    }
   }
   if (data.roomId) {
-    const room = await db.hostelRoom.findFirst({ where: { id: data.roomId, institutionId } });
+    const room = await db.hostelRoom.findFirst({
+      where: { id: data.roomId, institutionId },
+      include: data.wardenUserId ? { block: { select: { wardenUserId: true } } } : undefined,
+    }) as any;
     if (!room) throw new Error("Room not found in this institution.");
+    if (data.wardenUserId && room.block?.wardenUserId !== data.wardenUserId) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only report maintenance for your assigned hostel blocks.");
+    }
   }
   if (data.bedId) {
-    const bed = await db.hostelBed.findFirst({ where: { id: data.bedId, institutionId } });
+    const bed = await db.hostelBed.findFirst({
+      where: { id: data.bedId, institutionId },
+      include: data.wardenUserId ? { room: { include: { block: { select: { wardenUserId: true } } } } } : undefined,
+    }) as any;
     if (!bed) throw new Error("Bed not found in this institution.");
+    if (data.wardenUserId && bed.room?.block?.wardenUserId !== data.wardenUserId) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only report maintenance for your assigned hostel blocks.");
+    }
   }
   const ticket = await db.hostelMaintenanceTicket.create({
     data: {
@@ -8953,6 +9659,7 @@ export async function updateMaintenanceTicket(
     estimatedCost?: number | null;
     actualCost?: number | null;
     actorUserId?: string;
+    wardenUserId?: string;
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
@@ -8965,13 +9672,33 @@ export async function updateMaintenanceTicket(
   
   const ticket = await db.hostelMaintenanceTicket.findFirst({
     where: { id: ticketId, institutionId },
-  });
+    include: data.wardenUserId
+      ? {
+          block: { select: { wardenUserId: true } },
+          room: { include: { block: { select: { wardenUserId: true } } } },
+        }
+      : undefined,
+  }) as any;
   if (!ticket) {
     throw new Error("Maintenance ticket not found or access denied.");
   }
+  if (data.wardenUserId) {
+    const inAssignedBlock =
+      ticket.block?.wardenUserId === data.wardenUserId ||
+      ticket.room?.block?.wardenUserId === data.wardenUserId ||
+      ticket.reportedById === data.wardenUserId;
+    if (!inAssignedBlock) {
+      throw createWardenScopeForbiddenError("Forbidden: You can only update maintenance tickets in your assigned hostel blocks.");
+    }
+  }
   const updateData: any = {};
   if (data.status) updateData.status = data.status;
-  if (data.assignedToId !== undefined) updateData.assignedToId = data.assignedToId;
+  if (data.assignedToId !== undefined) {
+    updateData.assignedToId = data.assignedToId;
+    if (!data.status && data.assignedToId && ticket.status === "OPEN") {
+      updateData.status = "ASSIGNED";
+    }
+  }
   if (data.priority) updateData.priority = data.priority;
   if (data.estimatedCost !== undefined) updateData.estimatedCost = data.estimatedCost;
   if (data.actualCost !== undefined) updateData.actualCost = data.actualCost;
@@ -9010,6 +9737,7 @@ export async function getMaintenanceTickets(
     category?: string;
     reportedById?: string;
     assignedToId?: string;
+    wardenUserId?: string;
     take?: number;
     skip?: number;
   }
@@ -9028,6 +9756,17 @@ export async function getMaintenanceTickets(
   if (filters?.category) where.category = filters.category;
   if (filters?.reportedById) where.reportedById = filters.reportedById;
   if (filters?.assignedToId) where.assignedToId = filters.assignedToId;
+  if (filters?.wardenUserId) {
+    where.AND = [
+      {
+        OR: [
+          { block: { wardenUserId: filters.wardenUserId } },
+          { room: { block: { wardenUserId: filters.wardenUserId } } },
+          { reportedById: filters.wardenUserId },
+        ],
+      },
+    ];
+  }
   const [tickets, total] = await Promise.all([
     db.hostelMaintenanceTicket.findMany({
       where,
@@ -9047,11 +9786,28 @@ export async function getMaintenanceTickets(
   return { tickets, total };
 }
 
+export async function getHostelAssignableStaff(institutionId: string) {
+  return db.user.findMany({
+    where: {
+      institutionId,
+      isActive: true,
+      role: { in: ["HOSTEL_WARDEN", "STAFF"] },
+    },
+    select: {
+      id: true,
+      fullName: true,
+      email: true,
+      role: true,
+    },
+    orderBy: { fullName: "asc" },
+  });
+}
+
 // ============================================================================
 // DASHBOARD AGGREGATIONS
 // ============================================================================
 
-export async function getHostelDashboardStats(institutionId: string) {
+export async function getHostelDashboardStats(institutionId: string, wardenUserId?: string) {
   const caps = await detectHostelSchemaCapabilities();
   
   // Legacy schema fallback values
@@ -9068,16 +9824,37 @@ export async function getHostelDashboardStats(institutionId: string) {
   };
   
   if (!caps.hostelAllocationExtended && !caps.hostelInfrastructureTables) {
-    // Use legacy hostel_allocations table
-    try {
-      const legacyAllocations = await db.$queryRaw<any[]>`
-        SELECT COUNT(*) as count FROM "hostel_allocations" WHERE "institutionId" = ${institutionId}
-      `;
-      legacyStats.totalResidents = Number(legacyAllocations[0]?.count || 0);
-    } catch {}
+    // Use legacy hostel_allocations table; Wardens with no block assignments see zero stats.
+    if (!wardenUserId) {
+      try {
+        const legacyAllocations = await db.$queryRaw<any[]>`
+          SELECT COUNT(*) as count FROM "hostel_allocations" WHERE "institutionId" = ${institutionId}
+        `;
+        legacyStats.totalResidents = Number(legacyAllocations[0]?.count || 0);
+      } catch {}
+    }
     console.warn("Hostel migration not applied. Dashboard stats limited to legacy data.");
     return legacyStats;
   }
+
+  const wardenAllocationFilter = wardenUserId
+    ? { bed: { room: { block: { wardenUserId } } } }
+    : {};
+  const wardenBlockFilter = wardenUserId ? { wardenUserId } : {};
+  const wardenRoomFilter = wardenUserId ? { block: { wardenUserId } } : {};
+  const wardenBedFilter = wardenUserId ? { room: { block: { wardenUserId } } } : {};
+  const wardenMaintenanceFilter = wardenUserId
+    ? {
+        OR: [
+          { block: { wardenUserId } },
+          { room: { block: { wardenUserId } } },
+          { reportedById: wardenUserId },
+        ],
+      }
+    : {};
+  const wardenAttendanceFilter = wardenUserId
+    ? { student: { hostelAllocation: { status: "ACTIVE", bed: { room: { block: { wardenUserId } } } } } }
+    : {};
   
   const [
     totalAllocations,
@@ -9089,23 +9866,23 @@ export async function getHostelDashboardStats(institutionId: string) {
     maintenanceTickets,
     todayAttendance,
   ] = await Promise.all([
-    caps.hostelAllocationExtended ? db.hostelAllocation.count({ where: { institutionId, status: "ACTIVE" } }) : Promise.resolve(legacyStats.totalResidents),
-    caps.hostelInfrastructureTables ? db.hostelBlock.count({ where: { institutionId } }) : Promise.resolve(0),
-    caps.hostelInfrastructureTables ? db.hostelRoom.count({ where: { institutionId } }) : Promise.resolve(0),
-    caps.hostelInfrastructureTables ? db.hostelBed.count({ where: { institutionId } }) : Promise.resolve(0),
-    caps.hostelInfrastructureTables ? db.hostelBed.count({ where: { institutionId, status: "OCCUPIED" } }) : Promise.resolve(0),
-    caps.hostelInfrastructureTables ? db.hostelBed.count({ where: { institutionId, status: "VACANT" } }) : Promise.resolve(0),
-    caps.hostelMaintenanceTables ? db.hostelMaintenanceTicket.count({ where: { institutionId, status: { in: ["OPEN", "ASSIGNED", "IN_PROGRESS"] } } }) : Promise.resolve(0),
+    caps.hostelAllocationExtended ? db.hostelAllocation.count({ where: { institutionId, status: "ACTIVE", ...wardenAllocationFilter } }) : Promise.resolve(legacyStats.totalResidents),
+    caps.hostelInfrastructureTables ? db.hostelBlock.count({ where: { institutionId, ...wardenBlockFilter } }) : Promise.resolve(0),
+    caps.hostelInfrastructureTables ? db.hostelRoom.count({ where: { institutionId, ...wardenRoomFilter } }) : Promise.resolve(0),
+    caps.hostelInfrastructureTables ? db.hostelBed.count({ where: { institutionId, ...wardenBedFilter } }) : Promise.resolve(0),
+    caps.hostelInfrastructureTables ? db.hostelBed.count({ where: { institutionId, status: "OCCUPIED", ...wardenBedFilter } }) : Promise.resolve(0),
+    caps.hostelInfrastructureTables ? db.hostelBed.count({ where: { institutionId, status: "VACANT", ...wardenBedFilter } }) : Promise.resolve(0),
+    caps.hostelMaintenanceTables ? db.hostelMaintenanceTicket.count({ where: { institutionId, status: { in: ["OPEN", "ASSIGNED", "IN_PROGRESS"] }, ...wardenMaintenanceFilter } }) : Promise.resolve(0),
     caps.hostelAttendanceTables ? (async () => {
       const today = new Date();
       today.setHours(0, 0, 0, 0);
       const tomorrow = new Date(today);
       tomorrow.setDate(tomorrow.getDate() + 1);
       const [present, absent, onLeave, outPass] = await Promise.all([
-        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "PRESENT" } }),
-        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "ABSENT" } }),
-        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "ON_LEAVE" } }),
-        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "OUT_PASS" } }),
+        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "PRESENT", ...wardenAttendanceFilter } }),
+        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "ABSENT", ...wardenAttendanceFilter } }),
+        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "ON_LEAVE", ...wardenAttendanceFilter } }),
+        db.hostelAttendance.count({ where: { institutionId, date: { gte: today, lt: tomorrow }, status: "OUT_PASS", ...wardenAttendanceFilter } }),
       ]);
       return { present, absent, onLeave, outPass, total: present + absent + onLeave + outPass };
     })() : Promise.resolve(legacyStats.todayAttendance),
@@ -9127,7 +9904,7 @@ export async function getHostelDashboardStats(institutionId: string) {
   };
 }
 
-export async function getHostelBlockOccupancy(institutionId: string) {
+export async function getHostelBlockOccupancy(institutionId: string, wardenUserId?: string) {
   const caps = await detectHostelSchemaCapabilities();
   if (!caps.hostelInfrastructureTables) {
     console.warn("Hostel infrastructure tables not found. Migration required. Returning empty result.");
@@ -9135,7 +9912,10 @@ export async function getHostelBlockOccupancy(institutionId: string) {
   }
   
   const blocks = await db.hostelBlock.findMany({
-    where: { institutionId },
+    where: {
+      institutionId,
+      ...(wardenUserId ? { wardenUserId } : {}),
+    },
     include: {
       rooms: {
         include: {
@@ -9165,7 +9945,7 @@ export async function getHostelBlockOccupancy(institutionId: string) {
   });
 }
 
-export async function getRecentHostelActivity(institutionId: string, limit = 10) {
+export async function getRecentHostelActivity(institutionId: string, limit = 10, wardenUserId?: string) {
   const caps = await detectHostelSchemaCapabilities();
   
   const [
@@ -9174,19 +9954,38 @@ export async function getRecentHostelActivity(institutionId: string, limit = 10)
     recentMaintenance,
   ] = await Promise.all([
     caps.hostelAllocationExtended && caps.hostelInfrastructureTables ? db.hostelAllocation.findMany({
-      where: { institutionId },
+      where: {
+        institutionId,
+        ...(wardenUserId ? { bed: { room: { block: { wardenUserId } } } } : {}),
+      },
       include: { student: { select: ALLOCATION_STUDENT_SELECT }, bed: { include: { room: { include: { block: true } } } } },
       orderBy: { allocatedDate: "desc" },
       take: 5,
     }) : Promise.resolve([]),
     caps.hostelLeaveTables ? db.hostelLeaveRequest.findMany({
-      where: { institutionId },
+      where: {
+        institutionId,
+        ...(wardenUserId
+          ? { student: { hostelAllocation: { status: "ACTIVE", bed: { room: { block: { wardenUserId } } } } } }
+          : {}),
+      },
       include: { student: { select: ALLOCATION_STUDENT_SELECT } },
       orderBy: { createdAt: "desc" },
       take: 5,
     }) : Promise.resolve([]),
     caps.hostelMaintenanceTables ? db.hostelMaintenanceTicket.findMany({
-      where: { institutionId },
+      where: {
+        institutionId,
+        ...(wardenUserId
+          ? {
+              OR: [
+                { block: { wardenUserId } },
+                { room: { block: { wardenUserId } } },
+                { reportedById: wardenUserId },
+              ],
+            }
+          : {}),
+      },
       include: { block: { select: { name: true } }, room: { select: { roomNumber: true } } },
       orderBy: { createdAt: "desc" },
       take: 5,
@@ -9219,8 +10018,8 @@ export async function getRecentHostelActivity(institutionId: string, limit = 10)
   return activities.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()).slice(0, limit);
 }
 
-export async function getHostelOperations(institutionId: string) {
-  const { tickets } = await getMaintenanceTickets(institutionId, { take: 100 });
+export async function getHostelOperations(institutionId: string, wardenUserId?: string) {
+  const { tickets } = await getMaintenanceTickets(institutionId, { take: 100, wardenUserId });
   return tickets;
 }
 
@@ -10987,6 +11786,78 @@ export async function getGuardianDependencies(institutionId: string, guardianId:
   };
 }
 
+export async function unlinkGuardianFromStudent(
+  institutionId: string,
+  guardianId: string,
+  studentId: string,
+  actorUserId?: string
+) {
+  return db.$transaction(async (tx: any) => {
+    let guardianAccount = isValidUuid(guardianId)
+      ? await tx.guardianAccount.findFirst({
+          where: {
+            institutionId,
+            OR: [{ id: guardianId }, { userId: guardianId }],
+          },
+          select: { id: true, userId: true, fullName: true },
+        })
+      : null;
+
+    if (!guardianAccount && guardianId.startsWith("GRD-")) {
+      const suffix = guardianId.slice(4).toLowerCase();
+      const candidates = await tx.guardianAccount.findMany({
+        where: { institutionId },
+        select: { id: true, userId: true, fullName: true },
+      });
+      guardianAccount = candidates.find((candidate: any) => candidate.id.toLowerCase().endsWith(suffix)) || null;
+    }
+    let legacyGuardian = guardianAccount?.userId
+      ? await tx.guardian.findFirst({
+          where: { institutionId, userId: guardianAccount.userId },
+          select: { id: true, userId: true, fullName: true },
+        })
+      : isValidUuid(guardianId)
+        ? await tx.guardian.findFirst({ where: { institutionId, id: guardianId }, select: { id: true, userId: true, fullName: true } })
+        : null;
+    if (!legacyGuardian && !guardianAccount && guardianId.startsWith("GRD-")) {
+      const suffix = guardianId.slice(4).toLowerCase();
+      const candidates = await tx.guardian.findMany({ where: { institutionId }, select: { id: true, userId: true, fullName: true } });
+      legacyGuardian = candidates.find((candidate: any) => candidate.id.toLowerCase().endsWith(suffix)) || null;
+    }
+    if (!guardianAccount && !legacyGuardian) throw new Error("Guardian not found or access denied.");
+
+    const student = await tx.student.findFirst({
+      where: { id: studentId, institutionId },
+      select: { id: true, fullName: true },
+    });
+    if (!student) throw new Error("Student not found or access denied.");
+
+    const [accountLink, legacyLink] = await Promise.all([
+      guardianAccount
+        ? tx.guardianLink.deleteMany({ where: { institutionId, guardianAccountId: guardianAccount.id, studentId: student.id } })
+        : Promise.resolve({ count: 0 }),
+      legacyGuardian
+        ? tx.studentGuardian.deleteMany({ where: { institutionId, guardianId: legacyGuardian.id, studentId: student.id } })
+        : Promise.resolve({ count: 0 }),
+    ]);
+    const removedCount = accountLink.count + legacyLink.count;
+
+    if (removedCount > 0) {
+      await recordAuditLog(tx, {
+        institutionId,
+        actorUserId: actorUserId || null,
+        userId: guardianAccount?.userId || legacyGuardian?.userId,
+        action: "GUARDIAN_STUDENT_UNLINKED",
+        entityType: "GUARDIAN_LINK",
+        entityId: guardianAccount?.id || legacyGuardian?.id,
+        newValuesJson: JSON.stringify({ studentId: student.id }),
+      });
+    }
+
+    return { removedCount, guardianName: guardianAccount?.fullName || legacyGuardian?.fullName, studentName: student.fullName };
+  });
+}
+
 export async function archiveGuardian(
   institutionId: string,
   guardianId: string,
@@ -11295,6 +12166,11 @@ export async function getAuditLogs(institutionId: string, take = 50, page = 1) {
         action,
         "entityType" as "tableName",
         "entityId" as "recordId",
+        "actorUserId"::text as "actorUserId",
+        "userId"::text as "userId",
+        "oldValuesJson",
+        "newValuesJson",
+        "ipAddress",
         "createdAt"
       FROM audit_logs
       WHERE "institutionId"::text = ${institutionId}
@@ -11304,6 +12180,11 @@ export async function getAuditLogs(institutionId: string, take = 50, page = 1) {
         action,
         entity as "tableName",
         "entityId" as "recordId",
+        NULL::text as "actorUserId",
+        NULL::text as "userId",
+        NULL::text as "oldValuesJson",
+        NULL::text as "newValuesJson",
+        NULL::text as "ipAddress",
         "createdAt"
       FROM "AuditLog"
       WHERE "institutionId"::text = ${institutionId}
@@ -11313,17 +12194,51 @@ export async function getAuditLogs(institutionId: string, take = 50, page = 1) {
     `;
 
     if (rawList && Array.isArray(rawList)) {
-      return rawList.map((r: any) => ({
-        id: r.id,
-        action: r.action,
-        tableName: r.tableName || "general",
-        recordId: r.recordId || r.id,
-        entity: r.tableName,
-        entityType: r.tableName,
-        entityId: r.recordId,
-        createdAt: r.createdAt,
-        user: { fullName: "Administrator", role: "ADMIN", email: "" },
-      }));
+      const actorIds = Array.from(
+        new Set(
+          rawList
+            .flatMap((r: any) => [r.actorUserId, r.userId])
+            .filter((v: unknown): v is string => typeof v === "string" && v.length > 0)
+        )
+      );
+      const users =
+        actorIds.length > 0
+          ? await db.user
+              .findMany({
+                where: { id: { in: actorIds }, institutionId },
+                select: { id: true, fullName: true, name: true, email: true, role: true },
+              })
+              .catch(() => [])
+          : [];
+      const userMap = new Map(users.map((u) => [u.id, u]));
+
+      return rawList.map((r: any) => {
+        const effectiveUserId = r.actorUserId || r.userId || null;
+        const matchedUser = effectiveUserId ? userMap.get(effectiveUserId) : undefined;
+        return {
+          id: r.id,
+          action: r.action,
+          tableName: r.tableName || "general",
+          recordId: r.recordId || r.id,
+          entity: r.tableName,
+          entityType: r.tableName,
+          entityId: r.recordId,
+          userId: effectiveUserId,
+          ipAddress: r.ipAddress || null,
+          oldValuesJson: r.oldValuesJson || null,
+          newValuesJson: r.newValuesJson || null,
+          createdAt: r.createdAt,
+          user: matchedUser
+            ? {
+                fullName: matchedUser.fullName || matchedUser.name || matchedUser.email || "Staff User",
+                role: matchedUser.role || "USER",
+                email: matchedUser.email || "",
+              }
+            : effectiveUserId
+            ? { fullName: `User ${effectiveUserId.slice(0, 8)}`, role: "USER", email: "" }
+            : { fullName: "System", role: "SYSTEM", email: "" },
+        };
+      });
     }
     return [];
   } catch (err: any) {
@@ -11365,12 +12280,28 @@ export async function getCampusInOutLogsCount(institutionId: string): Promise<nu
   }
 }
 
-export async function getCampusInOutLogs(institutionId: string, take = 50, skip = 0) {
+export async function getCampusInOutLogs(institutionId: string, take = 50, skip = 0, wardenUserId?: string) {
   const safeTake = clampLimit(take, 50, 100);
   const safeSkip = typeof skip === "number" && Number.isFinite(skip) && skip >= 0 ? Math.floor(skip) : 0;
   try {
+    let where: any = { institutionId };
+    if (wardenUserId) {
+      const caps = await detectHostelSchemaCapabilities();
+      if (!caps.hostelAllocationExtended || !caps.hostelInfrastructureTables) {
+        return [];
+      }
+      where = {
+        institutionId,
+        student: {
+          hostelAllocation: {
+            status: "ACTIVE",
+            bed: { room: { block: { wardenUserId } } },
+          },
+        },
+      };
+    }
     return await db.campusInOutLog.findMany({
-      where: { institutionId },
+      where,
       include: {
         student: {
           select: { id: true, fullName: true, rollNumber: true },
@@ -11395,6 +12326,14 @@ export async function createCampusInOutLog(
     verifiedBy?: string;
   }
 ) {
+  const student = await db.student.findFirst({
+    where: { id: data.studentId, institutionId },
+    select: { id: true },
+  });
+  if (!student) {
+    throw new Error("Student not found in your institution.");
+  }
+
   return await db.campusInOutLog.create({
     data: {
       institutionId,
@@ -11525,6 +12464,9 @@ export async function getStudentFeedbacks(institutionId: string, status?: string
             admissionNumber: true,
             email: true,
             phone: true,
+            currentDepartment: { select: { name: true, code: true } },
+            currentCourse: { select: { name: true, code: true } },
+            currentClass: { select: { name: true } },
             user: {
               select: {
                 name: true,

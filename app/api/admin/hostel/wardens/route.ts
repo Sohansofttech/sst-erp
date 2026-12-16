@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import db from "@/lib/db";
@@ -5,13 +6,85 @@ import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-a
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import { resolveUserPermissionsFromDb } from "@/lib/security/rbac-server";
+import { createStaff, detectHostelSchemaCapabilities } from "@/lib/services/institution-admin.service";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const WARDEN_HISTORY_ACTIONS = [
+  "HOSTEL_WARDEN_ASSIGNED",
+  "HOSTEL_WARDEN_REASSIGNED",
+  "HOSTEL_WARDEN_REMOVED",
+  "STAFF_CREATED",
+] as const;
 
 type WardenTransaction = Prisma.TransactionClient;
 
 function responseError(error: string, status: number) {
   return NextResponse.json({ success: false, error }, { status });
+}
+
+function handleWardenManagementError(error: unknown) {
+  const code = (error as { code?: string })?.code;
+  if (code === "P2021") {
+    return responseError("Warden management is unavailable because the required Hostel database tables are not installed.", 503);
+  }
+  if (code === "P2022") {
+    return responseError("Warden management is unavailable because the hostel database schema needs an update.", 503);
+  }
+  if (code === "P2023") {
+    return responseError("Invalid identifier format for Warden assignment.", 400);
+  }
+  if (code === "P2002") {
+    return responseError("A Warden account or assignment with these details already exists.", 409);
+  }
+  return handleAdminApiError(error);
+}
+
+async function writeWardenAuditLog(
+  tx: WardenTransaction,
+  entry: {
+    institutionId: string;
+    userId: string | null;
+    actorUserId?: string | null;
+    action: string;
+    entityType: string;
+    entityId: string;
+    oldValuesJson: string;
+    newValuesJson: string;
+  },
+) {
+  if (typeof (tx as { $executeRaw?: unknown }).$executeRaw === "function") {
+    const id = crypto.randomUUID();
+    await tx.$executeRaw`
+      INSERT INTO audit_logs (
+        "id", "institutionId", "userId", "actorUserId", "action", "entityType", "entityId", "oldValuesJson", "newValuesJson", "createdAt"
+      ) VALUES (
+        ${id},
+        ${entry.institutionId},
+        ${entry.userId},
+        ${entry.actorUserId || null},
+        ${entry.action},
+        ${entry.entityType},
+        ${entry.entityId},
+        ${entry.oldValuesJson},
+        ${entry.newValuesJson},
+        NOW()
+      )
+    `;
+    return;
+  }
+
+  await tx.auditLog.create({
+    data: {
+      institutionId: entry.institutionId,
+      userId: entry.userId,
+      actorUserId: entry.actorUserId || null,
+      action: entry.action,
+      entityType: entry.entityType,
+      entityId: entry.entityId,
+      oldValuesJson: entry.oldValuesJson,
+      newValuesJson: entry.newValuesJson,
+    },
+  });
 }
 
 async function restoreStaffRoleIfNoLongerAssigned(
@@ -22,16 +95,27 @@ async function restoreStaffRoleIfNoLongerAssigned(
   const assignedBlocks = await tx.hostelBlock.count({ where: { institutionId, wardenUserId: userId } });
   if (assignedBlocks > 0) return false;
 
-  const assignmentHistory = await tx.auditLog.findMany({
-    where: {
-      institutionId,
-      userId,
-      entityType: "HOSTEL_BLOCK",
-      action: { in: ["HOSTEL_WARDEN_ASSIGNED", "HOSTEL_WARDEN_REASSIGNED"] },
-    },
-    select: { newValuesJson: true },
-    orderBy: { createdAt: "asc" },
-  });
+  const assignmentHistory =
+    typeof (tx as { $queryRaw?: unknown }).$queryRaw === "function"
+      ? ((await tx.$queryRaw`
+          SELECT "newValuesJson"
+          FROM audit_logs
+          WHERE "institutionId" = ${institutionId}
+            AND "userId" = ${userId}
+            AND "entityType" = 'HOSTEL_BLOCK'
+            AND "action" IN ('HOSTEL_WARDEN_ASSIGNED', 'HOSTEL_WARDEN_REASSIGNED')
+          ORDER BY "createdAt" ASC
+        `) as Array<{ newValuesJson?: string | null }>)
+      : await tx.auditLog.findMany({
+          where: {
+            institutionId,
+            userId,
+            entityType: "HOSTEL_BLOCK",
+            action: { in: ["HOSTEL_WARDEN_ASSIGNED", "HOSTEL_WARDEN_REASSIGNED"] },
+          },
+          select: { newValuesJson: true },
+          orderBy: { createdAt: "asc" },
+        });
   const wasPromotedFromStaff = assignmentHistory.some((entry: { newValuesJson?: string | null }) => {
     try {
       return JSON.parse(entry.newValuesJson || "{}").promotedFromRole === "STAFF";
@@ -48,6 +132,108 @@ async function restoreStaffRoleIfNoLongerAssigned(
   return result.count > 0;
 }
 
+async function loadAssignmentHistory(institutionId: string) {
+  try {
+    const rawLogs =
+      typeof (db as { $queryRaw?: unknown }).$queryRaw === "function"
+        ? ((await db.$queryRaw`
+            SELECT id, action, "entityType", "entityId", "userId", "actorUserId", "oldValuesJson", "newValuesJson", "createdAt"
+            FROM audit_logs
+            WHERE "institutionId" = ${institutionId}
+              AND (
+                "entityType" = 'HOSTEL_BLOCK'
+                OR ("entityType" = 'HOSTEL_WARDEN' AND action = 'STAFF_CREATED')
+              )
+              AND action IN ('HOSTEL_WARDEN_ASSIGNED', 'HOSTEL_WARDEN_REASSIGNED', 'HOSTEL_WARDEN_REMOVED', 'STAFF_CREATED')
+            ORDER BY "createdAt" DESC
+            LIMIT 25
+          `) as Array<{
+            id: string;
+            action: string;
+            entityType: string;
+            entityId: string;
+            userId: string | null;
+            actorUserId: string | null;
+            oldValuesJson: string | null;
+            newValuesJson: string | null;
+            createdAt: Date | string;
+          }>)
+        : typeof (db as { auditLog?: { findMany?: unknown } }).auditLog?.findMany === "function"
+          ? await db.auditLog.findMany({
+              where: {
+                institutionId,
+                OR: [
+                  { entityType: "HOSTEL_BLOCK" },
+                  { entityType: "HOSTEL_WARDEN", action: "STAFF_CREATED" },
+                ],
+                action: { in: [...WARDEN_HISTORY_ACTIONS] },
+              },
+              select: {
+                id: true,
+                action: true,
+                entityType: true,
+                entityId: true,
+                userId: true,
+                actorUserId: true,
+                oldValuesJson: true,
+                newValuesJson: true,
+                createdAt: true,
+              },
+              orderBy: { createdAt: "desc" },
+              take: 25,
+            })
+          : [];
+
+    const relatedUserIds = Array.from(
+      new Set(
+        rawLogs
+          .flatMap((log) => [log.userId, log.actorUserId])
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+    const relatedUsers =
+      relatedUserIds.length > 0 && typeof (db.user as { findMany?: unknown })?.findMany === "function"
+        ? await db.user.findMany({
+            where: { institutionId, id: { in: relatedUserIds } },
+            select: { id: true, fullName: true, email: true },
+          })
+        : [];
+    const userById = new Map(relatedUsers.map((u) => [u.id, u]));
+
+    return rawLogs.map((log) => {
+      let parsedNew: Record<string, unknown> = {};
+      try {
+        parsedNew = log.newValuesJson ? (JSON.parse(log.newValuesJson) as Record<string, unknown>) : {};
+      } catch {
+        parsedNew = {};
+      }
+      const targetUser = log.userId ? userById.get(log.userId) : undefined;
+      const actorUser = log.actorUserId ? userById.get(log.actorUserId) : undefined;
+      return {
+        id: log.id,
+        action: log.action,
+        entityType: log.entityType,
+        entityId: log.entityId,
+        blockName: typeof parsedNew.blockName === "string" ? parsedNew.blockName : null,
+        wardenName: targetUser?.fullName || null,
+        wardenEmail: targetUser?.email || (typeof parsedNew.email === "string" ? parsedNew.email : null),
+        actorName: actorUser?.fullName || null,
+        createdAt: log.createdAt,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+async function hasHostelInfrastructureTables() {
+  if (typeof detectHostelSchemaCapabilities === "function") {
+    const caps = await detectHostelSchemaCapabilities(db);
+    return caps.hostelInfrastructureTables;
+  }
+  return true;
+}
+
 export async function GET(req: NextRequest) {
   try {
     const { institutionId } = await resolveAdminContext(req, {
@@ -55,31 +241,39 @@ export async function GET(req: NextRequest) {
     });
     await requireReadReq(req, institutionId);
 
-    const [rawBlocks, staff, assignments] = await Promise.all([
-      db.hostelBlock.findMany({
-        where: { institutionId },
-        select: {
-          id: true,
-          name: true,
-          type: true,
-          wardenUserId: true,
-        },
-        orderBy: { name: "asc" },
-      }),
+    const infrastructureReady = await hasHostelInfrastructureTables();
+
+    const [rawBlocks, staff, assignments, assignmentHistory] = await Promise.all([
+      infrastructureReady
+        ? db.hostelBlock.findMany({
+            where: { institutionId },
+            select: {
+              id: true,
+              name: true,
+              type: true,
+              wardenUserId: true,
+            },
+            orderBy: { name: "asc" },
+          })
+        : Promise.resolve([]),
       db.user.findMany({
         where: {
           institutionId,
           role: { in: ["STAFF", "HOSTEL_WARDEN"] },
-          isActive: true,
-          status: "ACTIVE",
         },
-        select: { id: true, fullName: true, email: true, role: true },
+        select: { id: true, fullName: true, email: true, role: true, status: true, isActive: true, createdAt: true },
         orderBy: { fullName: "asc" },
       }),
-      db.userRoleAssignment.findMany({
-        where: { institutionId },
-        select: { userId: true },
-      }),
+      UUID_REGEX.test(institutionId) &&
+      typeof (db as { userRoleAssignment?: { findMany?: unknown } }).userRoleAssignment?.findMany === "function"
+        ? db.userRoleAssignment
+            .findMany({
+              where: { institutionId },
+              select: { userId: true },
+            })
+            .catch(() => [] as Array<{ userId: string }>)
+        : Promise.resolve([] as Array<{ userId: string }>),
+      loadAssignmentHistory(institutionId),
     ]);
     const assignedUserIds = rawBlocks
       .map((block) => block.wardenUserId)
@@ -87,7 +281,7 @@ export async function GET(req: NextRequest) {
     const assignedUsers = assignedUserIds.length > 0
       ? await db.user.findMany({
           where: { institutionId, id: { in: assignedUserIds } },
-          select: { id: true, fullName: true, email: true, role: true },
+          select: { id: true, fullName: true, email: true, role: true, status: true, isActive: true },
         })
       : [];
     const assignedUserById = new Map(assignedUsers.map((user) => [user.id, user]));
@@ -102,7 +296,23 @@ export async function GET(req: NextRequest) {
     }
 
     const eligibleStaff = [];
+    const pendingWardens = [];
     for (const member of staff) {
+      const memberStatus = member.status ?? "ACTIVE";
+      if (!member.isActive || memberStatus !== "ACTIVE") {
+        if (member.role === "HOSTEL_WARDEN") {
+          pendingWardens.push({
+            id: member.id,
+            fullName: member.fullName,
+            email: member.email,
+            role: member.role,
+            status: memberStatus,
+            isActive: member.isActive,
+            createdAt: member.createdAt,
+          });
+        }
+        continue;
+      }
       const roleCount = assignedRoleCounts.get(member.id) || 0;
       if (member.role === "STAFF" && roleCount > 0) continue;
       if (member.role === "HOSTEL_WARDEN") {
@@ -112,9 +322,82 @@ export async function GET(req: NextRequest) {
       eligibleStaff.push(member);
     }
 
-    return NextResponse.json({ success: true, data: { blocks, eligibleStaff } });
+    return NextResponse.json({
+      success: true,
+      data: {
+        blocks,
+        eligibleStaff,
+        pendingWardens,
+        assignmentHistory,
+        infrastructureReady,
+      },
+    });
   } catch (error) {
-    return handleAdminApiError(error);
+    return handleWardenManagementError(error);
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const { institutionId, userId: actorUserId } = await resolveAdminContext(req, {
+      requiredPermission: PERMISSIONS.ADMIN_ALL,
+    });
+    await requireWriteReq(req, institutionId);
+    const body = await req.json();
+    const fullName = typeof body.fullName === "string" ? body.fullName.trim() : "";
+    const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    const phone = typeof body.phone === "string" ? body.phone.trim() : "";
+
+    if (!fullName || fullName.length > 120 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return responseError("Enter a full name and valid email address.", 400);
+    }
+    if (phone.length > 40) return responseError("Mobile number must be 40 characters or fewer.", 400);
+
+    const existingUser = await db.user.findFirst({
+      where: { email },
+      select: { id: true, institutionId: true },
+    });
+    if (existingUser) {
+      return responseError(
+        existingUser.institutionId === institutionId
+          ? "An account with this email already exists. Assign the existing eligible staff or Warden account instead of creating a duplicate."
+          : "This email is already registered and cannot be provisioned for this institution.",
+        409,
+      );
+    }
+
+    const created = await createStaff(institutionId, {
+      fullName,
+      email,
+      phone: phone || undefined,
+      role: "HOSTEL_WARDEN",
+      designation: "Hostel Warden",
+      department: "Hostel Administration",
+      actorUserId,
+      requireNewUser: true,
+    });
+    const invitationSent = created.invitationSent === true;
+
+    return NextResponse.json({
+      success: true,
+      message: invitationSent
+        ? "Warden account created and password setup invitation sent."
+        : "Warden account created, but the password setup invitation could not be sent.",
+      data: {
+        id: created.user?.id || created.id,
+        fullName,
+        email,
+        role: "HOSTEL_WARDEN",
+        isActive: created.user?.isActive ?? created.isActive,
+        invitationSent,
+        invitationError: invitationSent ? null : created.invitationError || "Email delivery failed.",
+      },
+    });
+  } catch (error) {
+    if ((error as { code?: string })?.code === "P2021") {
+      return responseError("Warden account creation is unavailable because the required institution database tables are not installed.", 503);
+    }
+    return handleWardenManagementError(error);
   }
 }
 
@@ -124,11 +407,14 @@ export async function PUT(req: NextRequest) {
       requiredPermission: PERMISSIONS.ADMIN_ALL,
     });
     await requireWriteReq(req, institutionId);
+    if (!(await hasHostelInfrastructureTables())) {
+      return responseError("Warden assignment is unavailable because the required Hostel database tables are not installed.", 503);
+    }
     const body = await req.json();
-    const blockId = String(body.blockId || "");
-    const wardenUserId = String(body.wardenUserId || "");
+    const blockId = String(body.blockId || "").trim();
+    const wardenUserId = String(body.wardenUserId || "").trim();
 
-    if (!UUID_REGEX.test(blockId) || !UUID_REGEX.test(wardenUserId)) {
+    if (!UUID_REGEX.test(blockId) || !wardenUserId || wardenUserId.length > 128) {
       return responseError("A valid hostel block and Warden account are required.", 400);
     }
 
@@ -148,18 +434,21 @@ export async function PUT(req: NextRequest) {
           institutionId,
           role: { in: ["STAFF", "HOSTEL_WARDEN"] },
           isActive: true,
-          status: "ACTIVE",
         },
-        select: { id: true, fullName: true, role: true },
+        select: { id: true, fullName: true, role: true, status: true },
       });
-      if (!warden) {
+      if (!warden || (warden.status ?? "ACTIVE") !== "ACTIVE") {
         return { error: "Select an active Staff or Warden account from this institution.", status: 400 };
       }
 
       if (warden.role === "STAFF") {
-        const existingAssignments = await tx.userRoleAssignment.count({
-          where: { userId: warden.id, institutionId },
-        });
+        const existingAssignments =
+          UUID_REGEX.test(institutionId) &&
+          typeof (tx as { userRoleAssignment?: { count?: unknown } }).userRoleAssignment?.count === "function"
+            ? await tx.userRoleAssignment.count({
+                where: { userId: warden.id, institutionId },
+              })
+            : 0;
         if (existingAssignments > 0) {
           return {
             error: "This staff account has other role assignments. Review its roles before assigning Warden access.",
@@ -187,7 +476,6 @@ export async function PUT(req: NextRequest) {
             institutionId,
             role: "STAFF",
             isActive: true,
-            status: "ACTIVE",
           },
           data: { role: "HOSTEL_WARDEN" },
         });
@@ -210,23 +498,21 @@ export async function PUT(req: NextRequest) {
       }
 
       const action = block.wardenUserId ? "HOSTEL_WARDEN_REASSIGNED" : "HOSTEL_WARDEN_ASSIGNED";
-      await tx.auditLog.create({
-        data: {
-          institutionId,
-          userId: warden.id,
-          actorUserId,
-          action,
-          entityType: "HOSTEL_BLOCK",
-          entityId: block.id,
-          oldValuesJson: JSON.stringify({ wardenUserId: block.wardenUserId, role: warden.role }),
-          newValuesJson: JSON.stringify({
-            wardenUserId: warden.id,
-            blockName: block.name,
-            promotedFromRole: warden.role === "STAFF" ? "STAFF" : undefined,
-            oldWardenUserId: oldWarden?.id || null,
-            oldWardenRestoredToStaff,
-          }),
-        },
+      await writeWardenAuditLog(tx, {
+        institutionId,
+        userId: warden.id,
+        actorUserId,
+        action,
+        entityType: "HOSTEL_BLOCK",
+        entityId: block.id,
+        oldValuesJson: JSON.stringify({ wardenUserId: block.wardenUserId, role: warden.role }),
+        newValuesJson: JSON.stringify({
+          wardenUserId: warden.id,
+          blockName: block.name,
+          promotedFromRole: warden.role === "STAFF" ? "STAFF" : undefined,
+          oldWardenUserId: oldWarden?.id || null,
+          oldWardenRestoredToStaff,
+        }),
       });
 
       return { data: { blockId: block.id, blockName: block.name, wardenUserId: warden.id } };
@@ -235,7 +521,7 @@ export async function PUT(req: NextRequest) {
     if ("error" in result) return responseError(String(result.error || "Warden assignment failed."), Number(result.status || 500));
     return NextResponse.json({ success: true, data: result.data });
   } catch (error) {
-    return handleAdminApiError(error);
+    return handleWardenManagementError(error);
   }
 }
 
@@ -245,6 +531,9 @@ export async function DELETE(req: NextRequest) {
       requiredPermission: PERMISSIONS.ADMIN_ALL,
     });
     await requireWriteReq(req, institutionId);
+    if (!(await hasHostelInfrastructureTables())) {
+      return responseError("Warden assignment is unavailable because the required Hostel database tables are not installed.", 503);
+    }
     const blockId = req.nextUrl.searchParams.get("blockId") || "";
     if (!UUID_REGEX.test(blockId)) return responseError("A valid hostel block is required.", 400);
 
@@ -272,17 +561,15 @@ export async function DELETE(req: NextRequest) {
       if (removedWarden?.id && removedWarden.role === "HOSTEL_WARDEN") {
         restoredToStaff = await restoreStaffRoleIfNoLongerAssigned(tx, institutionId, removedWarden.id);
       }
-      await tx.auditLog.create({
-        data: {
-          institutionId,
-          userId: removedWarden?.id || null,
-          actorUserId,
-          action: "HOSTEL_WARDEN_REMOVED",
-          entityType: "HOSTEL_BLOCK",
-          entityId: block.id,
-          oldValuesJson: JSON.stringify({ wardenUserId: block.wardenUserId }),
-          newValuesJson: JSON.stringify({ wardenUserId: null, blockName: block.name, restoredToStaff }),
-        },
+      await writeWardenAuditLog(tx, {
+        institutionId,
+        userId: removedWarden?.id || null,
+        actorUserId,
+        action: "HOSTEL_WARDEN_REMOVED",
+        entityType: "HOSTEL_BLOCK",
+        entityId: block.id,
+        oldValuesJson: JSON.stringify({ wardenUserId: block.wardenUserId }),
+        newValuesJson: JSON.stringify({ wardenUserId: null, blockName: block.name, restoredToStaff }),
       });
       return { data: { blockId: block.id, wardenUserId: null, restoredToStaff } };
     }, { isolationLevel: "Serializable" });
@@ -290,6 +577,6 @@ export async function DELETE(req: NextRequest) {
     if ("error" in result) return responseError(String(result.error || "Warden removal failed."), Number(result.status || 500));
     return NextResponse.json({ success: true, data: result.data });
   } catch (error) {
-    return handleAdminApiError(error);
+    return handleWardenManagementError(error);
   }
 }

@@ -109,9 +109,15 @@ export default function DashboardPage() {
   const [multiDivData, setMultiDivData] = useState<any | null>(null);
   const [loadingDashboard, setLoadingDashboard] = useState(true);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
+  const [quickDecisionFeedback, setQuickDecisionFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
   const dashboardRequestGeneration = useRef(0);
+  const dashAbortRef = useRef<AbortController | null>(null);
+  const appAbortRef = useRef<AbortController | null>(null);
 
   const fetchDashboardMetrics = async () => {
+    dashAbortRef.current?.abort();
+    const controller = new AbortController();
+    dashAbortRef.current = controller;
     const generation = ++dashboardRequestGeneration.current;
     const isCurrentRequest = () =>
       generation === dashboardRequestGeneration.current;
@@ -124,35 +130,37 @@ export default function DashboardPage() {
         const url = activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID
           ? `/api/admin/dashboard?divisionId=${encodeURIComponent(activeDivisionId)}`
           : "/api/admin/dashboard";
-        const res = await fetch(url, { cache: "no-store" });
-        const json = await res.json();
+        const res = await fetch(url, { cache: "no-store", credentials: "include", signal: controller.signal });
+        const json = await res.json().catch(() => null);
         if (!isCurrentRequest()) return;
-        if (json.success && json.data) {
+        if (res.ok && json?.success && json.data) {
           setDashboardData(json.data);
-        } else if (json.error) {
-          setDashboardError(json.error);
+        } else {
+          setDashboardError(json?.error || `Failed to load dashboard (HTTP ${res.status})`);
         }
       } catch (err: any) {
-        if (!isCurrentRequest()) return;
+        if (err?.name === "AbortError" || !isCurrentRequest()) return;
         console.warn("Could not load live dashboard API metrics:", err);
-        setDashboardError(err.message || "Network error fetching dashboard metrics.");
+        setDashboardError(err?.message || "Network error fetching dashboard metrics.");
       }
     })();
 
-    // Multi-division aggregate (only when viewing all divisions). Fetched in
-    // parallel with the base metrics instead of blocking on it first.
+    // Multi-division aggregate (only when viewing all divisions).
     const multiPromise = activeDivisionId === ALL_DIVISIONS_ID
       ? (async () => {
           try {
             const mRes = await fetch("/api/admin/dashboard/multi-division", {
               cache: "no-store",
+              credentials: "include",
+              signal: controller.signal,
             });
-            const mJson = await mRes.json();
+            const mJson = await mRes.json().catch(() => null);
             if (!isCurrentRequest()) return;
-            if (mJson.success && mJson.data) {
+            if (mRes.ok && mJson?.success && mJson.data) {
               setMultiDivData(mJson.data);
             }
-          } catch (mErr) {
+          } catch (mErr: any) {
+            if (mErr?.name === "AbortError") return;
             console.warn("Could not load multi-division metrics:", mErr);
           }
         })()
@@ -165,17 +173,26 @@ export default function DashboardPage() {
   };
 
   const fetchPendingApprovals = async () => {
+    appAbortRef.current?.abort();
+    const controller = new AbortController();
+    appAbortRef.current = controller;
     try {
       setLoadingApprovals(true);
-      const res = await fetch("/api/admin/approvals?status=PENDING");
-      const json = await res.json();
-      if (json.success && json.data) {
+      const res = await fetch("/api/admin/approvals?status=PENDING", {
+        credentials: "include",
+        signal: controller.signal,
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success && json.data) {
         setApprovals(json.data.slice(0, 5));
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === "AbortError") return;
       console.warn("Could not load pending approvals:", err);
     } finally {
-      setLoadingApprovals(false);
+      if (!controller.signal.aborted) {
+        setLoadingApprovals(false);
+      }
     }
   };
 
@@ -184,24 +201,30 @@ export default function DashboardPage() {
     fetchPendingApprovals();
     return () => {
       dashboardRequestGeneration.current += 1;
+      dashAbortRef.current?.abort();
+      appAbortRef.current?.abort();
     };
   }, [activeDivisionId]);
 
   const handleQuickDecision = async (id: string, status: "APPROVED" | "REJECTED") => {
     try {
+      setQuickDecisionFeedback(null);
       const res = await fetch("/api/admin/approvals", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ id, status, adminRemarks: `Decision via Dashboard Executive Quick Action` }),
       });
-      const json = await res.json();
-      if (json.success) {
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
         setApprovals((prev) => prev.filter((a) => a.id !== id));
+        setQuickDecisionFeedback({ type: "success", message: `Request ${status.toLowerCase()} successfully.` });
+        void fetchDashboardMetrics();
       } else {
-        alert(json.error || "Decision processing failed.");
+        setQuickDecisionFeedback({ type: "error", message: json?.error || "Decision processing failed." });
       }
     } catch (err: any) {
-      alert(err.message || "Failed to update approval.");
+      setQuickDecisionFeedback({ type: "error", message: err?.message || "Failed to update approval." });
     }
   };
 
@@ -283,13 +306,39 @@ export default function DashboardPage() {
             <RefreshCw className={`w-3.5 h-3.5 ${loadingDashboard ? "animate-spin text-[#F5A000]" : "text-[#64748B]"}`} />
           </Button>
 
-          <Link href="/admin/communication">
-            <Button className="bg-[#F5A000] hover:bg-[#D98E00] text-white text-xs h-8 shadow-xs">
-              <MessageSquare className="w-3.5 h-3.5 mr-1.5" /> Broadcast Notice
-            </Button>
+          <Link
+            href="/admin/communication"
+            className="inline-flex items-center justify-center rounded-[6px] bg-[#F5A000] hover:bg-[#D98E00] text-white font-semibold text-xs h-8 px-3 shadow-xs transition-colors"
+          >
+            <MessageSquare className="w-3.5 h-3.5 mr-1.5" /> Broadcast Notice
           </Link>
         </div>
       </div>
+
+      {dashboardError && (
+        <div role="alert" className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[6px] border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+            <span>{dashboardError}</span>
+          </div>
+          <Button variant="outline" size="sm" onClick={fetchDashboardMetrics} className="rounded-[6px] shrink-0">
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {quickDecisionFeedback && (
+        <div
+          role="status"
+          className={`rounded-[6px] border px-4 py-2.5 text-xs font-medium ${
+            quickDecisionFeedback.type === "error"
+              ? "border-red-200 bg-red-50 text-red-800"
+              : "border-emerald-200 bg-emerald-50 text-emerald-800"
+          }`}
+        >
+          {quickDecisionFeedback.message}
+        </div>
+      )}
 
       {/* 1.5 14-Day Free Trial & Subscription Status Banner */}
       <TrialSubscriptionBanner
@@ -346,14 +395,14 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* 2. Top Executive Highlight Cards Grid (6 Cards reproducing the Reference Theme) */}
+      {/* 2. Top Executive Highlight Cards Grid (Interactive Links) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
-        {/* Card 1: Students */}
-        <Card className="border-[#E2E8F0] shadow-xs hover:shadow-md transition-shadow">
+        <Link href="/admin/students" className="block group rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A]">
+        <Card className="h-full rounded-[6px] border-[#E2E8F0] shadow-xs group-hover:shadow-md group-hover:border-[#123B5A]/40 transition-all">
           <CardContent className="p-4">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">{peopleLabel}</span>
-              <div className="w-8 h-8 rounded-lg bg-[#EFF6FF] text-[#123B5A] flex items-center justify-center">
+              <div className="w-8 h-8 rounded-[6px] bg-[#EFF6FF] text-[#123B5A] flex items-center justify-center">
                 <Users className="w-4 h-4" />
               </div>
             </div>
@@ -362,17 +411,18 @@ export default function DashboardPage() {
             </div>
             <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] font-medium mt-1">
               <TrendingUp className="w-3 h-3 text-[#123B5A]" />
-              <span>{totalStudents > 0 ? (liveStats?.studentGrowth || "Growth data unavailable") : `No active ${peopleLabel.toLowerCase()}`}</span>
+              <span>{totalStudents > 0 ? (liveStats?.studentGrowth || `View ${peopleLabel.toLowerCase()}`) : `No active ${peopleLabel.toLowerCase()}`}</span>
             </div>
           </CardContent>
         </Card>
+        </Link>
 
-        {/* Card 2: Admissions - Orange Accent Card (matches reference Share) */}
-        <Card className="border-[#E2E8F0] shadow-xs hover:shadow-md transition-shadow">
+        <Link href="/admin/admissions" className="block group rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A]">
+        <Card className="h-full rounded-[6px] border-[#E2E8F0] shadow-xs group-hover:shadow-md group-hover:border-[#123B5A]/40 transition-all">
           <CardContent className="p-4">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Admissions</span>
-              <div className="w-8 h-8 rounded-lg bg-[#FEF3C7] text-[#F5A000] flex items-center justify-center">
+              <div className="w-8 h-8 rounded-[6px] bg-[#FEF3C7] text-[#F5A000] flex items-center justify-center">
                 <UserPlus className="w-4 h-4" />
               </div>
             </div>
@@ -390,13 +440,14 @@ export default function DashboardPage() {
             </div>
           </CardContent>
         </Card>
+        </Link>
 
-        {/* Card 3: Fee Collections - Blue Accent Card (matches reference Likes) */}
-        <Card className="border-[#E2E8F0] shadow-xs hover:shadow-md transition-shadow">
+        <Link href="/admin/fees" className="block group rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A]">
+        <Card className="h-full rounded-[6px] border-[#E2E8F0] shadow-xs group-hover:shadow-md group-hover:border-[#123B5A]/40 transition-all">
           <CardContent className="p-4">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Collections</span>
-              <div className="w-8 h-8 rounded-lg bg-[#EFF6FF] text-[#F5A000] flex items-center justify-center">
+              <div className="w-8 h-8 rounded-[6px] bg-[#EFF6FF] text-[#F5A000] flex items-center justify-center">
                 <CreditCard className="w-4 h-4" />
               </div>
             </div>
@@ -408,13 +459,14 @@ export default function DashboardPage() {
             </div>
           </CardContent>
         </Card>
+        </Link>
 
-        {/* Card 4: Daily Attendance - Amber Accent Card (matches reference Rating) */}
-        <Card className="border-[#E2E8F0] shadow-xs hover:shadow-md transition-shadow">
+        <Link href="/admin/attendance" className="block group rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A]">
+        <Card className="h-full rounded-[6px] border-[#E2E8F0] shadow-xs group-hover:shadow-md group-hover:border-[#123B5A]/40 transition-all">
           <CardContent className="p-4">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Attendance</span>
-              <div className="w-8 h-8 rounded-lg bg-[#FEF3C7] text-[#F59E0B] flex items-center justify-center">
+              <div className="w-8 h-8 rounded-[6px] bg-[#FEF3C7] text-[#F59E0B] flex items-center justify-center">
                 <Clock className="w-4 h-4" />
               </div>
             </div>
@@ -426,13 +478,14 @@ export default function DashboardPage() {
             </div>
           </CardContent>
         </Card>
+        </Link>
 
-        {/* Card 5: Faculty Staff */}
-        <Card className="border-[#E2E8F0] shadow-xs hover:shadow-md transition-shadow">
+        <Link href="/admin/staff" className="block group rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A]">
+        <Card className="h-full rounded-[6px] border-[#E2E8F0] shadow-xs group-hover:shadow-md group-hover:border-[#123B5A]/40 transition-all">
           <CardContent className="p-4">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">{staffLabel}</span>
-              <div className="w-8 h-8 rounded-lg bg-[#E0E7FF] text-[#123B5A] flex items-center justify-center">
+              <div className="w-8 h-8 rounded-[6px] bg-[#E0E7FF] text-[#123B5A] flex items-center justify-center">
                 <Briefcase className="w-4 h-4" />
               </div>
             </div>
@@ -456,13 +509,14 @@ export default function DashboardPage() {
             </div>
           </CardContent>
         </Card>
+        </Link>
 
-        {/* Card 6: Pending Approvals */}
-        <Card className="border-[#E2E8F0] shadow-xs hover:shadow-md transition-shadow">
+        <Link href="/admin/approvals" className="block group rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A]">
+        <Card className="h-full rounded-[6px] border-[#E2E8F0] shadow-xs group-hover:shadow-md group-hover:border-[#123B5A]/40 transition-all">
           <CardContent className="p-4">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">Approvals</span>
-              <div className="w-8 h-8 rounded-lg bg-[#FEF3C7] text-[#F5A000] flex items-center justify-center">
+              <div className="w-8 h-8 rounded-[6px] bg-[#FEF3C7] text-[#F5A000] flex items-center justify-center">
                 <CheckSquare className="w-4 h-4" />
               </div>
             </div>
@@ -478,6 +532,7 @@ export default function DashboardPage() {
             </div>
           </CardContent>
         </Card>
+        </Link>
       </div>
 
       {/* 3. Analytics Section & Interactive Charts */}
@@ -556,15 +611,15 @@ export default function DashboardPage() {
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   {classes.slice(0, 12).map((cls) => (
-                    <div key={cls.id} className="p-3.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC]">
-                      <div className="flex items-center justify-between text-xs mb-1.5">
-                        <span className="font-bold text-[#1E293B] truncate max-w-[200px]" title={cls.name}>{cls.name}</span>
-                        <span className="font-mono font-bold text-[#F5A000]">{cls.totalStudents}</span>
+                      <div key={cls.id} className="p-3.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC]">
+                        <div className="flex items-center justify-between text-xs mb-1.5">
+                          <span className="font-bold text-[#1E293B] truncate max-w-[200px]" title={cls.name}>{cls.name}</span>
+                          <span className="font-mono font-bold text-[#F5A000]">{cls.totalStudents}</span>
+                        </div>
+                        <div className="text-[11px] text-[#64748B]">
+                          {cls.courseName || cls.code} · {cls.sectionsCount} {cls.sectionsCount === 1 ? "section" : "sections"}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-[#64748B]">
-                        {cls.courseName || cls.code} · {cls.sectionsCount} {cls.sectionsCount === 1 ? "section" : "sections"}
-                      </div>
-                    </div>
                   ))}
                 </div>
               )}
@@ -594,24 +649,24 @@ export default function DashboardPage() {
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   {dynamicDeptEnrollment.map((dept: any) => (
-                    <div key={dept.code || dept.name} className="p-3.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC]">
-                      <div className="flex items-center justify-between text-xs mb-1.5">
-                        <span className="font-bold text-[#1E293B] truncate max-w-[200px]" title={dept.name}>
-                          {dept.name}
-                        </span>
-                        <span className="font-mono font-bold text-[#F5A000]">{dept.count}</span>
+                      <div key={dept.code || dept.name} className="p-3.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC]">
+                        <div className="flex items-center justify-between text-xs mb-1.5">
+                          <span className="font-bold text-[#1E293B] truncate max-w-[200px]" title={dept.name}>
+                            {dept.name}
+                          </span>
+                          <span className="font-mono font-bold text-[#F5A000]">{dept.count}</span>
+                        </div>
+                        <div className="w-full bg-[#E2E8F0] rounded-full h-2 overflow-hidden">
+                          <div
+                            className={`h-2 rounded-full ${dept.color}`}
+                            style={{ width: `${dept.percentage}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-[#64748B] mt-1.5">
+                          <span>Capacity: {dept.capacity}</span>
+                          <span className="font-semibold text-[#1E293B]">{dept.percentage}% Filled</span>
+                        </div>
                       </div>
-                      <div className="w-full bg-[#E2E8F0] rounded-full h-2 overflow-hidden">
-                        <div
-                          className={`h-2 rounded-full ${dept.color}`}
-                          style={{ width: `${dept.percentage}%` }}
-                        />
-                      </div>
-                      <div className="flex items-center justify-between text-[11px] text-[#64748B] mt-1.5">
-                        <span>Capacity: {dept.capacity}</span>
-                        <span className="font-semibold text-[#1E293B]">{dept.percentage}% Filled</span>
-                      </div>
-                    </div>
                   ))}
                 </div>
               )}
@@ -718,19 +773,12 @@ export default function DashboardPage() {
           {activeChartTab === "attendance" && isCollegeTemplate && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               {[
-                { label: "1st Year (Semester 1 & 2)", key: "1" },
-                { label: "2nd Year (Semester 3 & 4)", key: "2" },
-                { label: "3rd Year (Semester 5 & 6)", key: "3" },
-                { label: "Final Year (Semester 7 & 8)", key: "4" },
+                { label: "1st Year (Semester 1 & 2)", key: "1", pattern: /\b(?:1st|first|yr\s*1|year\s*1|sem(?:ester)?\s*[12])\b/i },
+                { label: "2nd Year (Semester 3 & 4)", key: "2", pattern: /\b(?:2nd|second|yr\s*2|year\s*2|sem(?:ester)?\s*[34])\b/i },
+                { label: "3rd Year (Semester 5 & 6)", key: "3", pattern: /\b(?:3rd|third|yr\s*3|year\s*3|sem(?:ester)?\s*[56])\b/i },
+                { label: "Final Year (Semester 7 & 8)", key: "4", pattern: /\b(?:4th|fourth|final|yr\s*4|year\s*4|sem(?:ester)?\s*[78])\b/i },
               ].map((yr) => {
-                const matchedClass = classAttendanceList.find(
-                  (c) =>
-                    c.className.toLowerCase().includes(`${yr.key}st`) ||
-                    c.className.toLowerCase().includes(`${yr.key}nd`) ||
-                    c.className.toLowerCase().includes(`${yr.key}rd`) ||
-                    c.className.toLowerCase().includes(`${yr.key}th`) ||
-                    c.className.includes(yr.key)
-                );
+                const matchedClass = classAttendanceList.find((c) => yr.pattern.test(c.className));
                 const avgPct = matchedClass?.averagePercentage ?? null;
                 const hasAvg = avgPct !== null && avgPct !== undefined;
                 return (
@@ -830,7 +878,7 @@ export default function DashboardPage() {
           </CardTitle>
         </CardHeader>
         <CardContent className="p-4">
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
             <Link href="/admin/admissions" className="group">
               <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
                 <div className="w-9 h-9 rounded-lg bg-[#FEF3C7] text-[#F5A000] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
@@ -947,10 +995,10 @@ export default function DashboardPage() {
       </Card>
 
       {/* 5. Split Section: Live Audit Stream (Left) & Pending Approvals (Right) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
         {/* Left Column: Live Activity Stream (7/12) */}
         <div className="lg:col-span-7 space-y-4">
-          <Card className="shadow-xs h-full">
+          <Card className="shadow-xs">
             <CardHeader className="p-4 pb-2 border-b border-[#E2E8F0]">
               <div className="flex items-center justify-between">
                 <CardTitle className="text-sm font-bold text-[#1E293B] flex items-center gap-2">
@@ -979,9 +1027,10 @@ export default function DashboardPage() {
                   </div>
                 ) : (
                   effectiveActivities.slice(0, 6).map((activity: any) => (
-                    <div
+                    <Link
                       key={activity.id}
-                      className="flex items-start gap-3 p-2.5 rounded-lg border border-[#F1F5F9] bg-[#F8FAFC] hover:bg-white hover:border-[#E2E8F0] transition-colors"
+                      href="/admin/audit-logs"
+                      className="flex items-start gap-3 p-2.5 rounded-[6px] border border-[#F1F5F9] bg-[#F8FAFC] hover:bg-white hover:border-[#123B5A]/30 transition-colors"
                     >
                       <div className="w-7 h-7 rounded-full bg-[#123B5A] text-white flex items-center justify-center font-bold text-[11px] shrink-0 mt-0.5">
                         {activity.user?.charAt(0) || "A"}
@@ -1000,7 +1049,7 @@ export default function DashboardPage() {
                           <span className="font-mono text-[#F5A000]">{activity.target}</span>
                         </p>
                       </div>
-                    </div>
+                    </Link>
                   ))
                 )}
               </div>
@@ -1010,7 +1059,7 @@ export default function DashboardPage() {
 
         {/* Right Column: Pending Decision Queue (5/12) */}
         <div className="lg:col-span-5 space-y-4">
-          <Card className="shadow-xs h-full">
+          <Card className="shadow-xs">
             <CardHeader className="p-4 pb-2 border-b border-[#E2E8F0]">
               <div className="flex items-center justify-between">
                 <CardTitle className="text-sm font-bold text-[#1E293B] flex items-center gap-2">
@@ -1064,7 +1113,7 @@ export default function DashboardPage() {
                           size="sm"
                           variant="outline"
                           onClick={() => handleQuickDecision(req.id, "REJECTED")}
-                          className="h-6 px-2 text-[10px] border-[#CBD5E1] text-[#EF4444] hover:bg-[#FEE2E2]"
+                          className="h-6 px-2 text-[10px] bg-red-100 hover:bg-red-200 text-red-800"
                         >
                           <XCircle className="w-3 h-3 mr-1" />
                           Reject

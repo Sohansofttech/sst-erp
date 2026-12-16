@@ -48,12 +48,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const parsedDate = new Date(body.eventDate);
+    if (Number.isNaN(parsedDate.getTime())) {
+      return NextResponse.json(
+        { success: false, error: "Valid eventDate is required." },
+        { status: 400 }
+      );
+    }
+
     const event = await createEvent(institutionId, {
-      title: body.title,
-      description: body.description || "",
+      title: String(body.title).trim(),
+      description: typeof body.description === "string" ? body.description.trim() : "",
       category: body.category || "ACADEMIC",
-      eventDate: new Date(body.eventDate),
-      venue: body.venue,
+      eventDate: parsedDate,
+      venue: String(body.venue).trim(),
       organizer: body.organizer || "Administrative Office",
       hostTeacherId: body.hostTeacherId || undefined,
     });
@@ -76,6 +84,14 @@ export async function PUT(req: NextRequest) {
 
     if (!bookingId || !status) {
       return NextResponse.json({ success: false, error: "Booking ID and status required." }, { status: 400 });
+    }
+
+    const allowedStatuses = ["PENDING", "APPROVED", "REJECTED", "COMPLETED"];
+    if (!allowedStatuses.includes(String(status))) {
+      return NextResponse.json(
+        { success: false, error: "Invalid booking status." },
+        { status: 400 }
+      );
     }
 
     const updated = await updateResourceBookingStatus(institutionId, bookingId, status);

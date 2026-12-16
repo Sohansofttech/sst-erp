@@ -13,6 +13,7 @@ import {
 } from "../lib/security/rbac";
 import {
   ASSIGNABLE_PERMISSION_DEFINITIONS,
+  isPermissionBackendEnforced,
   PERMISSION_CATEGORY_META,
 } from "../lib/security/permission-catalog";
 import { resolvePostSetupLoginRedirect } from "../lib/security/onboarding-redirect";
@@ -133,6 +134,39 @@ test("all security permissions have catalog definitions", () => {
     assert.ok(def, `Missing catalog definition for ${code}`);
     assert.equal(def.categoryId, "cat-security");
   }
+});
+
+test("only permissions with verified API enforcement are assignable", () => {
+  const enforcedCodes = [
+    PERMISSIONS.FEES_IMPORT,
+    PERMISSIONS.EXPENSE_READ,
+    PERMISSIONS.EXPENSE_WRITE,
+    PERMISSIONS.EXPENSE_APPROVE,
+    PERMISSIONS.EXPENSE_PAY,
+    PERMISSIONS.EXPENSE_ARCHIVE,
+    PERMISSIONS.EXPENSE_REPORT,
+    PERMISSIONS.SECURITY_GATE_READ,
+  ];
+  for (const code of enforcedCodes) {
+    assert.equal(isPermissionBackendEnforced(code), true, `${code} is enforced by an API`);
+  }
+  for (const code of enforcedCodes.filter((permission) => permission.startsWith("expense:"))) {
+    assert.equal(
+      ASSIGNABLE_PERMISSION_DEFINITIONS.find((definition) => definition.code === code)?.categoryId,
+      "cat-finance"
+    );
+  }
+
+  const unenforcedSecurityCodes = [
+    PERMISSIONS.SECURITY_GATE_WRITE,
+    PERMISSIONS.SECURITY_VISITOR_READ,
+    PERMISSIONS.SECURITY_VISITOR_WRITE,
+    PERMISSIONS.SECURITY_CAMPUS_READ,
+  ];
+  for (const code of unenforcedSecurityCodes) {
+    assert.equal(isPermissionBackendEnforced(code), false, `${code} must remain unavailable without API enforcement`);
+  }
+  assert.equal(isPermissionBackendEnforced("unknown:permission"), false);
 });
 
 test("no duplicate permission codes in catalog", () => {
