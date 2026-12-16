@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
+import { ADMIN_PORTAL_ROLES, PERMISSIONS } from "@/lib/security/rbac";
 import {
   getAcademicYears,
   createAcademicYear,
@@ -23,14 +24,7 @@ class ApiError extends Error {
 export async function GET(req: NextRequest) {
   try {
     const { institutionId } = await resolveAdminContext(req, {
-      allowedRoles: [
-        "ADMIN",
-        "INSTITUTION_ADMIN",
-        "ADMISSIONS_OFFICER",
-        "ACCOUNTANT",
-        "HOSTEL_WARDEN",
-        "TRANSPORT_OFFICER",
-      ],
+      allowedRoles: [...ADMIN_PORTAL_ROLES],
     });
     await requireReadReq(req, institutionId);
     const academicYears = await getAcademicYears(institutionId);
@@ -46,7 +40,9 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId } = await resolveAdminContext(req, {
+      requiredPermission: PERMISSIONS.ACADEMICS_WRITE,
+    });
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
@@ -117,7 +113,9 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId } = await resolveAdminContext(req, {
+      requiredPermission: PERMISSIONS.ACADEMICS_WRITE,
+    });
     await requireWriteReq(req, institutionId);
     const body = await req.json();
     const { id, isCurrent, isActive, name, startDate, endDate, terms } = body;
@@ -340,7 +338,9 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId } = await resolveAdminContext(req, {
+      requiredPermission: PERMISSIONS.ACADEMICS_WRITE,
+    });
     await requireWriteReq(req, institutionId);
     const id = req.nextUrl.searchParams.get("id");
 

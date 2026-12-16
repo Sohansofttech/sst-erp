@@ -7,13 +7,16 @@ import { getPortalAccessIssue } from "@/lib/super-admin/portal-access-message";
 import { ForbiddenError, getSession } from "@/lib/auth/session";
 import { computePasswordSignature } from "@/lib/auth/jwt";
 import {
-  PERMISSIONS,
   getRoleLandingRoute,
-  hasPermission,
   isAdminPortalRole,
   isDepartmentalRole,
   isFullAdminRole,
 } from "@/lib/security/rbac";
+import {
+  getAuthorizedAdminLandingRoute,
+  isAdminPageAuthorized,
+} from "@/lib/security/admin-page-auth-rules";
+export { getAuthorizedAdminLandingRoute, isAdminPageAuthorized };
 import { resolveUserPermissionsFromDb } from "@/lib/security/rbac-server";
 import {
   resolveInstitutionBranding,
@@ -25,83 +28,6 @@ import {
 } from "@/lib/auth/jwt";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/**
- * Pure route authorization check for admin portal pages.
- * The server layout enforces it using live DB permissions.
- */
-export function isAdminPageAuthorized(
-  pathname: string,
-  role: string,
-  permissions: string[]
-): boolean {
-  const cleanPath = (pathname || "/admin").split("?")[0];
-  if (cleanPath === "/admin/login") return true;
-
-  const roleUpper = (role || "").toUpperCase();
-  if (!isAdminPortalRole(roleUpper)) return false;
-  if (roleUpper === "HOSTEL_WARDEN") {
-    const isHostelRoute =
-      cleanPath === "/admin/hostel" || cleanPath.startsWith("/admin/hostel/");
-    return isHostelRoute && hasPermission(permissions, PERMISSIONS.HOSTEL_READ, roleUpper);
-  }
-  if (isFullAdminRole(roleUpper) || hasPermission(permissions, PERMISSIONS.ADMIN_ALL, roleUpper)) {
-    return true;
-  }
-
-  // Departmental staff cannot access the full-admin root dashboard or admin governance pages
-  if (cleanPath === "/admin" || cleanPath === "/admin/") return false;
-  if (cleanPath.startsWith("/admin/admissions")) {
-    return hasPermission(permissions, PERMISSIONS.ADMISSIONS_READ, roleUpper);
-  }
-  if (cleanPath.startsWith("/admin/fees")) {
-    return hasPermission(permissions, PERMISSIONS.FEES_READ, roleUpper);
-  }
-  if (cleanPath.startsWith("/admin/expenses")) {
-    return hasPermission(permissions, PERMISSIONS.EXPENSE_READ, roleUpper);
-  }
-  if (cleanPath.startsWith("/admin/hostel")) {
-    return hasPermission(permissions, PERMISSIONS.HOSTEL_READ, roleUpper);
-  }
-  if (cleanPath.startsWith("/admin/transport")) {
-    return hasPermission(permissions, PERMISSIONS.TRANSPORT_READ, roleUpper);
-  }
-  if (cleanPath.startsWith("/admin/gate-management")) {
-    return hasPermission(permissions, PERMISSIONS.SECURITY_GATE_READ, roleUpper);
-  }
-  if (cleanPath.startsWith("/admin/students/import")) {
-    return hasPermission(permissions, PERMISSIONS.STUDENTS_IMPORT, roleUpper);
-  }
-  if (cleanPath === "/admin/students") {
-    return hasPermission(permissions, PERMISSIONS.STUDENTS_READ, roleUpper);
-  }
-  if (cleanPath.startsWith("/admin/reports")) {
-    return (
-      hasPermission(permissions, PERMISSIONS.REPORTS_FINANCE, roleUpper) ||
-      hasPermission(permissions, PERMISSIONS.EXPENSE_REPORT, roleUpper)
-    );
-  }
-
-  return false;
-}
-
-export function getAuthorizedAdminLandingRoute(role: string, permissions: string[]): string | null {
-  const preferredRoute = getRoleLandingRoute(role);
-  if (isAdminPageAuthorized(preferredRoute, role, permissions)) {
-    return preferredRoute;
-  }
-
-  const availableRoutes = [
-    "/admin/admissions",
-    "/admin/fees",
-    "/admin/expenses",
-    "/admin/hostel",
-    "/admin/transport",
-    "/admin/students",
-    "/admin/reports",
-  ];
-  return availableRoutes.find((route) => isAdminPageAuthorized(route, role, permissions)) || null;
-}
 
 export interface VerifiedAdminPageAuth {
   userId: string;

@@ -53,8 +53,16 @@ export function ParentChildDivisionSwitcher({
       if (json.success && Array.isArray(json.data)) {
         setChildren(json.data);
         const storedChild = typeof window !== "undefined" ? localStorage.getItem("erp_active_child_id") : null;
-        const initial = selectedChildId || storedChild || json.data[0]?.student.id || "";
+        const validStored = storedChild && json.data.some((c: LinkedChild) => c.student.id === storedChild) ? storedChild : "";
+        const initial = selectedChildId || validStored || json.data[0]?.student.id || "";
         setActiveChildId(initial);
+        if (initial && typeof window !== "undefined") {
+          localStorage.setItem("erp_active_child_id", initial);
+          window.dispatchEvent(new CustomEvent("activeChildChanged", { detail: { childId: initial } }));
+        }
+        if (initial && onSelectChild) {
+          onSelectChild(initial);
+        }
 
         // Active division from cookie or child's primary
         const cookieDiv = typeof document !== "undefined"

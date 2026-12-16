@@ -64,8 +64,9 @@ export async function authorizeStudentOrParentAccess(
     return { studentId: targetStudentId, isParent: false };
   }
 
-  // Parent role check
-  if (session.role === "PARENT") {
+  // Parent / Guardian role check
+  const roleUpper = (session.role || "").toUpperCase();
+  if (roleUpper === "PARENT" || roleUpper === "GUARDIAN") {
     let guardianAccountId = session.guardianId;
     if (!guardianAccountId && session.userId) {
       const gAccount = await db.guardianAccount.findUnique({

@@ -415,6 +415,7 @@ export interface Assignment {
   dueDate: string
   maxMarks: number
   allowLateSubmission?: boolean
+  allowResubmission?: boolean
   attachmentUrl?: string
   attachmentName?: string
   status: "draft" | "published" | "closed"
@@ -454,6 +455,7 @@ export interface CreateAssignmentInput {
   dueDate: string
   maxMarks: number
   allowLateSubmission?: boolean
+  allowResubmission?: boolean
   attachmentName?: string
   attachmentUrl?: string
   status?: "draft" | "published"
@@ -466,6 +468,7 @@ export interface UpdateAssignmentInput {
   dueDate: string
   maxMarks: number
   allowLateSubmission?: boolean
+  allowResubmission?: boolean
   attachmentName?: string
   attachmentUrl?: string
   clearAttachment?: boolean
@@ -505,6 +508,7 @@ export interface LearningMaterial {
   fileUrl: string
   fileSizeLabel?: string
   isPublished: boolean
+  allowDownload?: boolean
   uploadedAt: string
 }
 
@@ -516,6 +520,7 @@ export interface UpdateLearningMaterialInput {
   fileUrl?: string
   fileSizeLabel?: string
   isPublished?: boolean
+  allowDownload?: boolean
 }
 
 export interface UpdateQuizInput {
@@ -541,6 +546,7 @@ export interface CreateLearningMaterialInput {
   fileUrl: string
   fileSizeLabel?: string
   isPublished?: boolean
+  allowDownload?: boolean
 }
 
 // ---------------------------------------------------------------------------

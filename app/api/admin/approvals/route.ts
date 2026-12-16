@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, requireActiveSubscription, handleAdminApiError } from "@/lib/security/admin-auth";
+import { PERMISSIONS } from "@/lib/security/rbac";
 import {
   getApprovalRequests,
   processApprovalRequest,
@@ -9,7 +10,9 @@ import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId } = await resolveAdminContext(req, {
+      requiredPermission: PERMISSIONS.APPROVALS_MANAGE,
+    });
     await requireReadReq(req, institutionId);
     const status = req.nextUrl.searchParams.get("status") || undefined;
     const requests = await getApprovalRequests(institutionId, status);
@@ -25,7 +28,9 @@ export async function GET(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId, userId } = await requireActiveSubscription(req);
+    const { institutionId, userId } = await requireActiveSubscription(req, {
+      requiredPermission: PERMISSIONS.APPROVALS_MANAGE,
+    });
     await requireWriteReq(req, institutionId);
     const { id, status, adminRemarks } = await req.json();
 

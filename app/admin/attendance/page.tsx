@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Alert } from "@/components/ui/alert";
 import { Modal } from "@/components/ui/modal";
+import { FacultyAttendancePanel } from "@/components/admin/FacultyAttendancePanel";
 import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 import {
   BarChart,
@@ -53,7 +54,7 @@ import {
   Percent,
 } from "lucide-react";
 
-type ActiveTab = "dashboard" | "mark" | "history" | "reports" | "alerts" | "audits";
+type ActiveTab = "dashboard" | "mark" | "history" | "reports" | "alerts" | "audits" | "faculty";
 type SummaryCardKey = "enrolled" | "present" | "absent" | "late" | "leave" | "rate";
 type RegisterStatusFilter = "ALL" | AttendanceStatus;
 type ReportComplianceFilter = "ALL" | "DEFAULTER" | "AT_RISK" | "ELIGIBLE" | "PENDING";
@@ -177,6 +178,10 @@ export default function AttendancePage() {
   // Live Database Attendance State
   const [liveAttendanceRecords, setLiveAttendanceRecords] = useState<EnrichedAttendanceRecord[]>([]);
   const [apiSubjectWise, setApiSubjectWise] = useState<ApiSubjectSummary[]>([]);
+  const [calendarExclusions, setCalendarExclusions] = useState<{
+    holidayDates: string[];
+    weekendDays: string[];
+  }>({ holidayDates: [], weekendDays: ["SUNDAY"] });
   const [loadingLive, setLoadingLive] = useState<boolean>(true);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [isApplyingCorrection, setIsApplyingCorrection] = useState<boolean>(false);
@@ -244,6 +249,16 @@ export default function AttendancePage() {
           };
         });
         setLiveAttendanceRecords(mapped);
+        if (json.calendarExclusions) {
+          setCalendarExclusions({
+            holidayDates: Array.isArray(json.calendarExclusions.holidayDates)
+              ? json.calendarExclusions.holidayDates
+              : [],
+            weekendDays: Array.isArray(json.calendarExclusions.weekendDays)
+              ? json.calendarExclusions.weekendDays.map((w: any) => String(w))
+              : ["SUNDAY"],
+          });
+        }
         setApiSubjectWise(Array.isArray(json.subjectWise) ? json.subjectWise : []);
       } else {
         throw new Error(json.error || "Invalid response from attendance service.");
@@ -430,6 +445,8 @@ export default function AttendancePage() {
     }));
     const dailyCalc = calculateAttendance(rawDaily, {
       minThreshold: attendanceThreshold.minimumPercentage,
+      holidayDates: calendarExclusions.holidayDates,
+      weekendDays: calendarExclusions.weekendDays,
       precision: 1,
     });
 
@@ -442,6 +459,8 @@ export default function AttendancePage() {
     }));
     const periodCalc = calculateAttendance(rawPeriod, {
       minThreshold: attendanceThreshold.minimumPercentage,
+      holidayDates: calendarExclusions.holidayDates,
+      weekendDays: calendarExclusions.weekendDays,
       precision: 1,
     });
 
@@ -482,6 +501,8 @@ export default function AttendancePage() {
         }));
         const calc = calculateAttendance(rawRecs, {
           minThreshold: attendanceThreshold.minimumPercentage,
+          holidayDates: calendarExclusions.holidayDates,
+          weekendDays: calendarExclusions.weekendDays,
           precision: 1,
         });
 
@@ -565,6 +586,8 @@ export default function AttendancePage() {
       }));
       const calc = calculateAttendance(rawRecords, {
         minThreshold: attendanceThreshold.minimumPercentage,
+        holidayDates: calendarExclusions.holidayDates,
+        weekendDays: calendarExclusions.weekendDays,
         precision: 1,
       });
 
@@ -1100,17 +1123,62 @@ export default function AttendancePage() {
   const [thresholdSavedNotice, setThresholdSavedNotice] = useState<boolean>(false);
   const [alertSeverityFilter, setAlertSeverityFilter] = useState<AlertSeverityFilter>("ALL");
 
-  const handleSaveThreshold = () => {
-    updateAttendanceThreshold({
-      minimumPercentage: customMinThreshold,
-      warningPercentage: Math.min(100, customMinThreshold + 5),
-    });
-    setThresholdSavedNotice(true);
-    setTimeout(() => setThresholdSavedNotice(false), 3000);
-    setFeedback({
-      type: "success",
-      message: `Minimum attendance threshold updated to ${customMinThreshold}%. Alert rosters updated automatically.`,
-    });
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch("/api/admin/attendance/thresholds", { cache: "no-store" });
+        const json = await res.json();
+        if (active && res.ok && json.success && json.data) {
+          const minPct = Number(json.data.minimumPercentage ?? 75);
+          const warnPct = Number(json.data.warningPercentage ?? Math.min(100, minPct + 5));
+          setCustomMinThreshold(minPct);
+          updateAttendanceThreshold({
+            minimumPercentage: minPct,
+            warningPercentage: warnPct,
+          });
+        }
+      } catch {
+        // Keep store default if unavailable
+      }
+    })();
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleSaveThreshold = async () => {
+    const nextWarning = Math.min(100, customMinThreshold + 5);
+    try {
+      const res = await fetch("/api/admin/attendance/thresholds", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          minimumPercentage: customMinThreshold,
+          warningPercentage: nextWarning,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to save attendance threshold.");
+      }
+      updateAttendanceThreshold({
+        minimumPercentage: customMinThreshold,
+        warningPercentage: nextWarning,
+      });
+      setThresholdSavedNotice(true);
+      setTimeout(() => setThresholdSavedNotice(false), 3000);
+      setFeedback({
+        type: "success",
+        message: `Minimum attendance threshold saved to database (${customMinThreshold}%). Alert rosters updated.`,
+      });
+    } catch (err: any) {
+      setFeedback({
+        type: "error",
+        message: err?.message || "Failed to persist attendance threshold.",
+      });
+    }
   };
 
   // -------------------------------------------------------------
@@ -1137,22 +1205,66 @@ export default function AttendancePage() {
     [studentSummaries, safeReportPage]
   );
 
-  // Guardian Alert Dispatch Modal State (safe preview modal)
+  // Guardian Alert Dispatch Modal State
   const [alertTargetStudent, setAlertTargetStudent] = useState<StudentAttendanceSummary | null>(null);
   const [alertChannel, setAlertChannel] = useState<"sms" | "email" | "both">("both");
+  const [alertSending, setAlertSending] = useState(false);
   const [alertSuccessMessage, setAlertSuccessMessage] = useState<string | null>(null);
 
-  const handleDispatchGuardianAlert = () => {
-    if (!alertTargetStudent) return;
-    setAlertSuccessMessage(
-      `Notice preview prepared via ${alertChannel.toUpperCase()} for ${
-        alertTargetStudent.guardianName || "Guardian"
-      } (${alertTargetStudent.guardianPhone || alertTargetStudent.guardianEmail || "On Record"}).`
-    );
-    setTimeout(() => {
-      setAlertSuccessMessage(null);
-      setAlertTargetStudent(null);
-    }, 2200);
+  const handleDispatchGuardianAlert = async () => {
+    if (!alertTargetStudent || alertSending) return;
+    try {
+      setAlertSending(true);
+      const res = await fetch("/api/admin/attendance/alerts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          studentId: alertTargetStudent.studentId,
+          percentage: alertTargetStudent.percentage,
+          minThreshold: attendanceThreshold.minimumPercentage,
+          channel: alertChannel,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        setFeedback({ type: "error", message: json.error || "Failed to dispatch guardian alert." });
+        return;
+      }
+      setAlertSuccessMessage(
+        json.message ||
+          `Official low attendance notice dispatched via ${alertChannel.toUpperCase()}.`
+      );
+      setTimeout(() => {
+        setAlertSuccessMessage(null);
+        setAlertTargetStudent(null);
+      }, 2200);
+    } finally {
+      setAlertSending(false);
+    }
+  };
+
+  const handleBulkLowAttendanceAlerts = async () => {
+    if (alertSending) return;
+    try {
+      setAlertSending(true);
+      const res = await fetch("/api/admin/attendance/alerts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "BULK_DEFAULTERS",
+          minThreshold: attendanceThreshold.minimumPercentage,
+          channel: "both",
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        setFeedback({ type: "success", message: json.message || "Bulk low-attendance alerts dispatched." });
+      } else {
+        setFeedback({ type: "error", message: json.error || "Failed to run bulk low-attendance alerts." });
+      }
+    } finally {
+      setAlertSending(false);
+    }
   };
 
   // Export CSV Function
@@ -1329,6 +1441,7 @@ export default function AttendancePage() {
             badge: hasHydrated && attendanceAudits.length > 0 ? attendanceAudits.length : 0,
             badgeTone: "bg-[#14B8A6] text-white",
           },
+          { id: "faculty" as const, label: "Staff & Teacher Attendance", icon: Users },
         ].map(({ id, label, icon: Icon, badge, badgeTone }) => (
           <button
             key={id}
@@ -2930,16 +3043,29 @@ export default function AttendancePage() {
                   </p>
                 </div>
 
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={handleExportCSV}
-                  className="h-8 text-xs"
-                  leftIcon={<Download className="w-3.5 h-3.5 text-[#DC2626]" />}
-                >
-                  Export List
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    isLoading={alertSending}
+                    onClick={handleBulkLowAttendanceAlerts}
+                    className="h-8 text-xs"
+                    leftIcon={<Send className="w-3.5 h-3.5" />}
+                  >
+                    Send All Parent Alerts
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleExportCSV}
+                    className="h-8 text-xs"
+                    leftIcon={<Download className="w-3.5 h-3.5 text-[#DC2626]" />}
+                  >
+                    Export List
+                  </Button>
+                </div>
               </CardHeader>
               <CardContent className="p-0">
                 {defaulterStudents.length === 0 ? (
@@ -3160,6 +3286,8 @@ export default function AttendancePage() {
           </Card>
         </div>
       )}
+
+      {activeTab === "faculty" && <FacultyAttendancePanel />}
 
       {/* MODAL: CORRECTION AUDIT MODAL */}
       {correctionTarget && (

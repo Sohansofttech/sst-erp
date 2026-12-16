@@ -1,8 +1,17 @@
 export const DEPARTMENTAL_ROLES = [
+  "PRINCIPAL",
+  "VICE_PRINCIPAL",
   "ADMISSIONS_OFFICER",
   "ACCOUNTANT",
   "HOSTEL_WARDEN",
   "TRANSPORT_OFFICER",
+  "LIBRARIAN",
+  "INVENTORY_STAFF",
+] as const;
+
+export const EXECUTIVE_SCHOOL_ROLES = [
+  "PRINCIPAL",
+  "VICE_PRINCIPAL",
 ] as const;
 
 export type DepartmentalRole = (typeof DEPARTMENTAL_ROLES)[number];
@@ -50,6 +59,25 @@ export const PERMISSIONS = {
   TRANSPORT_WRITE: "transport:write",
   STUDENTS_READ: "students:read",
   STUDENTS_IMPORT: "students:import",
+  STAFF_READ: "staff:read",
+  ACADEMICS_READ: "academics:read",
+  ACADEMICS_WRITE: "academics:write",
+  POLICIES_READ: "policies:read",
+  POLICIES_WRITE: "policies:write",
+  ATTENDANCE_READ: "attendance:read",
+  ATTENDANCE_WRITE: "attendance:write",
+  TIMETABLE_READ: "timetable:read",
+  TIMETABLE_WRITE: "timetable:write",
+  EXAMS_READ: "exams:read",
+  EXAMS_WRITE: "exams:write",
+  APPROVALS_MANAGE: "approvals:manage",
+  REPORTS_ACADEMIC: "reports:academic",
+  LIBRARY_READ: "library:read",
+  LIBRARY_WRITE: "library:write",
+  INVENTORY_READ: "inventory:read",
+  INVENTORY_WRITE: "inventory:write",
+  WELFARE_READ: "welfare:read",
+  WELFARE_WRITE: "welfare:write",
   SECURITY_GATE_READ: "security:gate:read",
   SECURITY_GATE_WRITE: "security:gate:write",
   SECURITY_VISITOR_READ: "security:visitor:read",
@@ -61,6 +89,58 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
   SUPER_ADMIN: [PERMISSIONS.ADMIN_ALL],
   ADMIN: [PERMISSIONS.ADMIN_ALL],
   INSTITUTION_ADMIN: [PERMISSIONS.ADMIN_ALL],
+  PRINCIPAL: [
+    PERMISSIONS.ACADEMICS_READ,
+    PERMISSIONS.ACADEMICS_WRITE,
+    PERMISSIONS.POLICIES_READ,
+    PERMISSIONS.POLICIES_WRITE,
+    PERMISSIONS.ADMISSIONS_READ,
+    PERMISSIONS.ADMISSIONS_APPROVE,
+    PERMISSIONS.STUDENTS_READ,
+    PERMISSIONS.STAFF_READ,
+    PERMISSIONS.ATTENDANCE_READ,
+    PERMISSIONS.ATTENDANCE_WRITE,
+    PERMISSIONS.TIMETABLE_READ,
+    PERMISSIONS.TIMETABLE_WRITE,
+    PERMISSIONS.EXAMS_READ,
+    PERMISSIONS.EXAMS_WRITE,
+    PERMISSIONS.APPROVALS_MANAGE,
+    PERMISSIONS.REPORTS_ACADEMIC,
+    PERMISSIONS.REPORTS_FINANCE,
+    PERMISSIONS.FEES_READ,
+    PERMISSIONS.FEES_CONCESSION,
+    PERMISSIONS.LIBRARY_READ,
+    PERMISSIONS.INVENTORY_READ,
+    PERMISSIONS.HOSTEL_READ,
+    PERMISSIONS.TRANSPORT_READ,
+    PERMISSIONS.WELFARE_READ,
+    PERMISSIONS.WELFARE_WRITE,
+  ],
+  VICE_PRINCIPAL: [
+    PERMISSIONS.ACADEMICS_READ,
+    PERMISSIONS.ACADEMICS_WRITE,
+    PERMISSIONS.POLICIES_READ,
+    PERMISSIONS.POLICIES_WRITE,
+    PERMISSIONS.ADMISSIONS_READ,
+    PERMISSIONS.ADMISSIONS_APPROVE,
+    PERMISSIONS.STUDENTS_READ,
+    PERMISSIONS.STAFF_READ,
+    PERMISSIONS.ATTENDANCE_READ,
+    PERMISSIONS.ATTENDANCE_WRITE,
+    PERMISSIONS.TIMETABLE_READ,
+    PERMISSIONS.TIMETABLE_WRITE,
+    PERMISSIONS.EXAMS_READ,
+    PERMISSIONS.EXAMS_WRITE,
+    PERMISSIONS.APPROVALS_MANAGE,
+    PERMISSIONS.REPORTS_ACADEMIC,
+    PERMISSIONS.FEES_READ,
+    PERMISSIONS.LIBRARY_READ,
+    PERMISSIONS.INVENTORY_READ,
+    PERMISSIONS.HOSTEL_READ,
+    PERMISSIONS.TRANSPORT_READ,
+    PERMISSIONS.WELFARE_READ,
+    PERMISSIONS.WELFARE_WRITE,
+  ],
   ADMISSIONS_OFFICER: [
     PERMISSIONS.ADMISSIONS_READ,
     PERMISSIONS.ADMISSIONS_WRITE,
@@ -93,6 +173,15 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
     PERMISSIONS.TRANSPORT_WRITE,
     PERMISSIONS.STUDENTS_READ,
   ],
+  LIBRARIAN: [
+    PERMISSIONS.LIBRARY_READ,
+    PERMISSIONS.LIBRARY_WRITE,
+    PERMISSIONS.STUDENTS_READ,
+  ],
+  INVENTORY_STAFF: [
+    PERMISSIONS.INVENTORY_READ,
+    PERMISSIONS.INVENTORY_WRITE,
+  ],
   SECURITY_GUARD: [
     PERMISSIONS.SECURITY_GATE_READ,
     PERMISSIONS.SECURITY_VISITOR_READ,
@@ -110,16 +199,25 @@ export const ROLE_LABELS: Record<string, string> = {
   SUPER_ADMIN: "Super Admin",
   ADMIN: "Institution Admin",
   INSTITUTION_ADMIN: "Institution Admin",
+  PRINCIPAL: "Principal",
+  VICE_PRINCIPAL: "Vice Principal",
   ADMISSIONS_OFFICER: "Admissions Officer",
   ACCOUNTANT: "Accountant",
   HOSTEL_WARDEN: "Hostel Warden",
   TRANSPORT_OFFICER: "Transport Officer",
+  LIBRARIAN: "Librarian",
+  INVENTORY_STAFF: "Inventory Staff",
   TEACHER: "Faculty / Teacher",
   STUDENT: "Student",
   PARENT: "Parent / Guardian",
   SECURITY_GUARD: "Security Guard",
   SECURITY_SUPERVISOR: "Security Supervisor",
 };
+
+export function isSchoolExecutiveRole(role?: string | null): boolean {
+  const upper = (role || "").toUpperCase();
+  return (EXECUTIVE_SCHOOL_ROLES as readonly string[]).includes(upper);
+}
 
 export function isDepartmentalRole(role?: string | null): boolean {
   const upper = (role || "").toUpperCase();
@@ -165,6 +263,13 @@ export function getRoleLandingRoute(role?: string | null): string {
       return "/admin/hostel";
     case "TRANSPORT_OFFICER":
       return "/admin/transport";
+    case "LIBRARIAN":
+      return "/admin/library";
+    case "INVENTORY_STAFF":
+      return "/admin/inventory";
+    case "PRINCIPAL":
+    case "VICE_PRINCIPAL":
+      return "/admin";
     case "SECURITY_GUARD":
     case "SECURITY_SUPERVISOR":
       return "/security/dashboard";
@@ -282,6 +387,16 @@ export function canAccessAdminPage(
   if (pathname === "/admin/login") {
     return true;
   }
+  if (pathname === "/admin" || pathname === "/admin/") {
+    return (
+      isSchoolExecutiveRole(role) ||
+      hasPermission(permissions, PERMISSIONS.ACADEMICS_READ, role) ||
+      hasPermission(permissions, PERMISSIONS.APPROVALS_MANAGE, role)
+    );
+  }
+  if (pathname.startsWith("/admin/academics")) {
+    return hasPermission(permissions, PERMISSIONS.ACADEMICS_READ, role);
+  }
   if (pathname.startsWith("/admin/admissions")) {
     return hasPermission(permissions, PERMISSIONS.ADMISSIONS_READ, role);
   }
@@ -297,16 +412,63 @@ export function canAccessAdminPage(
   if (pathname.startsWith("/admin/transport")) {
     return hasPermission(permissions, PERMISSIONS.TRANSPORT_READ, role);
   }
+  if (pathname.startsWith("/admin/library")) {
+    return hasPermission(permissions, PERMISSIONS.LIBRARY_READ, role);
+  }
+  if (pathname.startsWith("/admin/inventory")) {
+    return hasPermission(permissions, PERMISSIONS.INVENTORY_READ, role);
+  }
+  if (pathname.startsWith("/admin/attendance")) {
+    return hasPermission(permissions, PERMISSIONS.ATTENDANCE_READ, role);
+  }
+  if (pathname.startsWith("/admin/timetable")) {
+    return hasPermission(permissions, PERMISSIONS.TIMETABLE_READ, role);
+  }
+  if (
+    pathname.startsWith("/admin/examinations") ||
+    pathname.startsWith("/admin/results") ||
+    pathname.startsWith("/admin/ia")
+  ) {
+    return hasPermission(permissions, PERMISSIONS.EXAMS_READ, role);
+  }
+  if (
+    pathname.startsWith("/admin/promotions") ||
+    pathname.startsWith("/admin/certificates") ||
+    pathname.startsWith("/admin/communication") ||
+    pathname.startsWith("/admin/events")
+  ) {
+    return hasPermission(permissions, PERMISSIONS.ACADEMICS_READ, role);
+  }
+  if (pathname.startsWith("/admin/approvals")) {
+    return hasPermission(permissions, PERMISSIONS.APPROVALS_MANAGE, role);
+  }
+  if (pathname.startsWith("/admin/staff")) {
+    return hasPermission(permissions, PERMISSIONS.STAFF_READ, role);
+  }
+  if (pathname.startsWith("/admin/guardians")) {
+    return (
+      hasPermission(permissions, PERMISSIONS.ADMISSIONS_READ, role) ||
+      hasPermission(permissions, PERMISSIONS.ADMIN_ALL, role)
+    );
+  }
+  if (pathname.startsWith("/admin/settings")) {
+    return hasPermission(permissions, PERMISSIONS.POLICIES_READ, role);
+  }
   if (pathname.startsWith("/admin/students/import")) {
     return hasPermission(permissions, PERMISSIONS.STUDENTS_IMPORT, role);
   }
   if (pathname === "/admin/students" || pathname.startsWith("/admin/students/")) {
     return hasPermission(permissions, PERMISSIONS.STUDENTS_READ, role);
   }
+  if (pathname.startsWith("/admin/welfare")) {
+    return hasPermission(permissions, PERMISSIONS.WELFARE_READ, role);
+  }
   if (pathname.startsWith("/admin/reports")) {
     return (
       hasPermission(permissions, PERMISSIONS.REPORTS_FINANCE, role) ||
-      hasPermission(permissions, PERMISSIONS.EXPENSE_REPORT, role)
+      hasPermission(permissions, PERMISSIONS.EXPENSE_REPORT, role) ||
+      hasPermission(permissions, PERMISSIONS.REPORTS_ACADEMIC, role) ||
+      hasPermission(permissions, PERMISSIONS.LIBRARY_READ, role)
     );
   }
   return false;

@@ -1,6 +1,7 @@
 import crypto from "node:crypto"
 import db from "@/lib/db"
 import { calculateAttendance, type RawAttendanceRecord } from "@/lib/services/attendance-calculator"
+import { resolveGradeFromScales, type DbGradingScaleBand } from "@/lib/academics/school-grading"
 import type { ApprovalStatus } from "@/types/common"
 import type {
   SectionResultAuditEntry,
@@ -50,7 +51,8 @@ export function parseSectionResultKey(key: string): {
 export function resolveGradeDetails(
   totalMarks: number | null,
   maxMarks: number,
-  isAbsent: boolean
+  isAbsent: boolean,
+  options?: { scales?: DbGradingScaleBand[] | null; minPassPercentage?: number }
 ): { grade: string; gradePoint: number; isPassed: boolean; percentage: number | null } {
   if (isAbsent) {
     return { grade: "AB", gradePoint: 0, isPassed: false, percentage: 0 }
@@ -59,14 +61,17 @@ export function resolveGradeDetails(
     return { grade: "-", gradePoint: 0, isPassed: false, percentage: null }
   }
   const pct = Math.round((totalMarks / maxMarks) * 1000) / 10
-  if (pct >= 91) return { grade: "A1", gradePoint: 10, isPassed: true, percentage: pct }
-  if (pct >= 81) return { grade: "A2", gradePoint: 9, isPassed: true, percentage: pct }
-  if (pct >= 71) return { grade: "B1", gradePoint: 8, isPassed: true, percentage: pct }
-  if (pct >= 61) return { grade: "B2", gradePoint: 7, isPassed: true, percentage: pct }
-  if (pct >= 51) return { grade: "C1", gradePoint: 6, isPassed: true, percentage: pct }
-  if (pct >= 41) return { grade: "C2", gradePoint: 5, isPassed: true, percentage: pct }
-  if (pct >= 33) return { grade: "D", gradePoint: 4, isPassed: true, percentage: pct }
-  return { grade: "E", gradePoint: 0, isPassed: false, percentage: pct }
+  const matched = resolveGradeFromScales(
+    pct,
+    options?.scales,
+    options?.minPassPercentage
+  )
+  return {
+    grade: matched.grade,
+    gradePoint: matched.gradePoint,
+    isPassed: matched.isPassing,
+    percentage: pct,
+  }
 }
 
 /**
@@ -771,7 +776,7 @@ export async function getStudentPublishedReportCards(
   })
   if (!student) return []
 
-  const [publishedRequests, attendanceRecs] = await Promise.all([
+  const [publishedRequests, attendanceRecs, schoolPolicy] = await Promise.all([
     db.approvalRequest.findMany({
       where: {
         institutionId,
@@ -785,7 +790,13 @@ export async function getStudentPublishedReportCards(
       select: { studentId: true, status: true, date: true, subjectId: true },
       take: 1000,
     }),
+    db.schoolPolicy.findFirst({
+      where: { institutionId },
+      orderBy: { createdAt: "asc" },
+      select: { showRankOnReportCard: true },
+    }),
   ])
+  const showRank = Boolean(schoolPolicy?.showRankOnReportCard ?? false)
 
   const attCalc = calculateAttendance(attendanceRecs as RawAttendanceRecord[])
   const liveAtt = {
@@ -853,7 +864,7 @@ export async function getStudentPublishedReportCards(
           overallGrade: row.overallGrade,
           sgpa: row.sgpa,
           resultStatus: row.resultStatus,
-          rank: row.rank,
+          rank: showRank ? row.rank : null,
           sectionSize: snapshot.students.length,
         },
         standingTag: row.standingTag || "Good Standing",

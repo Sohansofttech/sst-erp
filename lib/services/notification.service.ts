@@ -317,6 +317,84 @@ export async function notifyAdmissionApplicant(params: {
   }
 }
 
+export type AdmissionCommunicationType =
+  | "APPLICATION_ACKNOWLEDGEMENT"
+  | "MISSING_DOCUMENT_REQUEST"
+  | "INTERVIEW_INVITATION"
+  | "SELECTION_NOTICE"
+  | "REJECTION_NOTICE"
+  | "ADMISSION_CONFIRMATION";
+
+export async function sendAdmissionLifecycleEmail(params: {
+  institutionId: string;
+  email: string;
+  applicantName: string;
+  applicationNumber: string;
+  type: AdmissionCommunicationType;
+  customMessage?: string;
+  missingDocuments?: string[];
+  interviewDate?: string;
+}): Promise<{ sent: boolean; reason?: string }> {
+  try {
+    const inst = await db.institution
+      .findUnique({ where: { id: params.institutionId }, select: { name: true } })
+      .catch(() => null);
+    const schoolName = inst?.name || "School Admissions Office";
+    const missingList =
+      params.missingDocuments && params.missingDocuments.length > 0
+        ? params.missingDocuments.join(", ")
+        : "pending verification documents";
+
+    const templates: Record<AdmissionCommunicationType, { subject: string; body: string }> = {
+      APPLICATION_ACKNOWLEDGEMENT: {
+        subject: `[${schoolName}] Application Received (${params.applicationNumber})`,
+        body: `Dear ${params.applicantName}, we have received your admission application (${params.applicationNumber}). Our admissions desk will review your submission shortly.`,
+      },
+      MISSING_DOCUMENT_REQUEST: {
+        subject: `[${schoolName}] Action Required: Missing Documents (${params.applicationNumber})`,
+        body: `Dear ${params.applicantName}, please submit the following documents to continue processing application ${params.applicationNumber}: ${missingList}.`,
+      },
+      INTERVIEW_INVITATION: {
+        subject: `[${schoolName}] Assessment / Interview Scheduled (${params.applicationNumber})`,
+        body: `Dear ${params.applicantName}, your admission assessment/interview for application ${params.applicationNumber} is scheduled${params.interviewDate ? ` on ${params.interviewDate}` : ""}.`,
+      },
+      SELECTION_NOTICE: {
+        subject: `[${schoolName}] Admission Approved (${params.applicationNumber})`,
+        body: `Congratulations ${params.applicantName}! Your admission application (${params.applicationNumber}) has been approved.`,
+      },
+      REJECTION_NOTICE: {
+        subject: `[${schoolName}] Admission Application Update (${params.applicationNumber})`,
+        body: `Dear ${params.applicantName}, thank you for applying (${params.applicationNumber}). Unfortunately, we are unable to offer admission at this time.`,
+      },
+      ADMISSION_CONFIRMATION: {
+        subject: `[${schoolName}] Admission Confirmed (${params.applicationNumber})`,
+        body: `Welcome to ${schoolName}, ${params.applicantName}! Your admission (${params.applicationNumber}) has been confirmed and student enrollment has been created.`,
+      },
+    };
+
+    const chosen = templates[params.type];
+    const finalMessage = params.customMessage?.trim()
+      ? `${chosen.body}\n\nNote: ${params.customMessage.trim()}`
+      : chosen.body;
+
+    const result = await sendEmail({
+      to: params.email,
+      subject: chosen.subject,
+      text: finalMessage,
+      html: `<p>${finalMessage.replace(/\n/g, "<br/>")}</p>`,
+      institutionId: params.institutionId,
+      purpose: "DIRECT",
+      allowFallback: true,
+    });
+    return {
+      sent: Boolean(result?.success),
+      reason: result?.success ? undefined : result?.code || "EMAIL_NOT_CONFIGURED",
+    };
+  } catch (err: any) {
+    return { sent: false, reason: err?.message || "EMAIL_DISPATCH_FAILED" };
+  }
+}
+
 /** Notify student + verified guardians of a transport assignment (failure-safe). */
 export async function notifyTransportAssignment(params: {
   institutionId: string;

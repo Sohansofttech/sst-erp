@@ -17,6 +17,11 @@ import { toast } from "sonner"
 
 import { cn } from "@/lib/utils"
 import {
+  formatShortClassSection,
+  formatShortRoom,
+  formatShortSubject,
+} from "@/lib/teacher/timetable-format"
+import {
   EmptyState,
   ErrorState,
   LoadingState,
@@ -276,10 +281,10 @@ export function HodFacultyAttendanceClient({
                             <div className="inline-flex flex-col gap-0.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1">
                               <span className="font-bold text-[#123B5A] flex items-center gap-1">
                                 <Sparkles className="size-3 text-[#F5A000]" />
-                                P{sched.currentSlot.period}: {sched.currentSlot.className}-{sched.currentSlot.section}
+                                P{sched.currentSlot.period}: {formatShortClassSection(sched.currentSlot.className, sched.currentSlot.section)}
                               </span>
-                              <span className="text-[11px] text-[#788391]">
-                                {sched.currentSlot.subjectCode} · Room {sched.currentSlot.roomNumber} ·{" "}
+                              <span className="text-[11px] text-[#788391]" title={`${sched.currentSlot.subjectName} · ${sched.currentSlot.roomNumber}`}>
+                                {formatShortSubject(sched.currentSlot.subjectName, sched.currentSlot.subjectCode)} · {formatShortRoom(sched.currentSlot.roomNumber)} ·{" "}
                                 {formatTimeRange12h(sched.currentSlot.startTime, sched.currentSlot.endTime)}
                               </span>
                             </div>

@@ -32,6 +32,7 @@ import {
   type UpiConfigState,
 } from "@/components/admin/OfflineFeeCounter";
 import { FeeCollectionWorkspace } from "@/components/admin/FeeCollectionWorkspace";
+import { SchoolFinanceOperationsPanel } from "@/components/admin/SchoolFinanceOperationsPanel";
 import { TabParamSync } from "@/components/shared/TabParamSync";
 import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 import {
@@ -42,7 +43,7 @@ import {
   type FeeSummaryCardFilter,
 } from "@/lib/fees/summary-card-filters";
 
-const FEES_TABS = ["overview", "invoices", "structures", "collection", "receipts", "concessions", "refunds", "team"] as const;
+const FEES_TABS = ["overview", "invoices", "structures", "collection", "receipts", "operations", "concessions", "refunds", "team"] as const;
 const INVOICE_STATUS_FILTERS: FeeInvoiceStatusFilter[] = ["ALL", "OUTSTANDING", "UNPAID", "PARTIAL", "PAID"];
 
 function FeeViewParamSyncInner({
@@ -90,7 +91,7 @@ export default function FeesFinancePage() {
   const [statusFilter, setStatusFilter] = useState<FeeInvoiceStatusFilter>("ALL");
   const [summaryCardFilter, setSummaryCardFilter] = useState<FeeSummaryCardFilter | null>(null);
   const [activeTab, setActiveTab] = useState<
-    "overview" | "invoices" | "structures" | "collection" | "receipts" | "concessions" | "refunds" | "team"
+    "overview" | "invoices" | "structures" | "collection" | "receipts" | "operations" | "concessions" | "refunds" | "team"
   >("overview");
   const [collectionView, setCollectionView] = useState<"workspace" | "counter">("workspace");
   const [editingStructureId, setEditingStructureId] = useState<string | null>(null);
@@ -136,6 +137,11 @@ export default function FeesFinancePage() {
   const [refundReason, setRefundReason] = useState("");
   const [structureName, setStructureName] = useState("");
   const [structureAmount, setStructureAmount] = useState("");
+  const [structureInstalmentPlan, setStructureInstalmentPlan] = useState<"SINGLE" | "TWO_TERMS" | "THREE_TERMS">("SINGLE");
+  const [structureIncludeTransport, setStructureIncludeTransport] = useState(false);
+  const [structureTransportAmount, setStructureTransportAmount] = useState("1500");
+  const [structureIncludeHostel, setStructureIncludeHostel] = useState(false);
+  const [structureHostelAmount, setStructureHostelAmount] = useState("4500");
 
   // New Invoice Form
   const [invoiceStudentId, setInvoiceStudentId] = useState("");
@@ -286,6 +292,7 @@ export default function FeesFinancePage() {
         tab === "receipts" ||
         tab === "concessions" ||
         tab === "refunds" ||
+        tab === "operations" ||
         tab === "team"
       ) {
         setActiveTab(tab);
@@ -547,6 +554,7 @@ export default function FeesFinancePage() {
           { id: "structures", label: `Fee Structures (${structures.length})`, icon: Layers },
           { id: "collection", label: "Fee Collection", icon: DollarSign },
           { id: "receipts", label: "Payments & Receipts", icon: Receipt },
+          { id: "operations", label: "Late Fines & Ops", icon: AlertCircle },
           { id: "concessions", label: "Concessions", icon: FileText },
           { id: "refunds", label: `Refunds (${refunds.length})`, icon: AlertCircle },
           { id: "team", label: "Department Team", icon: ListChecks },
@@ -1007,6 +1015,10 @@ export default function FeesFinancePage() {
         <DepartmentStaffPanel departmentRole="ACCOUNTANT" departmentLabel="Accountant" />
       )}
 
+      {activeTab === "operations" && (
+        <SchoolFinanceOperationsPanel onRefresh={() => void fetchFeeData(activeDivisionId)} />
+      )}
+
       {activeTab === "structures" && (
         <div className="space-y-4">
           <Card className="border-[#E2E8F0]">
@@ -1031,6 +1043,20 @@ export default function FeesFinancePage() {
                     setStructureError("Structure name and a positive amount are required.");
                     return;
                   }
+                  const baseDate = new Date(Date.now() + 15 * 86400000);
+                  const instalments =
+                    structureInstalmentPlan === "TWO_TERMS"
+                      ? [
+                          { label: "Instalment 1 (Term 1)", percentage: 50, dueDate: baseDate.toISOString().slice(0, 10) },
+                          { label: "Instalment 2 (Term 2)", percentage: 50, dueDate: new Date(baseDate.getTime() + 90 * 86400000).toISOString().slice(0, 10) },
+                        ]
+                      : structureInstalmentPlan === "THREE_TERMS"
+                        ? [
+                            { label: "Instalment 1", percentage: 40, dueDate: baseDate.toISOString().slice(0, 10) },
+                            { label: "Instalment 2", percentage: 30, dueDate: new Date(baseDate.getTime() + 60 * 86400000).toISOString().slice(0, 10) },
+                            { label: "Instalment 3", percentage: 30, dueDate: new Date(baseDate.getTime() + 120 * 86400000).toISOString().slice(0, 10) },
+                          ]
+                        : [];
                   const res = await fetch("/api/admin/fees", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -1041,6 +1067,11 @@ export default function FeesFinancePage() {
                       amount: parsedAmount,
                       academicYearId: structureAcademicYearId || undefined,
                       semester: structureSemester ? parseInt(structureSemester, 10) : undefined,
+                      instalments,
+                      includeTransportFee: structureIncludeTransport,
+                      transportFeeAmount: structureIncludeTransport ? Number(structureTransportAmount || 0) : 0,
+                      includeHostelFee: structureIncludeHostel,
+                      hostelFeeAmount: structureIncludeHostel ? Number(structureHostelAmount || 0) : 0,
                     }),
                   });
                   const json = await res.json();
@@ -1108,8 +1139,62 @@ export default function FeesFinancePage() {
                     </Button>
                   )}
                 </div>
-              </form>
-            </CardContent>
+                    <div className="md:col-span-5 grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#F1F5F9]">
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#64748B] mb-1">Instalment Plan</label>
+                        <select
+                          value={structureInstalmentPlan}
+                          onChange={(e) => setStructureInstalmentPlan(e.target.value as any)}
+                          className="w-full px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white"
+                        >
+                          <option value="SINGLE">Single Full Invoice</option>
+                          <option value="TWO_TERMS">2 Instalments (50% / 50%)</option>
+                          <option value="THREE_TERMS">3 Instalments (40% / 30% / 30%)</option>
+                        </select>
+                      </div>
+                      <div className="flex items-center gap-2 border border-[#E2E8F0] rounded-lg px-3 py-2">
+                        <input
+                          type="checkbox"
+                          id="struct-transport"
+                          checked={structureIncludeTransport}
+                          onChange={(e) => setStructureIncludeTransport(e.target.checked)}
+                        />
+                        <label htmlFor="struct-transport" className="text-[11px] font-semibold text-[#334155]">
+                          Auto-add Transport (₹)
+                        </label>
+                        {structureIncludeTransport && (
+                          <Input
+                            type="number"
+                            min="0"
+                            value={structureTransportAmount}
+                            onChange={(e) => setStructureTransportAmount(e.target.value)}
+                            className="w-24 text-xs"
+                          />
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 border border-[#E2E8F0] rounded-lg px-3 py-2">
+                        <input
+                          type="checkbox"
+                          id="struct-hostel"
+                          checked={structureIncludeHostel}
+                          onChange={(e) => setStructureIncludeHostel(e.target.checked)}
+                        />
+                        <label htmlFor="struct-hostel" className="text-[11px] font-semibold text-[#334155]">
+                          Auto-add Hostel (₹)
+                        </label>
+                        {structureIncludeHostel && (
+                          <Input
+                            type="number"
+                            min="0"
+                            value={structureHostelAmount}
+                            onChange={(e) => setStructureHostelAmount(e.target.value)}
+                            className="w-24 text-xs"
+                          />
+                        )}
+                      </div>
+                    </div>
+                  </form>
+                </CardContent>
           </Card>
 
           {loading ? (
@@ -1156,6 +1241,11 @@ export default function FeesFinancePage() {
                           </span>
                         </div>
                       ))}
+                      {Array.isArray(tmpl.instalments) && tmpl.instalments.length > 1 && (
+                        <div className="text-[11px] text-[#123B5A] bg-amber-50 border border-amber-200 rounded px-2 py-1 font-medium">
+                          {tmpl.instalments.map((ins: any) => `${ins.label}: ${ins.percentage}%`).join(" • ")}
+                        </div>
+                      )}
                     </div>
                     <div className="pt-2 border-t border-[#E2E8F0] flex items-center justify-end gap-2">
                       <Button
@@ -1167,6 +1257,14 @@ export default function FeesFinancePage() {
                           setStructureAmount(String(tmpl.amount || ""));
                           setStructureAcademicYearId(tmpl.academicYearId || "");
                           setStructureSemester(tmpl.semester ? String(tmpl.semester) : "1");
+                          const instCount = Array.isArray(tmpl.instalments) ? tmpl.instalments.length : 1;
+                          setStructureInstalmentPlan(
+                            instCount === 3 ? "THREE_TERMS" : instCount === 2 ? "TWO_TERMS" : "SINGLE"
+                          );
+                          setStructureIncludeTransport(Boolean(tmpl.includeTransportFee));
+                          setStructureTransportAmount(String(tmpl.transportFeeAmount ?? "1500"));
+                          setStructureIncludeHostel(Boolean(tmpl.includeHostelFee));
+                          setStructureHostelAmount(String(tmpl.hostelFeeAmount ?? "4500"));
                         }}
                       >
                         Edit
@@ -1186,6 +1284,11 @@ export default function FeesFinancePage() {
                               dueDate,
                               academicYearId: tmpl.academicYearId || undefined,
                               items: tmpl.items,
+                              instalments: tmpl.instalments,
+                              includeTransportFee: tmpl.includeTransportFee,
+                              transportFeeAmount: tmpl.transportFeeAmount,
+                              includeHostelFee: tmpl.includeHostelFee,
+                              hostelFeeAmount: tmpl.hostelFeeAmount,
                             }),
                           });
                           const j = await res.json();
@@ -1363,6 +1466,15 @@ export default function FeesFinancePage() {
                         className="w-full sm:w-auto"
                         leftIcon={<Download className="w-4 h-4" />}
                         onClick={() => {
+                          void fetch("/api/admin/fees/operations", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              action: "LOG_RECEIPT_REPRINT",
+                              receiptNumber: selectedReceipt.receiptNumber,
+                              reason: "Admin PDF download",
+                            }),
+                          }).catch(() => {});
                           const link = document.createElement("a");
                           link.href = `/api/admin/fees/receipts?download=1&receiptNumber=${encodeURIComponent(
                             selectedReceipt.receiptNumber
@@ -1380,6 +1492,15 @@ export default function FeesFinancePage() {
                         className="w-full sm:w-auto"
                         leftIcon={<Printer className="w-4 h-4" />}
                         onClick={() => {
+                          void fetch("/api/admin/fees/operations", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              action: "LOG_RECEIPT_REPRINT",
+                              receiptNumber: selectedReceipt.receiptNumber,
+                              reason: "Admin receipt print",
+                            }),
+                          }).catch(() => {});
                           const frameWin = receiptIframeRef.current?.contentWindow;
                           if (frameWin) {
                             frameWin.focus();

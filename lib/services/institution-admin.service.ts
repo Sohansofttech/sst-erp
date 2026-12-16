@@ -3,7 +3,7 @@ import type { GuardianRelationship, Prisma } from "@prisma/client";
 import db from "@/lib/db";
 import { measureInstitutionAdminDashboardOperation } from "./institution-admin-performance";
 import { sendAnnouncementNotification, sendPasswordSetupInvitation, sendRoleCredentialInvitation, getAppBaseUrl, getRolePortalLoginUrl } from "./email.service";
-import { sendNotification, notifyStudentAndParents, notifyAdmissionApplicant, notifyTransportAssignment, notifySubjectAllocation } from "./notification.service";
+import { sendNotification, notifyStudentAndParents, notifyAdmissionApplicant, sendAdmissionLifecycleEmail, type AdmissionCommunicationType, notifyTransportAssignment, notifySubjectAllocation } from "./notification.service";
 import { signPasswordSetupToken } from "@/lib/auth/jwt";
 import { isValidUuid } from "@/lib/utils/credential-helpers";
 import { setBoundedMap } from "@/lib/cache/bounded-cache";
@@ -15,6 +15,7 @@ import {
   lockFeeInvoiceForUpdate,
 } from "@/lib/db/concurrency";
 import { validateOfflinePaymentInput, resolveOfflineChannel } from "@/lib/fees/offline-collection";
+import { buildInstalmentInvoiceDrafts, type FeeInstalmentScheduleItem } from "@/lib/fees/school-finance-rules";
 import { getReportingDayRange } from "@/lib/fees/day-boundary";
 import {
   detectFeeSchemaCapabilities,
@@ -255,6 +256,7 @@ export async function getDashboardMetrics(
       admBreakdownRes,
       auditRes,
       subRes,
+      execRes,
     ] = await Promise.allSettled([
       measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.students", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count,
@@ -409,6 +411,9 @@ export async function getDashboardMetrics(
         console.warn("Could not load subscription status for dashboard:", err?.message);
         return null;
       }),
+      import("@/lib/services/executive-analytics.service")
+        .then((m) => m.getExecutiveAnalytics({ institutionId }))
+        .catch(() => null),
     ]);
 
     let studentsCount = 0;
@@ -527,6 +532,7 @@ export async function getDashboardMetrics(
 
     // 11. Authoritative 14-Day Free Trial & Subscription Status (concurrent above)
     const subscriptionStatus = subRes.status === "fulfilled" ? subRes.value : null;
+    const executiveAnalytics = execRes.status === "fulfilled" ? execRes.value : null;
 
     let hostelOccupiedBeds = 0;
     if (hostelRes.status === "fulfilled") {
@@ -582,6 +588,7 @@ export async function getDashboardMetrics(
       activeAcademicYear: activeAcademicYear || null,
       recentActivities,
       subscription: subscriptionStatus,
+      executiveAnalytics,
     };
   } catch (err: any) {
     console.warn("Database query failed (falling back to cached metrics):", err.message);
@@ -788,7 +795,15 @@ export async function createAdmissionApplication(
 export async function updateAdmissionStatus(
   institutionId: string,
   applicationId: string,
-  status: "SUBMITTED" | "UNDER_REVIEW" | "APPROVED" | "REJECTED" | "ENROLLED" | "CANCELLED",
+  status:
+    | "SUBMITTED"
+    | "UNDER_REVIEW"
+    | "ASSESSMENT_INTERVIEW"
+    | "APPROVED"
+    | "WAITLISTED"
+    | "REJECTED"
+    | "ENROLLED"
+    | "CANCELLED",
   remarks?: string,
   actorUserId?: string
 ) {
@@ -887,7 +902,7 @@ export async function bulkApproveAdmissions(
 }
 
 export async function getAdmissionMeta(institutionId: string) {
-  const [courses, academicYears, dbDepartments] = await Promise.all([
+  const [courses, academicYears, dbDepartments, classes, sections] = await Promise.all([
     db.course.findMany({
       where: { institutionId },
       orderBy: { name: "asc" },
@@ -903,6 +918,20 @@ export async function getAdmissionMeta(institutionId: string) {
       orderBy: { name: "asc" },
       select: { id: true, name: true, code: true, divisionId: true },
     }),
+    typeof db.class?.findMany === "function"
+      ? db.class.findMany({
+          where: { institutionId },
+          orderBy: { name: "asc" },
+          select: { id: true, name: true, code: true, courseId: true, divisionId: true },
+        })
+      : Promise.resolve([]),
+    typeof db.section?.findMany === "function"
+      ? db.section.findMany({
+          where: { institutionId, status: "ACTIVE" },
+          orderBy: { name: "asc" },
+          select: { id: true, name: true, batchName: true, roomNumber: true, classId: true, maxCapacity: true },
+        })
+      : Promise.resolve([]),
   ]);
 
   const deptList = [...dbDepartments];
@@ -919,6 +948,191 @@ export async function getAdmissionMeta(institutionId: string) {
     courses,
     academicYears,
     departments: deptList,
+    classes,
+    sections,
+  };
+}
+
+export async function getAdmissionSeatAvailability(institutionId: string) {
+  const sections = await db.section.findMany({
+    where: { institutionId, status: "ACTIVE" },
+    include: {
+      class: {
+        select: {
+          id: true,
+          name: true,
+          code: true,
+          gradeLevel: true,
+          courseId: true,
+          academicYearId: true,
+        },
+      },
+    },
+    orderBy: [{ class: { name: "asc" } }, { name: "asc" }],
+  });
+
+  if (sections.length === 0) return [];
+
+  const activeStudents = await db.student.findMany({
+    where: { institutionId, status: "ACTIVE" },
+    select: { currentSectionId: true, currentClassId: true, currentSection: true },
+  });
+
+  const countBySectionId = new Map<string, number>();
+  for (const stu of activeStudents) {
+    if (stu.currentSectionId) {
+      countBySectionId.set(
+        stu.currentSectionId,
+        (countBySectionId.get(stu.currentSectionId) || 0) + 1
+      );
+    }
+  }
+
+  return sections.map((sec) => {
+    const enrolledCount = countBySectionId.get(sec.id) || 0;
+    const capacity = sec.maxCapacity || 60;
+    const availableSeats = Math.max(0, capacity - enrolledCount);
+    return {
+      sectionId: sec.id,
+      sectionName: sec.name,
+      classId: sec.classId,
+      className: sec.class?.name || "Class",
+      classCode: sec.class?.code || "",
+      gradeLevel: sec.class?.gradeLevel || null,
+      courseId: sec.class?.courseId || null,
+      academicYearId: sec.class?.academicYearId || null,
+      capacity,
+      enrolledCount,
+      availableSeats,
+      isFull: availableSeats <= 0,
+    };
+  });
+}
+
+export async function updateAdmissionAssessment(
+  institutionId: string,
+  applicationId: string,
+  data: {
+    assessmentDate?: string;
+    assessmentScore?: number | null;
+    assessmentStatus?: "PENDING" | "SCHEDULED" | "PASSED" | "FAILED" | "WAIVED";
+    assessmentRemarks?: string;
+    interviewerName?: string;
+    preferredSectionId?: string | null;
+    moveToStage?: boolean;
+  },
+  actorUserId?: string
+) {
+  const existing = await db.admissionApplication.findFirst({
+    where: { id: applicationId, institutionId },
+  });
+  if (!existing) {
+    throw new Error("Admission application not found or access denied.");
+  }
+
+  const parsedDate = data.assessmentDate ? new Date(data.assessmentDate) : undefined;
+  if (parsedDate && Number.isNaN(parsedDate.getTime())) {
+    const err: any = new Error("Invalid assessment date.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (data.preferredSectionId) {
+    const sec = await db.section.findFirst({
+      where: { id: data.preferredSectionId, institutionId },
+      select: { id: true },
+    });
+    if (!sec) {
+      const err: any = new Error("Preferred section not found in this institution.");
+      err.statusCode = 404;
+      throw err;
+    }
+  }
+
+  const updated = await db.admissionApplication.update({
+    where: { id: applicationId },
+    data: {
+      ...(parsedDate !== undefined ? { assessmentDate: parsedDate } : {}),
+      ...(data.assessmentScore !== undefined ? { assessmentScore: data.assessmentScore } : {}),
+      ...(data.assessmentStatus !== undefined ? { assessmentStatus: data.assessmentStatus } : {}),
+      ...(data.assessmentRemarks !== undefined ? { assessmentRemarks: data.assessmentRemarks } : {}),
+      ...(data.interviewerName !== undefined ? { interviewerName: data.interviewerName } : {}),
+      ...(data.preferredSectionId !== undefined ? { preferredSectionId: data.preferredSectionId } : {}),
+      ...(data.moveToStage ? { status: "ASSESSMENT_INTERVIEW" } : {}),
+    },
+  });
+
+  await recordAuditLog(db, {
+    institutionId,
+    actorUserId: actorUserId || null,
+    action: "ADMISSION_ASSESSMENT_UPDATED",
+    entityType: "ADMISSION_APPLICATION",
+    entityId: applicationId,
+    newValuesJson: JSON.stringify({
+      assessmentStatus: updated.assessmentStatus,
+      assessmentScore: updated.assessmentScore,
+      interviewerName: updated.interviewerName,
+    }),
+  });
+
+  return updated;
+}
+
+export async function sendAdmissionCommunication(
+  institutionId: string,
+  applicationId: string,
+  data: {
+    type: AdmissionCommunicationType;
+    customMessage?: string;
+    missingDocuments?: string[];
+  },
+  actorUserId?: string
+) {
+  const application = await db.admissionApplication.findFirst({
+    where: { id: applicationId, institutionId },
+  });
+  if (!application) {
+    throw new Error("Admission application not found or access denied.");
+  }
+  const recipientEmail = application.email || application.guardianEmail;
+  if (!recipientEmail) {
+    const err: any = new Error("No applicant or guardian email is available on this application.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const delivery = await sendAdmissionLifecycleEmail({
+    institutionId,
+    email: recipientEmail,
+    applicantName: application.fullName,
+    applicationNumber: application.applicationNumber,
+    type: data.type,
+    customMessage: data.customMessage,
+    missingDocuments: data.missingDocuments,
+    interviewDate: application.assessmentDate
+      ? application.assessmentDate.toISOString().slice(0, 10)
+      : undefined,
+  });
+
+  await recordAuditLog(db, {
+    institutionId,
+    actorUserId: actorUserId || null,
+    action: "ADMISSION_COMMUNICATION_SENT",
+    entityType: "ADMISSION_APPLICATION",
+    entityId: applicationId,
+    newValuesJson: JSON.stringify({
+      type: data.type,
+      recipientEmail,
+      sent: delivery.sent,
+      reason: delivery.reason || null,
+    }),
+  });
+
+  return {
+    applicationId,
+    recipientEmail,
+    type: data.type,
+    ...delivery,
   };
 }
 
@@ -1095,6 +1309,65 @@ export async function convertAdmissionApplicationToStudent(
 
     await assertStudentRegistrationCapacity(tx, institutionId);
 
+    // Resolve Class & Section and enforce Section.maxCapacity seat availability atomically
+    let resolvedClassId: string | null =
+      options?.classId && isUuid(options.classId) ? options.classId : null;
+    let resolvedSectionId: string | null =
+      options?.sectionId && isUuid(options.sectionId)
+        ? options.sectionId
+        : application.preferredSectionId && isUuid(application.preferredSectionId)
+          ? application.preferredSectionId
+          : null;
+    let resolvedSectionName =
+      options?.sectionId && !isUuid(options.sectionId) ? options.sectionId : "A";
+    let resolvedDivisionId: string | null = null;
+
+    if (resolvedSectionId) {
+      const sectionRows = await tx.$queryRaw<
+        Array<{ id: string; name: string; maxCapacity: number; classId: string }>
+      >`
+        SELECT id::text, name, "maxCapacity", "classId"::text
+        FROM "Section"
+        WHERE id::text = ${resolvedSectionId} AND "institutionId"::text = ${institutionId}
+        FOR UPDATE
+      `;
+      const targetSection = sectionRows[0];
+      if (!targetSection) {
+        const err: any = new Error("Selected section was not found in this institution.");
+        err.statusCode = 404;
+        throw err;
+      }
+      const enrolledInSection = await tx.student.count({
+        where: {
+          institutionId,
+          currentSectionId: targetSection.id,
+          status: "ACTIVE",
+        },
+      });
+      if (enrolledInSection >= (targetSection.maxCapacity || 60)) {
+        const err: any = new Error(
+          `Seat capacity reached for Section ${targetSection.name} (${enrolledInSection}/${targetSection.maxCapacity}). Select another section or waitlist the applicant.`
+        );
+        err.statusCode = 409;
+        throw err;
+      }
+      resolvedSectionName = targetSection.name;
+      resolvedClassId = resolvedClassId || targetSection.classId;
+    }
+
+    if (resolvedClassId) {
+      const cls = await tx.class.findFirst({
+        where: { id: resolvedClassId, institutionId },
+        select: { id: true, divisionId: true },
+      });
+      if (!cls) {
+        const err: any = new Error("Selected class was not found in this institution.");
+        err.statusCode = 404;
+        throw err;
+      }
+      resolvedDivisionId = cls.divisionId || null;
+    }
+
     // Collision-safe roll number & admission number generation (no User account or invite email created)
     let studentCount = 0;
     try {
@@ -1143,25 +1416,27 @@ export async function convertAdmissionApplicationToStudent(
       INSERT INTO students (
         "id", "institutionId", "userId", "firstName", "lastName", "fullName",
         "email", "rollNumber", "admissionNumber", "phone", "gender", "status",
-        "dateOfBirth", "currentCourseId", "currentAcademicYearId",
+        "dateOfBirth", "currentDivisionId", "currentCourseId", "currentAcademicYearId",
+        "currentClassId", "currentSectionId",
         "addressLine", "city", "state", "postalCode", "batch",
         "currentSemester", "currentSection", "createdAt", "updatedAt"
       ) VALUES (
         ${studentId}, ${institutionId}, NULL, ${application.firstName}, ${application.lastName}, ${application.fullName},
         ${application.email.toLowerCase().trim()}, ${rollNumber}, ${admissionNumber}, ${application.phone || null}, ${application.gender || "OTHER"}, 'ACTIVE',
-        ${application.dob || new Date("2005-01-01")}, ${resolvedCourseId}, ${resolvedAcademicYearId},
+        ${application.dob || new Date("2005-01-01")}, ${resolvedDivisionId}::uuid, ${resolvedCourseId}, ${resolvedAcademicYearId},
+        ${resolvedClassId}::uuid, ${resolvedSectionId}::uuid,
         ${application.addressLine || null}, ${application.city || null}, ${application.state || null}, ${application.postalCode || null}, ${String(year)},
-        1, ${options?.sectionId || "A"}, NOW(), NOW()
+        1, ${resolvedSectionName}, NOW(), NOW()
       )
     `;
 
     await tx.$executeRaw`
       INSERT INTO enrollments (
-        "id", "institutionId", "studentId", "academicYearId", "courseId",
-        "semester", "section", "status", "enrolledDate"
+        "id", "institutionId", "studentId", "academicYearId", "divisionId", "courseId",
+        "classId", "sectionId", "semester", "section", "status", "enrolledDate"
       ) VALUES (
-        ${crypto.randomUUID()}, ${institutionId}, ${studentId}, ${resolvedAcademicYearId}, ${resolvedCourseId},
-        1, ${options?.sectionId || "A"}, 'ACTIVE', NOW()
+        ${crypto.randomUUID()}, ${institutionId}, ${studentId}, ${resolvedAcademicYearId}, ${resolvedDivisionId}::uuid, ${resolvedCourseId},
+        ${resolvedClassId}::uuid, ${resolvedSectionId}::uuid, 1, ${resolvedSectionName}, 'ACTIVE', NOW()
       )
     `;
 
@@ -1924,6 +2199,12 @@ export async function updateStudent(
     phone: string;
     gender: any;
     status: any;
+    bloodGroup: string;
+    medicalConditions: string | null;
+    allergies: string | null;
+    doctorName: string | null;
+    doctorPhone: string | null;
+    authorisedPickupJson: string | null;
   }>,
   actorUserId?: string,
 ) {
@@ -1963,6 +2244,12 @@ export async function updateStudent(
     if (data.phone !== undefined) studentData.phone = data.phone;
     if (normalizedGender !== undefined) studentData.gender = normalizedGender;
     if (normalizedStatus !== undefined) studentData.status = normalizedStatus;
+    if (data.bloodGroup !== undefined) studentData.bloodGroup = data.bloodGroup;
+    if (data.medicalConditions !== undefined) studentData.medicalConditions = data.medicalConditions;
+    if (data.allergies !== undefined) studentData.allergies = data.allergies;
+    if (data.doctorName !== undefined) studentData.doctorName = data.doctorName;
+    if (data.doctorPhone !== undefined) studentData.doctorPhone = data.doctorPhone;
+    if (data.authorisedPickupJson !== undefined) studentData.authorisedPickupJson = data.authorisedPickupJson;
 
     await tx.student.update({ where: { id: studentId }, data: studentData });
     if (normalizedEmail && linkedUserId) {
@@ -3040,15 +3327,20 @@ export async function createStaff(
       | "ADMIN"
       | "STAFF"
       | "HOD"
+      | "PRINCIPAL"
+      | "VICE_PRINCIPAL"
       | "ADMISSIONS_OFFICER"
       | "ACCOUNTANT"
       | "HOSTEL_WARDEN"
-      | "TRANSPORT_OFFICER";
+      | "TRANSPORT_OFFICER"
+      | "LIBRARIAN"
+      | "INVENTORY_STAFF";
     phone?: string;
     designation?: string;
     departmentId?: string;
     department?: string;
     employeeId?: string;
+    divisionId?: string;
     roleIds?: string[];
     actorUserId?: string;
     requireNewUser?: boolean;
@@ -3127,10 +3419,14 @@ export async function createStaff(
     const DEFAULT_ROLE_DESIGNATIONS: Record<string, string> = {
       HOD: "Professor & HOD",
       ADMIN: "Administrator",
+      PRINCIPAL: "Principal",
+      VICE_PRINCIPAL: "Vice Principal",
       ADMISSIONS_OFFICER: "Admissions Officer",
       ACCOUNTANT: "Accountant",
       HOSTEL_WARDEN: "Hostel Warden",
       TRANSPORT_OFFICER: "Transport Officer",
+      LIBRARIAN: "Librarian",
+      INVENTORY_STAFF: "Inventory & Assets Officer",
     };
     const designation =
       data.designation?.trim() ||
@@ -3168,8 +3464,52 @@ export async function createStaff(
       status: "ACTIVE",
     };
 
-    if (Array.isArray(data.roleIds)) {
+    if (Array.isArray(data.roleIds) && data.roleIds.length > 0) {
       await replaceStaffRoleAssignments(tx, userRecord.id, institutionId, data.roleIds);
+    } else if (!isFacultyRole && typeof (tx as any).role?.findFirst === "function") {
+      // Auto-link matching institution role record if one exists so role matrix counts stay accurate
+      const matchingRole = await (tx as any).role.findFirst({
+        where: { institutionId, code: data.role },
+        select: { id: true },
+      });
+      if (matchingRole?.id) {
+        await replaceStaffRoleAssignments(tx, userRecord.id, institutionId, [matchingRole.id]);
+      }
+    }
+
+    // Ensure admin/departmental staff have an active default division membership when divisions exist
+    if (
+      !isFacultyRole &&
+      typeof (tx as any).institutionDivision?.findFirst === "function" &&
+      typeof (tx as any).divisionMembership?.findFirst === "function"
+    ) {
+      const targetDiv = data.divisionId
+        ? await (tx as any).institutionDivision.findFirst({
+            where: { id: data.divisionId, institutionId, status: "ACTIVE" },
+            select: { id: true },
+          })
+        : await (tx as any).institutionDivision.findFirst({
+            where: { institutionId, status: "ACTIVE" },
+            orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
+            select: { id: true },
+          });
+      if (targetDiv?.id) {
+        const existingMem = await (tx as any).divisionMembership.findFirst({
+          where: { userId: userRecord.id, divisionId: targetDiv.id },
+          select: { id: true },
+        });
+        if (!existingMem) {
+          await (tx as any).divisionMembership.create({
+            data: {
+              institutionId,
+              divisionId: targetDiv.id,
+              userId: userRecord.id,
+              status: "ACTIVE",
+              isPrimary: true,
+            },
+          });
+        }
+      }
     }
 
     await recordAuditLog(tx, {
@@ -3217,7 +3557,16 @@ export async function createStaff(
     } else if (rawRole === "ADMIN") {
       invitationRole = "ADMIN";
     } else if (
-      ["ADMISSIONS_OFFICER", "ACCOUNTANT", "HOSTEL_WARDEN", "TRANSPORT_OFFICER"].includes(rawRole)
+      [
+        "PRINCIPAL",
+        "VICE_PRINCIPAL",
+        "ADMISSIONS_OFFICER",
+        "ACCOUNTANT",
+        "HOSTEL_WARDEN",
+        "TRANSPORT_OFFICER",
+        "LIBRARIAN",
+        "INVENTORY_STAFF",
+      ].includes(rawRole)
     ) {
       invitationRole = rawRole;
     } else {
@@ -5886,6 +6235,24 @@ export async function publishResultBatch(institutionId: string, batchId: string)
       data: { publishedAt: now },
     });
 
+    // Synchronize teacher-submitted RESULT_MODERATION / RESULT_PUBLICATION / SECTION_RESULT
+    // approval requests so published marks immediately pass student/parent visibility gates.
+    await tx.approvalRequest.updateMany({
+      where: {
+        institutionId,
+        requestType: { in: ["RESULT_MODERATION", "RESULT_PUBLICATION", "SECTION_RESULT"] },
+        status: { in: ["DRAFT", "SUBMITTED", "APPROVED", "PENDING"] },
+        OR: [
+          { requestedDataJson: { contains: batchId } },
+          { title: { contains: schedule.title } },
+        ],
+      },
+      data: {
+        status: "PUBLISHED",
+        reviewedAt: now,
+      },
+    });
+
     await recordAuditLog(tx, {
       institutionId,
       action: "PUBLISH_EXAM_RESULTS",
@@ -7090,6 +7457,11 @@ export async function assignFeeStructure(
     academicYearId?: string;
     studentIds?: string[];
     items?: { description: string; amount: number }[];
+    instalments?: FeeInstalmentScheduleItem[];
+    includeTransportFee?: boolean;
+    transportFeeAmount?: number;
+    includeHostelFee?: boolean;
+    hostelFeeAmount?: number;
     adminUserId?: string;
   }
 ) {
@@ -7143,6 +7515,28 @@ export async function assignFeeStructure(
     ? data.items
     : [{ description: data.title, amount: data.totalAmount }];
 
+  const targetIds = targetStudents.map((s) => s.id);
+  const [transportAllocs, hostelAllocs] = await Promise.all([
+    data.includeTransportFee && Number(data.transportFeeAmount || 0) > 0
+      ? db.transportAllocation.findMany({
+          where: { institutionId, studentId: { in: targetIds } },
+          select: { studentId: true, routeNumber: true, routeName: true },
+        })
+      : Promise.resolve([]),
+    data.includeHostelFee && Number(data.hostelFeeAmount || 0) > 0
+      ? db.hostelAllocation.findMany({
+          where: { institutionId, studentId: { in: targetIds }, status: "ACTIVE" },
+          select: {
+            studentId: true,
+            room: { select: { roomNumber: true, block: { select: { name: true } } } },
+          },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const transportByStudent = new Map(transportAllocs.map((t) => [t.studentId, t]));
+  const hostelByStudent = new Map(hostelAllocs.map((h) => [h.studentId, h]));
+
   const year = new Date().getFullYear();
 
   const createdInvoices = await db.$transaction(async (tx) => {
@@ -7151,46 +7545,66 @@ export async function assignFeeStructure(
     const list = [];
     let idx = 1;
     for (const student of targetStudents) {
-      const invoiceNumber = `INV-${year}-${String(currentCount + idx).padStart(5, "0")}`;
-      idx++;
-
-      const inv = await tx.feeInvoice.create({
-        data: {
-          institutionId,
-          studentId: student.id,
-          invoiceNumber,
-          title: data.title,
-          totalAmount: data.totalAmount,
-          paidAmount: 0,
-          outstandingAmount: data.totalAmount,
-          dueDate,
-          status: "UNPAID",
-          items: {
-            create: items.map((it) => ({
-              description: it.description,
-              amount: it.amount,
-            })),
-          },
-        },
-        select: {
-        id: true,
-        institutionId: true,
-        divisionId: true,
-        studentId: true,
-        enrollmentId: true,
-        invoiceNumber: true,
-        title: true,
-        totalAmount: true,
-        paidAmount: true,
-        outstandingAmount: true,
-        dueDate: true,
-        status: true,
-        createdAt: true,
-        updatedAt: true,
-        items: { select: { id: true, invoiceId: true, description: true, amount: true } },
-      },
+      const tr = transportByStudent.get(student.id);
+      const hs = hostelByStudent.get(student.id);
+      const drafts = buildInstalmentInvoiceDrafts({
+        title: data.title,
+        baseTotalAmount: data.totalAmount,
+        defaultDueDate: dueDate,
+        baseItems: items,
+        instalments: data.instalments,
+        transportFeeAmount: tr ? Number(data.transportFeeAmount || 0) : 0,
+        transportRouteLabel: tr ? `${tr.routeNumber} — ${tr.routeName}` : null,
+        hostelFeeAmount: hs ? Number(data.hostelFeeAmount || 0) : 0,
+        hostelRoomLabel: hs ? [hs.room?.block?.name, hs.room?.roomNumber].filter(Boolean).join(" ") : null,
       });
-      list.push(inv);
+
+      for (const draft of drafts) {
+        const invoiceNumber = `INV-${year}-${String(currentCount + idx).padStart(5, "0")}`;
+        idx++;
+
+        const inv = await tx.feeInvoice.create({
+          data: {
+            institutionId,
+            studentId: student.id,
+            invoiceNumber,
+            title: draft.title,
+            totalAmount: draft.totalAmount,
+            paidAmount: 0,
+            outstandingAmount: draft.totalAmount,
+            dueDate: draft.dueDate,
+            status: "UNPAID",
+            instalmentNumber: drafts.length > 1 ? draft.instalmentNumber : null,
+            instalmentLabel: drafts.length > 1 ? draft.instalmentLabel : null,
+            items: {
+              create: draft.items.map((it) => ({
+                description: it.description,
+                amount: it.amount,
+              })),
+            },
+          },
+          select: {
+            id: true,
+            institutionId: true,
+            divisionId: true,
+            studentId: true,
+            enrollmentId: true,
+            invoiceNumber: true,
+            title: true,
+            totalAmount: true,
+            paidAmount: true,
+            outstandingAmount: true,
+            dueDate: true,
+            status: true,
+            instalmentNumber: true,
+            instalmentLabel: true,
+            createdAt: true,
+            updatedAt: true,
+            items: { select: { id: true, invoiceId: true, description: true, amount: true } },
+          },
+        });
+        list.push(inv);
+      }
     }
     return list;
   });
@@ -7746,16 +8160,23 @@ export async function createTransportAllocation(
     throw new Error("Student ID, route number, route name, vehicle number, and driver name are required.");
   }
 
-  // Validate against configured transport catalog if present
+  // Validate against normalized transport catalog if present
   const catalog = await getTransportCatalog(institutionId);
   const catalogMatch = catalog.find(
-    (c: any) => c.routeNumber === data.routeNumber && c.vehicleNumber === data.vehicleNumber
+    (c: any) =>
+      c.routeNumber === data.routeNumber &&
+      c.vehicleNumber.toUpperCase() === data.vehicleNumber.trim().toUpperCase()
   );
   if (catalogMatch && catalogMatch.status && catalogMatch.status !== "ACTIVE") {
     throw new Error(`Vehicle '${data.vehicleNumber}' on Route '${data.routeNumber}' is currently ${catalogMatch.status} and cannot accept allocations.`);
   }
 
   const capacity = catalogMatch?.capacity || data.vehicleCapacity || 40;
+  const matchedStop = Array.isArray(catalogMatch?.stopDetails)
+    ? catalogMatch.stopDetails.find(
+        (s: any) => s.stopName?.toLowerCase() === data.pickupPoint?.trim().toLowerCase()
+      )
+    : null;
 
   try {
     const allocation = await db.$transaction(
@@ -7786,6 +8207,9 @@ export async function createTransportAllocation(
           data: {
             institutionId,
             studentId: data.studentId,
+            routeId: catalogMatch?.routeId || null,
+            vehicleId: catalogMatch?.vehicleId || null,
+            stopId: matchedStop?.id || null,
             routeName: data.routeName,
             routeNumber: data.routeNumber,
             vehicleNumber: data.vehicleNumber,
@@ -7849,6 +8273,14 @@ export async function saveFeeStructure(
     semester?: number;
     amount: number;
     items?: { description: string; amount: number }[];
+    instalments?: FeeInstalmentScheduleItem[];
+    lateFeeGraceDays?: number;
+    lateFeePerDay?: number;
+    lateFeeMaxAmount?: number;
+    includeTransportFee?: boolean;
+    transportFeeAmount?: number;
+    includeHostelFee?: boolean;
+    hostelFeeAmount?: number;
     actorUserId?: string;
   }
 ) {
@@ -7865,6 +8297,14 @@ export async function saveFeeStructure(
     semester: data.semester ?? null,
     amount: Number(data.amount),
     items: data.items && data.items.length > 0 ? data.items : [{ description: data.name.trim(), amount: Number(data.amount) }],
+    instalments: Array.isArray(data.instalments) ? data.instalments : [],
+    lateFeeGraceDays: data.lateFeeGraceDays ?? 7,
+    lateFeePerDay: data.lateFeePerDay ?? 0,
+    lateFeeMaxAmount: data.lateFeeMaxAmount ?? null,
+    includeTransportFee: Boolean(data.includeTransportFee),
+    transportFeeAmount: Number(data.transportFeeAmount || 0),
+    includeHostelFee: Boolean(data.includeHostelFee),
+    hostelFeeAmount: Number(data.hostelFeeAmount || 0),
     updatedAt: new Date().toISOString(),
   };
   const next = data.id ? existing.map((s: any) => (s.id === data.id ? item : s)) : [item, ...existing];
@@ -10063,9 +10503,8 @@ export async function updateHostelOperationStatus(
 }
 
 export async function getTransportCatalog(institutionId: string) {
-  const key = `transport_catalog:${institutionId}`;
-  const setting = await db.platformSetting.findUnique({ where: { key } }).catch(() => null);
-  return Array.isArray(setting?.value) ? (setting?.value as any[]) : [];
+  const { getTransportCatalog: getNormalizedCatalog } = await import("./transport.service");
+  return getNormalizedCatalog(institutionId);
 }
 
 export async function saveTransportCatalogItem(
@@ -10078,90 +10517,39 @@ export async function saveTransportCatalogItem(
     capacity: number;
     driverName: string;
     driverContact: string;
-    stops?: string[];
+    attendantName?: string;
+    attendantContact?: string;
+    stops?: any[];
     status?: "ACTIVE" | "INACTIVE" | "MAINTENANCE";
     actorUserId?: string;
   }
 ) {
-  if (!data.routeNumber?.trim() || !data.routeName?.trim() || !data.vehicleNumber?.trim()) {
-    throw new Error("Route number, route name, and vehicle number are required.");
-  }
-  const key = `transport_catalog:${institutionId}`;
-  const existing = await getTransportCatalog(institutionId);
-  const item = {
-    id: data.id || crypto.randomUUID(),
-    routeNumber: data.routeNumber.trim(),
-    routeName: data.routeName.trim(),
-    vehicleNumber: data.vehicleNumber.trim(),
-    capacity: Number(data.capacity) || 40,
-    driverName: data.driverName?.trim() || "Assigned Driver",
-    driverContact: data.driverContact?.trim() || "",
-    stops: Array.isArray(data.stops) ? data.stops : [],
-    status: data.status || "ACTIVE",
-    updatedAt: new Date().toISOString(),
-  };
-  const next = data.id ? existing.map((t: any) => (t.id === data.id ? item : t)) : [item, ...existing];
-  await db.platformSetting.upsert({
-    where: { key },
-    create: { key, value: next, description: `Transport routes/fleet for ${institutionId}` },
-    update: { value: next },
-  });
-  await recordAuditLog(db, {
-    institutionId,
-    userId: data.actorUserId || "admin",
-    action: "TRANSPORT_ROUTE_SAVED",
-    entityType: "TRANSPORT",
-    entityId: item.id,
-    newValuesJson: JSON.stringify(item),
-  });
-  return item;
+  const { saveTransportCatalogItem: saveNormalized } = await import("./transport.service");
+  return saveNormalized(institutionId, data);
 }
 
 export async function getTransportMaintenance(institutionId: string) {
-  const key = `transport_maintenance:${institutionId}`;
-  const setting = await db.platformSetting.findUnique({ where: { key } }).catch(() => null);
-  return Array.isArray(setting?.value) ? (setting?.value as any[]) : [];
+  const { getTransportMaintenance: getNormalizedMaint } = await import("./transport.service");
+  return getNormalizedMaint(institutionId);
 }
 
 export async function createTransportMaintenanceRecord(
   institutionId: string,
   data: {
+    vehicleId?: string;
     vehicleNumber: string;
+    maintenanceType?: string;
     summary: string;
     cost?: number;
+    serviceDate?: string;
+    nextServiceDate?: string;
+    vendorName?: string;
     status?: string;
     actorUserId?: string;
   }
 ) {
-  if (!data.vehicleNumber?.trim() || !data.summary?.trim()) {
-    throw new Error("Vehicle number and maintenance summary are required.");
-  }
-  const key = `transport_maintenance:${institutionId}`;
-  const existing = await getTransportMaintenance(institutionId);
-  const record = {
-    id: crypto.randomUUID(),
-    vehicleNumber: data.vehicleNumber.trim(),
-    summary: data.summary.trim(),
-    cost: Number(data.cost || 0),
-    status: data.status || "SCHEDULED",
-    createdBy: data.actorUserId || "TRANSPORT_OFFICER",
-    createdAt: new Date().toISOString(),
-  };
-  const next = [record, ...existing];
-  await db.platformSetting.upsert({
-    where: { key },
-    create: { key, value: next, description: `Transport maintenance for ${institutionId}` },
-    update: { value: next },
-  });
-  await recordAuditLog(db, {
-    institutionId,
-    userId: data.actorUserId || "admin",
-    action: "TRANSPORT_MAINTENANCE_RECORDED",
-    entityType: "TRANSPORT",
-    entityId: record.id,
-    newValuesJson: JSON.stringify(record),
-  });
-  return record;
+  const { createTransportMaintenanceRecord: createNormalizedMaint } = await import("./transport.service");
+  return createNormalizedMaint(institutionId, data);
 }
 
 // ----------------------------------------------------------------------------
@@ -10318,6 +10706,8 @@ export async function getNotifications(institutionId: string) {
         message: true,
         category: true,
         audienceRole: true,
+        isEmergency: true,
+        requiresAcknowledgement: true,
         createdAt: true,
       },
       orderBy: { createdAt: "desc" },
@@ -10325,11 +10715,22 @@ export async function getNotifications(institutionId: string) {
     });
     if (list && list.length > 0) {
       const notificationIds = list.map((n) => n.id);
-      const counts = await db.notificationRecipient.groupBy({
-        by: ["notificationId", "isRead"],
-        where: { notificationId: { in: notificationIds } },
-        _count: { _all: true },
-      });
+      const [counts, ackCounts] = await Promise.all([
+        db.notificationRecipient.groupBy({
+          by: ["notificationId", "isRead"],
+          where: { notificationId: { in: notificationIds } },
+          _count: { _all: true },
+        }),
+        db.notificationRecipient.groupBy({
+          by: ["notificationId"],
+          where: { notificationId: { in: notificationIds }, acknowledgedAt: { not: null } },
+          _count: { _all: true },
+        }),
+      ]);
+      const ackMap = new Map<string, number>();
+      for (const a of ackCounts) {
+        ackMap.set(a.notificationId, a._count?._all ?? 0);
+      }
       const statsMap = new Map<string, { total: number; read: number }>();
       for (const c of counts) {
         const entry = statsMap.get(c.notificationId) || { total: 0, read: 0 };
@@ -10347,9 +10748,12 @@ export async function getNotifications(institutionId: string) {
           message: n.message,
           category: n.category,
           audienceRole: n.audienceRole,
+          isEmergency: Boolean(n.isEmergency),
+          requiresAcknowledgement: Boolean(n.requiresAcknowledgement),
           createdAt: n.createdAt,
           totalRecipients: s.total,
           readCount: s.read,
+          acknowledgedCount: ackMap.get(n.id) || 0,
           recipients: [],
         };
       });
@@ -10372,9 +10776,13 @@ export async function broadcastNotification(
     targetSemester?: number;
     targetSectionId?: string;
     priority?: string;
+    isEmergency?: boolean;
+    requiresAcknowledgement?: boolean;
   }
 ) {
   let emailRecipients: Array<{ email: string; name?: string }> = [];
+  const isEmergency = Boolean(data.isEmergency || data.category === "EMERGENCY");
+  const requiresAcknowledgement = Boolean(data.requiresAcknowledgement ?? isEmergency);
 
   const result = await db.$transaction(async (tx) => {
     const notification = await tx.notification.create({
@@ -10384,6 +10792,8 @@ export async function broadcastNotification(
         message: data.message,
         category: data.category,
         audienceRole: (data.targetRole || "ALL") as any,
+        isEmergency,
+        requiresAcknowledgement,
       },
     });
 
@@ -10436,6 +10846,17 @@ export async function broadcastNotification(
         skipDuplicates: true,
       });
     }
+
+    await tx.notificationDeliveryLog.create({
+      data: {
+        institutionId,
+        channel: "IN_APP",
+        purpose: isEmergency ? "EMERGENCY_ALERT" : "CIRCULAR_BROADCAST",
+        recipientMasked: `${users.length} portal user(s)`,
+        providerName: "PORTAL_INBOX",
+        status: users.length > 0 ? "SENT" : "DISABLED",
+      },
+    });
 
     return notification;
   });

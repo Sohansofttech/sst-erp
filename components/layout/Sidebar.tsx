@@ -26,6 +26,8 @@ import {
   MessageSquare,
   X,
   LogOut,
+  ClipboardList,
+  Bell,
 } from "lucide-react";
 
 interface SidebarProps {
@@ -36,6 +38,7 @@ interface SidebarProps {
   userFullName?: string;
   userEmail?: string;
   institutionName?: string;
+  institutionType?: string | null;
   institutionLogo?: string | null;
   userAvatarUrl?: string | null;
 }
@@ -47,6 +50,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   userFullName,
   userEmail,
   institutionName: propInstitutionName,
+  institutionType,
   institutionLogo,
   userAvatarUrl,
 }) => {
@@ -86,12 +90,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { label: "Academic History", href: "/student/academic-history", icon: GraduationCap },
     { label: "Timetable", href: "/student/timetable", icon: Calendar },
     { label: "Attendance & In/Out", href: "/student/attendance", icon: CheckCircle2 },
-    { label: "Internal Assessment", href: "/student/assessments", icon: FileSpreadsheet },
+    { label: "Internal Assessment", href: "/student/assessments", icon: FileSpreadsheet, collegeOnly: true },
     { label: "Examinations & Results", href: "/student/examinations", icon: Award },
     { label: "Fees & Receipts", href: "/student/fees", icon: CreditCard },
     { label: "LMS & Assignments", href: "/student/lms", icon: BookOpen },
+    { label: "Library", href: "/student/library", icon: BookOpen },
+    { label: "Certificates & Downloads", href: "/student/certificates", icon: FileText },
     { label: "Campus Services", href: "/student/campus-services", icon: Building2 },
-    { label: "Mentoring & Log Book", href: "/student/mentoring", icon: Users2 },
+    { label: "Mentoring & Log Book", href: "/student/mentoring", icon: Users2, collegeOnly: true },
     { label: "Feedback & Inquiries", href: "/student/feedback", icon: MessageSquare },
   ];
 
@@ -99,7 +105,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { label: "Dashboard", href: "/parent/dashboard", icon: LayoutDashboard },
     { label: "Child Attendance", href: "/parent/attendance", icon: CheckCircle2 },
     { label: "Timetable & Schedule", href: "/parent/timetable", icon: Calendar },
+    { label: "Homework & Assignments", href: "/parent/homework", icon: ClipboardList },
+    { label: "Study Materials", href: "/parent/study-materials", icon: BookOpen },
+    { label: "Exam Schedule", href: "/parent/examinations", icon: CalendarDays },
     { label: "Exam Results", href: "/parent/results", icon: Award },
+    { label: "Notices & PTM", href: "/parent/notices", icon: Bell },
     { label: "Fees & Invoices", href: "/parent/fees", icon: CreditCard },
     { label: "Faculty Mentoring", href: "/parent/mentoring", icon: Users2 },
     { label: "Requests & Inquiries", href: "/parent/requests", icon: MessageSquare },
@@ -135,9 +145,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ? securityNavItems
         : studentNavItems;
 
+  const isSchoolMode = String(institutionType || "").toUpperCase() === "SCHOOL";
+
   // Examinations & Results is strictly restricted to Student accounts (hidden from Parents)
-  const displayNavItems = navItems.filter((item) => {
+  // College-only modules (Internal Assessment / Mentoring & Log Book) are hidden for SCHOOL institutions
+  const displayNavItems = navItems.filter((item: any) => {
     if (isParent && item.href === "/student/examinations") {
+      return false;
+    }
+    if (isSchoolMode && item.collegeOnly) {
       return false;
     }
     return true;

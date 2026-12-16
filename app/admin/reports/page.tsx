@@ -6,10 +6,13 @@ import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertCircle,
   BarChart3,
+  BookOpen,
   CheckCircle2,
   Download,
   FileSpreadsheet,
+  GraduationCap,
   LoaderCircle,
+  Printer,
   RefreshCw,
   TrendingUp,
 } from "lucide-react";
@@ -31,8 +34,94 @@ import { useAdminPermissions, useAdminRole } from "@/components/layout/AdminLayo
 import { ALL_DIVISIONS_ID, useDivision } from "@/lib/division-store";
 import { useInstitution } from "@/lib/store";
 import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
+import { assertReportExportAuthorized, buildSafeCsv } from "@/lib/security/export-guard";
 
-type ReportTab = "finance" | "daily" | "expenses";
+type ReportTab = "finance" | "daily" | "expenses" | "library" | "academics";
+
+interface AcademicExecutiveReportData {
+  totalExams: number;
+  publishedExams: number;
+  totalResults: number;
+  passedResults: number;
+  overallPassRate: number;
+  executiveAnalytics?: {
+    thresholds: { minAttendancePct: number; minPassPct: number };
+    kpis: {
+      activeStudents: number;
+      atRiskStudentsCount: number;
+      criticalRiskCount: number;
+      overdueFeeStudentsCount: number;
+      libraryOverdueCount: number;
+      inventoryLowStockCount: number;
+      transportComplianceAlertsCount: number;
+      openWelfareIncidentsCount: number;
+    };
+    atRiskStudents: Array<{
+      studentId: string;
+      fullName: string;
+      rollNumber: string | null;
+      className: string | null;
+      sectionName: string | null;
+      attendancePct: number | null;
+      avgExamPct: number | null;
+      overdueFeeAmount: number;
+      openWelfareAlerts: number;
+      riskReasons: string[];
+      riskLevel: "CRITICAL" | "HIGH" | "WATCH";
+    }>;
+  } | null;
+}
+
+interface LibraryReportData {
+  inventory: {
+    totalTitles: number;
+    totalCopies: number;
+    availableCopies: number;
+    circulatingCopies: number;
+    lostCopies?: number;
+    damagedCopies?: number;
+  };
+  circulation: {
+    totalTransactions: number;
+    activeIssuesCount: number;
+    returnedCount: number;
+    overdueCount: number;
+    lostCount?: number;
+    damagedCount?: number;
+    totalFinesCollected: number;
+    pendingEstimatedFines?: number;
+    activeReservationsCount?: number;
+  };
+  overdueIssues?: Array<{
+    id: string;
+    bookTitle: string;
+    accessionNumber?: string | null;
+    borrowerName: string;
+    borrowerRole: string;
+    borrowerIdentifier?: string;
+    dueDate: string;
+    daysOverdue?: number;
+    estimatedFine?: number;
+  }>;
+  categoryBreakdown?: Array<{
+    category: string;
+    titles: number;
+    totalCopies: number;
+    availableCopies: number;
+  }>;
+  recentTransactions: Array<{
+    id: string;
+    bookTitle: string;
+    accessionNumber?: string | null;
+    borrowerName: string;
+    borrowerRole: string;
+    issueDate: string;
+    dueDate: string;
+    status: string;
+    fineAmount: number;
+    estimatedFine?: number;
+  }>;
+}
 
 interface FinanceReportData {
   summary: {
@@ -96,28 +185,40 @@ function currency(value: number | string | null | undefined) {
 function ReportTypeSync({
   canFinance,
   canExpense,
+  canLibrary,
+  canAcademic,
   onSelect,
 }: {
   canFinance: boolean;
   canExpense: boolean;
+  canLibrary: boolean;
+  canAcademic: boolean;
   onSelect: (tab: ReportTab) => void;
 }) {
   const searchParams = useSearchParams();
   const typeParam = (searchParams.get("type") || "").toLowerCase();
 
   useEffect(() => {
-    if (typeParam === "daily" && canFinance) {
+    if ((typeParam === "academics" || typeParam === "executive") && canAcademic) {
+      onSelect("academics");
+    } else if (typeParam === "library" && canLibrary) {
+      onSelect("library");
+    } else if (typeParam === "daily" && canFinance) {
       onSelect("daily");
     } else if (typeParam === "expenses" && canExpense) {
       onSelect("expenses");
     } else if (typeParam === "finance" && canFinance) {
       onSelect("finance");
+    } else if (!canFinance && !canExpense && !canLibrary && canAcademic) {
+      onSelect("academics");
+    } else if (!canFinance && !canExpense && canLibrary) {
+      onSelect("library");
     } else if (!canFinance && canExpense) {
       onSelect("expenses");
     } else if (canFinance) {
       onSelect("finance");
     }
-  }, [typeParam, canFinance, canExpense, onSelect]);
+  }, [typeParam, canFinance, canExpense, canLibrary, canAcademic, onSelect]);
 
   return null;
 }
@@ -131,9 +232,11 @@ export default function AdminReportsPage() {
 
   const canFinance = hasPermission(permissions, PERMISSIONS.REPORTS_FINANCE, role);
   const canExpense = hasPermission(permissions, PERMISSIONS.EXPENSE_REPORT, role);
+  const canLibrary = hasPermission(permissions, PERMISSIONS.LIBRARY_READ, role);
+  const canAcademic = hasPermission(permissions, PERMISSIONS.REPORTS_ACADEMIC, role);
 
   const [reportTab, setReportTab] = useState<ReportTab>(
-    canFinance ? "finance" : "expenses",
+    canFinance ? "finance" : canExpense ? "expenses" : canLibrary ? "library" : "academics",
   );
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -143,6 +246,8 @@ export default function AdminReportsPage() {
   const [error, setError] = useState("");
   const [financeReport, setFinanceReport] = useState<FinanceReportData | null>(null);
   const [expenseReport, setExpenseReport] = useState<ExpenseReportData | null>(null);
+  const [libraryReport, setLibraryReport] = useState<LibraryReportData | null>(null);
+  const [academicReport, setAcademicReport] = useState<AcademicExecutiveReportData | null>(null);
   const [invoiceCardFilter, setInvoiceCardFilter] = useState<"ALL" | "PAID" | "OUTSTANDING" | "OVERDUE">("ALL");
   const [selectedInvoice, setSelectedInvoice] = useState<FinanceReportData["invoices"][number] | null>(null);
   const reportAbortRef = useRef<AbortController | null>(null);
@@ -181,6 +286,8 @@ export default function AdminReportsPage() {
   const fetchReport = useCallback(async () => {
     if ((reportTab === "finance" || reportTab === "daily") && !canFinance) return;
     if (reportTab === "expenses" && !canExpense) return;
+    if (reportTab === "library" && !canLibrary) return;
+    if (reportTab === "academics" && !canAcademic) return;
 
     reportAbortRef.current?.abort();
     const controller = new AbortController();
@@ -200,6 +307,33 @@ export default function AdminReportsPage() {
           throw new Error(json?.error || "Unable to load financial report.");
         }
         setFinanceReport(json.data);
+      } else if (reportTab === "library") {
+        const params = new URLSearchParams({ type: "library" });
+        if (activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID) {
+          params.set("divisionId", activeDivisionId);
+        }
+        if (startDate) params.set("startDate", startDate);
+        if (endDate) params.set("endDate", endDate);
+        const res = await fetch(`/api/admin/reports?${params.toString()}`);
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          throw new Error(json.error || "Unable to load library circulation report.");
+        }
+        setLibraryReport(json.data);
+      } else if (reportTab === "academics") {
+        const params = new URLSearchParams({ type: "academics" });
+        if (activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID) {
+          params.set("divisionId", activeDivisionId);
+        }
+        if (activeAcademicYearId) {
+          params.set("academicYearId", activeAcademicYearId);
+        }
+        const res = await fetch(`/api/admin/reports?${params.toString()}`);
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          throw new Error(json.error || "Unable to load academic executive report.");
+        }
+        setAcademicReport(json.data);
       } else {
         const params = new URLSearchParams();
         if (startDate) params.set("dateFrom", startDate);
@@ -224,7 +358,7 @@ export default function AdminReportsPage() {
         setLoading(false);
       }
     }
-  }, [reportTab, canFinance, canExpense, buildFinanceQueryParams, startDate, endDate]);
+  }, [reportTab, canFinance, canExpense, canLibrary, canAcademic, activeDivisionId, activeAcademicYearId, buildFinanceQueryParams, startDate, endDate]);
 
   useEffect(() => {
     void fetchReport();
@@ -259,6 +393,12 @@ export default function AdminReportsPage() {
 
   const exportFinanceCsv = async () => {
     if (!financeReport) return;
+    try {
+      assertReportExportAuthorized(permissions, role, "finance");
+    } catch (err: any) {
+      setError(err?.message || "Export forbidden.");
+      return;
+    }
     setExportingCsv(true);
     try {
       let invoicesToExport = financeReport.invoices;
@@ -294,18 +434,12 @@ export default function AdminReportsPage() {
         inv.status,
         new Date(inv.dueDate).toISOString().slice(0, 10),
       ]);
-      const csv = [headers, ...rows]
-        .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(","))
-        .join("\n");
-      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `financial-report-${new Date().toISOString().slice(0, 10)}.csv`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      triggerGuardedCsvExport(
+        "finance",
+        `financial-report-${new Date().toISOString().slice(0, 10)}.csv`,
+        headers,
+        rows
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Unable to export financial report.");
     } finally {
@@ -313,15 +447,128 @@ export default function AdminReportsPage() {
     }
   };
 
-  if (!canFinance && !canExpense) {
+  const triggerGuardedCsvExport = (
+    kind: "finance" | "expenses" | "library" | "academics",
+    filename: string,
+    headers: string[],
+    rows: unknown[][]
+  ) => {
+    try {
+      assertReportExportAuthorized(permissions, role, kind);
+    } catch (err: any) {
+      setError(err?.message || "Export forbidden.");
+      return;
+    }
+    const csv = buildSafeCsv(headers, rows);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  if (!canFinance && !canExpense && !canLibrary && !canAcademic) {
     return (
       <Card className="border-red-200">
         <CardContent className="p-6 text-sm text-red-700" role="alert">
-          You do not have permission to view financial or expense reports.
+          You do not have permission to view institutional reports.
         </CardContent>
       </Card>
     );
   }
+
+  const exportLibraryCsv = () => {
+    if (!libraryReport) return;
+    const headers = [
+      "Book Title",
+      "Accession #",
+      "Borrower",
+      "Role",
+      "Issue Date",
+      "Due Date",
+      "Status",
+      "Fine (INR)",
+    ];
+    const rows = (libraryReport.recentTransactions || []).map((t) => [
+      t.bookTitle,
+      t.accessionNumber || "",
+      t.borrowerName,
+      t.borrowerRole,
+      new Date(t.issueDate).toISOString().slice(0, 10),
+      new Date(t.dueDate).toISOString().slice(0, 10),
+      t.status,
+      Number(t.estimatedFine ?? t.fineAmount ?? 0).toFixed(2),
+    ]);
+    triggerGuardedCsvExport(
+      "library",
+      `library-circulation-report-${new Date().toISOString().slice(0, 10)}.csv`,
+      headers,
+      rows
+    );
+  };
+
+  const exportExpensesCsv = () => {
+    if (!expenseReport) return;
+    const headers = ["Bucket", "Category / Month / Vendor", "Total (INR)"];
+    const rows: unknown[][] = [
+      ...(expenseReport.byCategory || []).map((c) => ["Category", c.name, c.total]),
+      ...(expenseReport.monthly || []).map((m) => ["Monthly", m.month, m.total]),
+      ...(expenseReport.byVendor || []).map((v) => ["Vendor", v.name, v.total]),
+    ];
+    triggerGuardedCsvExport(
+      "expenses",
+      `expense-report-${new Date().toISOString().slice(0, 10)}.csv`,
+      headers,
+      rows
+    );
+  };
+
+  const exportAcademicsCsv = () => {
+    if (!academicReport?.executiveAnalytics) return;
+    const headers = [
+      "Student Name",
+      "Roll Number",
+      "Class",
+      "Section",
+      "Attendance %",
+      "Avg Exam %",
+      "Overdue Fee (INR)",
+      "Welfare Alerts",
+      "Risk Level",
+      "Reasons",
+    ];
+    const rows = (academicReport.executiveAnalytics.atRiskStudents || []).map((s) => [
+      s.fullName,
+      s.rollNumber || "",
+      s.className || "",
+      s.sectionName || "",
+      s.attendancePct ?? "",
+      s.avgExamPct ?? "",
+      s.overdueFeeAmount.toFixed(2),
+      s.openWelfareAlerts,
+      s.riskLevel,
+      s.riskReasons.join("; "),
+    ]);
+    triggerGuardedCsvExport(
+      "academics",
+      `executive-at-risk-report-${new Date().toISOString().slice(0, 10)}.csv`,
+      headers,
+      rows
+    );
+  };
+
+  const handleGuardedPrintPdf = () => {
+    try {
+      assertReportExportAuthorized(permissions, role, reportTab);
+      window.print();
+    } catch (err: any) {
+      setError(err?.message || "PDF/Print export forbidden for this report.");
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -329,6 +576,8 @@ export default function AdminReportsPage() {
         <ReportTypeSync
           canFinance={canFinance}
           canExpense={canExpense}
+          canLibrary={canLibrary}
+          canAcademic={canAcademic}
           onSelect={setReportTab}
         />
       </Suspense>
@@ -340,10 +589,18 @@ export default function AdminReportsPage() {
               ? "Financial Reports"
               : reportTab === "daily"
                 ? "Daily Collection Report"
-                : "Expense Reports"}
+                : reportTab === "library"
+                  ? "Library Circulation & Overdue Reports"
+                  : reportTab === "academics"
+                    ? "Executive & Academic At-Risk Reports"
+                    : "Expense Reports"}
           </h1>
           <p className="text-sm text-[#64748B] mt-1">
-            Institution-scoped fee collection, invoice realization, and expenditure analytics
+            {reportTab === "library"
+              ? "Institution-scoped inventory, circulation activity, overdue loans, and fine analytics"
+              : reportTab === "academics"
+                ? "Principal/VP academic pass-rate, attendance thresholds, and multi-factor student at-risk watchlist"
+                : "Institution-scoped fee collection, invoice realization, and expenditure analytics"}
             {activeAcademicYear?.name ? ` • AY ${activeAcademicYear.name}` : ""}.
           </p>
         </div>
@@ -361,6 +618,28 @@ export default function AdminReportsPage() {
               {exportingCsv ? "Exporting..." : "Export CSV"}
             </Button>
           )}
+          {reportTab === "library" && libraryReport && (
+            <Button type="button" variant="outline" size="sm" onClick={exportLibraryCsv}>
+              <Download className="w-4 h-4" />
+              Export CSV
+            </Button>
+          )}
+          {reportTab === "expenses" && expenseReport && (
+            <Button type="button" variant="outline" size="sm" onClick={exportExpensesCsv}>
+              <Download className="w-4 h-4" />
+              Export CSV
+            </Button>
+          )}
+          {reportTab === "academics" && academicReport?.executiveAnalytics && (
+            <Button type="button" variant="outline" size="sm" onClick={exportAcademicsCsv}>
+              <Download className="w-4 h-4" />
+              Export At-Risk CSV
+            </Button>
+          )}
+          <Button type="button" variant="outline" size="sm" onClick={handleGuardedPrintPdf}>
+            <Printer className="w-4 h-4" />
+            Print / PDF
+          </Button>
           <Button type="button" variant="outline" size="sm" onClick={() => void fetchReport()}>
             <RefreshCw className="w-4 h-4" />
             Refresh
@@ -413,6 +692,34 @@ export default function AdminReportsPage() {
             >
               <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
               <span>Expense Reports</span>
+            </button>
+          )}
+          {canLibrary && (
+            <button
+              type="button"
+              onClick={() => handleTabChange("library")}
+              className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                reportTab === "library"
+                  ? "bg-[#123B5A] text-white shadow-xs"
+                  : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5 shrink-0" />
+              <span>Library Circulation</span>
+            </button>
+          )}
+          {canAcademic && (
+            <button
+              type="button"
+              onClick={() => handleTabChange("academics")}
+              className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                reportTab === "academics"
+                  ? "bg-[#123B5A] text-white shadow-xs"
+                  : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
+              }`}
+            >
+              <GraduationCap className="w-3.5 h-3.5 shrink-0" />
+              <span>Executive & At-Risk</span>
             </button>
           )}
         </div>
@@ -872,6 +1179,295 @@ export default function AdminReportsPage() {
               </CardContent>
             </Card>
           </div>
+        </div>
+      ) : reportTab === "library" && libraryReport ? (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+            <Card className="border-[#E2E8F0]">
+              <CardContent className="p-4">
+                <p className="text-xs font-semibold text-[#64748B] uppercase">Total Titles / Copies</p>
+                <p className="text-xl font-bold text-[#123B5A] mt-1">
+                  {libraryReport.inventory.totalTitles} / {libraryReport.inventory.totalCopies}
+                </p>
+                <p className="text-[11px] text-[#64748B] mt-0.5">
+                  {libraryReport.inventory.availableCopies} available
+                </p>
+              </CardContent>
+            </Card>
+            <Card className="border-[#E2E8F0]">
+              <CardContent className="p-4">
+                <p className="text-xs font-semibold text-[#64748B] uppercase">Active Circulation</p>
+                <p className="text-xl font-bold text-[#123B5A] mt-1">
+                  {libraryReport.circulation.activeIssuesCount}
+                </p>
+                <p className="text-[11px] text-[#64748B] mt-0.5">
+                  {libraryReport.circulation.returnedCount} returned
+                </p>
+              </CardContent>
+            </Card>
+            <Card className="border-[#E2E8F0]">
+              <CardContent className="p-4">
+                <p className="text-xs font-semibold text-[#64748B] uppercase">Overdue Loans</p>
+                <p className="text-xl font-bold text-[#DC2626] mt-1">
+                  {libraryReport.circulation.overdueCount}
+                </p>
+                <p className="text-[11px] text-[#64748B] mt-0.5">
+                  Est. {currency(libraryReport.circulation.pendingEstimatedFines)}
+                </p>
+              </CardContent>
+            </Card>
+            <Card className="border-[#E2E8F0]">
+              <CardContent className="p-4">
+                <p className="text-xs font-semibold text-[#64748B] uppercase">Fines Collected</p>
+                <p className="text-xl font-bold text-[#16A34A] mt-1">
+                  {currency(libraryReport.circulation.totalFinesCollected)}
+                </p>
+                <p className="text-[11px] text-[#64748B] mt-0.5">
+                  {libraryReport.circulation.activeReservationsCount ?? 0} active holds
+                </p>
+              </CardContent>
+            </Card>
+            <Card className="border-[#E2E8F0]">
+              <CardContent className="p-4">
+                <p className="text-xs font-semibold text-[#64748B] uppercase">Lost / Damaged</p>
+                <p className="text-xl font-bold text-[#D97706] mt-1">
+                  {(libraryReport.inventory.lostCopies ?? 0) + (libraryReport.inventory.damagedCopies ?? 0)}
+                </p>
+                <p className="text-[11px] text-[#64748B] mt-0.5">
+                  {libraryReport.inventory.lostCopies ?? 0} lost • {libraryReport.inventory.damagedCopies ?? 0} damaged
+                </p>
+              </CardContent>
+            </Card>
+          </div>
+
+          <Card className="border-[#E2E8F0]">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-bold text-[#123B5A]">
+                Overdue Loans ({libraryReport.overdueIssues?.length ?? 0})
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Book Title</TableHead>
+                      <TableHead>Accession #</TableHead>
+                      <TableHead>Borrower</TableHead>
+                      <TableHead>Due Date</TableHead>
+                      <TableHead className="text-right">Days Overdue</TableHead>
+                      <TableHead className="text-right">Est. Fine</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {!libraryReport.overdueIssues || libraryReport.overdueIssues.length === 0 ? (
+                      <TableEmpty colSpan={6} message="No overdue library loans right now." />
+                    ) : (
+                      libraryReport.overdueIssues.map((o) => (
+                        <TableRow key={o.id}>
+                          <TableCell className="text-xs font-medium">{o.bookTitle}</TableCell>
+                          <TableCell className="text-xs font-mono">{o.accessionNumber || "—"}</TableCell>
+                          <TableCell className="text-xs">
+                            {o.borrowerName} ({o.borrowerRole})
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            {new Date(o.dueDate).toLocaleDateString("en-IN")}
+                          </TableCell>
+                          <TableCell className="text-right text-xs font-semibold text-[#DC2626]">
+                            {o.daysOverdue ?? 0}d
+                          </TableCell>
+                          <TableCell className="text-right text-xs font-semibold">
+                            {currency(o.estimatedFine)}
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card className="border-[#E2E8F0]">
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-bold text-[#123B5A]">
+                Recent Circulation Transactions ({libraryReport.recentTransactions.length})
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Book</TableHead>
+                      <TableHead>Accession #</TableHead>
+                      <TableHead>Borrower</TableHead>
+                      <TableHead>Issued</TableHead>
+                      <TableHead>Due</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead className="text-right">Fine</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {libraryReport.recentTransactions.length === 0 ? (
+                      <TableEmpty colSpan={7} message="No circulation records found." />
+                    ) : (
+                      libraryReport.recentTransactions.map((t) => (
+                        <TableRow key={t.id}>
+                          <TableCell className="text-xs font-medium">{t.bookTitle}</TableCell>
+                          <TableCell className="text-xs font-mono">{t.accessionNumber || "—"}</TableCell>
+                          <TableCell className="text-xs">
+                            {t.borrowerName} ({t.borrowerRole})
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            {new Date(t.issueDate).toLocaleDateString("en-IN")}
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            {new Date(t.dueDate).toLocaleDateString("en-IN")}
+                          </TableCell>
+                          <TableCell>
+                            <Badge
+                              variant={
+                                t.status === "RETURNED"
+                                  ? "success"
+                                  : t.status === "OVERDUE" || t.status === "LOST" || t.status === "DAMAGED"
+                                    ? "destructive"
+                                    : "info"
+                              }
+                            >
+                              {t.status}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-right text-xs font-semibold">
+                            {currency(t.estimatedFine ?? t.fineAmount)}
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      ) : reportTab === "academics" && academicReport ? (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-xs text-[#64748B]">Overall Exam Pass Rate</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="text-2xl font-extrabold text-[#123B5A]">{academicReport.overallPassRate}%</p>
+                <p className="text-xs text-[#64748B] mt-1">
+                  {academicReport.passedResults} / {academicReport.totalResults} passed
+                </p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-xs text-[#64748B]">Published Exams</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="text-2xl font-extrabold text-[#1E293B]">
+                  {academicReport.publishedExams} / {academicReport.totalExams}
+                </p>
+                <p className="text-xs text-[#64748B] mt-1">Scheduled assessments</p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-xs text-[#64748B]">At-Risk Students</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="text-2xl font-extrabold text-amber-600">
+                  {academicReport.executiveAnalytics?.kpis.atRiskStudentsCount ?? 0}
+                </p>
+                <p className="text-xs text-red-600 mt-1 font-semibold">
+                  {academicReport.executiveAnalytics?.kpis.criticalRiskCount ?? 0} Critical risk
+                </p>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="text-xs text-[#64748B]">Open Welfare / Fee Overdue</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="text-2xl font-extrabold text-[#123B5A]">
+                  {academicReport.executiveAnalytics?.kpis.openWelfareIncidentsCount ?? 0}
+                </p>
+                <p className="text-xs text-[#64748B] mt-1">
+                  {academicReport.executiveAnalytics?.kpis.overdueFeeStudentsCount ?? 0} overdue fee accounts
+                </p>
+              </CardContent>
+            </Card>
+          </div>
+
+          <Card>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-sm font-bold text-[#123B5A]">
+                At-Risk Student Indicator Watchlist ({academicReport.executiveAnalytics?.atRiskStudents.length ?? 0})
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <div className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Student</TableHead>
+                      <TableHead>Class / Section</TableHead>
+                      <TableHead>Attendance %</TableHead>
+                      <TableHead>Avg Exam %</TableHead>
+                      <TableHead>Overdue Fee</TableHead>
+                      <TableHead>Risk Level</TableHead>
+                      <TableHead>Indicators</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {!academicReport.executiveAnalytics?.atRiskStudents.length ? (
+                      <TableEmpty colSpan={7} message="No at-risk students flagged under active policy thresholds." />
+                    ) : (
+                      academicReport.executiveAnalytics.atRiskStudents.map((s) => (
+                        <TableRow key={s.studentId}>
+                          <TableCell className="text-xs font-medium">
+                            {s.fullName} {s.rollNumber ? `(${s.rollNumber})` : ""}
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            {s.className ? `${s.className}-${s.sectionName || "A"}` : "—"}
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            {s.attendancePct !== null ? `${s.attendancePct}%` : "N/A"}
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            {s.avgExamPct !== null ? `${s.avgExamPct}%` : "N/A"}
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            {s.overdueFeeAmount > 0 ? currency(s.overdueFeeAmount) : "—"}
+                          </TableCell>
+                          <TableCell>
+                            <Badge
+                              variant={
+                                s.riskLevel === "CRITICAL"
+                                  ? "destructive"
+                                  : s.riskLevel === "HIGH"
+                                    ? "warning"
+                                    : "info"
+                              }
+                            >
+                              {s.riskLevel}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="text-xs text-[#475569]">
+                            {s.riskReasons.join(" · ")}
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            </CardContent>
+          </Card>
         </div>
       ) : null}
 

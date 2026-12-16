@@ -222,16 +222,22 @@ export default function StudentLmsPage() {
                   </div>
                 </div>
 
-                <a
-                  href={m.fileUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="shrink-0 self-start sm:self-center"
-                >
-                  <Button variant="outline" size="sm" icon={<ExternalLink className="w-3.5 h-3.5" />}>
-                    Download
-                  </Button>
-                </a>
+                {m.allowDownload === false ? (
+                  <Badge variant="neutral" size="sm" className="shrink-0 self-start sm:self-center">
+                    View Only (Downloads Disabled)
+                  </Badge>
+                ) : (
+                  <a
+                    href={m.fileUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="shrink-0 self-start sm:self-center"
+                  >
+                    <Button variant="outline" size="sm" icon={<ExternalLink className="w-3.5 h-3.5" />}>
+                      Download
+                    </Button>
+                  </a>
+                )}
               </div>
             ))}
           </div>
@@ -276,9 +282,9 @@ export default function StudentLmsPage() {
                       <Badge variant={hasSubmitted ? "success" : "warning"}>
                         {hasSubmitted ? a.submission.status : "Pending Submission"}
                       </Badge>
-                      {!hasSubmitted && (
+                      {(!hasSubmitted || a.allowResubmission) && (
                         <Button
-                          variant="primary"
+                          variant={hasSubmitted ? "outline" : "primary"}
                           size="sm"
                           onClick={() => {
                             setSelectedAssignment(a);
@@ -287,7 +293,7 @@ export default function StudentLmsPage() {
                           }}
                           icon={<Upload className="w-3.5 h-3.5" />}
                         >
-                          Submit
+                          {hasSubmitted ? "Resubmit" : "Submit"}
                         </Button>
                       )}
                     </div>

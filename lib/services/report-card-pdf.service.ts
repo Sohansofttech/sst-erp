@@ -238,12 +238,15 @@ export async function renderReportCardPdf(params: {
     .fontSize(9)
     .fillColor("#FFFFFF")
     .text("GRAND TOTAL", left + 8, y + 8, { width: 140 })
+  const rankText = reportCard.totals.rank
+    ? `   |   Rank: #${reportCard.totals.rank}/${reportCard.totals.sectionSize}`
+    : ""
   doc
     .font("Helvetica-Bold")
     .fontSize(9.5)
     .fillColor(accentAmber)
     .text(
-      `${reportCard.totals.obtainedMarks} / ${reportCard.totals.maxMarks} (${reportCard.totals.percentage}%)   |   Grade: ${reportCard.totals.overallGrade}   |   SGPA: ${reportCard.totals.sgpa.toFixed(2)}   |   Rank: ${reportCard.totals.rank ? `#${reportCard.totals.rank}/${reportCard.totals.sectionSize}` : "—"}   |   Result: ${reportCard.totals.resultStatus}`,
+      `${reportCard.totals.obtainedMarks} / ${reportCard.totals.maxMarks} (${reportCard.totals.percentage}%)   |   Grade: ${reportCard.totals.overallGrade}   |   SGPA: ${reportCard.totals.sgpa.toFixed(2)}${rankText}   |   Result: ${reportCard.totals.resultStatus}`,
       left + 115,
       y + 8,
       { width: pageWidth - 123, align: "right" }

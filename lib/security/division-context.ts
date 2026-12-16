@@ -35,6 +35,8 @@ export interface DivisionContextOptions extends AdminContextOptions {
   allowUnscoped?: boolean;
   /** If true, an Accountant with no explicit division memberships retains institution-wide access */
   allowInstitutionWideAccountant?: boolean;
+  /** If true, a departmental user with no explicit division memberships retains institution-wide access */
+  allowInstitutionWideDepartmental?: boolean;
 }
 
 export interface ExtractedDivisionSelection {
@@ -229,7 +231,13 @@ export async function resolveDivisionContext(
   const permittedIds = validMemberships.map((m) => m.divisionId);
 
   if (permittedIds.length === 0) {
-    if (options?.allowInstitutionWideAccountant && roleUpper === "ACCOUNTANT") {
+    const isUnrestrictedSchoolExecutive =
+      roleUpper === "PRINCIPAL" || roleUpper === "VICE_PRINCIPAL";
+    const isUnrestrictedAccountant =
+      Boolean(options?.allowInstitutionWideAccountant) && roleUpper === "ACCOUNTANT";
+    const isUnrestrictedDepartmental = Boolean(options?.allowInstitutionWideDepartmental);
+
+    if (isUnrestrictedSchoolExecutive || isUnrestrictedAccountant || isUnrestrictedDepartmental) {
       if (targetDivisionId) {
         const targetDiv = await db.institutionDivision.findUnique({
           where: { id: targetDivisionId },
@@ -244,10 +252,32 @@ export async function resolveDivisionContext(
           activeDivisionCode: targetDiv.code,
           activeDivisionName: targetDiv.name,
           activeDivisionType: targetDiv.type,
-          isInstitutionWideAdmin: false,
+          isInstitutionWideAdmin: isUnrestrictedSchoolExecutive,
           permittedDivisionIds: [targetDiv.id],
         };
       }
+
+      if (isUnrestrictedSchoolExecutive) {
+        const allDivisions =
+          typeof db.institutionDivision?.findMany === "function"
+            ? await db.institutionDivision.findMany({
+                where: { institutionId, status: "ACTIVE" },
+                select: { id: true, code: true, name: true, type: true, isDefault: true },
+                orderBy: [{ isDefault: "desc" }, { createdAt: "asc" }],
+              })
+            : [];
+        const activeDivision = allDivisions.find((d) => d.isDefault) || allDivisions[0];
+        return {
+          ...adminContext,
+          activeDivisionId: options?.allowUnscoped ? undefined : activeDivision?.id,
+          activeDivisionCode: options?.allowUnscoped ? undefined : activeDivision?.code,
+          activeDivisionName: options?.allowUnscoped ? undefined : activeDivision?.name,
+          activeDivisionType: options?.allowUnscoped ? undefined : activeDivision?.type,
+          isInstitutionWideAdmin: true,
+          permittedDivisionIds: allDivisions.map((d) => d.id),
+        };
+      }
+
       return {
         ...adminContext,
         activeDivisionId: undefined,

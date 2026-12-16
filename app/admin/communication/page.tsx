@@ -21,8 +21,12 @@ import {
 } from "@/components/ui/table";
 import { Modal } from "@/components/ui/modal";
 import {
-  Send,
   Bell,
+  Calendar,
+  MailCheck,
+  MessageSquare,
+  Plus,
+  Send,
   Users,
   Search,
   CheckCircle2,
@@ -34,6 +38,10 @@ import {
   Trash2,
 } from "lucide-react";
 import { EmailDispatchModal } from "@/components/admin/EmailDispatchModal";
+import {
+  ParentTeacherMeetingsPanel,
+  DeliveryLogsPanel,
+} from "@/components/admin/CommunicationOperationsTabs";
 
 const CATEGORIES = [
   "ALL",
@@ -45,7 +53,9 @@ const CATEGORIES = [
 ] as const;
 
 export default function CommunicationPage() {
+  const [activeTab, setActiveTab] = useState<"notices" | "ptm" | "logs">("notices");
   const [notifications, setNotifications] = useState<any[]>([]);
+  const [deliveryLogs, setDeliveryLogs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<{
@@ -64,6 +74,8 @@ export default function CommunicationPage() {
   const [message, setMessage] = useState("");
   const [category, setCategory] = useState("ACADEMIC");
   const [targetRole, setTargetRole] = useState("ALL");
+  const [isEmergency, setIsEmergency] = useState(false);
+  const [requiresAcknowledgement, setRequiresAcknowledgement] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [selectedNotice, setSelectedNotice] = useState<any | null>(null);
   const [editTitle, setEditTitle] = useState("");
@@ -82,7 +94,7 @@ export default function CommunicationPage() {
     try {
       setLoading(true);
       setFetchError(null);
-      const res = await fetch("/api/admin/communication", {
+      const res = await fetch("/api/admin/communication?includeLogs=true", {
         credentials: "include",
         signal: controller.signal,
       });
@@ -91,6 +103,9 @@ export default function CommunicationPage() {
         throw new Error(json?.error || `Failed to load communication records (HTTP ${res.status}).`);
       }
       setNotifications(json.data);
+      if (Array.isArray(json.deliveryLogs)) {
+        setDeliveryLogs(json.deliveryLogs);
+      }
     } catch (err: any) {
       if (err?.name === "AbortError") return;
       console.warn("Failed to load notifications:", err);
@@ -130,6 +145,8 @@ export default function CommunicationPage() {
           message: message.trim(),
           category,
           targetRole,
+          isEmergency: isEmergency || category === "EMERGENCY",
+          requiresAcknowledgement: requiresAcknowledgement || isEmergency || category === "EMERGENCY",
         }),
       });
       const data = await res.json().catch(() => null);
@@ -428,6 +445,49 @@ export default function CommunicationPage() {
         />
       </div>
 
+      {/* Tabs */}
+      <div className="flex border-b border-[#CBD5E1] gap-1 overflow-x-auto pb-px">
+        <button
+          onClick={() => setActiveTab("notices")}
+          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-bold rounded-t-lg transition-colors cursor-pointer shrink-0 ${
+            activeTab === "notices"
+              ? "bg-white border-t-2 border-t-[#F5A000] border-x border-[#CBD5E1] text-[#F5A000] shadow-xs"
+              : "text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9]"
+          }`}
+        >
+          <Bell className="w-4 h-4" />
+          <span>Circulars &amp; Emergency Alerts</span>
+        </button>
+        <button
+          onClick={() => setActiveTab("ptm")}
+          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-bold rounded-t-lg transition-colors cursor-pointer shrink-0 ${
+            activeTab === "ptm"
+              ? "bg-white border-t-2 border-t-[#F5A000] border-x border-[#CBD5E1] text-[#F5A000] shadow-xs"
+              : "text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9]"
+          }`}
+        >
+          <Calendar className="w-4 h-4" />
+          <span>Parent-Teacher Meetings (PTM)</span>
+        </button>
+        <button
+          onClick={() => setActiveTab("logs")}
+          className={`flex items-center gap-2 px-4 py-2.5 text-xs font-bold rounded-t-lg transition-colors cursor-pointer shrink-0 ${
+            activeTab === "logs"
+              ? "bg-white border-t-2 border-t-[#F5A000] border-x border-[#CBD5E1] text-[#F5A000] shadow-xs"
+              : "text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9]"
+          }`}
+        >
+          <MailCheck className="w-4 h-4" />
+          <span>Delivery &amp; Read Tracking ({deliveryLogs.length})</span>
+        </button>
+      </div>
+
+      {activeTab === "ptm" && <ParentTeacherMeetingsPanel />}
+
+      {activeTab === "logs" && <DeliveryLogsPanel logs={deliveryLogs} />}
+
+      {activeTab === "notices" && (
+        <>
       {/* Filters & Search */}
       <Card className="rounded-[6px] border-[#E2E8F0]">
         <CardContent className="p-4 space-y-3">
@@ -567,9 +627,14 @@ export default function CommunicationPage() {
                         </span>
                       </TableCell>
                       <TableCell>
-                        <Badge variant={n.category === "EMERGENCY" ? "destructive" : "navy"}>
-                          {n.category}
-                        </Badge>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <Badge variant={n.category === "EMERGENCY" || n.isEmergency ? "destructive" : "navy"}>
+                            {n.category}
+                          </Badge>
+                          {(n.isEmergency || n.requiresAcknowledgement) && (
+                            <Badge variant="warning" size="sm">Ack Req</Badge>
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell className="text-xs text-[#475569] font-medium">
                         {n.audienceRole || "ALL"}
@@ -581,7 +646,8 @@ export default function CommunicationPage() {
                         <div className="flex items-center gap-1.5">
                           <Users className="w-3.5 h-3.5 text-[#14B8A6] shrink-0" />
                           <span className="tabular-nums">
-                            {totalRec} sent ({readCnt} read)
+                            {totalRec} sent ({readCnt} read
+                            {n.requiresAcknowledgement ? `, ${n.acknowledgedCount ?? 0} ack` : ""})
                           </span>
                         </div>
                       </TableCell>
@@ -593,6 +659,8 @@ export default function CommunicationPage() {
           </Table>
         </CardContent>
       </Card>
+        </>
+      )}
 
       {/* Broadcast Modal */}
       <Modal
@@ -669,6 +737,30 @@ export default function CommunicationPage() {
                 required
               />
             </FormField>
+
+            <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <label className="flex items-center gap-2 text-xs font-medium text-[#1E293B] border border-[#E2E8F0] rounded-lg p-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isEmergency}
+                  onChange={(e) => {
+                    setIsEmergency(e.target.checked);
+                    if (e.target.checked) setRequiresAcknowledgement(true);
+                  }}
+                />
+                <ShieldAlert className="w-4 h-4 text-red-600" />
+                Mark as Emergency Alert
+              </label>
+              <label className="flex items-center gap-2 text-xs font-medium text-[#1E293B] border border-[#E2E8F0] rounded-lg p-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={requiresAcknowledgement}
+                  onChange={(e) => setRequiresAcknowledgement(e.target.checked)}
+                />
+                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                Require Recipient Acknowledgement
+              </label>
+            </div>
           </div>
 
           <div className="flex flex-col-reverse sm:flex-row sm:justify-between gap-2 border-t border-border pt-4">

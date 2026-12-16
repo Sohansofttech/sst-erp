@@ -46,6 +46,7 @@ export interface ClientInstitutionSnapshot {
   id?: string | null;
   name?: string | null;
   displayName?: string | null;
+  type?: string | null;
   code?: string | null;
   slug?: string | null;
   logoUrl?: string | null;

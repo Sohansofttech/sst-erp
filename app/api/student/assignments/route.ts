@@ -48,6 +48,7 @@ export async function GET(req: NextRequest) {
           dueDate: a.dueDate,
           totalPoints: a.totalPoints,
           attachmentUrl: a.attachmentUrl,
+          allowResubmission: Boolean(a.allowResubmission),
           subjectId: a.subjectId,
           subjectCode: a.subject.code,
           subjectName: a.subject.name,
@@ -109,6 +110,27 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const existingSubmission = await db.assignmentSubmission.findUnique({
+      where: {
+        assignmentId_studentId: { assignmentId, studentId },
+      },
+      select: { id: true, status: true },
+    });
+
+    if (
+      existingSubmission &&
+      existingSubmission.status !== "PENDING" &&
+      !assignment.allowResubmission
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Resubmission is disabled for this assignment.",
+        },
+        { status: 403 }
+      );
+    }
+
     const isLate = new Date() > new Date(assignment.dueDate);
 
     const submission = await db.assignmentSubmission.upsert({
@@ -123,6 +145,8 @@ export async function POST(req: NextRequest) {
         fileUrl: fileUrl || undefined,
         submittedAt: new Date(),
         status: isLate ? "LATE" : "SUBMITTED",
+        score: null,
+        feedback: null,
       },
       create: {
         institutionId: session.institutionId,

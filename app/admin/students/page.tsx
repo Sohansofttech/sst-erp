@@ -40,6 +40,10 @@ import {
 import { StudentItem, StudentStatus } from "@/types/institution";
 import { PortalAccountStatus } from "@/lib/utils/credential-helpers";
 import { StudentPdfImport } from "@/components/admin/StudentPdfImport";
+import {
+  StudentDocumentsPanel,
+  StudentWithdrawalModal,
+} from "@/components/admin/StudentDocumentsAndExitPanel";
 import { StudentsGuardianManager } from "@/components/admin/StudentsGuardianManager";
 import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 
@@ -102,7 +106,8 @@ export default function StudentsPage() {
 
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState<StudentItem | null>(null);
-  const [activeTab, setActiveTab] = useState<"overview" | "academics" | "guardians" | "history" | "credentials">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "academics" | "guardians" | "documents" | "history" | "credentials">("overview");
+  const [isWithdrawalModalOpen, setIsWithdrawalModalOpen] = useState(false);
 
   const [isCredentialModalOpen, setIsCredentialModalOpen] = useState(false);
   const [credentialStudent, setCredentialStudent] = useState<StudentItem | null>(null);
@@ -249,7 +254,9 @@ export default function StudentsPage() {
       const matchesCourse = courseFilter === "ALL" || s.courseId === courseFilter;
       const matchesClass = classFilter === "ALL" || s.classId === classFilter;
       const matchesSection = sectionFilter === "ALL" || s.sectionId === sectionFilter;
-      const matchesStatus = statusFilter === "ALL" || s.status === statusFilter;
+      const matchesStatus =
+        statusFilter === "ALL" ||
+        String(s.status).toUpperCase() === statusFilter.toUpperCase();
 
       return (
         matchesSearch &&
@@ -684,17 +691,26 @@ export default function StudentsPage() {
 
   // Helper Status Badge
   const getStudentStatusBadge = (st: StudentStatus) => {
-    switch (st) {
-      case "Active":
+    switch (String(st).toUpperCase()) {
+      case "ACTIVE":
         return <Badge variant="success">Active</Badge>;
-      case "Inactive":
+      case "INACTIVE":
         return <Badge variant="neutral">Inactive</Badge>;
-      case "Suspended":
+      case "SUSPENDED":
         return <Badge variant="error">Suspended</Badge>;
-      case "Alumni":
+      case "ALUMNI":
         return <Badge variant="navy">Alumni</Badge>;
-      case "Archived":
+      case "ARCHIVED":
         return <Badge variant="neutral">Archived</Badge>;
+      case "TRANSFERRED":
+        return <Badge variant="warning">Transferred</Badge>;
+      case "WITHDRAWN":
+        return <Badge variant="error">Withdrawn</Badge>;
+      case "GRADUATED":
+        return <Badge variant="navy">Graduated</Badge>;
+      case "ON LEAVE":
+      case "ON_LEAVE":
+        return <Badge variant="info">On Leave</Badge>;
       default:
         return <Badge variant="neutral">{st}</Badge>;
     }
@@ -994,6 +1010,9 @@ export default function StudentsPage() {
                 <option value="Active">Active</option>
                 <option value="Inactive">Inactive</option>
                 <option value="Suspended">Suspended</option>
+                <option value="Transferred">Transferred</option>
+                <option value="Withdrawn">Withdrawn</option>
+                <option value="Graduated">Graduated / Alumni</option>
                 <option value="Alumni">Alumni</option>
             </select>
           </div>
@@ -1391,6 +1410,15 @@ export default function StudentsPage() {
                   <Button
                     variant="outline"
                     size="sm"
+                    onClick={() => setIsWithdrawalModalOpen(true)}
+                  >
+                    Transfer / Withdrawal &amp; TC
+                  </Button>
+                )}
+                {selectedStudent.status !== "Archived" && (
+                  <Button
+                    variant="outline"
+                    size="sm"
                     onClick={async () => {
                       if (
                         confirm(
@@ -1474,6 +1502,16 @@ export default function StudentsPage() {
                 }`}
               >
                 Linked Guardians ({selectedStudent.guardianIds.length})
+              </button>
+              <button
+                onClick={() => setActiveTab("documents")}
+                className={`shrink-0 whitespace-nowrap pb-2.5 transition-colors cursor-pointer border-b-2 ${
+                  activeTab === "documents"
+                    ? "border-[#F5A000] text-[#F5A000]"
+                    : "border-transparent text-[#64748B] hover:text-[#1E293B]"
+                }`}
+              >
+                Documents
               </button>
               <button
                 onClick={() => setActiveTab("history")}
@@ -1623,6 +1661,11 @@ export default function StudentsPage() {
                   </div>
                 )}
               </div>
+            )}
+
+            {/* Tab 3B: Student Documents Vault */}
+            {activeTab === "documents" && (
+              <StudentDocumentsPanel studentId={selectedStudent.id} />
             )}
 
             {/* Tab 4: Enrollment History */}
@@ -2091,6 +2134,25 @@ export default function StudentsPage() {
           }
         />
       )}
+      {/* 6. STUDENT WITHDRAWAL / TRANSFER / TC MODAL */}
+      <StudentWithdrawalModal
+        isOpen={isWithdrawalModalOpen}
+        onClose={() => setIsWithdrawalModalOpen(false)}
+        student={
+          selectedStudent
+            ? {
+                id: selectedStudent.id,
+                fullName: selectedStudent.fullName,
+                admissionNumber: selectedStudent.admissionNumber,
+              }
+            : null
+        }
+        onCompleted={() => {
+          setIsWithdrawalModalOpen(false);
+          setIsProfileModalOpen(false);
+          void loadStudentsFromApi();
+        }}
+      />
       </>
       ) : (
         <StudentsGuardianManager />

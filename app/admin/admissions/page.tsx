@@ -8,10 +8,11 @@ import { isFeatureEnabled } from "@/lib/institution-type-config";
 import { downloadCentralExport } from "@/lib/utils/export-client";
 import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
 import { DepartmentStaffPanel } from "@/components/admin/DepartmentStaffPanel";
+import { AdmissionEnquiriesPanel, type SeatAvailabilityItem } from "@/components/admin/AdmissionEnquiriesPanel";
 import { TabParamSync } from "@/components/shared/TabParamSync";
 import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 
-const ADMISSIONS_TABS = ["overview", "applications", "documents", "followups", "history", "team"] as const;
+const ADMISSIONS_TABS = ["overview", "enquiries", "applications", "documents", "followups", "history", "team"] as const;
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -147,7 +148,12 @@ export default function AdmissionsPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [admissionsError, setAdmissionsError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<"overview" | "applications" | "documents" | "followups" | "history" | "team">("applications");
+  const [activeTab, setActiveTab] = useState<"overview" | "enquiries" | "applications" | "documents" | "followups" | "history" | "team">("applications");
+  const [seatAvailability, setSeatAvailability] = useState<SeatAvailabilityItem[]>([]);
+  const [commStatusMsg, setCommStatusMsg] = useState<string | null>(null);
+  const [assessmentDateInput, setAssessmentDateInput] = useState("");
+  const [assessmentScoreInput, setAssessmentScoreInput] = useState("");
+  const [interviewerInput, setInterviewerInput] = useState("");
   const [followUps, setFollowUps] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [followUpAppId, setFollowUpAppId] = useState("");
@@ -158,7 +164,7 @@ export default function AdmissionsPage() {
   useEffect(() => {
     if (typeof window !== "undefined") {
       const tab = new URLSearchParams(window.location.search).get("tab");
-      if (tab === "overview" || tab === "applications" || tab === "documents" || tab === "followups" || tab === "history") {
+      if (tab === "overview" || tab === "enquiries" || tab === "applications" || tab === "documents" || tab === "followups" || tab === "history") {
         setActiveTab(tab);
       }
     }
@@ -176,7 +182,10 @@ export default function AdmissionsPage() {
           if (Array.isArray(json.meta.departments)) setDepartments(json.meta.departments);
           if (Array.isArray(json.meta.courses)) setCourses(json.meta.courses);
           if (Array.isArray(json.meta.academicYears)) setAcademicYears(json.meta.academicYears);
+          if (Array.isArray(json.meta.classes)) setClasses(json.meta.classes);
+          if (Array.isArray(json.meta.sections)) setSections(json.meta.sections);
         }
+        if (Array.isArray(json.seatAvailability)) setSeatAvailability(json.seatAvailability);
         if (Array.isArray(json.followUps)) setFollowUps(json.followUps);
         if (Array.isArray(json.auditLogs)) setAuditLogs(json.auditLogs);
       } else if (!json.success) {
@@ -484,6 +493,7 @@ export default function AdmissionsPage() {
       const statusMap: Record<string, string> = {
         Approved: "APPROVED",
         "Under Review": "UNDER_REVIEW",
+        "Assessment / Interview": "ASSESSMENT_INTERVIEW",
         Submitted: "SUBMITTED",
         Rejected: "REJECTED",
         Waitlisted: "WAITLISTED",
@@ -518,8 +528,12 @@ export default function AdmissionsPage() {
     setSelectedApp(app);
     setConvertResult(null);
 
-    // Pick a matching class for the course
-    const matchingClass = classes.find((c: any) => c.courseId === app.courseId) || classes[0];
+    // Pick a matching class for the course (include classes with no courseId in School mode)
+    const courseMatches = classes.filter(
+      (c: any) => !app.courseId || !c.courseId || c.courseId === app.courseId
+    );
+    const candidateClasses = courseMatches.length > 0 ? courseMatches : classes;
+    const matchingClass = candidateClasses[0];
     const matchingSection = sections.find((s: any) => s.classId === matchingClass?.id) || sections[0];
 
     setSelectedClassId(matchingClass?.id || "");
@@ -763,6 +777,7 @@ export default function AdmissionsPage() {
       <div className="inline-flex flex-wrap items-center gap-1.5 rounded-xl bg-[#F1F5F9] p-1.5 border border-[#E2E8F0]">
         {[
           { id: "overview", label: "Overview" },
+          { id: "enquiries", label: "Enquiries & Seats" },
           { id: "applications", label: `Applications (${stats.total})` },
           { id: "documents", label: "Document Verification" },
           { id: "followups", label: `Follow-ups (${followUps.filter((f) => f.status === "PENDING").length})` },
@@ -1252,6 +1267,15 @@ export default function AdmissionsPage() {
         </Card>
       )}
 
+      {activeTab === "enquiries" && (
+        <AdmissionEnquiriesPanel
+          courses={courses}
+          academicYears={academicYears}
+          seatAvailability={seatAvailability}
+          onConverted={() => void loadAdmissions()}
+        />
+      )}
+
       {activeTab === "team" && (
         <DepartmentStaffPanel departmentRole="ADMISSIONS_OFFICER" departmentLabel="Admissions Officer" />
       )}
@@ -1627,6 +1651,101 @@ export default function AdmissionsPage() {
               </div>
             </div>
 
+            {/* Assessment & Applicant Communication */}
+            <div className="p-4 rounded-xl border border-[#E2E8F0] space-y-3 bg-[#F8FAFC]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2">
+                <h5 className="text-xs font-bold text-[#123B5A] uppercase tracking-wider">
+                  Assessment / Interview &amp; Applicant Communication
+                </h5>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { type: "APPLICATION_ACKNOWLEDGEMENT", label: "Send Acknowledgement" },
+                    { type: "MISSING_DOCUMENT_REQUEST", label: "Request Missing Docs" },
+                    { type: "INTERVIEW_INVITATION", label: "Send Interview Invite" },
+                    { type: "ADMISSION_CONFIRMATION", label: "Send Confirmation" },
+                  ].map((comm) => (
+                    <Button
+                      key={comm.type}
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={async () => {
+                        setCommStatusMsg(null);
+                        const missingDocs = selectedApp.documents
+                          .filter((d) => !d.isSubmitted)
+                          .map((d) => d.documentName);
+                        const res = await fetch("/api/admin/admissions", {
+                          method: "PUT",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            id: selectedApp.id,
+                            action: "SEND_COMMUNICATION",
+                            communicationType: comm.type,
+                            missingDocuments: missingDocs,
+                          }),
+                        });
+                        const json = await res.json();
+                        setCommStatusMsg(json.message || json.error || "Communication processed.");
+                      }}
+                    >
+                      {comm.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+              {commStatusMsg && (
+                <p className="text-xs font-medium text-[#123B5A] bg-white px-3 py-1.5 rounded border border-[#CBD5E1]">
+                  {commStatusMsg}
+                </p>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+                <Input
+                  label="Interview / Assessment Date"
+                  type="date"
+                  value={assessmentDateInput}
+                  onChange={(e) => setAssessmentDateInput(e.target.value)}
+                />
+                <Input
+                  label="Assessment Score"
+                  type="number"
+                  placeholder="e.g. 85"
+                  value={assessmentScoreInput}
+                  onChange={(e) => setAssessmentScoreInput(e.target.value)}
+                />
+                <Input
+                  label="Interviewer Name"
+                  placeholder="e.g. Vice Principal"
+                  value={interviewerInput}
+                  onChange={(e) => setInterviewerInput(e.target.value)}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="primary"
+                  onClick={async () => {
+                    const res = await fetch("/api/admin/admissions", {
+                      method: "PUT",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        id: selectedApp.id,
+                        action: "ASSESSMENT_UPDATE",
+                        assessmentDate: assessmentDateInput || undefined,
+                        assessmentScore: assessmentScoreInput || undefined,
+                        interviewerName: interviewerInput || undefined,
+                        assessmentStatus: assessmentScoreInput ? "PASSED" : "SCHEDULED",
+                        moveToStage: true,
+                      }),
+                    });
+                    const json = await res.json();
+                    setCommStatusMsg(json.message || json.error || "Assessment saved.");
+                    if (json.success) await loadAdmissions();
+                  }}
+                >
+                  Save Assessment
+                </Button>
+              </div>
+            </div>
+
             {/* Audit & Status History */}
             <div className="p-4 rounded-xl border border-[#E2E8F0] space-y-2.5">
               <h5 className="text-xs font-bold text-[#123B5A] uppercase tracking-wider flex items-center gap-1.5 border-b border-[#F1F5F9] pb-2">
@@ -1688,6 +1807,7 @@ export default function AdmissionsPage() {
             >
               <option value="Submitted">Submitted (Under Initial Review)</option>
               <option value="Under Review">Under Review (Document Verification)</option>
+              <option value="Assessment / Interview">Assessment / Interview</option>
               <option value="Approved">Approved (Eligible for Enrollment)</option>
               <option value="Waitlisted">Waitlisted (Round 2)</option>
               <option value="Rejected">Rejected (Ineligible)</option>
@@ -1775,16 +1895,29 @@ export default function AdmissionsPage() {
                     </label>
                     <select
                       value={selectedClassId}
-                      onChange={(e) => setSelectedClassId(e.target.value)}
+                      onChange={(e) => {
+                        const nextClassId = e.target.value;
+                        setSelectedClassId(nextClassId);
+                        const firstSec = sections.find((s) => s.classId === nextClassId);
+                        setSelectedSectionId(firstSec?.id || "");
+                      }}
                       className="w-full px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none"
                     >
-                      {classes
-                        .filter((c) => c.courseId === selectedApp.courseId)
-                        .map((cls) => (
-                          <option key={cls.id} value={cls.id}>
-                            {cls.name} ({cls.code})
-                          </option>
-                        ))}
+                      {(() => {
+                        const matching = classes.filter(
+                          (c) => !selectedApp.courseId || !c.courseId || c.courseId === selectedApp.courseId
+                        );
+                        const list = matching.length > 0 ? matching : classes;
+                        return list.length === 0 ? (
+                          <option value="">No classes configured</option>
+                        ) : (
+                          list.map((cls) => (
+                            <option key={cls.id} value={cls.id}>
+                              {cls.name} ({cls.code})
+                            </option>
+                          ))
+                        );
+                      })()}
                     </select>
                   </div>
 
@@ -1799,12 +1932,29 @@ export default function AdmissionsPage() {
                     >
                       {sections
                         .filter((s) => s.classId === selectedClassId)
-                        .map((sec) => (
-                          <option key={sec.id} value={sec.id}>
-                            {sec.name} ({sec.batchName}) - Room {sec.roomNumber}
-                          </option>
-                        ))}
+                        .map((sec) => {
+                          const seat = seatAvailability.find((sa) => sa.sectionId === sec.id);
+                          const seatLabel = seat
+                            ? ` • ${seat.availableSeats}/${seat.capacity} seats free`
+                            : "";
+                          return (
+                            <option key={sec.id} value={sec.id}>
+                              {sec.name} ({sec.batchName}) - Room {sec.roomNumber}{seatLabel}
+                            </option>
+                          );
+                        })}
                     </select>
+                    {(() => {
+                      const activeSeat = seatAvailability.find((sa) => sa.sectionId === selectedSectionId);
+                      if (!activeSeat) return null;
+                      return (
+                        <p className={`text-[11px] mt-1 font-medium ${activeSeat.isFull ? "text-red-600" : "text-emerald-700"}`}>
+                          {activeSeat.isFull
+                            ? `Section full (${activeSeat.enrolledCount}/${activeSeat.capacity} enrolled)`
+                            : `${activeSeat.availableSeats} of ${activeSeat.capacity} seats available`}
+                        </p>
+                      );
+                    })()}
                   </div>
                 </div>
 

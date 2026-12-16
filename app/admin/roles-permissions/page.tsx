@@ -63,7 +63,26 @@ export default function RolesPermissionsPage() {
         throw new Error("The server returned an incomplete roles or permission catalog response.");
       }
 
-      const rawPermissions: DbPermissionRow[] = json.data.permissions;
+      let rawPermissions: DbPermissionRow[] = json.data.permissions;
+      const existingCodes = new Set(rawPermissions.map((p) => String(p.code || "").toLowerCase()));
+      const hasMissingCatalogPerms = ASSIGNABLE_PERMISSION_DEFINITIONS.some(
+        (def) => !existingCodes.has(def.code.toLowerCase())
+      );
+      if (hasMissingCatalogPerms) {
+        try {
+          const initRes = await fetch("/api/admin/roles", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "INITIALIZE_PERMISSIONS" }),
+          });
+          const initJson = await initRes.json();
+          if (initJson.success && Array.isArray(initJson.data?.permissions)) {
+            rawPermissions = initJson.data.permissions;
+          }
+        } catch {
+          // Non-fatal fallback
+        }
+      }
       if (
         rawPermissions.some(
           (permission) =>

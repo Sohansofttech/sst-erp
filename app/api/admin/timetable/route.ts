@@ -1,18 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
+import {
+  resolveAdminContext,
+  requireActiveSubscription,
+  handleAdminApiError,
+} from "@/lib/security/admin-auth";
 import { resolveAuthorizedDivisionFilter } from "@/lib/security/division-context";
-import { createTimetableSlot } from "@/lib/services/institution-admin.service";
+import { createTimetableSlot, recordAuditLog } from "@/lib/services/institution-admin.service";
 import type { DayOfWeek, Prisma } from "@prisma/client";
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { isInternalDatabaseError } from "@/lib/api/response";
+import { PERMISSIONS } from "@/lib/security/rbac";
+import { parseTimeToMinutes, timeRangesOverlap } from "@/lib/academics/timetable-conflicts";
 
-
-const toMinutes = (time: unknown) => {
-  if (typeof time !== "string" || !/^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(time)) return null;
-  const [hours, minutes] = time.split(":").map(Number);
-  return hours * 60 + minutes;
-};
+const toMinutes = (time: unknown) => (typeof time === "string" ? parseTimeToMinutes(time) : null);
 
 const isValidScheduleTimeRange = (startTime: unknown, endTime: unknown) => {
   const start = toMinutes(startTime);
@@ -79,7 +80,7 @@ async function duplicateTimetableDay(
     },
     select: { id: true, courseId: true },
   });
-  if (!classRecord?.courseId) {
+  if (!classRecord) {
     return NextResponse.json({ success: false, error: "Class not found in this division." }, { status: 404 });
   }
 
@@ -94,7 +95,7 @@ async function duplicateTimetableDay(
   const scope = academicScopeFilters(body.academicYearId, body.academicTermId);
   const slotScope = {
     institutionId,
-    courseId: classRecord.courseId,
+    ...(classRecord.courseId ? { courseId: classRecord.courseId } : {}),
     sectionId: sectionRecord.id,
     AND: [
       ...scope,
@@ -131,9 +132,7 @@ async function duplicateTimetableDay(
       continue;
     }
     const conflict = reserved.some((existing) => {
-      const existingStart = toMinutes(existing.startTime);
-      const existingEnd = toMinutes(existing.endTime);
-      const overlaps = existingStart !== null && existingEnd !== null && start < existingEnd && end > existingStart;
+      const overlaps = timeRangesOverlap(slot.startTime, slot.endTime, existing.startTime, existing.endTime);
       return (
         overlaps &&
         (existing.sectionId === slot.sectionId ||
@@ -181,7 +180,9 @@ async function duplicateTimetableDay(
 
 export async function GET(req: NextRequest) {
   try {
-    const { context: { institutionId }, divisionId } = await resolveAuthorizedDivisionFilter(req);
+    const { context: { institutionId }, divisionId } = await resolveAuthorizedDivisionFilter(req, {
+      requiredPermission: PERMISSIONS.ACADEMICS_READ,
+    });
     await requireReadReq(req, institutionId);
     const sectionId = req.nextUrl.searchParams.get("sectionId") || undefined;
     const dayOfWeek = req.nextUrl.searchParams.get("dayOfWeek") || undefined;
@@ -311,14 +312,23 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId, userId } = await requireActiveSubscription(req, {
+      requiredPermission: PERMISSIONS.ACADEMICS_WRITE,
+    });
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
     if (body.action === "duplicate-day") {
-      const { divisionId } = await resolveAuthorizedDivisionFilter(req);
+      const { divisionId } = await resolveAuthorizedDivisionFilter(req, {
+        requiredPermission: PERMISSIONS.ACADEMICS_WRITE,
+      });
       return duplicateTimetableDay(institutionId, divisionId, body);
     }
+
+    const replaceSlotId =
+      typeof body.replaceSlotId === "string" && body.replaceSlotId.trim()
+        ? body.replaceSlotId.trim()
+        : null;
 
     if (!body.subjectId || !body.dayOfWeek || !body.startTime || !body.endTime) {
       return NextResponse.json(
@@ -369,6 +379,7 @@ export async function POST(req: NextRequest) {
       const teacherConflict = await db.timetableSlot.findFirst({
         where: {
           institutionId,
+          ...(replaceSlotId ? { id: { not: replaceSlotId } } : {}),
           teacherId: resolvedTeacherId,
           dayOfWeek: normDay as any,
           startTime: { lt: body.endTime },
@@ -394,7 +405,8 @@ export async function POST(req: NextRequest) {
       const roomConflict = await db.timetableSlot.findFirst({
         where: {
           institutionId,
-          roomNumber: body.roomNumber.trim(),
+          ...(replaceSlotId ? { id: { not: replaceSlotId } } : {}),
+          roomNumber: { equals: body.roomNumber.trim(), mode: "insensitive" },
           dayOfWeek: normDay as any,
           startTime: { lt: body.endTime },
           endTime: { gt: body.startTime },
@@ -416,6 +428,7 @@ export async function POST(req: NextRequest) {
     const sectionConflict = await db.timetableSlot.findFirst({
       where: {
         institutionId,
+        ...(replaceSlotId ? { id: { not: replaceSlotId } } : {}),
         dayOfWeek: normDay as any,
         startTime: { lt: body.endTime },
         endTime: { gt: body.startTime },
@@ -432,7 +445,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         {
           success: false,
-          error: `Scheduling conflict: This class section already has a session on ${normDay} at ${sectionConflict.startTime}.`,
+          error: `Class/Section conflict: This class section already has a session on ${normDay} at ${sectionConflict.startTime}.`,
         },
         { status: 409 }
       );
@@ -455,6 +468,20 @@ export async function POST(req: NextRequest) {
       semester: body.semester || subject.semester || 1,
     });
 
+    if (replaceSlotId) {
+      await db.timetableSlot.deleteMany({
+        where: { id: replaceSlotId, institutionId },
+      });
+    }
+
+    await recordAuditLog(db, {
+      institutionId,
+      userId,
+      action: "CREATE_TIMETABLE_SLOT",
+      entityType: "TIMETABLE_SLOT",
+      entityId: slot?.id || body.subjectId,
+    });
+
     return NextResponse.json({
       success: true,
       message: "Timetable slot configured successfully.",
@@ -470,7 +497,9 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId, userId } = await requireActiveSubscription(req, {
+      requiredPermission: PERMISSIONS.ACADEMICS_WRITE,
+    });
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
@@ -589,7 +618,7 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json(
         {
           success: false,
-          error: `Scheduling conflict: This class section already has a session on ${normDay} at ${sectionConflict.startTime}.`,
+          error: `Class/Section conflict: This class section already has a session on ${normDay} at ${sectionConflict.startTime}.`,
         },
         { status: 409 }
       );
@@ -622,6 +651,14 @@ export async function PUT(req: NextRequest) {
       },
     });
 
+    await recordAuditLog(db, {
+      institutionId,
+      userId,
+      action: "UPDATE_TIMETABLE_SLOT",
+      entityType: "TIMETABLE_SLOT",
+      entityId: body.id,
+    });
+
     return NextResponse.json({
       success: true,
       message: "Timetable slot updated successfully.",
@@ -637,7 +674,9 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId, userId } = await requireActiveSubscription(req, {
+      requiredPermission: PERMISSIONS.ACADEMICS_WRITE,
+    });
     await requireWriteReq(req, institutionId);
     const id = req.nextUrl.searchParams.get("id");
 
@@ -655,6 +694,14 @@ export async function DELETE(req: NextRequest) {
         { status: 404 }
       );
     }
+
+    await recordAuditLog(db, {
+      institutionId,
+      userId,
+      action: "DELETE_TIMETABLE_SLOT",
+      entityType: "TIMETABLE_SLOT",
+      entityId: id,
+    });
 
     return NextResponse.json({ success: true, message: "Timetable slot removed." });
   } catch (error) {

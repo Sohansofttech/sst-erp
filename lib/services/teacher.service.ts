@@ -2538,7 +2538,7 @@ export async function getWeeklyTimetable(
   let activeSubstitutions: any[] = []
   try {
     const todayIso = getReportingDateString()
-    const [ayRes, slotsRes, subRes] = await Promise.all([
+    const [ayRes, slotsRes, subRes, dbSubs] = await Promise.all([
       getScopedCurrentAcademicYear(institutionId),
       getScopedTeacherSlots(teacher.id, institutionId),
       prisma.approval_requests.findMany({
@@ -2550,6 +2550,24 @@ export async function getWeeklyTimetable(
         select: { requestedDataJson: true },
         take: 100,
       }).catch(() => []),
+      typeof (prisma as any).timetableSubstitution?.findMany === "function"
+        ? (prisma as any).timetableSubstitution.findMany({
+            where: {
+              institutionId,
+              status: { not: "CANCELLED" },
+              OR: [
+                { absentTeacherId: teacher.id },
+                { substituteTeacherId: teacher.id },
+              ],
+            },
+            include: {
+              absentTeacher: { select: { id: true, user: { select: { name: true } } } },
+              substituteTeacher: { select: { id: true, user: { select: { name: true } } } },
+            },
+            orderBy: { date: "desc" },
+            take: 100,
+          }).catch(() => [])
+        : Promise.resolve([]),
     ])
     currentAY = ayRes
     if (isUuid(institutionId) && currentAY?.id && isUuid(currentAY.id)) {
@@ -2565,7 +2583,7 @@ export async function getWeeklyTimetable(
     dbSlots = typeof day === "string" && day
       ? currentYearSlots.filter((s: any) => String(s.dayOfWeek || "").toUpperCase() === day.toUpperCase())
       : currentYearSlots
-    activeSubstitutions = (subRes || [])
+    const legacySubs = (subRes || [])
       .map((r: any) => {
         try {
           return JSON.parse(r.requestedDataJson)
@@ -2579,6 +2597,21 @@ export async function getWeeklyTimetable(
           (!sub.fromDate || sub.fromDate <= todayIso) &&
           (!sub.toDate || sub.toDate >= todayIso)
       )
+    const normalizedDbSubs = (dbSubs || [])
+      .map((sub: any) => {
+        const subDate = sub.date ? new Date(sub.date).toISOString().slice(0, 10) : todayIso
+        return {
+          slotId: sub.timetableSlotId,
+          absentTeacherId: sub.absentTeacherId,
+          absentTeacherName: sub.absentTeacher?.user?.name || "Faculty",
+          substituteTeacherId: sub.substituteTeacherId,
+          substituteTeacherName: sub.substituteTeacher?.user?.name || "Substitute Faculty",
+          fromDate: subDate,
+          toDate: subDate,
+        }
+      })
+      .filter((sub: any) => sub.toDate >= todayIso || sub.fromDate === todayIso)
+    activeSubstitutions = [...normalizedDbSubs, ...legacySubs]
   } catch (err) {
     console.warn("[getWeeklyTimetable] DB query error:", err)
   }
@@ -5136,6 +5169,7 @@ export async function getAssignments(sectionId?: string): Promise<Assignment[]> 
       dueDate: dbAsg.dueDate ? new Date(dbAsg.dueDate).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10),
       maxMarks: Math.round(dbAsg.totalPoints || 50),
       allowLateSubmission: meta?.allowLateSubmission ?? true,
+      allowResubmission: Boolean(dbAsg.allowResubmission ?? meta?.allowResubmission ?? false),
       attachmentUrl: dbAsg.attachmentUrl ?? undefined,
       attachmentName: dbAsg.attachmentUrl
         ? decodeURIComponent(dbAsg.attachmentUrl.split("/").pop() || "").replace(/^\d+_/, "")
@@ -5319,6 +5353,7 @@ export async function createAssignment(
         dueDate: dueDateObj,
         totalPoints: input.maxMarks,
         attachmentUrl,
+        allowResubmission: input.allowResubmission ?? false,
         createdAt: new Date(),
       },
     })
@@ -5338,6 +5373,7 @@ export async function createAssignment(
           className: input.className,
           unit: input.unit || "General",
           allowLateSubmission: input.allowLateSubmission ?? true,
+          allowResubmission: input.allowResubmission ?? false,
           status: input.status ?? "published",
         }),
       },
@@ -5434,6 +5470,7 @@ export async function createAssignment(
     dueDate: input.dueDate,
     maxMarks: input.maxMarks,
     allowLateSubmission: input.allowLateSubmission ?? true,
+    allowResubmission: input.allowResubmission ?? false,
     attachmentName: input.attachmentName,
     attachmentUrl,
     status: input.status ?? "published",
@@ -5473,10 +5510,13 @@ export async function updateAssignment(
   }
   let oldMeta: any = {}
   try { oldMeta = metaRecord.requestedDataJson ? JSON.parse(metaRecord.requestedDataJson) : {} } catch {}
+  const nextAllowResubmission =
+    input.allowResubmission ?? oldMeta.allowResubmission ?? current.allowResubmission ?? false
   const newMeta = {
     ...oldMeta,
     unit: input.unit?.trim() || oldMeta.unit,
     allowLateSubmission: input.allowLateSubmission ?? oldMeta.allowLateSubmission ?? true,
+    allowResubmission: nextAllowResubmission,
     updatedAt: new Date().toISOString(),
   }
   const attachmentUrl = input.clearAttachment
@@ -5487,7 +5527,14 @@ export async function updateAssignment(
   await prisma.$transaction(async (tx: any) => {
     await tx.assignments.update({
       where: { id: assignmentId },
-      data: { title: input.title.trim(), description: input.description.trim(), dueDate, totalPoints: input.maxMarks, attachmentUrl },
+      data: {
+        title: input.title.trim(),
+        description: input.description.trim(),
+        dueDate,
+        totalPoints: input.maxMarks,
+        attachmentUrl,
+        allowResubmission: nextAllowResubmission,
+      },
     })
     await tx.approval_requests.update({
       where: { id: `asg-meta-${assignmentId}` },
@@ -5830,6 +5877,7 @@ export async function getLearningMaterials(filters?: {
       fileUrl: m.fileUrl,
       fileSizeLabel: formatFileSizeLabel(m.fileSizeBytes),
       isPublished: meta?.isPublished ?? true,
+      allowDownload: Boolean(m.allowDownload ?? meta?.allowDownload ?? true),
       uploadedAt: m.uploadedAt.toISOString().slice(0, 10),
     }
   })
@@ -5873,6 +5921,7 @@ export async function createLearningMaterial(
   const unitNumber = parseUnitNumber(input.unit) ?? 1
   const fileSizeBytes = parseFileSizeLabel(input.fileSizeLabel)
   const isPublished = input.isPublished ?? true
+  const allowDownload = input.allowDownload ?? true
 
   await prisma.$transaction(async (tx: any) => {
     await tx.lms_course_materials.create({
@@ -5886,6 +5935,7 @@ export async function createLearningMaterial(
         fileType: input.type,
         fileSizeBytes,
         unitNumber,
+        allowDownload,
         uploadedAt: new Date(),
       },
     })
@@ -5904,6 +5954,7 @@ export async function createLearningMaterial(
           className: input.className,
           unit: input.unit,
           isPublished,
+          allowDownload,
         }),
       },
     })
@@ -5948,6 +5999,7 @@ export async function createLearningMaterial(
     fileUrl: input.fileUrl,
     fileSizeLabel: input.fileSizeLabel,
     isPublished,
+    allowDownload,
     uploadedAt: new Date().toISOString().slice(0, 10),
   }
 
@@ -6008,6 +6060,8 @@ export async function updateLearningMaterial(
   } catch {}
   const wasPublished = Boolean(oldMeta?.isPublished ?? true)
   const nextPublished = input.isPublished ?? wasPublished
+  const nextAllowDownload =
+    input.allowDownload ?? oldMeta?.allowDownload ?? existingMat.allowDownload ?? true
   const unitNumber = parseUnitNumber(input.unit) ?? existingMat.unitNumber ?? 1
   const nextFileUrl = input.fileUrl?.trim() || existingMat.fileUrl
   const nextFileSizeBytes = input.fileSizeLabel
@@ -6024,6 +6078,7 @@ export async function updateLearningMaterial(
         fileUrl: nextFileUrl,
         fileSizeBytes: nextFileSizeBytes,
         unitNumber,
+        allowDownload: nextAllowDownload,
       },
     })
     await tx.approval_requests.upsert({
@@ -6036,6 +6091,7 @@ export async function updateLearningMaterial(
           materialId,
           unit: input.unit.trim(),
           isPublished: nextPublished,
+          allowDownload: nextAllowDownload,
         }),
       },
       create: {
@@ -6051,6 +6107,7 @@ export async function updateLearningMaterial(
           className: oldMeta?.className || existingMat.subject?.course?.name || "Class 10",
           unit: input.unit.trim(),
           isPublished: nextPublished,
+          allowDownload: nextAllowDownload,
         }),
       },
     })
@@ -6127,6 +6184,7 @@ export async function updateLearningMaterial(
     fileUrl: nextFileUrl,
     fileSizeLabel: formatFileSizeLabel(nextFileSizeBytes),
     isPublished: nextPublished,
+    allowDownload: nextAllowDownload,
     uploadedAt: existingMat.uploadedAt ? new Date(existingMat.uploadedAt).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10),
   }
 }

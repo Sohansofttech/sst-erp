@@ -86,6 +86,7 @@ const PortalLayoutFrame: React.FC<PortalLayoutProps> = ({
         fullName: branding.fullName,
         role: branding.role,
         institutionName: branding.institutionName,
+        institutionType: branding.institutionType ?? null,
         institutionCode: branding.institutionCode,
         institutionLogo: branding.institutionLogo,
         email: branding.email,
@@ -160,6 +161,7 @@ const PortalLayoutFrame: React.FC<PortalLayoutProps> = ({
           userEmail={user?.email}
           userAvatarUrl={user?.avatarUrl}
           institutionName={user?.institutionName}
+          institutionType={user?.institutionType}
           institutionLogo={user?.institutionLogo}
         />
       </div>
