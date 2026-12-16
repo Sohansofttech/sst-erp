@@ -953,13 +953,14 @@ export default function TimetablePage() {
     setIsPeriodModalOpen(true);
     setIsPeriodScheduleReady(false);
     setPeriodScheduleError(null);
-    setPeriodDraft(periodConfigs);
+    setPeriodDraft([]);
 
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(effectiveAYId)) {
       setPeriodScheduleError("Select a saved academic year before loading or saving bell schedule changes.");
       return;
     }
 
+    setPeriodDraft(periodConfigs);
     setIsLoadingPeriodSchedule(true);
     try {
       const response = await fetch(
@@ -968,11 +969,13 @@ export default function TimetablePage() {
       );
       const result = await response.json();
       if (!response.ok || !result.success || !Array.isArray(result.data)) {
+        setPeriodDraft([]);
         throw new Error(result.error || "Unable to load the bell schedule.");
       }
       setPeriodDraft(result.data.map((period: PeriodScheduleEntry) => toPeriodConfig(period)));
       setIsPeriodScheduleReady(true);
     } catch (error: unknown) {
+      setPeriodDraft([]);
       setPeriodScheduleError(error instanceof Error ? error.message : "Unable to load the bell schedule.");
     } finally {
       setIsLoadingPeriodSchedule(false);
