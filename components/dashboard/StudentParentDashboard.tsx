@@ -441,18 +441,20 @@ export function StudentParentDashboard() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
-          <Link href={isParent ? "/parent/requests" : "/student/profile"}>
-            <Button
-              variant="primary"
-              size="sm"
-              className="bg-[#F5A000] hover:bg-[#DE9100] text-white shadow-xs font-semibold px-4 py-2 rounded-md text-xs flex items-center gap-2 cursor-pointer"
-              icon={<ArrowRight className="w-4 h-4" />}
-            >
-              {isParent ? "Submit Request" : "View Student Profile"}
-            </Button>
-          </Link>
-        </div>
+        {isParent && (
+          <div className="flex items-center gap-2.5 shrink-0">
+            <Link href="/parent/requests">
+              <Button
+                variant="primary"
+                size="sm"
+                className="bg-[#F5A000] hover:bg-[#DE9100] text-white shadow-xs font-semibold px-4 py-2 rounded-md text-xs flex items-center gap-2 cursor-pointer"
+                icon={<ArrowRight className="w-4 h-4" />}
+              >
+                Submit Request
+              </Button>
+            </Link>
+          </div>
+        )}
       </div>
 
       {loadingData ? (
@@ -636,10 +638,11 @@ export function StudentParentDashboard() {
 
           {/* Main Grid: Today's Schedule & Assignments / Exams */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="lg:col-span-2 space-y-6">
+            <div className={isParent ? "lg:col-span-2 space-y-6" : "space-y-6 lg:contents lg:space-y-0"}>
               {/* Today's Schedule */}
               <Card
                 title="Today's Classes & Lectures"
+                className={isParent ? undefined : "lg:col-span-2"}
                 subtitle="Follow your daily class schedule"
                 action={
                   <Link href={isParent ? "/parent/timetable" : "/student/timetable"}>
@@ -699,6 +702,7 @@ export function StudentParentDashboard() {
               {/* Pending Coursework & Assignments */}
               <Card
                 title="Active Assignments & LMS Tasks"
+                className={isParent ? undefined : "lg:col-span-2"}
                 subtitle="Upcoming submission deadlines"
                 action={
                   <Link href="/student/lms?tab=ASSIGNMENTS">
@@ -749,6 +753,7 @@ export function StudentParentDashboard() {
               {/* Quizzes & Interactive Assessments */}
               <Card
                 title="Quizzes & Practice Tests"
+                className={isParent ? undefined : "lg:col-span-3"}
                 subtitle="Timed quizzes ready to attempt in LMS"
                 action={
                   <Link href="/student/lms?tab=QUIZZES">
@@ -797,6 +802,7 @@ export function StudentParentDashboard() {
               {/* Study Materials (LMS) */}
               <Card
                 title="Study Materials (LMS)"
+                className={isParent ? undefined : "lg:col-span-3"}
                 subtitle="Course notes, slides & reference documents"
                 action={
                   <Link href="/student/lms?tab=MATERIALS">
@@ -837,6 +843,7 @@ export function StudentParentDashboard() {
               {/* Internal Assessments */}
               <Card
                 title="Internal Assessments"
+                className={isParent ? undefined : "lg:col-span-3"}
                 subtitle="Scheduled tests & internal assessment marks"
                 action={
                   <Link href={isParent ? "/parent/results" : "/student/assessments"}>
@@ -880,6 +887,7 @@ export function StudentParentDashboard() {
               {/* Recent Academic Results & Grades */}
               <Card
                 title="Recent Academic Results & Grades"
+                className={isParent ? undefined : "lg:col-span-3"}
                 subtitle={`Semester cumulative average • CGPA: ${cgpa !== undefined ? cgpa : "N/A"}`}
                 action={
                   <div className="flex items-center gap-2">
@@ -930,7 +938,7 @@ export function StudentParentDashboard() {
             </div>
 
             {/* Right Column: Upcoming Exams, Fee Alert & Quick Links */}
-            <div className="space-y-6">
+            <div className={isParent ? "space-y-6" : "space-y-6 lg:col-start-3 lg:row-start-1 lg:row-span-2"}>
               {/* Upcoming Examinations Card */}
               <Card
                 title="Upcoming Examinations"
@@ -1092,7 +1100,8 @@ export function StudentParentDashboard() {
                 )}
               </Card>
 
-              {/* Quick Services */}
+              {/* Quick Services (Parent only; hidden on Student dashboard) */}
+              {isParent && (
               <Card title="Quick Services" subtitle="Frequent academic actions" className="border-white/70 bg-white/70 backdrop-blur-md shadow-sm">
                 <div className="grid grid-cols-2 gap-2.5">
                   <Link
@@ -1141,6 +1150,7 @@ export function StudentParentDashboard() {
                   </Link>
                 </div>
               </Card>
+              )}
             </div>
           </div>
         </>

@@ -101,7 +101,7 @@ function ExpenseReportBars({
 }) {
   if (items.length === 0) {
     return (
-      <div className="bg-white rounded-xl border border-[#E2E8F0] p-4">
+      <div className="bg-white rounded-[6px] border border-[#E2E8F0] p-4 min-w-0">
         <h3 className="text-sm font-bold text-[#1E293B] mb-3">{title}</h3>
         <div className="min-h-32 flex items-center justify-center text-xs text-[#64748B]">
           No data for this report.
@@ -112,7 +112,7 @@ function ExpenseReportBars({
 
   const maxValue = Math.max(...items.map((item) => item.value), 1);
   return (
-    <div className="bg-white rounded-xl border border-[#E2E8F0] p-4">
+    <div className="bg-white rounded-[6px] border border-[#E2E8F0] p-4 min-w-0">
       <h3 className="text-sm font-bold text-[#1E293B] mb-4">{title}</h3>
       <div className="space-y-3">
         {items.map((item) => (
@@ -397,25 +397,34 @@ export default function ExpensesPage() {
   }
 
   return (
-    <div className="p-4 sm:p-6 space-y-6">
+    <div className="w-full max-w-full min-w-0 p-4 sm:p-6 space-y-5 overflow-x-hidden">
       <PageHeader
         title="Expenses"
         subtitle="Manage and track institutional expenses."
         action={
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             {canReport && (
               <a href={exportHref}>
-                <Button variant="outline" size="sm">
+                <Button variant="outline" size="sm" className="h-9 px-3 rounded-[6px] text-xs font-semibold">
                   Export CSV
                 </Button>
               </a>
             )}
             {canWrite && (
               <>
-                <Button variant="outline" size="sm" onClick={() => setExpenseImportOpen(true)}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setExpenseImportOpen(true)}
+                  className="h-9 px-3 rounded-[6px] text-xs font-semibold"
+                >
                   Import Excel
                 </Button>
-                <Button size="sm" onClick={openCreate}>
+                <Button
+                  size="sm"
+                  onClick={openCreate}
+                  className="h-9 px-3.5 rounded-[6px] text-xs font-semibold"
+                >
                   Add Expense
                 </Button>
               </>
@@ -427,25 +436,35 @@ export default function ExpensesPage() {
       {error && <ErrorState description={error} onRetry={load} />}
 
       {canReport && (
-        <div className="flex items-center gap-2 border-b border-[#E2E8F0]">
+        <div
+          role="tablist"
+          aria-label="Expenses views"
+          className="flex flex-wrap items-stretch gap-2 border-b border-[#E2E8F0]"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={activeView === "expenses"}
+            data-button-style="preserve"
             onClick={() => navigateToView("expenses")}
-            className={`pb-3 px-4 text-xs font-bold border-b-2 ${
+            className={`inline-flex h-10 items-center justify-center px-4 text-xs font-bold border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
               activeView === "expenses"
-                ? "border-[#F5A000] text-[#F5A000]"
-                : "border-transparent text-[#64748B]"
+                ? "border-[#123B5A] text-[#123B5A]"
+                : "border-transparent text-[#64748B] hover:text-[#1E293B]"
             }`}
           >
             Expense Records
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={activeView === "reports"}
+            data-button-style="preserve"
             onClick={() => navigateToView("reports")}
-            className={`pb-3 px-4 text-xs font-bold border-b-2 ${
+            className={`inline-flex h-10 items-center justify-center px-4 text-xs font-bold border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
               activeView === "reports"
-                ? "border-[#F5A000] text-[#F5A000]"
-                : "border-transparent text-[#64748B]"
+                ? "border-[#123B5A] text-[#123B5A]"
+                : "border-transparent text-[#64748B] hover:text-[#1E293B]"
             }`}
           >
             Expense Reports
@@ -459,15 +478,15 @@ export default function ExpensesPage() {
 
       {activeView === "reports" && report && (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          <StatCard label="Total Expenses" value={formatInr(report.summary.total)} tone="primary" />
-          <StatCard label="Pending Approval" value={formatInr(report.summary.pendingApproval)} tone="warning" />
-          <StatCard label="Approved Unpaid" value={formatInr(report.summary.approvedUnpaid)} tone="teal" />
-          <StatCard label="Paid" value={formatInr(report.summary.paid)} tone="success" />
+          <StatCard label="Total Expenses" value={formatInr(report.summary.total)} tone="primary" className="rounded-[6px]" />
+          <StatCard label="Pending Approval" value={formatInr(report.summary.pendingApproval)} tone="warning" className="rounded-[6px]" />
+          <StatCard label="Approved Unpaid" value={formatInr(report.summary.approvedUnpaid)} tone="teal" className="rounded-[6px]" />
+          <StatCard label="Paid" value={formatInr(report.summary.paid)} tone="success" className="rounded-[6px]" />
         </div>
       )}
 
       {activeView === "reports" && report && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 min-w-0">
           <ExpenseReportBars
             title="Monthly Totals"
             items={report.monthly.map((row) => ({ label: row.month, value: Number(row.total) }))}
@@ -492,64 +511,166 @@ export default function ExpensesPage() {
 
       {activeView === "expenses" && (
         <>
-      <div className="bg-white rounded-xl border border-[#E2E8F0] p-4 space-y-3">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-          <Input placeholder="Search title / reference / notes" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
-          <NativeSelect
-            options={[{ value: "", label: "All statuses" }, ...["PENDING", "APPROVED", "REJECTED"].map((s) => ({ value: s, label: s }))]}
-            value={status}
-            onChange={(e) => { setStatus(e.target.value); setPage(1); }}
-          />
-          <NativeSelect
-            options={[{ value: "", label: "All payment statuses" }, ...["UNPAID", "PAID"].map((s) => ({ value: s, label: s }))]}
-            value={paymentStatus}
-            onChange={(e) => { setPaymentStatus(e.target.value); setPage(1); }}
-          />
-          <NativeSelect
-            options={[{ value: "", label: "All categories" }, ...categories.map((c) => ({ value: c.id, label: c.name }))]}
-            value={categoryId}
-            onChange={(e) => { setCategoryId(e.target.value); setPage(1); }}
-          />
-          <NativeSelect
-            options={[{ value: "", label: "All vendors" }, ...vendors.map((v) => ({ value: v.id, label: v.name }))]}
-            value={vendorId}
-            onChange={(e) => { setVendorId(e.target.value); setPage(1); }}
-          />
-          <Input type="date" value={dateFrom} onChange={(e) => { setDateFrom(e.target.value); setPage(1); }} />
-          <Input type="date" value={dateTo} onChange={(e) => { setDateTo(e.target.value); setPage(1); }} />
-          <NativeSelect
-            options={[
-              { value: "expenseDate", label: "Sort: Expense Date" },
-              { value: "amount", label: "Sort: Amount" },
-              { value: "title", label: "Sort: Title" },
-              { value: "createdAt", label: "Sort: Created" },
-            ]}
-            value={sortBy}
-            onChange={(e) => { setSortBy(e.target.value); setPage(1); }}
-          />
-          <NativeSelect
-            options={[{ value: "desc", label: "Descending" }, { value: "asc", label: "Ascending" }]}
-            value={sortDir}
-            onChange={(e) => { setSortDir(e.target.value as "asc" | "desc"); setPage(1); }}
-          />
-          <Button variant="ghost" size="sm" onClick={resetFilters}>
-            Clear
-          </Button>
+      <div className="bg-white rounded-[6px] border border-[#E2E8F0] shadow-xs p-4 space-y-3 min-w-0">
+        {/* Row 1: Search, Expense Status, Payment Status, Category */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+          <div className="min-w-0">
+            <label htmlFor="exp-search" className="block text-[11px] font-semibold text-[#475569] mb-1">
+              Search
+            </label>
+            <Input
+              id="exp-search"
+              placeholder="Search title / reference / notes"
+              value={search}
+              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+              className="h-9 rounded-[6px] text-xs bg-[#F8FAFC]"
+            />
+          </div>
+          <div className="min-w-0">
+            <label htmlFor="exp-status" className="block text-[11px] font-semibold text-[#475569] mb-1">
+              Expense Status
+            </label>
+            <NativeSelect
+              id="exp-status"
+              options={[{ value: "", label: "All statuses" }, ...["PENDING", "APPROVED", "REJECTED"].map((s) => ({ value: s, label: s }))]}
+              value={status}
+              onChange={(e) => { setStatus(e.target.value); setPage(1); }}
+              className="h-9 rounded-[6px] text-xs bg-[#F8FAFC]"
+            />
+          </div>
+          <div className="min-w-0">
+            <label htmlFor="exp-payment-status" className="block text-[11px] font-semibold text-[#475569] mb-1">
+              Payment Status
+            </label>
+            <NativeSelect
+              id="exp-payment-status"
+              options={[{ value: "", label: "All payment statuses" }, ...["UNPAID", "PAID"].map((s) => ({ value: s, label: s }))]}
+              value={paymentStatus}
+              onChange={(e) => { setPaymentStatus(e.target.value); setPage(1); }}
+              className="h-9 rounded-[6px] text-xs bg-[#F8FAFC]"
+            />
+          </div>
+          <div className="min-w-0">
+            <label htmlFor="exp-category" className="block text-[11px] font-semibold text-[#475569] mb-1">
+              Category
+            </label>
+            <NativeSelect
+              id="exp-category"
+              options={[{ value: "", label: "All categories" }, ...categories.map((c) => ({ value: c.id, label: c.name }))]}
+              value={categoryId}
+              onChange={(e) => { setCategoryId(e.target.value); setPage(1); }}
+              className="h-9 rounded-[6px] text-xs bg-[#F8FAFC]"
+            />
+          </div>
         </div>
-        <div className="flex justify-end gap-2">
+
+        {/* Row 2: Vendor, From Date, To Date, Sort By */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+          <div className="min-w-0">
+            <label htmlFor="exp-vendor" className="block text-[11px] font-semibold text-[#475569] mb-1">
+              Vendor
+            </label>
+            <NativeSelect
+              id="exp-vendor"
+              options={[{ value: "", label: "All vendors" }, ...vendors.map((v) => ({ value: v.id, label: v.name }))]}
+              value={vendorId}
+              onChange={(e) => { setVendorId(e.target.value); setPage(1); }}
+              className="h-9 rounded-[6px] text-xs bg-[#F8FAFC]"
+            />
+          </div>
+          <div className="min-w-0">
+            <label htmlFor="exp-date-from" className="block text-[11px] font-semibold text-[#475569] mb-1">
+              From Date
+            </label>
+            <Input
+              id="exp-date-from"
+              type="date"
+              value={dateFrom}
+              onChange={(e) => { setDateFrom(e.target.value); setPage(1); }}
+              className="h-9 rounded-[6px] text-xs bg-[#F8FAFC]"
+            />
+          </div>
+          <div className="min-w-0">
+            <label htmlFor="exp-date-to" className="block text-[11px] font-semibold text-[#475569] mb-1">
+              To Date
+            </label>
+            <Input
+              id="exp-date-to"
+              type="date"
+              value={dateTo}
+              onChange={(e) => { setDateTo(e.target.value); setPage(1); }}
+              className="h-9 rounded-[6px] text-xs bg-[#F8FAFC]"
+            />
+          </div>
+          <div className="min-w-0">
+            <label htmlFor="exp-sort-by" className="block text-[11px] font-semibold text-[#475569] mb-1">
+              Sort By
+            </label>
+            <NativeSelect
+              id="exp-sort-by"
+              options={[
+                { value: "expenseDate", label: "Expense Date" },
+                { value: "amount", label: "Amount" },
+                { value: "title", label: "Title" },
+                { value: "createdAt", label: "Created Date" },
+              ]}
+              value={sortBy}
+              onChange={(e) => { setSortBy(e.target.value); setPage(1); }}
+              className="h-9 rounded-[6px] text-xs bg-[#F8FAFC]"
+            />
+          </div>
+        </div>
+
+        {/* Row 3: Sort Direction, Clear Filters, Manage Categories, Manage Vendors */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end pt-3 border-t border-[#F1F5F9]">
+          <div className="min-w-0">
+            <label htmlFor="exp-sort-dir" className="block text-[11px] font-semibold text-[#475569] mb-1">
+              Sort Direction
+            </label>
+            <NativeSelect
+              id="exp-sort-dir"
+              options={[{ value: "desc", label: "Descending" }, { value: "asc", label: "Ascending" }]}
+              value={sortDir}
+              onChange={(e) => { setSortDir(e.target.value as "asc" | "desc"); setPage(1); }}
+              className="h-9 rounded-[6px] text-xs bg-[#F8FAFC]"
+            />
+          </div>
+          <div className="min-w-0 flex items-end">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={resetFilters}
+              className="h-9 px-3.5 rounded-[6px] text-xs font-semibold w-full sm:w-auto"
+            >
+              Clear Filters
+            </Button>
+          </div>
           {canWrite && (
-            <>
-              <Button variant="outline" size="sm" onClick={() => setManage("category")}>
+            <div className="min-w-0 sm:col-span-2 flex flex-wrap items-center sm:justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setManage("category")}
+                className="h-9 px-3 rounded-[6px] text-xs font-semibold"
+              >
                 Manage Categories
               </Button>
-              <Button variant="outline" size="sm" onClick={() => setManage("vendor")}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setManage("vendor")}
+                className="h-9 px-3 rounded-[6px] text-xs font-semibold"
+              >
                 Manage Vendors
               </Button>
-            </>
+            </div>
           )}
         </div>
       </div>
-      <div className="bg-white rounded-xl border border-[#E2E8F0] overflow-hidden">
+      <div className="bg-white rounded-[6px] border border-[#E2E8F0] shadow-xs overflow-hidden min-w-0">
         {loading ? (
           <div className="p-6">
             <LoadingState />
@@ -560,60 +681,64 @@ export default function ExpensesPage() {
           <div className="overflow-x-auto">
             <Table>
               <TableHeader>
-                <TableRow>
-                  <TableHead>Vendor Name</TableHead>
-                  <TableHead>Reference Number</TableHead>
-                  <TableHead>Amount</TableHead>
-                  <TableHead>Expense Date</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Payment</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
+                <TableRow className="bg-[#F8FAFC]">
+                  <TableHead className="text-xs font-bold text-[#475569]">Vendor Name</TableHead>
+                  <TableHead className="text-xs font-bold text-[#475569]">Reference Number</TableHead>
+                  <TableHead className="text-xs font-bold text-[#475569] text-right">Amount</TableHead>
+                  <TableHead className="text-xs font-bold text-[#475569]">Expense Date</TableHead>
+                  <TableHead className="text-xs font-bold text-[#475569]">Status</TableHead>
+                  <TableHead className="text-xs font-bold text-[#475569]">Payment</TableHead>
+                  <TableHead className="text-xs font-bold text-[#475569] text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {expenses.map((e) => (
-                  <TableRow key={e.id} className={e.isArchived ? "opacity-60" : ""}>
-                    <TableCell className="font-medium">{e.vendor?.name || e.title}</TableCell>
-                    <TableCell>{e.referenceNumber || "—"}</TableCell>
-                    <TableCell>
-                      INR {Number(e.amount).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                  <TableRow key={e.id} className={`hover:bg-[#F8FAFC] transition-colors ${e.isArchived ? "opacity-60" : ""}`}>
+                    <TableCell className="text-xs font-semibold text-[#1E293B]">{e.vendor?.name || e.title}</TableCell>
+                    <TableCell className="text-xs font-mono text-[#475569]">{e.referenceNumber || "—"}</TableCell>
+                    <TableCell className="text-xs text-right font-mono tabular-nums font-semibold text-[#1E293B] whitespace-nowrap">
+                      {formatInr(e.amount)}
                     </TableCell>
-                    <TableCell>{new Date(e.expenseDate).toLocaleDateString("en-IN")}</TableCell>
-                    <TableCell>
-                      <span className={`px-2 py-0.5 rounded text-xs font-semibold ${STATUS_TONE[e.status]}`}>{e.status}</span>
+                    <TableCell className="text-xs text-[#475569] whitespace-nowrap">
+                      {new Date(e.expenseDate).toLocaleDateString("en-IN")}
                     </TableCell>
-                    <TableCell>
-                      <span className={`px-2 py-0.5 rounded text-xs font-semibold ${PAY_TONE[e.paymentStatus]}`}>{e.paymentStatus}</span>
+                    <TableCell className="whitespace-nowrap">
+                      <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${STATUS_TONE[e.status]}`}>{e.status}</span>
                     </TableCell>
-                    <TableCell className="text-right space-x-1">
-                      <Button variant="ghost" size="sm" onClick={() => setDetail(e)}>
-                        View
-                      </Button>
-                      {canWrite && !e.isArchived && (
-                        <Button variant="ghost" size="sm" onClick={() => openEdit(e)}>
-                          Edit
+                    <TableCell className="whitespace-nowrap">
+                      <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${PAY_TONE[e.paymentStatus]}`}>{e.paymentStatus}</span>
+                    </TableCell>
+                    <TableCell className="text-right whitespace-nowrap">
+                      <div className="flex items-center justify-end gap-1 whitespace-nowrap">
+                        <Button variant="ghost" size="sm" onClick={() => setDetail(e)} className="h-7 px-2 text-xs">
+                          View
                         </Button>
-                      )}
-                      {canApprove && e.status === "PENDING" && !e.isArchived && (
-                        <Button variant="outline" size="sm" onClick={() => action(e.id, "approve")}>
-                          Approve
-                        </Button>
-                      )}
-                      {canApprove && e.status === "PENDING" && !e.isArchived && (
-                        <Button variant="danger" size="sm" onClick={() => action(e.id, "reject")}>
-                          Reject
-                        </Button>
-                      )}
-                      {canPay && e.status === "APPROVED" && e.paymentStatus === "UNPAID" && !e.isArchived && (
-                        <Button size="sm" onClick={() => action(e.id, "mark-paid")}>
-                          Mark Paid
-                        </Button>
-                      )}
-                      {canArchive && !e.isArchived && (
-                        <Button variant="ghost" size="sm" onClick={() => action(e.id, "", "DELETE")}>
-                          Archive
-                        </Button>
-                      )}
+                        {canWrite && !e.isArchived && (
+                          <Button variant="ghost" size="sm" onClick={() => openEdit(e)} className="h-7 px-2 text-xs">
+                            Edit
+                          </Button>
+                        )}
+                        {canApprove && e.status === "PENDING" && !e.isArchived && (
+                          <Button variant="outline" size="sm" onClick={() => action(e.id, "approve")} className="h-7 px-2 text-xs">
+                            Approve
+                          </Button>
+                        )}
+                        {canApprove && e.status === "PENDING" && !e.isArchived && (
+                          <Button variant="danger" size="sm" onClick={() => action(e.id, "reject")} className="h-7 px-2 text-xs">
+                            Reject
+                          </Button>
+                        )}
+                        {canPay && e.status === "APPROVED" && e.paymentStatus === "UNPAID" && !e.isArchived && (
+                          <Button size="sm" onClick={() => action(e.id, "mark-paid")} className="h-7 px-2 text-xs">
+                            Mark Paid
+                          </Button>
+                        )}
+                        {canArchive && !e.isArchived && (
+                          <Button variant="ghost" size="sm" onClick={() => action(e.id, "", "DELETE")} className="h-7 px-2 text-xs">
+                            Archive
+                          </Button>
+                        )}
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}

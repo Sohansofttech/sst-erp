@@ -8,9 +8,12 @@ import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { Modal } from "@/components/ui/modal";
 import { Alert } from "@/components/ui/alert";
+import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableEmpty } from "@/components/ui/table";
 import {
   BookOpen,
+  GraduationCap,
+  Award,
   Plus,
   Edit2,
   Trash2,
@@ -62,6 +65,7 @@ function mapApiToCourse(c: any): Course {
 export default function CoursesPage() {
   const [departments, setDepartments] = useState<any[]>(DEFAULT_DEPARTMENTS);
   const [courses, setCourses] = useState<Course[]>([]);
+  const [courseFilter, setCourseFilter] = useState<"all" | "undergraduate" | "postgraduate">("all");
   const [isLoading, setIsLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -113,6 +117,14 @@ export default function CoursesPage() {
   useEffect(() => {
     loadCourses();
   }, [loadCourses]);
+
+  const undergraduateCount = courses.filter((course) => course.degreeType === "Undergraduate").length;
+  const postgraduateCount = courses.filter((course) => course.degreeType === "Postgraduate").length;
+  const visibleCourses = courseFilter === "undergraduate"
+    ? courses.filter((course) => course.degreeType === "Undergraduate")
+    : courseFilter === "postgraduate"
+      ? courses.filter((course) => course.degreeType === "Postgraduate")
+      : courses;
 
   const handleOpenAddModal = () => {
     setEditingCourse(null);
@@ -300,32 +312,40 @@ export default function CoursesPage() {
       )}
 
       {/* Quick Overview Summary */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <Card className="p-4 bg-white">
-          <span className="text-xs font-semibold text-[#64748B] uppercase tracking-wider">
-            Total Degree Programs
-          </span>
-          <h4 className="text-2xl font-bold text-[#123B5A] mt-1">{courses.length}</h4>
-          <span className="text-[11px] text-[#16A34A] font-medium">All active and approved</span>
-        </Card>
-        <Card className="p-4 bg-white">
-          <span className="text-xs font-semibold text-[#64748B] uppercase tracking-wider">
-            Undergraduate Programs
-          </span>
-          <h4 className="text-2xl font-bold text-[#F5A000] mt-1">
-            {courses.filter((c) => c.degreeType === "Undergraduate").length}
-          </h4>
-          <span className="text-[11px] text-[#64748B]">B.Tech / Bachelor streams</span>
-        </Card>
-        <Card className="p-4 bg-white">
-          <span className="text-xs font-semibold text-[#64748B] uppercase tracking-wider">
-            Postgraduate Programs
-          </span>
-          <h4 className="text-2xl font-bold text-[#F5A000] mt-1">
-            {courses.filter((c) => c.degreeType === "Postgraduate").length}
-          </h4>
-          <span className="text-[11px] text-[#64748B]">M.Tech / MBA streams</span>
-        </Card>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <InteractiveSummaryCard
+          label="Total Degree Programs"
+          value={courses.length}
+          description="All configured programs"
+          icon={<BookOpen className="h-5 w-5" />}
+          accent="navy"
+          selected={courseFilter === "all"}
+          onClick={() => setCourseFilter("all")}
+          ariaLabel={`Show all degree programs (${courses.length})`}
+          disabled={isLoading}
+        />
+        <InteractiveSummaryCard
+          label="Undergraduate Programs"
+          value={undergraduateCount}
+          description="B.Tech / Bachelor streams"
+          icon={<GraduationCap className="h-5 w-5" />}
+          accent="amber"
+          selected={courseFilter === "undergraduate"}
+          onClick={() => setCourseFilter("undergraduate")}
+          ariaLabel={`Show undergraduate programs (${undergraduateCount})`}
+          disabled={isLoading}
+        />
+        <InteractiveSummaryCard
+          label="Postgraduate Programs"
+          value={postgraduateCount}
+          description="M.Tech / MBA streams"
+          icon={<Award className="h-5 w-5" />}
+          accent="purple"
+          selected={courseFilter === "postgraduate"}
+          onClick={() => setCourseFilter("postgraduate")}
+          ariaLabel={`Show postgraduate programs (${postgraduateCount})`}
+          disabled={isLoading}
+        />
       </div>
 
       {/* Courses Table */}
@@ -336,9 +356,18 @@ export default function CoursesPage() {
               <BookOpen className="w-5 h-5 text-[#F5A000]" />
               <CardTitle>Configured Academic Programs</CardTitle>
             </div>
-            <span className="text-xs text-[#64748B]">
-              Showing {courses.length} Courses
-            </span>
+            <div className="flex items-center text-xs text-[#64748B]">
+              <span aria-live="polite">Showing {visibleCourses.length} of {courses.length} Courses</span>
+              {courseFilter !== "all" && (
+                <button
+                  type="button"
+                  onClick={() => setCourseFilter("all")}
+                  className="ml-3 rounded-sm font-semibold text-[#123B5A] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A]"
+                >
+                  Show all
+                </button>
+              )}
+            </div>
           </div>
         </CardHeader>
         <CardContent className="p-0">
@@ -366,7 +395,7 @@ export default function CoursesPage() {
                 </TableRow>
               ) : (
                 <>
-                  {courses.map((course) => (
+                  {visibleCourses.map((course) => (
                     <TableRow key={course.id}>
                       <TableCell>
                         <span className="font-mono text-xs font-bold bg-[#123B5A] text-white px-2 py-1 rounded whitespace-nowrap inline-block">
@@ -430,8 +459,13 @@ export default function CoursesPage() {
                       </TableCell>
                     </TableRow>
                   ))}
-                  {courses.length === 0 && (
-                    <TableEmpty colSpan={7} message="No courses or programs configured yet." />
+                  {visibleCourses.length === 0 && (
+                    <TableEmpty
+                      colSpan={7}
+                      message={courses.length === 0
+                        ? "No courses or programs configured yet."
+                        : `No ${courseFilter} programs are configured.`}
+                    />
                   )}
                 </>
               )}

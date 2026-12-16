@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useRef, Suspense } from "react";
+import React, { useState, useEffect, useCallback, useRef, Suspense, useMemo } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,6 @@ import {
   Plus,
   Search,
   CheckCircle,
-  Clock,
   AlertCircle,
   FileText,
   DollarSign,
@@ -35,8 +34,17 @@ import {
 import { FeeCollectionWorkspace } from "@/components/admin/FeeCollectionWorkspace";
 import { SchoolFinanceOperationsPanel } from "@/components/admin/SchoolFinanceOperationsPanel";
 import { TabParamSync } from "@/components/shared/TabParamSync";
+import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
+import {
+  getFeeSummaryCardDestination,
+  isCollectedPaymentForInvoice,
+  matchesFeeInvoiceStatusFilter,
+  type FeeInvoiceStatusFilter,
+  type FeeSummaryCardFilter,
+} from "@/lib/fees/summary-card-filters";
 
 const FEES_TABS = ["overview", "invoices", "structures", "collection", "receipts", "operations", "concessions", "refunds", "team"] as const;
+const INVOICE_STATUS_FILTERS: FeeInvoiceStatusFilter[] = ["ALL", "OUTSTANDING", "UNPAID", "PARTIAL", "PAID"];
 
 function FeeViewParamSyncInner({
   onTabReset,
@@ -80,7 +88,8 @@ export default function FeesFinancePage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [statusFilter, setStatusFilter] = useState<FeeInvoiceStatusFilter>("ALL");
+  const [summaryCardFilter, setSummaryCardFilter] = useState<FeeSummaryCardFilter | null>(null);
   const [activeTab, setActiveTab] = useState<
     "overview" | "invoices" | "structures" | "collection" | "receipts" | "operations" | "concessions" | "refunds" | "team"
   >("overview");
@@ -95,6 +104,29 @@ export default function FeesFinancePage() {
   const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [selectedInvoice, setSelectedInvoice] = useState<any | null>(null);
+  const [offlineFeeStudentId, setOfflineFeeStudentId] = useState("");
+  const [offlineFeeInvoiceId, setOfflineFeeInvoiceId] = useState("");
+
+  const studentsWithOutstandingDues = useMemo(() => {
+    const map = new Map<string, { id: string; fullName: string; rollNumber?: string }>();
+    for (const inv of invoices) {
+      if (inv.outstandingAmount > 0 && inv.student) {
+        map.set(inv.student.id, {
+          id: inv.student.id,
+          fullName: inv.student.fullName,
+          rollNumber: inv.student.rollNumber,
+        });
+      }
+    }
+    return [...map.values()];
+  }, [invoices]);
+
+  const outstandingInvoicesForSelectedStudent = useMemo(() => {
+    if (!offlineFeeStudentId) return [];
+    return invoices.filter(
+      (inv) => inv.studentId === offlineFeeStudentId && inv.outstandingAmount > 0,
+    );
+  }, [invoices, offlineFeeStudentId]);
 
   // Concession & Refund & Structure state
   const [concessionInvoiceId, setConcessionInvoiceId] = useState("");
@@ -202,10 +234,36 @@ export default function FeesFinancePage() {
   const handleSelectTab = useCallback(
     (tabId: typeof FEES_TABS[number]) => {
       setActiveTab(tabId);
+      if (summaryCardFilter === "OUTSTANDING_DUES") setStatusFilter("ALL");
+      setSummaryCardFilter(null);
       updateFeeRouteParams(tabId, tabId === "collection" ? collectionView : undefined);
     },
-    [collectionView, updateFeeRouteParams],
+    [collectionView, summaryCardFilter, updateFeeRouteParams],
   );
+
+  const handleSummaryCardSelect = useCallback((filter: FeeSummaryCardFilter) => {
+    if (summaryCardFilter === filter) {
+      setSummaryCardFilter(null);
+      if (filter === "OUTSTANDING_DUES") setStatusFilter("ALL");
+      return;
+    }
+
+    setSummaryCardFilter(filter);
+    const destination = getFeeSummaryCardDestination(filter);
+
+    if (filter === "TOTAL_INVOICED") {
+      setSearch("");
+    }
+    setStatusFilter(destination.invoiceStatus || "ALL");
+
+    setActiveTab(destination.tab);
+    updateFeeRouteParams(destination.tab);
+  }, [summaryCardFilter, updateFeeRouteParams]);
+
+  const clearSummaryCardSelection = useCallback(() => {
+    if (summaryCardFilter === "OUTSTANDING_DUES") setStatusFilter("ALL");
+    setSummaryCardFilter(null);
+  }, [summaryCardFilter]);
 
   const handleSelectCollectionView = useCallback(
     (view: "workspace" | "counter") => {
@@ -217,6 +275,8 @@ export default function FeesFinancePage() {
 
   const handleResetToDashboard = useCallback(() => {
     setActiveTab("overview");
+    setSummaryCardFilter(null);
+    setStatusFilter("ALL");
   }, []);
 
   useEffect(() => {
@@ -277,9 +337,27 @@ export default function FeesFinancePage() {
     }
   };
 
+  const handleOpenOfflineCollection = () => {
+    setSelectedInvoice(null);
+    setOfflineFeeStudentId("");
+    setOfflineFeeInvoiceId("");
+    setPaymentAmount("");
+    setPaymentReference("");
+    setPaymentBankName("");
+    setPaymentInstrumentDate(() => new Date().toISOString().slice(0, 10));
+    paymentIdempotencyKeyRef.current = null;
+    setIsPaymentModalOpen(true);
+  };
+
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedInvoice || !paymentAmount) return;
+
+    // Resolve invoice: pre-selected (from invoice table) or offline selection.
+    let invoice = selectedInvoice;
+    if (!invoice && offlineFeeInvoiceId) {
+      invoice = invoices.find((inv) => inv.id === offlineFeeInvoiceId);
+    }
+    if (!invoice || !paymentAmount) return;
 
     const canonicalMethod =
       paymentMethod === "NET_BANKING"
@@ -327,8 +405,8 @@ export default function FeesFinancePage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          studentId: selectedInvoice.studentId,
-          invoiceId: selectedInvoice.id,
+          studentId: invoice.studentId,
+          invoiceId: invoice.id,
           amount: paymentAmount,
           paymentMethod: canonicalMethod,
           methodDetails,
@@ -340,6 +418,8 @@ export default function FeesFinancePage() {
         paymentIdempotencyKeyRef.current = null;
         setIsPaymentModalOpen(false);
         setSelectedInvoice(null);
+        setOfflineFeeStudentId("");
+        setOfflineFeeInvoiceId("");
         setPaymentReference("");
         setPaymentBankName("");
         if (data.data?.status === "PENDING") {
@@ -361,7 +441,7 @@ export default function FeesFinancePage() {
       inv.invoiceNumber?.toLowerCase().includes(search.toLowerCase()) ||
       inv.title?.toLowerCase().includes(search.toLowerCase()) ||
       inv.student?.fullName?.toLowerCase().includes(search.toLowerCase());
-    const matchesStatus = statusFilter === "ALL" || inv.status === statusFilter;
+    const matchesStatus = matchesFeeInvoiceStatusFilter(inv, statusFilter);
     return matchesSearch && matchesStatus;
   });
 
@@ -387,6 +467,14 @@ export default function FeesFinancePage() {
           >
             Generate Fee Invoice
           </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            leftIcon={<DollarSign className="w-4 h-4" />}
+            onClick={handleOpenOfflineCollection}
+          >
+            Collect Offline Fee
+          </Button>
         </div>
       </div>
 
@@ -405,71 +493,55 @@ export default function FeesFinancePage() {
       )}
 
       {/* Financial Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Total Invoiced</p>
-              <h3 className="text-2xl font-bold text-[#1E293B] mt-1">
-                ₹{summary.totalBilled.toLocaleString("en-IN")}
-              </h3>
-              <p className="text-[11px] text-[#64748B] mt-0.5">{summary.totalInvoices} total invoices</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#F5A000]/10 flex items-center justify-center text-[#F5A000]">
-              <FileText className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Collected Amount</p>
-              <h3 className="text-2xl font-bold text-[#16A34A] mt-1">
-                ₹{summary.totalCollected.toLocaleString("en-IN")}
-              </h3>
-              <p className="text-[11px] text-[#16A34A] mt-0.5 font-medium">Verified by Backend</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#16A34A]/10 flex items-center justify-center text-[#16A34A]">
-              <CheckCircle className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Outstanding Dues</p>
-              <h3 className="text-2xl font-bold text-[#DC2626] mt-1">
-                ₹{summary.totalOutstanding.toLocaleString("en-IN")}
-              </h3>
-              <p className="text-[11px] text-[#DC2626] mt-0.5 font-medium">Pending Realization</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#DC2626]/10 flex items-center justify-center text-[#DC2626]">
-              <AlertCircle className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Collection Rate</p>
-              <h3 className="text-2xl font-bold text-[#F5A000] mt-1">
-                {summary.totalBilled > 0
-                  ? Math.round((summary.totalCollected / summary.totalBilled) * 100)
-                  : 0}
-                %
-              </h3>
-              <p className="text-[11px] text-[#64748B] mt-0.5">Realization Ratio</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#123B5A]/10 flex items-center justify-center text-[#123B5A]">
-              <TrendingUp className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 lg:gap-4">
+        <InteractiveSummaryCard
+          label="Total Invoiced"
+          value={`₹${summary.totalBilled.toLocaleString("en-IN")}`}
+          description={`${summary.totalInvoices} total invoices`}
+          icon={<FileText className="h-5 w-5" />}
+          accent="amber"
+          selected={summaryCardFilter === "TOTAL_INVOICED"}
+          onClick={() => handleSummaryCardSelect("TOTAL_INVOICED")}
+          preventTextSelection
+        />
+        <InteractiveSummaryCard
+          label="Collected Amount"
+          value={`₹${summary.totalCollected.toLocaleString("en-IN")}`}
+          description="Verified by Backend"
+          icon={<CheckCircle className="h-5 w-5" />}
+          accent="green"
+          selected={summaryCardFilter === "COLLECTED_AMOUNT"}
+          onClick={() => handleSummaryCardSelect("COLLECTED_AMOUNT")}
+          preventTextSelection
+        />
+        <InteractiveSummaryCard
+          label="Outstanding Dues"
+          value={`₹${summary.totalOutstanding.toLocaleString("en-IN")}`}
+          description="Pending Realization"
+          icon={<AlertCircle className="h-5 w-5" />}
+          accent="red"
+          selected={summaryCardFilter === "OUTSTANDING_DUES"}
+          onClick={() => handleSummaryCardSelect("OUTSTANDING_DUES")}
+          preventTextSelection
+        />
+        <InteractiveSummaryCard
+          label="Collection Rate"
+          value={`${summary.collectionRate}%`}
+          description="Realization Ratio"
+          icon={<TrendingUp className="h-5 w-5" />}
+          accent="navy"
+          selected={summaryCardFilter === "COLLECTION_RATE"}
+          onClick={() => handleSummaryCardSelect("COLLECTION_RATE")}
+          preventTextSelection
+        />
       </div>
-
+      {summaryCardFilter && (
+        <div className="flex justify-end">
+          <Button type="button" variant="outline" size="sm" onClick={clearSummaryCardSelection}>
+            Clear summary selection
+          </Button>
+        </div>
+      )}
       {/* Module Navigation Tabs */}
       <TabParamSync allowedTabs={FEES_TABS} onTabChange={(tab) => setActiveTab(tab as any)} />
       <Suspense fallback={null}>
@@ -507,52 +579,38 @@ export default function FeesFinancePage() {
       </div>
 
       {activeTab === "overview" && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 gap-4">
           <Card>
             <CardHeader>
-              <CardTitle className="text-sm font-bold text-[#1E293B]">Finance &amp; Collection Summary</CardTitle>
+              <CardTitle className="text-sm font-bold text-[#1E293B]">
+                {summaryCardFilter === "COLLECTION_RATE" ? "Collection Rate Performance" : "Finance & Collection Summary"}
+              </CardTitle>
             </CardHeader>
-            <CardContent className="space-y-2.5 text-xs">
-              <div className="flex justify-between py-1.5 border-b border-[#F1F5F9]">
+            <CardContent className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2 xl:grid-cols-6">
+              <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                 <span className="text-[#64748B]">Total Billed</span>
                 <span className="font-bold text-[#1E293B]">₹{(summary.totalBilled || 0).toLocaleString()}</span>
               </div>
-              <div className="flex justify-between py-1.5 border-b border-[#F1F5F9]">
+              <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                 <span className="text-[#64748B]">Total Collected</span>
                 <span className="font-bold text-[#16A34A]">₹{(summary.totalCollected || 0).toLocaleString()}</span>
               </div>
-              <div className="flex justify-between py-1.5 border-b border-[#F1F5F9]">
+              <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                 <span className="text-[#64748B]">Total Outstanding</span>
                 <span className="font-bold text-[#D97706]">₹{(summary.totalOutstanding || 0).toLocaleString()}</span>
               </div>
-              <div className="flex justify-between py-1.5 border-b border-[#F1F5F9]">
+              <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                 <span className="text-[#64748B]">Overdue Balance</span>
                 <span className="font-bold text-[#DC2626]">₹{(summary.totalOverdue || 0).toLocaleString()}</span>
               </div>
-              <div className="flex justify-between py-1.5">
+              <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                 <span className="text-[#64748B]">Refunds Processed</span>
                 <span className="font-bold text-[#123B5A]">₹{(summary.totalRefunded || 0).toLocaleString()}</span>
               </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-sm font-bold text-[#1E293B]">Accountant Quick Actions</CardTitle>
-            </CardHeader>
-            <CardContent className="flex flex-wrap gap-2">
-              <Button size="sm" variant="primary" onClick={() => setIsInvoiceModalOpen(true)}>
-                Create Invoice
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => setActiveTab("collection")}>
-                Collect Payment
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => setActiveTab("concessions")}>
-                Apply Concession
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => setActiveTab("refunds")}>
-                Process Refund
-              </Button>
+              <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                <span className="text-[#64748B]">Collection Rate</span>
+                <span className="font-bold text-[#123B5A]">{summary.collectionRate}%</span>
+              </div>
             </CardContent>
           </Card>
         </div>
@@ -831,18 +889,21 @@ export default function FeesFinancePage() {
                 />
               </div>
 
-              <div className="flex items-center gap-2 w-full md:w-auto">
-                {["ALL", "UNPAID", "PARTIAL", "PAID"].map((status) => (
+              <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+                {INVOICE_STATUS_FILTERS.map((status) => (
                   <button
                     key={status}
-                    onClick={() => setStatusFilter(status)}
+                    onClick={() => {
+                      setStatusFilter(status);
+                      setSummaryCardFilter(null);
+                    }}
                     className={`px-3 py-1 text-xs font-semibold rounded-lg transition-colors ${
                       statusFilter === status
                         ? "bg-[#F5A000] text-white"
                         : "bg-[#F1F5F9] text-[#64748B] hover:bg-[#E2E8F0]"
                     }`}
                   >
-                    {status}
+                    {status === "OUTSTANDING" ? "OUTSTANDING DUES" : status}
                   </button>
                 ))}
               </div>
@@ -1277,7 +1338,9 @@ export default function FeesFinancePage() {
               <TableBody>
                 {invoices.flatMap((inv) =>
                   (inv.payments || [])
-                    .filter((p: any) => p.status === "SUCCESS")
+                    .filter((p: any) => summaryCardFilter === "COLLECTED_AMOUNT"
+                      ? isCollectedPaymentForInvoice(inv.status, p.status)
+                      : p.status === "SUCCESS")
                     .map((p: any) => {
                       const actualReceiptNo = p.receipt?.receiptNumber || null;
                       const receiptData = {
@@ -1542,20 +1605,77 @@ export default function FeesFinancePage() {
       <Modal
         isOpen={isPaymentModalOpen}
         onClose={() => setIsPaymentModalOpen(false)}
-        title={`Record Payment for ${selectedInvoice?.invoiceNumber}`}
+        title={
+          selectedInvoice
+            ? `Record Payment for ${selectedInvoice.invoiceNumber}`
+            : "Collect Offline Fee"
+        }
       >
         <form onSubmit={handleRecordPayment} className="space-y-4">
-          <div className="p-3 bg-[#F8FAFC] rounded-lg text-xs space-y-1">
-            <p>
-              <strong>Student:</strong> {selectedInvoice?.student?.fullName}
-            </p>
-            <p>
-              <strong>Invoice Amount:</strong> ₹{selectedInvoice?.totalAmount?.toLocaleString("en-IN")}
-            </p>
-            <p className="text-[#DC2626]">
-              <strong>Outstanding Due:</strong> ₹{selectedInvoice?.outstandingAmount?.toLocaleString("en-IN")}
-            </p>
-          </div>
+          {selectedInvoice ? (
+            <div className="p-3 bg-[#F8FAFC] rounded-lg text-xs space-y-1">
+              <p>
+                <strong>Student:</strong> {selectedInvoice.student?.fullName}
+              </p>
+              <p>
+                <strong>Invoice Amount:</strong> ₹{" "}
+                {selectedInvoice.totalAmount?.toLocaleString("en-IN")}
+              </p>
+              <p className="text-[#DC2626]">
+                <strong>Outstanding Due:</strong> ₹{" "}
+                {selectedInvoice.outstandingAmount?.toLocaleString("en-IN")}
+              </p>
+            </div>
+          ) : (
+            <div className="p-3 bg-[#F8FAFC] rounded-lg text-xs space-y-1">
+              <div>
+                <label className="text-xs font-semibold text-[#1E293B] block mb-1">
+                  Select Student *
+                </label>
+                <select
+                  value={offlineFeeStudentId}
+                  onChange={(e) => {
+                    setOfflineFeeStudentId(e.target.value);
+                    setOfflineFeeInvoiceId("");
+                  }}
+                  required
+                  className="w-full text-xs p-2 border border-[#CBD5E1] rounded-lg bg-white"
+                >
+                  <option value="">-- Choose Student --</option>
+                  {studentsWithOutstandingDues.map((s: { id: string; fullName: string; rollNumber?: string }) => (
+                    <option key={s.id} value={s.id}>
+                      {s.fullName} ({s.rollNumber})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {offlineFeeStudentId && (
+                <div className="mt-3">
+                  <label className="text-xs font-semibold text-[#1E293B] block mb-1">
+                    Select Outstanding Invoice *
+                  </label>
+                  <select
+                    value={offlineFeeInvoiceId}
+                    onChange={(e) => {
+                      const inv = invoices.find((i) => i.id === e.target.value);
+                      if (inv) setSelectedInvoice(inv);
+                      setOfflineFeeInvoiceId(e.target.value);
+                    }}
+                    required
+                    className="w-full text-xs p-2 border border-[#CBD5E1] rounded-lg bg-white"
+                  >
+                    <option value="">-- Choose Invoice --</option>
+                    {outstandingInvoicesForSelectedStudent.map((inv: { id: string; invoiceNumber: string; title: string; outstandingAmount: number }) => (
+                      <option key={inv.id} value={inv.id}>
+                        {inv.invoiceNumber} — {inv.title} (Due ₹{" "}
+                        {inv.outstandingAmount?.toLocaleString("en-IN")})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
 
           <div>
             <label className="text-xs font-semibold text-[#1E293B] block mb-1">

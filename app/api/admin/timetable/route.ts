@@ -6,49 +6,259 @@ import {
 } from "@/lib/security/admin-auth";
 import { resolveAuthorizedDivisionFilter } from "@/lib/security/division-context";
 import { createTimetableSlot, recordAuditLog } from "@/lib/services/institution-admin.service";
+import type { DayOfWeek, Prisma } from "@prisma/client";
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
+import { isInternalDatabaseError } from "@/lib/api/response";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import { parseTimeToMinutes, timeRangesOverlap } from "@/lib/academics/timetable-conflicts";
 
+const toMinutes = (time: unknown) => (typeof time === "string" ? parseTimeToMinutes(time) : null);
+
+const isValidScheduleTimeRange = (startTime: unknown, endTime: unknown) => {
+  const start = toMinutes(startTime);
+  const end = toMinutes(endTime);
+  return start !== null && end !== null && start < end;
+};
+
+const isUuid = (value?: string | null) =>
+  typeof value === "string" &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+
+const academicScopeFilters = (academicYearId?: string, academicTermId?: string) => [
+  ...(isUuid(academicYearId) ? [{ OR: [{ academicYearId }, { academicYearId: null }] }] : []),
+  ...(isUuid(academicTermId) ? [{ OR: [{ academicTermId }, { academicTermId: null }] }] : []),
+];
+
+const VALID_DAYS = new Set(["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"]);
+
+function databaseUnavailableResponse() {
+  return NextResponse.json(
+    {
+      success: false,
+      error: "Timetable data is temporarily unavailable due to a database configuration issue. Please contact your system administrator.",
+      code: "TIMETABLE_DATABASE_UNAVAILABLE",
+    },
+    { status: 503 }
+  );
+}
+
+type DuplicateDayRequest = {
+  sourceDay?: string;
+  targetDay?: string;
+  classId?: string;
+  sectionId?: string;
+  academicYearId?: string;
+  academicTermId?: string;
+};
+
+async function duplicateTimetableDay(
+  institutionId: string,
+  divisionId: string | null | undefined,
+  body: DuplicateDayRequest
+) {
+  const sourceDayValue = body.sourceDay?.toUpperCase() || "";
+  const targetDayValue = body.targetDay?.toUpperCase() || "";
+  if (
+    !VALID_DAYS.has(sourceDayValue) ||
+    !VALID_DAYS.has(targetDayValue) ||
+    sourceDayValue === targetDayValue
+  ) {
+    return NextResponse.json({ success: false, error: "Select two different valid weekdays." }, { status: 400 });
+  }
+  const sourceDay = sourceDayValue as DayOfWeek;
+  const targetDay = targetDayValue as DayOfWeek;
+  if (!isUuid(body.classId) || !isUuid(body.sectionId)) {
+    return NextResponse.json({ success: false, error: "A valid class and section are required." }, { status: 400 });
+  }
+
+  const classRecord = await db.class.findFirst({
+    where: {
+      id: body.classId,
+      institutionId,
+      ...(divisionId ? { divisionId } : {}),
+    },
+    select: { id: true, courseId: true },
+  });
+  if (!classRecord) {
+    return NextResponse.json({ success: false, error: "Class not found in this division." }, { status: 404 });
+  }
+
+  const sectionRecord = await db.section.findFirst({
+    where: { id: body.sectionId, institutionId, classId: classRecord.id },
+    select: { id: true, name: true },
+  });
+  if (!sectionRecord) {
+    return NextResponse.json({ success: false, error: "Section not found for this class." }, { status: 404 });
+  }
+
+  const scope = academicScopeFilters(body.academicYearId, body.academicTermId);
+  const slotScope = {
+    institutionId,
+    ...(classRecord.courseId ? { courseId: classRecord.courseId } : {}),
+    sectionId: sectionRecord.id,
+    AND: [
+      ...scope,
+      ...(divisionId
+        ? [{ OR: [{ course: { divisionId } }, { subject: { course: { divisionId } } }] }]
+        : []),
+    ],
+  };
+  const conflictScope = { institutionId, AND: scope };
+  const [sourceSlots, targetSlots] = await Promise.all([
+    db.timetableSlot.findMany({
+      where: { ...slotScope, dayOfWeek: sourceDay },
+      orderBy: { startTime: "asc" },
+    }),
+    db.timetableSlot.findMany({
+      where: { ...conflictScope, dayOfWeek: targetDay },
+      orderBy: { startTime: "asc" },
+    }),
+  ]);
+
+  const planned: Prisma.TimetableSlotCreateManyInput[] = [];
+  let conflictCount = 0;
+  const reserved = [...targetSlots];
+  for (const slot of sourceSlots) {
+    if (!isValidScheduleTimeRange(slot.startTime, slot.endTime)) {
+      conflictCount++;
+      continue;
+    }
+
+    const start = toMinutes(slot.startTime);
+    const end = toMinutes(slot.endTime);
+    if (start === null || end === null) {
+      conflictCount++;
+      continue;
+    }
+    const conflict = reserved.some((existing) => {
+      const overlaps = timeRangesOverlap(slot.startTime, slot.endTime, existing.startTime, existing.endTime);
+      return (
+        overlaps &&
+        (existing.sectionId === slot.sectionId ||
+          (!!slot.teacherId && existing.teacherId === slot.teacherId) ||
+          (slot.roomNumber !== "Main Hall" && !!slot.roomNumber && existing.roomNumber === slot.roomNumber))
+      );
+    });
+    if (conflict) {
+      conflictCount++;
+      continue;
+    }
+
+    const copy = {
+      institutionId,
+      academicYearId: slot.academicYearId,
+      academicTermId: slot.academicTermId,
+      courseId: slot.courseId,
+      semester: slot.semester,
+      section: slot.section,
+      sectionId: slot.sectionId,
+      subjectId: slot.subjectId,
+      staffId: slot.staffId,
+      teacherId: slot.teacherId,
+      periodConfigId: slot.periodConfigId,
+      startTime: slot.startTime,
+      endTime: slot.endTime,
+      dayOfWeek: targetDay,
+      roomNumber: slot.roomNumber,
+      status: slot.status,
+      remarks: slot.remarks,
+    };
+    planned.push(copy);
+    reserved.push({ ...slot, dayOfWeek: targetDay });
+  }
+
+  if (planned.length) {
+    await db.timetableSlot.createMany({ data: planned });
+  }
+
+  return NextResponse.json({
+    success: true,
+    data: { copiedCount: planned.length, conflictCount },
+  });
+}
+
 export async function GET(req: NextRequest) {
   try {
-    const {
-      context: { institutionId },
-      divisionId,
-    } = await resolveAuthorizedDivisionFilter(req, {
+    const { context: { institutionId }, divisionId } = await resolveAuthorizedDivisionFilter(req, {
       requiredPermission: PERMISSIONS.ACADEMICS_READ,
     });
     await requireReadReq(req, institutionId);
     const sectionId = req.nextUrl.searchParams.get("sectionId") || undefined;
     const dayOfWeek = req.nextUrl.searchParams.get("dayOfWeek") || undefined;
-    const courseId =
-      req.nextUrl.searchParams.get("courseId") || req.nextUrl.searchParams.get("classId") || undefined;
+    const courseId = req.nextUrl.searchParams.get("courseId") || undefined;
+    const classId = req.nextUrl.searchParams.get("classId") || undefined;
+    const academicYearId = req.nextUrl.searchParams.get("academicYearId") || undefined;
+    const academicTermId = req.nextUrl.searchParams.get("academicTermId") || undefined;
+    const teacherId = req.nextUrl.searchParams.get("teacherId") || undefined;
+    if (teacherId && !isUuid(teacherId)) {
+      return NextResponse.json({ success: false, error: "A valid teacher is required." }, { status: 400 });
+    }
+    if (teacherId) {
+      const teacher = await db.teacher.findFirst({
+        where: { id: teacherId, institutionId },
+        select: { id: true },
+      });
+      if (!teacher) {
+        return NextResponse.json({ success: false, error: "Teacher not found in this institution." }, { status: 404 });
+      }
+    }
     const rawPage = Number.parseInt(req.nextUrl.searchParams.get("page") || "1", 10);
     const rawLimit = Number.parseInt(req.nextUrl.searchParams.get("limit") || "500", 10);
     const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 1000) : 500;
     const skip = (page - 1) * limit;
 
-    const isUuid = (val?: string | null) =>
-      typeof val === "string" &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
-
     const where: any = {
       institutionId,
       ...(courseId ? { courseId } : {}),
-      ...(divisionId
-        ? { OR: [{ course: { divisionId } }, { subject: { course: { divisionId } } }] }
-        : {}),
+      ...(teacherId ? { teacherId } : {}),
     };
-
+    const scopedFilters: any[] = [];
+    if (classId && isUuid(classId)) {
+      scopedFilters.push({
+        OR: [
+          { sectionRel: { classId } },
+          ...(courseId ? [{ sectionId: null }] : []),
+        ],
+      });
+    }
+    if (divisionId) {
+      scopedFilters.push({
+        OR: [
+          { course: { divisionId } },
+          { subject: { course: { divisionId } } },
+          { sectionRel: { is: { class: { is: { divisionId } } } } },
+        ],
+      });
+    }
+    if (academicYearId && isUuid(academicYearId)) {
+      scopedFilters.push({ OR: [{ academicYearId }, { academicYearId: null }] });
+    }
+    if (academicTermId && isUuid(academicTermId)) {
+      scopedFilters.push({ OR: [{ academicTermId }, { academicTermId: null }] });
+    }
     if (sectionId) {
       if (isUuid(sectionId)) {
-        where.sectionId = sectionId;
+        const section = await db.section.findFirst({
+          where: { id: sectionId, institutionId },
+          select: { name: true, classId: true },
+        });
+        if (section) {
+          scopedFilters.push({
+            OR: [
+              { sectionId },
+              { sectionId: null, section: section.name },
+            ],
+          });
+        } else {
+          where.sectionId = sectionId;
+        }
       } else {
         where.section = sectionId;
       }
     }
+    if (scopedFilters.length) where.AND = scopedFilters;
 
     if (dayOfWeek) {
       where.dayOfWeek = dayOfWeek.toUpperCase() as any;
@@ -66,11 +276,10 @@ export async function GET(req: NextRequest) {
           },
           course: true,
           sectionRel: {
-            select: {
-              id: true,
-              name: true,
-              classId: true,
-              class: { select: { id: true, name: true, courseId: true } },
+            include: {
+              class: {
+                include: { course: true },
+              },
             },
           },
         },
@@ -94,6 +303,9 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (error) {
+    if (isInternalDatabaseError(error)) {
+      return databaseUnavailableResponse();
+    }
     return handleAdminApiError(error);
   }
 }
@@ -106,6 +318,18 @@ export async function POST(req: NextRequest) {
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
+    if (body.action === "duplicate-day") {
+      const { divisionId } = await resolveAuthorizedDivisionFilter(req, {
+        requiredPermission: PERMISSIONS.ACADEMICS_WRITE,
+      });
+      return duplicateTimetableDay(institutionId, divisionId, body);
+    }
+
+    const replaceSlotId =
+      typeof body.replaceSlotId === "string" && body.replaceSlotId.trim()
+        ? body.replaceSlotId.trim()
+        : null;
+
     if (!body.subjectId || !body.dayOfWeek || !body.startTime || !body.endTime) {
       return NextResponse.json(
         { success: false, error: "Subject, day, start and end time are required." },
@@ -113,16 +337,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const startMin = parseTimeToMinutes(body.startTime);
-    const endMin = parseTimeToMinutes(body.endTime);
-    if (startMin !== null && endMin !== null && endMin <= startMin) {
+    const normDay = body.dayOfWeek.toUpperCase().trim();
+    if (!VALID_DAYS.has(normDay) || !isValidScheduleTimeRange(body.startTime, body.endTime)) {
       return NextResponse.json(
-        { success: false, error: "Period end time must be after start time." },
+        { success: false, error: "Select a valid day and a valid time range." },
         { status: 400 }
       );
     }
-
-    const normDay = body.dayOfWeek.toUpperCase().trim();
 
     // 1. Validate subject ownership
     const subject = await db.subject.findFirst({
@@ -135,26 +356,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const replaceSlotId =
-      typeof body.replaceSlotId === "string" && body.replaceSlotId.trim()
-        ? body.replaceSlotId.trim()
-        : null;
-
-    // Fetch existing active slots on this day once for conflict detection (teacher, class/section, room)
-    const daySlots = await db.timetableSlot.findMany({
-      where: {
-        institutionId,
-        dayOfWeek: normDay as any,
-        status: "ACTIVE",
-        ...(replaceSlotId ? { id: { not: replaceSlotId } } : {}),
-      },
-      include: {
-        subject: { select: { name: true, code: true } },
-        sectionRel: { select: { name: true } },
-      },
-    });
-
-    // 2. Resolve and validate teacher ownership & overlap
+    // 2. Resolve and validate teacher ownership
     let resolvedTeacherId: string | null = null;
     if (body.teacherId) {
       let teacher = await db.teacher.findFirst({
@@ -173,90 +375,95 @@ export async function POST(req: NextRequest) {
       }
       resolvedTeacherId = teacher.id;
 
-      const teacherConflict = daySlots.find(
-        (existing) =>
-          existing.teacherId === resolvedTeacherId &&
-          timeRangesOverlap(body.startTime, body.endTime, existing.startTime, existing.endTime)
-      );
+      // 3. Check for conflict: teacher already booked at this time slot
+      const teacherConflict = await db.timetableSlot.findFirst({
+        where: {
+          institutionId,
+          ...(replaceSlotId ? { id: { not: replaceSlotId } } : {}),
+          teacherId: resolvedTeacherId,
+          dayOfWeek: normDay as any,
+          startTime: { lt: body.endTime },
+          endTime: { gt: body.startTime },
+          AND: academicScopeFilters(body.academicYearId, body.academicTermId),
+        },
+        include: { subject: true },
+      });
 
       if (teacherConflict) {
         return NextResponse.json(
           {
             success: false,
-            error: `Scheduling conflict: Faculty is already assigned to ${teacherConflict.subject?.name || "another class"} on ${normDay} (${teacherConflict.startTime}–${teacherConflict.endTime}).`,
+            error: `Scheduling conflict: Faculty is already assigned to ${teacherConflict.subject?.name || "another class"} on ${body.dayOfWeek} at ${body.startTime}.`,
           },
           { status: 409 }
         );
       }
     }
 
-    // 3. Class/Section double-booking validation
-    const isUuid = (val?: string | null) =>
-      typeof val === "string" &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
-    const targetSectionId = isUuid(body.sectionId) ? String(body.sectionId) : null;
-    const targetCourseId = body.courseId || subject.courseId || null;
-    const targetSemester = body.semester || subject.semester || 1;
-    const targetSectionCode = String(body.section || "A").trim().toUpperCase();
-
-    const sectionConflict = daySlots.find((existing) => {
-      if (!timeRangesOverlap(body.startTime, body.endTime, existing.startTime, existing.endTime)) {
-        return false;
-      }
-      if (targetSectionId && existing.sectionId) {
-        return existing.sectionId === targetSectionId;
-      }
-      if (targetSectionId && !existing.sectionId && existing.section === targetSectionId) {
-        return true;
-      }
-      return (
-        Boolean(targetCourseId) &&
-        existing.courseId === targetCourseId &&
-        Number(existing.semester || 1) === Number(targetSemester) &&
-        String(existing.section || "A").trim().toUpperCase() === targetSectionCode
-      );
-    });
-
-    if (sectionConflict) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: `Class/Section conflict: ${sectionConflict.sectionRel?.name || sectionConflict.section || "This section"} already has ${sectionConflict.subject?.name || "another period"} scheduled on ${normDay} (${sectionConflict.startTime}–${sectionConflict.endTime}).`,
-        },
-        { status: 409 }
-      );
-    }
-
-    // 4. Room double-booking validation
+    // 4. Check for room conflict if room specified
     if (body.roomNumber && body.roomNumber !== "Main Hall") {
-      const normalizedRoom = String(body.roomNumber).trim().toLowerCase();
-      const roomConflict = daySlots.find(
-        (existing) =>
-          existing.roomNumber &&
-          existing.roomNumber.trim().toLowerCase() === normalizedRoom &&
-          timeRangesOverlap(body.startTime, body.endTime, existing.startTime, existing.endTime)
-      );
+      const roomConflict = await db.timetableSlot.findFirst({
+        where: {
+          institutionId,
+          ...(replaceSlotId ? { id: { not: replaceSlotId } } : {}),
+          roomNumber: { equals: body.roomNumber.trim(), mode: "insensitive" },
+          dayOfWeek: normDay as any,
+          startTime: { lt: body.endTime },
+          endTime: { gt: body.startTime },
+          AND: academicScopeFilters(body.academicYearId, body.academicTermId),
+        },
+      });
 
       if (roomConflict) {
         return NextResponse.json(
           {
             success: false,
-            error: `Room conflict: Room ${body.roomNumber} is already occupied (${roomConflict.subject?.name || "scheduled class"}) on ${normDay} (${roomConflict.startTime}–${roomConflict.endTime}).`,
+            error: `Room conflict: Room ${body.roomNumber} is already occupied on ${body.dayOfWeek} at ${body.startTime}.`,
           },
           { status: 409 }
         );
       }
     }
 
+    const sectionConflict = await db.timetableSlot.findFirst({
+      where: {
+        institutionId,
+        ...(replaceSlotId ? { id: { not: replaceSlotId } } : {}),
+        dayOfWeek: normDay as any,
+        startTime: { lt: body.endTime },
+        endTime: { gt: body.startTime },
+        AND: academicScopeFilters(body.academicYearId, body.academicTermId),
+        ...(isUuid(body.sectionId)
+          ? { sectionId: body.sectionId }
+          : {
+              courseId: body.courseId || subject.courseId || undefined,
+              section: body.section || "A",
+            }),
+      },
+    });
+    if (sectionConflict) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Class/Section conflict: This class section already has a session on ${normDay} at ${sectionConflict.startTime}.`,
+        },
+        { status: 409 }
+      );
+    }
+
     const slot = await createTimetableSlot(institutionId, {
+      academicYearId: body.academicYearId,
+      academicTermId: body.academicTermId,
       sectionId: body.sectionId || undefined,
       section: body.section || body.sectionId || "A",
       subjectId: body.subjectId,
       teacherId: resolvedTeacherId || undefined,
+      periodConfigId: body.periodConfigId,
       dayOfWeek: normDay as any,
       startTime: body.startTime,
       endTime: body.endTime,
       roomNumber: body.roomNumber || "Main Hall",
+      remarks: body.remarks,
       courseId: body.courseId || subject.courseId || undefined,
       semester: body.semester || subject.semester || 1,
     });
@@ -273,15 +480,6 @@ export async function POST(req: NextRequest) {
       action: "CREATE_TIMETABLE_SLOT",
       entityType: "TIMETABLE_SLOT",
       entityId: slot?.id || body.subjectId,
-      newValuesJson: JSON.stringify({
-        dayOfWeek: normDay,
-        startTime: body.startTime,
-        endTime: body.endTime,
-        subjectName: subject.name,
-        sectionId: targetSectionId,
-        teacherId: resolvedTeacherId,
-        roomNumber: body.roomNumber || "Main Hall",
-      }),
     });
 
     return NextResponse.json({
@@ -290,6 +488,186 @@ export async function POST(req: NextRequest) {
       data: slot,
     });
   } catch (error) {
+    if (isInternalDatabaseError(error)) {
+      return databaseUnavailableResponse();
+    }
+    return handleAdminApiError(error);
+  }
+}
+
+export async function PUT(req: NextRequest) {
+  try {
+    const { institutionId, userId } = await requireActiveSubscription(req, {
+      requiredPermission: PERMISSIONS.ACADEMICS_WRITE,
+    });
+    await requireWriteReq(req, institutionId);
+    const body = await req.json();
+
+    if (!body.id || !body.subjectId || !body.dayOfWeek || !body.startTime || !body.endTime) {
+      return NextResponse.json(
+        { success: false, error: "Slot, subject, day, start and end time are required." },
+        { status: 400 }
+      );
+    }
+
+    const normDay = String(body.dayOfWeek).toUpperCase().trim();
+    if (!VALID_DAYS.has(normDay) || !isValidScheduleTimeRange(body.startTime, body.endTime)) {
+      return NextResponse.json(
+        { success: false, error: "Select a valid day and a valid time range." },
+        { status: 400 }
+      );
+    }
+
+    const existing = await db.timetableSlot.findFirst({
+      where: { id: body.id, institutionId },
+      select: { id: true },
+    });
+    if (!existing) {
+      return NextResponse.json(
+        { success: false, error: "Timetable slot not found or access denied." },
+        { status: 404 }
+      );
+    }
+
+    const subject = await db.subject.findFirst({
+      where: { id: body.subjectId, institutionId },
+      select: { id: true, courseId: true, semester: true },
+    });
+    if (!subject) {
+      return NextResponse.json(
+        { success: false, error: "Subject not found in this institution." },
+        { status: 400 }
+      );
+    }
+
+    let teacher = await db.teacher.findFirst({
+      where: { id: body.teacherId, institutionId },
+      select: { id: true },
+    });
+    if (!teacher && body.teacherId) {
+      teacher = await db.teacher.findFirst({
+        where: { userId: body.teacherId, institutionId },
+        select: { id: true },
+      });
+    }
+    if (!teacher) {
+      return NextResponse.json(
+        { success: false, error: "Teacher not found in this institution." },
+        { status: 400 }
+      );
+    }
+
+    const conflictWhere = {
+      institutionId,
+      id: { not: body.id },
+      dayOfWeek: normDay as any,
+      startTime: { lt: body.endTime },
+      endTime: { gt: body.startTime },
+      AND: academicScopeFilters(body.academicYearId, body.academicTermId),
+    };
+    const [teacherConflict, roomConflict] = await Promise.all([
+      db.timetableSlot.findFirst({
+        where: { ...conflictWhere, teacherId: teacher.id },
+        include: { subject: true },
+      }),
+      body.roomNumber && body.roomNumber !== "Main Hall"
+        ? db.timetableSlot.findFirst({
+            where: { ...conflictWhere, roomNumber: String(body.roomNumber).trim() },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    if (teacherConflict) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Scheduling conflict: Faculty is already assigned to ${teacherConflict.subject?.name || "another class"} on ${normDay} at ${teacherConflict.startTime}.`,
+        },
+        { status: 409 }
+      );
+    }
+    if (roomConflict) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Room conflict: Room ${body.roomNumber} is already occupied on ${normDay} at ${roomConflict.startTime}.`,
+        },
+        { status: 409 }
+      );
+    }
+
+    const academicYearId = isUuid(body.academicYearId) ? body.academicYearId : null;
+    const academicTermId = isUuid(body.academicTermId) ? body.academicTermId : null;
+    const sectionId = isUuid(body.sectionId) ? body.sectionId : null;
+    const courseId = body.courseId || subject.courseId || null;
+    const periodConfigId = isUuid(body.periodConfigId) ? body.periodConfigId : null;
+    const sectionConflict = await db.timetableSlot.findFirst({
+      where: {
+        institutionId,
+        id: { not: body.id },
+        dayOfWeek: normDay as any,
+        startTime: { lt: body.endTime },
+        endTime: { gt: body.startTime },
+        AND: academicScopeFilters(body.academicYearId, body.academicTermId),
+        ...(sectionId
+          ? { sectionId }
+          : { courseId: courseId || undefined, section: body.section || "A" }),
+      },
+    });
+    if (sectionConflict) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Class/Section conflict: This class section already has a session on ${normDay} at ${sectionConflict.startTime}.`,
+        },
+        { status: 409 }
+      );
+    }
+
+    const slot = await db.timetableSlot.update({
+      where: { id: body.id },
+      data: {
+        academicYearId,
+        academicTermId,
+        courseId,
+        semester: Number(body.semester) || subject.semester || 1,
+        section: body.section || "A",
+        sectionId,
+        subjectId: subject.id,
+        staffId: null,
+        teacherId: teacher.id,
+        periodConfigId,
+        dayOfWeek: normDay as any,
+        startTime: body.startTime,
+        endTime: body.endTime,
+        roomNumber: body.roomNumber ? String(body.roomNumber).trim() : "Main Hall",
+        remarks: body.remarks ? String(body.remarks).trim() : null,
+      },
+      include: {
+        subject: true,
+        teacher: { include: { user: true } },
+        course: true,
+        sectionRel: true,
+      },
+    });
+
+    await recordAuditLog(db, {
+      institutionId,
+      userId,
+      action: "UPDATE_TIMETABLE_SLOT",
+      entityType: "TIMETABLE_SLOT",
+      entityId: body.id,
+    });
+
+    return NextResponse.json({
+      success: true,
+      message: "Timetable slot updated successfully.",
+      data: slot,
+    });
+  } catch (error) {
+    if (isInternalDatabaseError(error)) {
+      return databaseUnavailableResponse();
+    }
     return handleAdminApiError(error);
   }
 }
@@ -327,6 +705,9 @@ export async function DELETE(req: NextRequest) {
 
     return NextResponse.json({ success: true, message: "Timetable slot removed." });
   } catch (error) {
+    if (isInternalDatabaseError(error)) {
+      return databaseUnavailableResponse();
+    }
     return handleAdminApiError(error);
   }
 }

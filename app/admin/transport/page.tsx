@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,25 +8,59 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell, TableEmp
 import { Modal } from "@/components/ui/modal";
 import { Badge } from "@/components/ui/badge";
 import {
+  AlertCircle,
   AlertTriangle,
   Bus,
-  Plus,
-  Trash2,
-  MapPin,
   Clock,
-  Navigation,
-  Printer,
-  Route,
-  CheckCircle2,
-  ShieldAlert,
   Download,
+  LayoutDashboard,
+  MapPin,
+  Navigation,
+  Plus,
+  Printer,
+  Radio,
+  RefreshCw,
+  Route,
+  Search,
+  Trash2,
+  Users,
+  Wrench,
 } from "lucide-react";
 import { useInstitution } from "@/lib/store";
 import { DepartmentStaffPanel } from "@/components/admin/DepartmentStaffPanel";
-import { useRouter, useSearchParams } from "next/navigation";
+import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
+import { useSearchParams } from "next/navigation";
+
+type TransportTab = "overview" | "allocations" | "fleet" | "routes" | "maintenance" | "team";
+type TransportCardKey = "routes" | "fleet" | "scholars" | "ontime";
+
+const ALLOWED_TABS: readonly TransportTab[] = ["overview", "allocations", "fleet", "routes", "maintenance", "team"];
+
+function isTransportTab(value: string | null): value is TransportTab {
+  return Boolean(value && (ALLOWED_TABS as readonly string[]).includes(value));
+}
+
+function formatTransportAccessError(rawError?: string | null, status?: number): string {
+  const msg = String(rawError || "").trim();
+  if (msg.includes("NOT_INCLUDED_IN_PLAN")) {
+    return "Transport Management is not included in your institution's current subscription plan. Upgrade or enable Transport in Subscription Center.";
+  }
+  if (msg.includes("INSTITUTION_DISABLED")) {
+    return "Transport Management has been disabled for your institution. Contact your platform administrator to re-enable access.";
+  }
+  if (msg.includes("FEATURE_UNAVAILABLE")) {
+    return "Transport Management is currently disabled or unavailable across the platform.";
+  }
+  if (msg.includes("NO_ACTIVE_SUBSCRIPTION") || status === 402) {
+    return "An active or trial institutional subscription is required to use Transport Management.";
+  }
+  if (status === 403 && !msg) {
+    return "You do not have permission or plan entitlement to access Transport Management.";
+  }
+  return msg || "Unable to load transport records.";
+}
 
 export default function TransportPage() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const { students } = useInstitution();
   const [directoryStudents, setDirectoryStudents] = useState<any[]>([]);
@@ -38,9 +72,227 @@ export default function TransportPage() {
   const [expiryAlerts, setExpiryAlerts] = useState<any[]>([]);
   const [rosters, setRosters] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [transportError, setTransportError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{ type: "error" | "success"; text: string } | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [printableRoster, setPrintableRoster] = useState<any | null>(null);
+
+  const searchKey = searchParams.toString();
+  const urlTab = searchParams.get("tab");
+  const resolvedUrlTab: TransportTab = isTransportTab(urlTab) ? urlTab : "allocations";
+  const [prevSearchKey, setPrevSearchKey] = useState(searchKey);
+  const [expectedSearchKey, setExpectedSearchKey] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<TransportTab>(resolvedUrlTab);
+  const [selectedCard, setSelectedCard] = useState<TransportCardKey | null>(null);
+  const [routeStatusFilter, setRouteStatusFilter] = useState<"ALL" | "ACTIVE" | "MAINTENANCE" | "INACTIVE">("ALL");
+  const [fleetStatusFilter, setFleetStatusFilter] = useState<"ALL" | "ACTIVE" | "MAINTENANCE" | "INACTIVE">("ALL");
+  const [allocationSearch, setAllocationSearch] = useState("");
+
+  if (searchKey !== prevSearchKey) {
+    setPrevSearchKey(searchKey);
+    if (expectedSearchKey !== null) {
+      if (searchKey === expectedSearchKey) {
+        setExpectedSearchKey(null);
+      }
+    } else if (activeTab !== resolvedUrlTab) {
+      setActiveTab(resolvedUrlTab);
+    }
+  }
+
+  // Catalog form
+  const [editingCatalogId, setEditingCatalogId] = useState<string | null>(null);
+  const [editingVehicleId, setEditingVehicleId] = useState<string | null>(null);
+  const [catRouteNo, setCatRouteNo] = useState("");
+  const [catRouteName, setCatRouteName] = useState("");
+  const [catVehicleNo, setCatVehicleNo] = useState("");
+  const [catCapacity, setCatCapacity] = useState("40");
+  const [catDriverName, setCatDriverName] = useState("");
+  const [catDriverContact, setCatDriverContact] = useState("");
+  const [catAttendantName, setCatAttendantName] = useState("");
+  const [catAttendantContact, setCatAttendantContact] = useState("");
+  const [catInsuranceExpiry, setCatInsuranceExpiry] = useState("");
+  const [catPermitExpiry, setCatPermitExpiry] = useState("");
+  const [catFitnessExpiry, setCatFitnessExpiry] = useState("");
+  const [catPucExpiry, setCatPucExpiry] = useState("");
+  const [catStops, setCatStops] = useState("");
+  const [catStatus, setCatStatus] = useState<"ACTIVE" | "INACTIVE" | "MAINTENANCE">("ACTIVE");
+
+  // Maintenance form
+  const [maintVehicle, setMaintVehicle] = useState("");
+  const [maintSummary, setMaintSummary] = useState("");
+  const [maintCost, setMaintCost] = useState("");
+
+  // Allocation modal form
+  const [studentId, setStudentId] = useState("");
+  const [routeName, setRouteName] = useState("");
+  const [routeNumber, setRouteNumber] = useState("");
+  const [vehicleNumber, setVehicleNumber] = useState("");
+  const [driverName, setDriverName] = useState("");
+  const [driverContact, setDriverContact] = useState("");
+  const [pickupPoint, setPickupPoint] = useState("");
+  const [pickupTime, setPickupTime] = useState("07:30 AM");
+  const [dropTime, setDropTime] = useState("05:15 PM");
+
+  const fetchAllocations = useCallback(async () => {
+    try {
+      setLoading(true);
+      const res = await fetch("/api/admin/transport", { cache: "no-store" });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+        throw new Error(formatTransportAccessError(json?.error, res.status));
+      }
+      setAllocations(json.data);
+      setCatalog(Array.isArray(json.catalog) ? json.catalog : []);
+      setVehicles(Array.isArray(json.vehicles) ? json.vehicles : []);
+      setMaintenance(Array.isArray(json.maintenance) ? json.maintenance : []);
+      setExpiryAlerts(Array.isArray(json.expiryAlerts) ? json.expiryAlerts : []);
+      setRosters(Array.isArray(json.rosters) ? json.rosters : []);
+      setLoadError(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Unable to load transport records.";
+      setLoadError(msg);
+      console.warn("Failed to load transport data:", err);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchAllocations();
+    fetch("/api/admin/students/directory?take=200")
+      .then((r) => r.json())
+      .then((j) => {
+        if (j.success && Array.isArray(j.data)) setDirectoryStudents(j.data);
+      })
+      .catch(() => {});
+  }, [fetchAllocations]);
+
+  const navigateToTab = useCallback((tab: TransportTab, cardKey: TransportCardKey | null = null) => {
+    setActiveTab(tab);
+    setSelectedCard(cardKey);
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      params.set("tab", tab);
+      const query = params.toString();
+      setExpectedSearchKey(query);
+      window.history.replaceState(window.history.state, "", `/admin/transport?${query}`);
+    }
+  }, []);
+
+  const handleCardClick = (cardKey: TransportCardKey) => {
+    if (cardKey === "routes") {
+      const togglingOff = selectedCard === "routes";
+      setRouteStatusFilter(togglingOff ? "ALL" : "ACTIVE");
+      navigateToTab("routes", togglingOff ? null : "routes");
+      return;
+    }
+    if (cardKey === "fleet") {
+      const togglingOff = selectedCard === "fleet";
+      setFleetStatusFilter("ALL");
+      navigateToTab("fleet", togglingOff ? null : "fleet");
+      return;
+    }
+    if (cardKey === "scholars") {
+      const togglingOff = selectedCard === "scholars";
+      navigateToTab("allocations", togglingOff ? null : "scholars");
+      return;
+    }
+    const togglingOff = selectedCard === "ontime";
+    navigateToTab("overview", togglingOff ? null : "ontime");
+  };
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!studentId || !routeName.trim() || !routeNumber.trim() || !vehicleNumber.trim()) return;
+
+    try {
+      const res = await fetch("/api/admin/transport", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          studentId,
+          routeName: routeName.trim(),
+          routeNumber: routeNumber.trim(),
+          vehicleNumber: vehicleNumber.trim(),
+          driverName: driverName.trim() || undefined,
+          driverContact: driverContact.trim() || undefined,
+          pickupPoint: pickupPoint.trim() || undefined,
+          pickupTime: pickupTime.trim() || undefined,
+          dropTime: dropTime.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        setIsModalOpen(false);
+        setStudentId("");
+        setActionFeedback({ type: "success", text: data.message || "Transport route allocated." });
+        void fetchAllocations();
+      } else {
+        setActionFeedback({ type: "error", text: data?.error || "Transport allocation failed." });
+      }
+    } catch (err: any) {
+      setActionFeedback({ type: "error", text: err?.message || "Network error" });
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    if (!confirm("Remove this transport route allocation?")) return;
+    try {
+      const res = await fetch(`/api/admin/transport?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success) {
+        setActionFeedback({ type: "success", text: data.message || "Transport allocation revoked." });
+        void fetchAllocations();
+      } else {
+        setActionFeedback({ type: "error", text: data?.error || "Failed to remove allocation." });
+      }
+    } catch (err: any) {
+      setActionFeedback({ type: "error", text: err?.message || "Failed to remove allocation." });
+    }
+  };
+
+  const metrics = useMemo(() => {
+    const activeRoutesList = catalog.filter((item) => (item.status || "ACTIVE") === "ACTIVE");
+    const maintenanceFleet = catalog.filter((item) => item.status === "MAINTENANCE");
+    const uniqueVehicles = new Set(
+      catalog.map((item) => String(item.vehicleNumber || "").trim().toUpperCase()).filter(Boolean),
+    ).size || catalog.length;
+    const totalSeats = catalog.reduce((sum, item) => sum + (Number(item.capacity) || 0), 0);
+    const uniqueStops = new Set(
+      allocations.map((a) => String(a.pickupPoint || "").trim()).filter(Boolean),
+    ).size;
+    return {
+      activeRoutesCount: activeRoutesList.length,
+      totalConfiguredRoutes: catalog.length,
+      fleetVehiclesCount: uniqueVehicles,
+      maintenanceFleetCount: maintenanceFleet.length,
+      totalSeats,
+      scholarsCount: allocations.length,
+      uniqueStops,
+    };
+  }, [allocations, catalog]);
+
+  const unavailable = Boolean(loadError && catalog.length === 0 && allocations.length === 0 && maintenance.length === 0);
+
+  const filteredAllocations = useMemo(() => {
+    const q = allocationSearch.trim().toLowerCase();
+    if (!q) return allocations;
+    return allocations.filter((a) =>
+      `${a.student?.fullName || ""} ${a.student?.rollNumber || ""} ${a.routeNumber || ""} ${a.routeName || ""} ${a.vehicleNumber || ""} ${a.pickupPoint || ""}`
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [allocations, allocationSearch]);
+
+  const filteredRoutes = useMemo(() => {
+    if (routeStatusFilter === "ALL") return catalog;
+    return catalog.filter((r) => (r.status || "ACTIVE") === routeStatusFilter);
+  }, [catalog, routeStatusFilter]);
+
+  const filteredFleet = useMemo(() => {
+    if (fleetStatusFilter === "ALL") return catalog;
+    return catalog.filter((v) => (v.status || "ACTIVE") === fleetStatusFilter);
+  }, [catalog, fleetStatusFilter]);
 
   const openPrintableRosterWindow = (roster: any) => {
     if (!roster || typeof window === "undefined") return;
@@ -67,143 +319,6 @@ export default function TransportPage() {
     win.document.close();
     win.focus();
     win.print();
-  };
-
-  const tabParam = searchParams.get("tab");
-  const activeTab: "overview" | "allocations" | "fleet" | "routes" | "maintenance" | "team" =
-    tabParam === "overview" ||
-    tabParam === "allocations" ||
-    tabParam === "fleet" ||
-    tabParam === "routes" ||
-    tabParam === "maintenance" ||
-    tabParam === "team"
-      ? tabParam
-      : "allocations";
-
-  const [editingCatalogId, setEditingCatalogId] = useState<string | null>(null);
-  const [editingVehicleId, setEditingVehicleId] = useState<string | null>(null);
-  const [catRouteNo, setCatRouteNo] = useState("");
-  const [catRouteName, setCatRouteName] = useState("");
-  const [catVehicleNo, setCatVehicleNo] = useState("");
-  const [catCapacity, setCatCapacity] = useState("40");
-  const [catDriverName, setCatDriverName] = useState("");
-  const [catDriverContact, setCatDriverContact] = useState("");
-  const [catAttendantName, setCatAttendantName] = useState("");
-  const [catAttendantContact, setCatAttendantContact] = useState("");
-  const [catInsuranceExpiry, setCatInsuranceExpiry] = useState("");
-  const [catPermitExpiry, setCatPermitExpiry] = useState("");
-  const [catFitnessExpiry, setCatFitnessExpiry] = useState("");
-  const [catPucExpiry, setCatPucExpiry] = useState("");
-  const [catStops, setCatStops] = useState("");
-  const [catStatus, setCatStatus] = useState<"ACTIVE" | "INACTIVE" | "MAINTENANCE">("ACTIVE");
-  const [maintVehicle, setMaintVehicle] = useState("KA-01-F-4921");
-  const [maintSummary, setMaintSummary] = useState("");
-  const [maintCost, setMaintCost] = useState("");
-
-  // Allocation Form
-  const [studentId, setStudentId] = useState("");
-  const [routeName, setRouteName] = useState("Route 12 - Airport Road via Indiranagar");
-  const [routeNumber, setRouteNumber] = useState("R-12");
-  const [vehicleNumber, setVehicleNumber] = useState("KA-01-F-4921");
-  const [driverName, setDriverName] = useState("Mr. Manjunath S");
-  const [driverContact, setDriverContact] = useState("+91 98450 77889");
-  const [pickupPoint, setPickupPoint] = useState("Sony Signal Koramangala");
-  const [pickupTime, setPickupTime] = useState("07:30 AM");
-  const [dropTime, setDropTime] = useState("05:15 PM");
-
-  const fetchAllocations = async () => {
-    try {
-      setLoading(true);
-      setTransportError(null);
-      const res = await fetch("/api/admin/transport", { cache: "no-store" });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        setTransportError(json.error || `Unable to load transport workspace (HTTP ${res.status}).`);
-        return;
-      }
-      if (json.data) {
-        setAllocations(json.data);
-        setCatalog(json.catalog || []);
-        setVehicles(json.vehicles || []);
-        setMaintenance(json.maintenance || []);
-        setExpiryAlerts(json.expiryAlerts || []);
-        setRosters(json.rosters || []);
-      }
-    } catch (err: any) {
-      console.warn("Failed to load transport allocations:", err);
-      setTransportError(err?.message || "Failed to load transport allocations.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchAllocations();
-    fetch("/api/admin/students/directory?take=200")
-      .then((r) => r.json())
-      .then((j) => {
-        if (j.success && Array.isArray(j.data)) setDirectoryStudents(j.data);
-      })
-      .catch(() => {});
-  }, []);
-
-  const navigateToTab = (tab: "overview" | "allocations" | "fleet" | "routes" | "maintenance" | "team") => {
-    router.push(`/admin/transport?tab=${tab}`);
-  };
-
-  const activeRoutesCount = useMemo(
-    () => catalog.filter((r) => (r.status || "ACTIVE") === "ACTIVE").length,
-    [catalog]
-  );
-
-  const expiredDocsCount = useMemo(
-    () => expiryAlerts.filter((a) => a.severity === "EXPIRED").length,
-    [expiryAlerts]
-  );
-
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!studentId || !routeName || !routeNumber || !vehicleNumber) return;
-
-    try {
-      const res = await fetch("/api/admin/transport", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          studentId,
-          routeName,
-          routeNumber,
-          vehicleNumber,
-          driverName,
-          driverContact,
-          pickupPoint,
-          pickupTime,
-          dropTime,
-        }),
-      });
-      const data = await res.json();
-      if (data.success) {
-        setIsModalOpen(false);
-        fetchAllocations();
-      } else {
-        alert(data.error || "Transport allocation failed.");
-      }
-    } catch (err: any) {
-      alert(err.message || "Network error");
-    }
-  };
-
-  const handleDelete = async (id: string) => {
-    if (!confirm("Remove this transport route allocation?")) return;
-    try {
-      const res = await fetch(`/api/admin/transport?id=${id}`, { method: "DELETE" });
-      const data = await res.json();
-      if (data.success) {
-        fetchAllocations();
-      }
-    } catch (err: any) {
-      alert(err.message);
-    }
   };
 
   const exportRosterCsv = (roster: any) => {
@@ -251,103 +366,92 @@ export default function TransportPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
         <div>
           <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight">
-            Transport Management
+            Transport Manager
           </h1>
           <p className="text-sm text-[#64748B] mt-1">
-            Normalized fleet, routes, stops, compliance expiry reminders, and printable student rosters.
+            Manage institutional bus routes, fleet vehicles, maintenance logs, and student transit allocations.
           </p>
         </div>
 
-        <Button
-          variant="primary"
-          size="sm"
-          leftIcon={<Plus className="w-4 h-4" />}
-          onClick={() => setIsModalOpen(true)}
-        >
-          Assign Transport Route
-        </Button>
+        <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void fetchAllocations()}
+            disabled={loading}
+            className="h-9 px-3.5 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+            <span>{loading ? "Refreshing…" : "Refresh"}</span>
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            className="h-9 px-3.5 rounded-lg text-xs font-semibold gap-1.5"
+            leftIcon={<Plus className="w-4 h-4" />}
+            disabled={Boolean(loadError)}
+            onClick={() => {
+              const defaultBus = catalog[0];
+              if (defaultBus && !routeNumber && !vehicleNumber) {
+                setRouteNumber(defaultBus.routeNumber || "");
+                setRouteName(defaultBus.routeName || "");
+                setVehicleNumber(defaultBus.vehicleNumber || "");
+                setDriverName(defaultBus.driverName || "");
+                setDriverContact(defaultBus.driverContact || "");
+                setPickupPoint(Array.isArray(defaultBus.stops) && defaultBus.stops[0] ? defaultBus.stops[0] : "");
+              }
+              setIsModalOpen(true);
+            }}
+          >
+            Assign Transport Route
+          </Button>
+        </div>
       </div>
 
-      {/* Live Transport KPI Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Active Routes</p>
-              <h3 className="text-2xl font-bold text-[#1E293B] mt-1">
-                {activeRoutesCount} <span className="text-xs font-normal text-[#64748B]">/ {catalog.length}</span>
-              </h3>
-              <p className="text-[11px] text-[#64748B] mt-0.5">Configured routes</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#F5A000]/10 flex items-center justify-center text-[#F5A000]">
-              <Route className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Fleet Vehicles</p>
-              <h3 className="text-2xl font-bold text-[#123B5A] mt-1">{vehicles.length} Vehicles</h3>
-              <p className="text-[11px] text-[#64748B] mt-0.5 font-medium">
-                {vehicles.filter((v) => v.status === "ACTIVE").length} active in service
-              </p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#123B5A]/10 flex items-center justify-center text-[#123B5A]">
-              <Bus className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Allocated Students</p>
-              <h3 className="text-2xl font-bold text-[#F5A000] mt-1">{allocations.length} Active</h3>
-              <p className="text-[11px] text-[#64748B] mt-0.5">Transit Pass Holders</p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-[#FEF3C7] flex items-center justify-center text-[#F5A000]">
-              <Navigation className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Compliance Alerts</p>
-              <h3 className={`text-2xl font-bold mt-1 ${expiryAlerts.length > 0 ? "text-rose-600" : "text-[#16A34A]"}`}>
-                {expiryAlerts.length} Due
-              </h3>
-              <p className="text-[11px] text-[#64748B] mt-0.5 font-medium">
-                {expiredDocsCount} expired • 30-day window
-              </p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-rose-50 flex items-center justify-center text-rose-600">
-              <ShieldAlert className="w-5 h-5" />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Subscription / Entitlement / Load Errors */}
-      {transportError && (
-        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 font-medium flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
-          <span>{transportError}</span>
+      {loadError && (
+        <div role="alert" className="flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-sm text-[#B91C1C]">
+          <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+          <span className="flex-1">{loadError}</span>
+          <button
+            type="button"
+            onClick={() => void fetchAllocations()}
+            disabled={loading}
+            className="text-xs font-semibold underline underline-offset-2 cursor-pointer"
+          >
+            Retry
+          </button>
         </div>
       )}
 
-      {/* Compliance Expiry Reminders Banner */}
+      {actionFeedback && (
+        <div
+          role="status"
+          className={`flex items-center justify-between gap-2 rounded-lg border p-3 text-sm ${
+            actionFeedback.type === "error"
+              ? "border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]"
+              : "border-emerald-200 bg-emerald-50 text-emerald-800"
+          }`}
+        >
+          <span>{actionFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setActionFeedback(null)}
+            className="text-xs font-semibold underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Compliance Alerts Banner */}
       {expiryAlerts.length > 0 && (
         <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs space-y-1.5">
           <div className="font-bold text-rose-800 flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0" />
-            Vehicle Insurance / Permit / Fitness / PUC Expiry Reminders ({expiryAlerts.length})
+            Compliance Alerts: Vehicle Insurance / Permit / Fitness / PUC Expiry Reminders ({expiryAlerts.length})
           </div>
           <div className="flex flex-wrap gap-2">
             {expiryAlerts.map((a, idx) => (
@@ -362,98 +466,153 @@ export default function TransportPage() {
         </div>
       )}
 
-      {/* Module Navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-[#E2E8F0]">
-        <button
-          onClick={() => navigateToTab("overview")}
-          className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
-            activeTab === "overview"
-              ? "border-emerald-600 text-emerald-700"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <Bus className="w-4 h-4" />
-          Overview
-        </button>
-        <button
-          onClick={() => navigateToTab("allocations")}
-          className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
-            activeTab === "allocations"
-              ? "border-emerald-600 text-emerald-700"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <Navigation className="w-4 h-4" />
-          Student Route Allocations ({allocations.length})
-        </button>
-        <button
-          onClick={() => navigateToTab("fleet")}
-          className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
-            activeTab === "fleet"
-              ? "border-emerald-600 text-emerald-700"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <Bus className="w-4 h-4" />
-          Vehicles, Drivers &amp; Compliance ({catalog.length})
-        </button>
-        <button
-          onClick={() => navigateToTab("routes")}
-          className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
-            activeTab === "routes"
-              ? "border-emerald-600 text-emerald-700"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <Route className="w-4 h-4" />
-          Stops &amp; Printable Rosters
-        </button>
-        <button
-          onClick={() => navigateToTab("maintenance")}
-          className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
-            activeTab === "maintenance"
-              ? "border-emerald-600 text-emerald-700"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <CheckCircle2 className="w-4 h-4" />
-          Maintenance &amp; Reports ({maintenance.length})
-        </button>
-        <button
-          onClick={() => navigateToTab("team")}
-          className={`pb-3 px-4 text-xs font-bold border-b-2 flex items-center gap-2 transition-colors cursor-pointer ${
-            activeTab === "team"
-              ? "border-emerald-600 text-emerald-700"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-          }`}
-        >
-          <Bus className="w-4 h-4" />
-          Department Team
-        </button>
+      {/* Interactive Transport KPI Summary Cards */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 lg:gap-4">
+        <InteractiveSummaryCard
+          label="Active Routes"
+          value={unavailable ? "—" : metrics.activeRoutesCount}
+          description={
+            unavailable
+              ? "Data unavailable"
+              : metrics.totalConfiguredRoutes === 0
+                ? "No routes configured"
+                : `${metrics.totalConfiguredRoutes} configured route${metrics.totalConfiguredRoutes === 1 ? "" : "s"}`
+          }
+          icon={<Route className="w-5 h-5" />}
+          accent="amber"
+          selected={selectedCard === "routes"}
+          ariaLabel={`Active Routes: ${unavailable ? "unavailable" : metrics.activeRoutesCount}. Filter routes`}
+          onClick={() => handleCardClick("routes")}
+          preventTextSelection
+        />
+        <InteractiveSummaryCard
+          label="Fleet Vehicles"
+          value={unavailable ? "—" : metrics.fleetVehiclesCount}
+          description={
+            unavailable
+              ? "Data unavailable"
+              : metrics.totalConfiguredRoutes === 0
+                ? "No fleet vehicles registered"
+                : `${metrics.totalSeats} seats · ${metrics.maintenanceFleetCount} in maintenance`
+          }
+          icon={<Bus className="w-5 h-5" />}
+          accent="navy"
+          selected={selectedCard === "fleet"}
+          ariaLabel={`Fleet Vehicles: ${unavailable ? "unavailable" : metrics.fleetVehiclesCount}. Open Vehicles & Drivers`}
+          onClick={() => handleCardClick("fleet")}
+          preventTextSelection
+        />
+        <InteractiveSummaryCard
+          label="Commuting Scholars"
+          value={unavailable ? "—" : metrics.scholarsCount}
+          description={
+            unavailable
+              ? "Data unavailable"
+              : metrics.scholarsCount === 0
+                ? "No scholar assignments"
+                : `${metrics.uniqueStops} pickup stop${metrics.uniqueStops === 1 ? "" : "s"}`
+          }
+          icon={<Navigation className="w-5 h-5" />}
+          accent="teal"
+          selected={selectedCard === "scholars"}
+          ariaLabel={`Commuting Scholars: ${unavailable ? "unavailable" : metrics.scholarsCount}. Open Student Allocations`}
+          onClick={() => handleCardClick("scholars")}
+          preventTextSelection
+        />
+        <InteractiveSummaryCard
+          label="On-Time Score"
+          value={unavailable ? "—" : "N/A"}
+          description={
+            unavailable
+              ? "Data unavailable"
+              : metrics.totalConfiguredRoutes === 0
+                ? "No routes scheduled"
+                : "No GPS telemetry connected"
+          }
+          icon={<Radio className="w-5 h-5" />}
+          accent="green"
+          selected={selectedCard === "ontime"}
+          ariaLabel="On-Time Score: no GPS telemetry connected. View operational overview"
+          onClick={() => handleCardClick("ontime")}
+          preventTextSelection
+        />
       </div>
+
+      {/* Module Navigation Tabs */}
+      <nav
+        aria-label="Transport management sections"
+        className="flex w-full max-w-full flex-wrap items-center gap-1.5 rounded-xl bg-[#F1F5F9] p-1.5 border border-[#E2E8F0]"
+      >
+        {[
+          { id: "overview" as const, label: "Overview", icon: LayoutDashboard },
+          { id: "allocations" as const, label: `Allocations (${allocations.length})`, icon: Navigation },
+          { id: "fleet" as const, label: `Vehicles & Drivers (${catalog.length})`, icon: Bus },
+          { id: "routes" as const, label: `Routes & Stops (${catalog.length})`, icon: Route },
+          { id: "maintenance" as const, label: `Maintenance & Reports (${maintenance.length})`, icon: Wrench },
+          { id: "team" as const, label: "Department Team", icon: Users },
+        ].map(({ id, label, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => navigateToTab(id)}
+            aria-current={activeTab === id ? "page" : undefined}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A] ${
+              activeTab === id
+                ? "bg-[#123B5A] text-white shadow-xs"
+                : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
+            }`}
+          >
+            <Icon className="w-3.5 h-3.5 shrink-0" />
+            <span>{label}</span>
+          </button>
+        ))}
+      </nav>
 
       {activeTab === "team" && (
         <DepartmentStaffPanel departmentRole="TRANSPORT_OFFICER" departmentLabel="Transport Officer" />
       )}
 
       {activeTab === "overview" && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <Card>
-            <CardContent className="p-4">
-              <span className="text-xs font-bold uppercase text-[#64748B]">Allocated Students</span>
-              <h3 className="text-2xl font-black text-[#1E293B] mt-1">{allocations.length}</h3>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <span className="text-xs font-bold uppercase text-[#64748B]">Configured Routes / Vehicles</span>
-              <h3 className="text-2xl font-black text-[#123B5A] mt-1">{catalog.length} / {vehicles.length}</h3>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <span className="text-xs font-bold uppercase text-[#64748B]">Maintenance Records</span>
-              <h3 className="text-2xl font-black text-[#D97706] mt-1">{maintenance.length}</h3>
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
+              <CardContent className="p-5">
+                <span className="text-xs font-bold uppercase text-[#64748B]">Allocated Scholars</span>
+                <h3 className="text-2xl font-bold text-[#1E293B] mt-1">{unavailable ? "—" : metrics.scholarsCount}</h3>
+                <p className="text-xs text-[#64748B] mt-1">Active student transit passes</p>
+              </CardContent>
+            </Card>
+            <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
+              <CardContent className="p-5">
+                <span className="text-xs font-bold uppercase text-[#64748B]">Configured Routes / Vehicles</span>
+                <h3 className="text-2xl font-bold text-[#123B5A] mt-1">{unavailable ? "—" : metrics.totalConfiguredRoutes}</h3>
+                <p className="text-xs text-[#64748B] mt-1">{metrics.activeRoutesCount} active · {metrics.fleetVehiclesCount} unique vehicles</p>
+              </CardContent>
+            </Card>
+            <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
+              <CardContent className="p-5">
+                <span className="text-xs font-bold uppercase text-[#64748B]">Maintenance Logs</span>
+                <h3 className="text-2xl font-bold text-[#D97706] mt-1">{unavailable ? "—" : maintenance.length}</h3>
+                <p className="text-xs text-[#64748B] mt-1">Recorded vehicle service entries</p>
+              </CardContent>
+            </Card>
+          </div>
+
+          <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
+            <CardHeader className="p-4 border-b border-[#E2E8F0]">
+              <CardTitle className="text-sm font-bold text-[#1E293B] flex items-center gap-2">
+                <Radio className="w-4 h-4 text-[#123B5A]" />
+                Schedule &amp; Telemetry Status
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="p-5 text-sm text-[#475569] space-y-2">
+              <p>
+                Live GPS telemetry and trip punctuality tracking are not connected for this institution, so{" "}
+                <strong>On-Time Score</strong> displays <strong>N/A</strong> rather than an estimated percentage.
+              </p>
+              <p className="text-xs text-[#64748B]">
+                Configured capacity across all registered vehicles: {metrics.totalSeats} seats ({metrics.maintenanceFleetCount} vehicle(s) marked in maintenance).
+              </p>
             </CardContent>
           </Card>
         </div>
@@ -461,11 +620,11 @@ export default function TransportPage() {
 
       {activeTab === "maintenance" && (
         <div className="space-y-4">
-          <Card>
-            <CardHeader>
+          <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
+            <CardHeader className="p-4 border-b border-[#E2E8F0]">
               <CardTitle className="text-sm font-bold text-[#1E293B]">Log Vehicle Maintenance</CardTitle>
             </CardHeader>
-            <CardContent>
+            <CardContent className="p-4">
               <form
                 className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end"
                 onSubmit={async (e) => {
@@ -476,27 +635,34 @@ export default function TransportPage() {
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
                       type: "MAINTENANCE",
-                      vehicleNumber: maintVehicle,
-                      summary: maintSummary,
+                      vehicleNumber: maintVehicle.trim(),
+                      summary: maintSummary.trim(),
                       cost: maintCost ? parseFloat(maintCost) : 0,
                     }),
                   });
-                  const j = await res.json();
-                  if (j.success) {
+                  const j = await res.json().catch(() => null);
+                  if (res.ok && j?.success) {
+                    setMaintVehicle("");
                     setMaintSummary("");
                     setMaintCost("");
-                    fetchAllocations();
+                    setActionFeedback({ type: "success", text: j.message || "Maintenance record saved." });
+                    void fetchAllocations();
                   } else {
-                    alert(j.error || "Failed to log maintenance.");
+                    setActionFeedback({ type: "error", text: j?.error || "Failed to log maintenance." });
                   }
                 }}
               >
                 <div>
-                  <label className="block text-[11px] font-bold text-[#64748B] mb-1">Vehicle Number</label>
-                  <Input value={maintVehicle} onChange={(e) => setMaintVehicle(e.target.value)} required />
+                  <label className="block text-[11px] font-bold text-[#64748B] mb-1">Vehicle Number *</label>
+                  <Input
+                    value={maintVehicle}
+                    onChange={(e) => setMaintVehicle(e.target.value)}
+                    placeholder="e.g., KA-01-F-4921"
+                    required
+                  />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-[#64748B] mb-1">Summary</label>
+                  <label className="block text-[11px] font-bold text-[#64748B] mb-1">Summary *</label>
                   <Input
                     value={maintSummary}
                     onChange={(e) => setMaintSummary(e.target.value)}
@@ -511,65 +677,45 @@ export default function TransportPage() {
                     min="0"
                     value={maintCost}
                     onChange={(e) => setMaintCost(e.target.value)}
-                    placeholder="3500"
+                    placeholder="0"
                   />
                 </div>
-                <Button type="submit" size="sm" variant="primary">
+                <Button type="submit" size="sm" variant="primary" disabled={Boolean(loadError)}>
                   Save Record
                 </Button>
               </form>
             </CardContent>
           </Card>
 
-          <Card>
+          <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white overflow-hidden">
             <CardContent className="p-0">
               <Table>
                 <TableHeader>
-                  <TableRow>
-                    <TableHead>Vehicle</TableHead>
-                    <TableHead>Summary</TableHead>
-                    <TableHead>Cost</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Date</TableHead>
-                    <TableHead className="text-right">Action</TableHead>
+                  <TableRow className="bg-[#F8FAFC]">
+                    <TableHead className="text-xs font-bold text-[#1E293B]">Vehicle</TableHead>
+                    <TableHead className="text-xs font-bold text-[#1E293B]">Summary</TableHead>
+                    <TableHead className="text-xs font-bold text-[#1E293B]">Cost</TableHead>
+                    <TableHead className="text-xs font-bold text-[#1E293B]">Status</TableHead>
+                    <TableHead className="text-xs font-bold text-[#1E293B]">Date</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {maintenance.length === 0 ? (
-                    <TableEmpty colSpan={6} message="No maintenance records logged yet." />
+                    <TableEmpty
+                      colSpan={5}
+                      message={unavailable ? "Transport maintenance records could not be loaded." : "No maintenance records logged yet."}
+                    />
                   ) : (
                     maintenance.map((m: any) => (
-                      <TableRow key={m.id}>
+                      <TableRow key={m.id} className="hover:bg-[#F8FAFC]">
                         <TableCell className="font-mono text-xs font-bold">{m.vehicleNumber}</TableCell>
                         <TableCell className="text-xs">{m.summary}</TableCell>
                         <TableCell className="text-xs font-semibold">₹{Number(m.cost || 0).toLocaleString()}</TableCell>
                         <TableCell>
-                          <Badge variant={m.status === "COMPLETED" ? "success" : "warning"}>{m.status}</Badge>
+                          <Badge variant="warning">{m.status}</Badge>
                         </TableCell>
                         <TableCell className="text-xs text-[#64748B]">
                           {new Date(m.createdAt).toLocaleDateString()}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          {m.status !== "COMPLETED" && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={async () => {
-                                await fetch("/api/admin/transport", {
-                                  method: "POST",
-                                  headers: { "Content-Type": "application/json" },
-                                  body: JSON.stringify({
-                                    type: "UPDATE_MAINTENANCE",
-                                    id: m.id,
-                                    status: "COMPLETED",
-                                  }),
-                                });
-                                fetchAllocations();
-                              }}
-                            >
-                              Complete
-                            </Button>
-                          )}
                         </TableCell>
                       </TableRow>
                     ))
@@ -582,11 +728,20 @@ export default function TransportPage() {
       )}
 
       {activeTab === "allocations" && (
-        <Card className="border-[#E2E8F0]">
-          <CardHeader className="p-4 border-b border-[#E2E8F0]">
+        <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white overflow-hidden">
+          <CardHeader className="p-4 border-b border-[#E2E8F0] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <CardTitle className="text-sm font-bold text-[#1E293B]">
-              Assigned Student Fleet Routes ({allocations.length})
+              Assigned Student Fleet Routes ({filteredAllocations.length})
             </CardTitle>
+            <div className="relative w-full sm:w-72">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[#94A3B8]" />
+              <Input
+                value={allocationSearch}
+                onChange={(e) => setAllocationSearch(e.target.value)}
+                placeholder="Search student, route, stop..."
+                className="h-9 pl-9 text-xs"
+              />
+            </div>
           </CardHeader>
           <CardContent className="p-0">
             <Table>
@@ -602,16 +757,25 @@ export default function TransportPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {loading ? (
+                {loading && allocations.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={7} className="text-center py-8 text-sm text-[#64748B]">
                       Loading transport allocations...
                     </TableCell>
                   </TableRow>
-                ) : allocations.length === 0 ? (
-                  <TableEmpty colSpan={7} message="No student transport route assignments recorded." />
+                ) : filteredAllocations.length === 0 ? (
+                  <TableEmpty
+                    colSpan={7}
+                    message={
+                      unavailable
+                        ? "Transport allocations could not be loaded."
+                        : allocationSearch
+                          ? "No student transport allocations match your search."
+                          : "No student transport route assignments recorded."
+                    }
+                  />
                 ) : (
-                  allocations.map((a) => (
+                  filteredAllocations.map((a) => (
                     <TableRow key={a.id} className="hover:bg-[#F8FAFC]">
                       <TableCell className="text-xs font-semibold text-[#1E293B]">
                         {a.student?.fullName || "Student"}
@@ -645,8 +809,9 @@ export default function TransportPage() {
                           <Button
                             variant="outline"
                             size="sm"
+                            aria-label={`Remove transport allocation for ${a.student?.fullName || "student"}`}
                             className="text-xs text-[#DC2626] border-[#DC2626]/30 hover:bg-[#DC2626]/10"
-                            onClick={() => handleDelete(a.id)}
+                            onClick={() => void handleDelete(a.id)}
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </Button>
@@ -663,12 +828,10 @@ export default function TransportPage() {
 
       {activeTab === "fleet" && (
         <div className="space-y-4">
-          <Card className="border-[#E2E8F0]">
+          <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
             <CardHeader className="p-4 border-b border-[#E2E8F0]">
               <CardTitle className="text-sm font-bold text-[#1E293B]">
-                {editingCatalogId
-                  ? "Edit Vehicle, Driver, Attendant, Compliance & Route"
-                  : "Register Vehicle, Driver, Attendant, Compliance & Route"}
+                {editingCatalogId ? "Edit Vehicle, Driver & Route" : "Register Vehicle, Driver & Route"}
               </CardTitle>
             </CardHeader>
             <CardContent className="p-4">
@@ -678,16 +841,14 @@ export default function TransportPage() {
                   e.preventDefault();
                   const cap = parseInt(catCapacity, 10);
                   if (!catRouteNo.trim() || !catRouteName.trim() || !catVehicleNo.trim() || !catDriverName.trim() || isNaN(cap) || cap <= 0) {
-                    alert("Route number, route name, vehicle plate, driver name, and positive capacity are required.");
+                    setActionFeedback({ type: "error", text: "Route number, route name, vehicle plate, driver name, and positive capacity are required." });
                     return;
                   }
                   const stopsArr = catStops
                     .split(",")
                     .map((s) => s.trim())
                     .filter(Boolean);
-
-                  // Save vehicle compliance fields first, then route & stops
-                  const vehRes = await fetch("/api/admin/transport", {
+                  await fetch("/api/admin/transport", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
@@ -706,12 +867,6 @@ export default function TransportPage() {
                       status: catStatus,
                     }),
                   });
-                  const vehJson = await vehRes.json();
-                  if (!vehJson.success) {
-                    alert(vehJson.error || "Failed to save vehicle compliance details.");
-                    return;
-                  }
-
                   const res = await fetch("/api/admin/transport", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -730,8 +885,8 @@ export default function TransportPage() {
                       status: catStatus,
                     }),
                   });
-                  const j = await res.json();
-                  if (j.success) {
+                  const j = await res.json().catch(() => null);
+                  if (res.ok && j?.success) {
                     setEditingCatalogId(null);
                     setEditingVehicleId(null);
                     setCatRouteNo("");
@@ -746,9 +901,10 @@ export default function TransportPage() {
                     setCatFitnessExpiry("");
                     setCatPucExpiry("");
                     setCatStops("");
-                    fetchAllocations();
+                    setActionFeedback({ type: "success", text: j.message || "Vehicle and route saved." });
+                    void fetchAllocations();
                   } else {
-                    alert(j.error || "Failed to save vehicle/route.");
+                    setActionFeedback({ type: "error", text: j?.error || "Failed to save vehicle/route." });
                   }
                 }}
               >
@@ -800,7 +956,7 @@ export default function TransportPage() {
                   <label className="block text-[11px] font-bold text-[#64748B] mb-1">PUC Expiry</label>
                   <Input type="date" value={catPucExpiry} onChange={(e) => setCatPucExpiry(e.target.value)} />
                 </div>
-                <div className="md:col-span-3">
+                <div>
                   <label className="block text-[11px] font-bold text-[#64748B] mb-1">Stops (comma-separated)</label>
                   <Input value={catStops} onChange={(e) => setCatStops(e.target.value)} placeholder="Stop A, Stop B, Campus" />
                 </div>
@@ -808,13 +964,13 @@ export default function TransportPage() {
                   <select
                     value={catStatus}
                     onChange={(e) => setCatStatus(e.target.value as any)}
-                    className="px-2.5 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white"
+                    className="h-9 px-2.5 text-xs rounded-lg border border-[#CBD5E1] bg-white"
                   >
                     <option value="ACTIVE">ACTIVE</option>
                     <option value="MAINTENANCE">MAINTENANCE</option>
                     <option value="INACTIVE">INACTIVE</option>
                   </select>
-                  <Button type="submit" size="sm" variant="primary">
+                  <Button type="submit" size="sm" variant="primary" disabled={Boolean(loadError)}>
                     {editingCatalogId ? "Update" : "Save"}
                   </Button>
                 </div>
@@ -822,21 +978,116 @@ export default function TransportPage() {
             </CardContent>
           </Card>
 
-          {catalog.length === 0 ? (
-            <Card className="border-[#E2E8F0]">
-              <CardContent className="p-6 text-center text-xs text-[#64748B]">
-                No vehicles or routes configured yet. Register your first vehicle and route above.
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs font-semibold text-[#64748B]">
+              Showing {filteredFleet.length} of {catalog.length} configured vehicle(s)
+            </p>
+            <div className="flex items-center gap-2">
+              {(["ALL", "ACTIVE", "MAINTENANCE", "INACTIVE"] as const).map((status) => (
+                <button
+                  key={status}
+                  type="button"
+                  onClick={() => setFleetStatusFilter(status)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                    fleetStatusFilter === status
+                      ? "border-[#123B5A] bg-[#123B5A] text-white"
+                      : "border-[#CBD5E1] bg-white text-[#475569] hover:bg-[#F8FAFC]"
+                  }`}
+                >
+                  {status === "ALL" ? "All Vehicles" : status}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {filteredFleet.length === 0 ? (
+            <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
+              <CardContent className="p-8 text-center text-xs text-[#64748B]">
+                {unavailable
+                  ? "Fleet vehicles could not be loaded."
+                  : catalog.length === 0
+                    ? "No vehicles or routes configured yet. Register your first vehicle and route above."
+                    : "No vehicles match the selected status filter."}
               </CardContent>
             </Card>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {catalog.map((bus: any) => {
+              {filteredFleet.map((bus: any) => {
                 const usedSeats = allocations.filter(
-                  (a) => a.vehicleNumber === bus.vehicleNumber && a.routeNumber === bus.routeNumber
+                  (a) => a.vehicleNumber === bus.vehicleNumber && a.routeNumber === bus.routeNumber,
                 ).length;
-                const busAlerts = expiryAlerts.filter((al) => al.vehicleNumber === bus.vehicleNumber);
-                return (
-                  <Card key={bus.id} className="border-[#E2E8F0]">
+                const openPrintableRosterWindow = (roster: any) => {
+    if (!roster || typeof window === "undefined") return;
+    const esc = (s: unknown) =>
+      String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    const rows = (roster.students || [])
+      .map(
+        (st: any, i: number) =>
+          `<tr><td>${i + 1}</td><td><strong>${esc(st.studentName)}</strong><br/><small>${esc(st.rollNumber)}</small></td><td>${esc(st.classSection)}</td><td>${esc(st.pickupPoint)}</td><td>${esc(st.pickupTime)} / ${esc(st.dropTime)}</td><td>${esc(st.contactPhone)}</td></tr>`
+      )
+      .join("");
+    const html = `<!doctype html><html><head><title>Route ${esc(roster.routeNumber)} Roster</title><style>body{font-family:system-ui,sans-serif;padding:24px;color:#1e293b}h1{font-size:18px;margin:0 0 4px}p{font-size:12px;color:#475569;margin:0 0 16px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}th{background:#f1f5f9}</style></head><body><h1>Route ${esc(roster.routeNumber)} — ${esc(roster.routeName)}</h1><p>Vehicle: ${esc(roster.vehicleNumber)} | Driver: ${esc(roster.driverName)} (${esc(roster.driverContact)})</p><table><thead><tr><th>#</th><th>Student</th><th>Class</th><th>Pickup Stop</th><th>Timings</th><th>Phone</th></tr></thead><tbody>${rows || '<tr><td colspan="6">No students assigned.</td></tr>'}</tbody></table></body></html>`;
+    const win = window.open("", "_blank", "width=900,height=700");
+    if (!win) {
+      window.print();
+      return;
+    }
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    win.focus();
+    win.print();
+  };
+
+  const exportRosterCsv = (roster: any) => {
+    const headers = [
+      "Route #",
+      "Route Name",
+      "Vehicle #",
+      "Driver",
+      "Attendant",
+      "Student Name",
+      "Roll #",
+      "Class / Section",
+      "Pickup Stop",
+      "Pickup Time",
+      "Drop Time",
+      "Contact Phone",
+    ];
+    const rows = (roster.students || []).map((st: any) => [
+      roster.routeNumber,
+      roster.routeName,
+      roster.vehicleNumber,
+      `${roster.driverName} (${roster.driverContact})`,
+      `${roster.attendantName} (${roster.attendantContact})`,
+      st.studentName,
+      st.rollNumber,
+      st.classSection,
+      st.pickupPoint,
+      st.pickupTime,
+      st.dropTime,
+      st.contactPhone,
+    ]);
+    const csv = [headers, ...rows]
+      .map((row: unknown[]) => row.map((cell: unknown) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(","))
+      .join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `route-${roster.routeNumber}-roster.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+                  <Card key={bus.id} className="border-[#E2E8F0] shadow-xs rounded-xl bg-white overflow-hidden">
                     <CardHeader className="p-3.5 border-b border-[#E2E8F0] bg-[#F8FAFC]">
                       <div className="flex items-center justify-between">
                         <div>
@@ -857,25 +1108,6 @@ export default function TransportPage() {
                           {usedSeats} / {bus.capacity} Seats
                         </span>
                       </div>
-                      <div className="text-[11px] text-[#64748B]">
-                        Attendant: <strong className="text-[#1E293B]">{bus.attendantName || "—"}</strong>{" "}
-                        {bus.attendantContact ? `(${bus.attendantContact})` : ""}
-                      </div>
-                      <div className="grid grid-cols-2 gap-1 text-[10px] text-slate-600 bg-slate-50 p-2 rounded">
-                        <span>Ins: {bus.insuranceExpiry || "—"}</span>
-                        <span>Permit: {bus.permitExpiry || "—"}</span>
-                        <span>Fitness: {bus.fitnessExpiry || "—"}</span>
-                        <span>PUC: {bus.pucExpiry || "—"}</span>
-                      </div>
-                      {busAlerts.length > 0 && (
-                        <div className="flex flex-wrap gap-1">
-                          {busAlerts.map((al, idx) => (
-                            <Badge key={idx} variant={al.severity === "EXPIRED" ? "destructive" : "warning"}>
-                              {al.documentType} {al.severity === "EXPIRED" ? "Expired" : `${al.daysRemaining}d`}
-                            </Badge>
-                          ))}
-                        </div>
-                      )}
                       <div className="pt-2 border-t border-[#E2E8F0] flex items-center justify-between">
                         <div>
                           <p className="text-[11px] font-medium text-[#1E293B]">{bus.driverName}</p>
@@ -885,10 +1117,10 @@ export default function TransportPage() {
                           size="sm"
                           variant="outline"
                           onClick={() => {
-                            setEditingCatalogId(bus.id);
                             const matchedVeh = vehicles.find(
                               (v) => String(v.vehicleNumber || "").toUpperCase() === String(bus.vehicleNumber || "").toUpperCase()
                             );
+                            setEditingCatalogId(bus.id);
                             setEditingVehicleId(matchedVeh?.id || null);
                             setCatRouteNo(bus.routeNumber || "");
                             setCatRouteName(bus.routeName || "");
@@ -920,152 +1152,111 @@ export default function TransportPage() {
 
       {activeTab === "routes" && (
         <div className="space-y-4">
-          {rosters.length === 0 && catalog.length === 0 ? (
-            <Card className="border-[#E2E8F0]">
-              <CardContent className="p-6 text-center text-xs text-[#64748B]">
-                No routes configured yet. Add routes and stops in the Vehicles, Drivers &amp; Compliance tab.
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs font-semibold text-[#64748B]">
+              Showing {filteredRoutes.length} {routeStatusFilter === "ALL" ? "total" : routeStatusFilter.toLowerCase()} route(s)
+            </p>
+            <div className="flex items-center gap-2">
+              {(["ALL", "ACTIVE", "MAINTENANCE", "INACTIVE"] as const).map((status) => (
+                <button
+                  key={status}
+                  type="button"
+                  onClick={() => {
+                    setRouteStatusFilter(status);
+                    if (status !== "ACTIVE" && selectedCard === "routes") setSelectedCard(null);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                    routeStatusFilter === status
+                      ? "border-[#123B5A] bg-[#123B5A] text-white"
+                      : "border-[#CBD5E1] bg-white text-[#475569] hover:bg-[#F8FAFC]"
+                  }`}
+                >
+                  {status === "ALL" ? "All Routes" : status}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {filteredRoutes.length === 0 ? (
+            <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
+              <CardContent className="p-8 text-center text-xs text-[#64748B]">
+                {unavailable
+                  ? "Routes could not be loaded."
+                  : catalog.length === 0
+                    ? "No routes configured yet. Add routes and stops in the Vehicles & Drivers tab."
+                    : `No ${routeStatusFilter.toLowerCase()} routes match this filter.`}
               </CardContent>
             </Card>
           ) : (
-            (rosters.length > 0 ? rosters : catalog).map((r: any) => {
-              const stopsList = Array.isArray(r.stops) ? r.stops : [];
-              const studentsCount = r.students?.length ?? 0;
+            filteredRoutes.map((r: any) => {
+              const matchedRoster =
+                rosters.find((rs) => rs.routeNumber === r.routeNumber || rs.id === r.id) || {
+                  ...r,
+                  students: [],
+                };
+              const rosterCount = matchedRoster.students?.length || 0;
               return (
-                <Card key={r.routeId || r.id || r.routeNumber} className="border-[#E2E8F0]">
-                  <CardHeader className="p-4 border-b border-[#E2E8F0] bg-[#F8FAFC]">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div>
+              <Card key={r.id} className="border-[#E2E8F0] shadow-xs rounded-xl bg-white overflow-hidden">
+                <CardHeader className="p-4 border-b border-[#E2E8F0] bg-[#F8FAFC]">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2">
                         <span className="font-bold text-xs bg-[#F5A000]/10 text-[#F5A000] px-2 py-0.5 rounded uppercase">
                           {r.routeNumber}
                         </span>
-                        <h4 className="text-sm font-bold text-[#1E293B] mt-1">{r.routeName}</h4>
-                        <p className="text-[11px] text-[#64748B] mt-0.5">
-                          Driver: {r.driverName} ({r.driverContact || "—"}) • Attendant: {r.attendantName || "—"} •{" "}
-                          <strong>{studentsCount} students</strong>
-                        </p>
+                        <Badge variant={(r.status || "ACTIVE") === "ACTIVE" ? "success" : "warning"}>
+                          {r.status || "ACTIVE"}
+                        </Badge>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-xs text-[#64748B] bg-white border px-2.5 py-1 rounded">
-                          {r.vehicleNumber}
-                        </span>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setPrintableRoster(r)}
-                        >
-                          <Printer className="w-3.5 h-3.5 mr-1.5" />
-                          Route Roster ({studentsCount})
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => exportRosterCsv(r)}
-                        >
-                          <Download className="w-3.5 h-3.5 mr-1.5" />
-                          CSV
-                        </Button>
-                      </div>
+                      <h4 className="text-sm font-bold text-[#1E293B] mt-1">{r.routeName}</h4>
                     </div>
-                  </CardHeader>
-                  <CardContent className="p-4">
-                    {stopsList.length > 0 ? (
-                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                        {stopsList.map((stopItem: any, idx: number) => {
-                          const stopName = typeof stopItem === "string" ? stopItem : stopItem.stopName;
-                          return (
-                            <div key={idx} className="p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-xs">
-                              <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#123B5A]">
-                                <span className="w-4 h-4 rounded-full bg-[#123B5A] text-white flex items-center justify-center text-[10px]">
-                                  {idx + 1}
-                                </span>
-                                <span className="truncate">{stopName}</span>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <p className="text-xs text-[#64748B]">No stops defined for this route yet.</p>
-                    )}
-                  </CardContent>
-                </Card>
-              );
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs text-[#64748B] bg-white border border-[#E2E8F0] px-2.5 py-1 rounded">
+                        {r.vehicleNumber} • {r.driverName}
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setPrintableRoster(matchedRoster)}
+                      >
+                        <Printer className="w-3.5 h-3.5 mr-1.5" />
+                        Route Roster ({rosterCount})
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => exportRosterCsv(matchedRoster)}
+                      >
+                        <Download className="w-3.5 h-3.5 mr-1.5" />
+                        CSV
+                      </Button>
+                    </div>
+                  </div>
+                </CardHeader>
+                <CardContent className="p-4">
+                  {Array.isArray(r.stops) && r.stops.length > 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                      {r.stops.map((stopName: string, idx: number) => (
+                        <div key={idx} className="p-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-xs">
+                          <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#123B5A]">
+                            <span className="w-4 h-4 rounded-full bg-[#123B5A] text-white flex items-center justify-center text-[10px]">
+                              {idx + 1}
+                            </span>
+                            <span className="truncate">{stopName}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-[#64748B]">No stops defined for this route yet.</p>
+                  )}
+                </CardContent>
+              </Card>
+            );
             })
           )}
         </div>
       )}
-
-      {/* Printable Route Roster Modal */}
-      <Modal
-        isOpen={Boolean(printableRoster)}
-        onClose={() => setPrintableRoster(null)}
-        title={
-          printableRoster
-            ? `Route ${printableRoster.routeNumber} — Student Roster (${printableRoster.students?.length || 0})`
-            : "Route Roster"
-        }
-      >
-        {printableRoster && (
-          <div className="space-y-4 text-xs">
-            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <p className="font-bold text-[#123B5A]">{printableRoster.routeName}</p>
-                <p className="text-slate-600 mt-0.5">
-                  Vehicle: <span className="font-mono">{printableRoster.vehicleNumber}</span> • Driver:{" "}
-                  {printableRoster.driverName} ({printableRoster.driverContact}) • Attendant:{" "}
-                  {printableRoster.attendantName} ({printableRoster.attendantContact})
-                </p>
-              </div>
-              <div className="flex gap-2 print:hidden">
-                <Button size="sm" variant="outline" onClick={() => exportRosterCsv(printableRoster)}>
-                  <Download className="w-3.5 h-3.5 mr-1" />
-                  CSV
-                </Button>
-                <Button size="sm" onClick={() => openPrintableRosterWindow(printableRoster)}>
-                  <Printer className="w-3.5 h-3.5 mr-1" />
-                  Print
-                </Button>
-              </div>
-            </div>
-
-            <div className="max-h-96 overflow-y-auto print:max-h-none print:overflow-visible border border-slate-200 rounded-lg">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>#</TableHead>
-                    <TableHead>Student</TableHead>
-                    <TableHead>Class</TableHead>
-                    <TableHead>Pickup Stop</TableHead>
-                    <TableHead>Timings</TableHead>
-                    <TableHead>Phone</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {!printableRoster.students || printableRoster.students.length === 0 ? (
-                    <TableEmpty colSpan={6} message="No students assigned to this route." />
-                  ) : (
-                    printableRoster.students.map((st: any, i: number) => (
-                      <TableRow key={st.allocationId || st.studentId}>
-                        <TableCell>{i + 1}</TableCell>
-                        <TableCell>
-                          <p className="font-semibold">{st.studentName}</p>
-                          <p className="text-[10px] text-slate-500">{st.rollNumber}</p>
-                        </TableCell>
-                        <TableCell>{st.classSection}</TableCell>
-                        <TableCell>{st.pickupPoint}</TableCell>
-                        <TableCell>
-                          {st.pickupTime} / {st.dropTime}
-                        </TableCell>
-                        <TableCell className="font-mono">{st.contactPhone}</TableCell>
-                      </TableRow>
-                    ))
-                  )}
-                </TableBody>
-              </Table>
-            </div>
-          </div>
-        )}
-      </Modal>
 
       {/* Assign Transport Modal */}
       <Modal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} title="Assign Student Transport Route">
@@ -1087,25 +1278,52 @@ export default function TransportPage() {
             </select>
           </div>
 
+          {catalog.length > 0 && (
+            <div>
+              <label className="text-xs font-semibold text-[#1E293B] block mb-1">Preset from Configured Route (Optional)</label>
+              <select
+                value=""
+                onChange={(e) => {
+                  const chosen = catalog.find((c) => c.id === e.target.value);
+                  if (!chosen) return;
+                  setRouteNumber(chosen.routeNumber || "");
+                  setRouteName(chosen.routeName || "");
+                  setVehicleNumber(chosen.vehicleNumber || "");
+                  setDriverName(chosen.driverName || "");
+                  setDriverContact(chosen.driverContact || "");
+                  setPickupPoint(Array.isArray(chosen.stops) && chosen.stops[0] ? chosen.stops[0] : "");
+                }}
+                className="w-full text-xs p-2 border border-[#CBD5E1] rounded-lg bg-white"
+              >
+                <option value="">-- Fill from existing vehicle/route --</option>
+                {catalog.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.routeNumber} · {c.routeName} ({c.vehicleNumber})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="text-xs font-semibold text-[#1E293B] block mb-1">Route Number *</label>
-              <Input value={routeNumber} onChange={(e) => setRouteNumber(e.target.value)} required />
+              <Input value={routeNumber} onChange={(e) => setRouteNumber(e.target.value)} placeholder="R-12" required />
             </div>
             <div>
               <label className="text-xs font-semibold text-[#1E293B] block mb-1">Vehicle Plate # *</label>
-              <Input value={vehicleNumber} onChange={(e) => setVehicleNumber(e.target.value)} required />
+              <Input value={vehicleNumber} onChange={(e) => setVehicleNumber(e.target.value)} placeholder="KA-01-F-4921" required />
             </div>
           </div>
 
           <div>
             <label className="text-xs font-semibold text-[#1E293B] block mb-1">Route Name &amp; Destination *</label>
-            <Input value={routeName} onChange={(e) => setRouteName(e.target.value)} required />
+            <Input value={routeName} onChange={(e) => setRouteName(e.target.value)} placeholder="Route name" required />
           </div>
 
           <div>
             <label className="text-xs font-semibold text-[#1E293B] block mb-1">Pickup Stop / Location</label>
-            <Input value={pickupPoint} onChange={(e) => setPickupPoint(e.target.value)} />
+            <Input value={pickupPoint} onChange={(e) => setPickupPoint(e.target.value)} placeholder="Pickup stop" />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -1139,6 +1357,73 @@ export default function TransportPage() {
             </Button>
           </div>
         </form>
+      </Modal>
+      {/* Printable Route Roster Modal */}
+      <Modal
+        isOpen={Boolean(printableRoster)}
+        onClose={() => setPrintableRoster(null)}
+        title={
+          printableRoster
+            ? `Route ${printableRoster.routeNumber} — Student Roster (${printableRoster.students?.length || 0})`
+            : "Route Roster"
+        }
+      >
+        {printableRoster && (
+          <div className="space-y-4 text-xs">
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <p className="font-bold text-[#123B5A]">{printableRoster.routeName}</p>
+                <p className="text-slate-600 mt-0.5">
+                  Vehicle: <span className="font-mono">{printableRoster.vehicleNumber}</span> • Driver:{" "}
+                  {printableRoster.driverName} ({printableRoster.driverContact})
+                </p>
+              </div>
+              <div className="flex gap-2 print:hidden">
+                <Button size="sm" variant="outline" onClick={() => exportRosterCsv(printableRoster)}>
+                  <Download className="w-3.5 h-3.5 mr-1" />
+                  CSV
+                </Button>
+                <Button size="sm" onClick={() => openPrintableRosterWindow(printableRoster)}>
+                  <Printer className="w-3.5 h-3.5 mr-1" />
+                  Print
+                </Button>
+              </div>
+            </div>
+            <div className="max-h-80 print:max-h-none overflow-auto border rounded-lg">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>#</TableHead>
+                    <TableHead>Student</TableHead>
+                    <TableHead>Class / Section</TableHead>
+                    <TableHead>Pickup Stop</TableHead>
+                    <TableHead>Timings</TableHead>
+                    <TableHead>Phone</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {!printableRoster.students || printableRoster.students.length === 0 ? (
+                    <TableEmpty colSpan={6} message="No students assigned to this route." />
+                  ) : (
+                    printableRoster.students.map((st: any, i: number) => (
+                      <TableRow key={st.allocationId || st.studentId}>
+                        <TableCell>{i + 1}</TableCell>
+                        <TableCell>
+                          <p className="font-semibold">{st.studentName}</p>
+                          <p className="text-[10px] text-slate-500">{st.rollNumber}</p>
+                        </TableCell>
+                        <TableCell>{st.classSection}</TableCell>
+                        <TableCell>{st.pickupPoint}</TableCell>
+                        <TableCell>{st.pickupTime} / {st.dropTime}</TableCell>
+                        <TableCell>{st.contactPhone}</TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

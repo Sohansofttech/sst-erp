@@ -3,15 +3,63 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 const RAZORPAY_API = "https://api.razorpay.com/v1";
 
+export type OrderOutcomeDiagnostic = {
+  causeCode: string;
+  causeName: string;
+  recoveryAttempted: boolean;
+  recoveryFound: boolean;
+  recoveryCode?: string;
+};
+
 export class BillingIntegrationError extends Error {
   constructor(
     message: string,
     readonly statusCode: number,
     readonly code: string,
+    readonly providerFailure?: {
+      upstreamStatus: number;
+      providerCode: string;
+      providerDescription: string | null;
+      elapsedMs: number;
+    },
+    readonly orderOutcome?: OrderOutcomeDiagnostic,
   ) {
     super(message);
     this.name = "BillingIntegrationError";
   }
+}
+
+export type ProviderOperationContext = {
+  correlationId?: string;
+  operation?: string;
+  startedAt?: number;
+};
+
+function elapsedMs(startedAt?: number) {
+  return startedAt === undefined ? null : Math.round((performance.now() - startedAt) * 100) / 100;
+}
+
+function sanitizeProviderCode(value: unknown): string {
+  if (typeof value !== "string") return "UNKNOWN";
+  const code = value.trim().toUpperCase();
+  return /^[A-Z0-9_]{1,64}$/.test(code) ? code : "UNKNOWN";
+}
+
+function sanitizeProviderDescription(value: unknown, sensitiveValues: string[] = []): string | null {
+  if (typeof value !== "string") return null;
+  const withoutCredentials = sensitiveValues.reduce(
+    (description, sensitiveValue) => sensitiveValue ? description.split(sensitiveValue).join("[redacted]") : description,
+    value,
+  );
+  const sanitized = withoutCredentials
+    .replace(/[\r\n\t]/g, " ")
+    .replace(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g, "[email]")
+    .replace(/\brzp_(?:test|live)_[A-Za-z0-9]+/gi, "[key-id]")
+    .replace(/\b[A-Za-z0-9_-]{24,}\b/g, "[token]")
+    .replace(/\b\d{7,}\b/g, "[number]")
+    .replace(/\s+/g, " ")
+    .trim();
+  return sanitized ? sanitized.slice(0, 180) : null;
 }
 
 type RazorpayCredentials = {
@@ -103,7 +151,11 @@ function safeEqualHex(expected: string, provided: string) {
   return expectedBytes.length === providedBytes.length && timingSafeEqual(expectedBytes, providedBytes);
 }
 
-async function providerJson<T>(response: Response, credentials: RazorpayCredentials): Promise<T> {
+async function providerJson<T>(
+  response: Response,
+  credentials: RazorpayCredentials,
+  context: ProviderOperationContext = {},
+): Promise<T> {
   const raw = await response.text();
   let payload: Record<string, unknown> = {};
   try {
@@ -118,14 +170,39 @@ async function providerJson<T>(response: Response, credentials: RazorpayCredenti
     const error = payload.error && typeof payload.error === "object"
       ? payload.error as Record<string, unknown>
       : {};
-    const providerCode = typeof error.code === "string" ? error.code : "UNKNOWN";
-    console.error("[Razorpay] Provider request rejected", { status: response.status, providerCode });
-    const message = response.status === 401 || response.status === 403
+    const providerCode = sanitizeProviderCode(error.code);
+    const providerDescription = sanitizeProviderDescription(error.description, [credentials.keyId, credentials.keySecret]);
+    const keyIdPrefix = credentials.keyId.startsWith("rzp_live_") ? "rzp_live_" : "rzp_test_";
+    console.error("[Razorpay] Provider request rejected", {
+      correlationId: context.correlationId,
+      operation: context.operation ?? "provider.request",
+      status: response.status,
+      category: response.status === 401 || response.status === 403 ? "CREDENTIAL_REJECTED" : "PROVIDER_ERROR",
+      providerCode,
+      providerDescription,
+      elapsedMs: elapsedMs(context.startedAt),
+      configuredMode: process.env.RAZORPAY_SUBSCRIPTION_MODE?.trim().toLowerCase() || "test",
+      keyIdConfigured: true,
+      keySecretConfigured: Boolean(credentials.keySecret),
+      keyIdPrefix,
+    });
+    const credentialsRejected = response.status === 401 || response.status === 403;
+    const message = credentialsRejected
       ? `Razorpay rejected the ${credentials.keyId.startsWith("rzp_live_") ? "live" : "test"} credentials. Confirm the configured key pair.`
       : response.status >= 500
         ? "Razorpay is temporarily unavailable. Try again shortly."
         : "Razorpay could not process this subscription payment.";
-    throw new BillingIntegrationError(message, response.status >= 500 ? 503 : 502, "RAZORPAY_REQUEST_FAILED");
+    throw new BillingIntegrationError(
+      message,
+      response.status >= 500 ? 503 : 502,
+      credentialsRejected ? "RAZORPAY_CREDENTIALS_REJECTED" : "RAZORPAY_REQUEST_FAILED",
+      {
+        upstreamStatus: response.status,
+        providerCode,
+        providerDescription,
+        elapsedMs: elapsedMs(context.startedAt) ?? 0,
+      },
+    );
   }
 
   return payload as T;
@@ -136,8 +213,13 @@ export async function createRazorpayOrder(input: {
   currency: string;
   receipt: string;
   notes: Record<string, string>;
-}) {
+}, context: ProviderOperationContext = {}) {
   const credentials = getCredentials();
+  const operationContext: ProviderOperationContext = {
+    ...context,
+    operation: context.operation ?? "razorpay.order.create",
+    startedAt: context.startedAt ?? performance.now(),
+  };
   let response: Response;
   try {
     response = await fetch(`${RAZORPAY_API}/orders`, {
@@ -152,12 +234,15 @@ export async function createRazorpayOrder(input: {
     });
   } catch (error) {
     console.error("[Razorpay] Order request failed", {
+      correlationId: operationContext.correlationId,
+      operation: operationContext.operation,
       name: error instanceof Error ? error.name : "UnknownError",
+      elapsedMs: elapsedMs(operationContext.startedAt),
     });
     throw new BillingIntegrationError("Razorpay could not be reached. Try again shortly.", 503, "RAZORPAY_UNAVAILABLE");
   }
 
-  const order = await providerJson<{ id?: unknown; amount?: unknown; currency?: unknown }>(response, credentials);
+  const order = await providerJson<{ id?: unknown; amount?: unknown; currency?: unknown; status?: unknown }>(response, credentials, operationContext);
   if (
     typeof order.id !== "string" ||
     !/^order_[A-Za-z0-9]+$/.test(order.id) ||
@@ -169,8 +254,13 @@ export async function createRazorpayOrder(input: {
   return { id: order.id, keyId: credentials.keyId };
 }
 
-export async function fetchRazorpayOrdersByReceipt(receipt: string) {
+export async function fetchRazorpayOrdersByReceipt(receipt: string, context: ProviderOperationContext = {}) {
   const credentials = getCredentials();
+  const operationContext: ProviderOperationContext = {
+    ...context,
+    operation: context.operation ?? "razorpay.order.reconcile_by_receipt",
+    startedAt: context.startedAt ?? performance.now(),
+  };
   const url = new URL(`${RAZORPAY_API}/orders`);
   url.searchParams.set("receipt", receipt);
   url.searchParams.set("count", "100");
@@ -184,15 +274,25 @@ export async function fetchRazorpayOrdersByReceipt(receipt: string) {
     });
   } catch (error) {
     console.error("[Razorpay] Order reconciliation lookup failed", {
+      correlationId: operationContext.correlationId,
+      operation: operationContext.operation,
       name: error instanceof Error ? error.name : "UnknownError",
+      elapsedMs: elapsedMs(operationContext.startedAt),
     });
     throw new BillingIntegrationError("Razorpay could not be reached to reconcile this order.", 503, "RAZORPAY_UNAVAILABLE");
   }
 
-  const result = await providerJson<{ items?: unknown }>(response, credentials);
+  const result = await providerJson<{ items?: unknown }>(response, credentials, operationContext);
   if (!Array.isArray(result.items)) {
     throw new BillingIntegrationError("Razorpay returned an invalid order lookup response.", 502, "RAZORPAY_BAD_RESPONSE");
   }
+  console.info("[Razorpay] Order reconciliation lookup completed", {
+    correlationId: operationContext.correlationId,
+    operation: operationContext.operation,
+    upstreamStatus: response.status,
+    resultCount: result.items.length,
+    elapsedMs: elapsedMs(operationContext.startedAt),
+  });
   return result.items as Array<{
     id?: unknown;
     receipt?: unknown;

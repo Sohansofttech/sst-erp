@@ -41,6 +41,7 @@ export interface PortalPageGuardDeps {
   connection: () => Promise<void>;
   getSession: () => Promise<PortalGuardSession | null>;
   findUserById: (userId: string) => Promise<PortalGuardUserRecord | null>;
+  findStudentInstitutionByUserId?: (userId: string) => Promise<string | null>;
   computePasswordSignature: (passwordHash: string) => string;
   redirect: (url: string) => never;
   resolveBranding?: (params: {
@@ -141,7 +142,7 @@ export async function verifyPortalPageAccessWithDeps(
     deps.redirect(getPortalLoginPath(requiredRole, "session_unavailable"));
   }
 
-  if (!dbUser || !dbUser.isActive || dbUser.status !== "ACTIVE" || !dbUser.institutionId) {
+  if (!dbUser || !dbUser.isActive || dbUser.status !== "ACTIVE") {
     deps.redirect(loginPath);
   }
 
@@ -151,6 +152,18 @@ export async function verifyPortalPageAccessWithDeps(
   }
 
   const liveRole = (dbUser.role || session.role || "").toUpperCase();
+  let institutionId = dbUser.institutionId;
+  if (!institutionId && liveRole === "STUDENT" && deps.findStudentInstitutionByUserId) {
+    try {
+      institutionId = await deps.findStudentInstitutionByUserId(dbUser.id);
+    } catch {
+      deps.redirect(getPortalLoginPath(requiredRole, "session_unavailable"));
+    }
+  }
+  if (!institutionId) {
+    deps.redirect(loginPath);
+  }
+
   const redirectTarget = getPortalRedirectTarget(liveRole, requiredRole);
   if (redirectTarget) {
     deps.redirect(redirectTarget);
@@ -164,7 +177,7 @@ export async function verifyPortalPageAccessWithDeps(
         fullName,
         email,
         role: liveRole,
-        institutionId: dbUser.institutionId,
+        institutionId,
         fallbackName: session.institutionName,
         avatarUrl: dbUser.avatarUrl ?? null,
         jti: session.jti,
@@ -176,7 +189,7 @@ export async function verifyPortalPageAccessWithDeps(
   return {
     userId: dbUser.id,
     role: requiredRole,
-    institutionId: dbUser.institutionId,
+    institutionId,
     fullName,
     email,
     branding,

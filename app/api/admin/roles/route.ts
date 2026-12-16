@@ -1,8 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
-import { DEFAULT_ROLE_PERMISSIONS, PERMISSIONS, RESERVED_PRIVILEGED_ROLE_CODES } from "@/lib/security/rbac";
-import { ASSIGNABLE_PERMISSION_DEFINITIONS } from "@/lib/security/permission-catalog";
+import {
+  BUILT_IN_ROLE_CODES,
+  DEFAULT_ROLE_PERMISSIONS,
+  PERMISSIONS,
+  RESERVED_PRIVILEGED_ROLE_CODES,
+} from "@/lib/security/rbac";
+import {
+  ASSIGNABLE_PERMISSION_DEFINITIONS,
+  isPermissionBackendEnforced,
+} from "@/lib/security/permission-catalog";
 import { recordAuditLog } from "@/lib/services/institution-admin.service";
 import db from "@/lib/db";
 
@@ -18,61 +26,36 @@ export async function GET(req: NextRequest) {
     await requireReadReq(req, institutionId);
 
     if (!isValidUuid(institutionId)) {
-      return NextResponse.json({
-        success: true,
-        data: {
-          roles: [
-            { id: "system-admin", name: "Administrator", code: "ADMIN", isSystem: true },
-            { id: "system-teacher", name: "Teacher", code: "TEACHER", isSystem: true },
-            { id: "system-student", name: "Student", code: "STUDENT", isSystem: true },
-            { id: "system-staff", name: "Staff", code: "STAFF", isSystem: true },
-          ],
-          permissions: [],
-        },
-      });
+      return NextResponse.json(
+        { success: false, error: "A valid institution context is required to load roles." },
+        { status: 400 }
+      );
     }
 
-    let roles: any[] = [];
-    try {
-      roles = await db.role.findMany({
+    let roles: any[] = await db.role.findMany({
+      where: { institutionId },
+      include: {
+        permissions: {
+          include: { permission: true },
+        },
+      },
+      orderBy: { name: "asc" },
+    });
+    const permissions = await db.permission.findMany({ orderBy: { name: "asc" } });
+
+    if (roles.length > 0) {
+      const counts = await db.userRoleAssignment.groupBy({
+        by: ["roleId"],
         where: { institutionId },
-        include: {
-          permissions: {
-            include: { permission: true },
-          },
-        },
-        orderBy: { name: "asc" },
+        _count: { _all: true },
       });
-    } catch (err: any) {
-      console.warn("Roles lookup notice (table may be empty or pending):", err?.message);
-    }
-
-    let permissions: any[] = [];
-    try {
-      permissions = await db.permission.findMany({
-        orderBy: { name: "asc" },
-      });
-    } catch {
-      // Permission table optional
-    }
-
-    if (roles.length > 0 && typeof (db.userRoleAssignment as any)?.groupBy === "function") {
-      try {
-        const counts = await (db.userRoleAssignment as any).groupBy({
-          by: ["roleId"],
-          where: { institutionId },
-          _count: { _all: true },
-        });
-        const countByRoleId = new Map<string, number>(
-          (counts || []).map((entry: any) => [entry.roleId, Number(entry._count?._all ?? 0)])
-        );
-        roles = roles.map((r: any) => ({
-          ...r,
-          userCount: typeof r.userCount === "number" ? r.userCount : (countByRoleId.get(r.id) ?? 0),
-        }));
-      } catch {
-        // Non-fatal if groupBy unavailable in test mocks
-      }
+      const countByRoleId = new Map<string, number>(
+        (counts || []).map((entry: any) => [entry.roleId, Number(entry._count?._all ?? 0)])
+      );
+      roles = roles.map((r: any) => ({
+        ...r,
+        userCount: countByRoleId.get(r.id) ?? 0,
+      }));
     }
 
     return NextResponse.json({
@@ -102,7 +85,9 @@ export async function POST(req: NextRequest) {
       const existing = await db.permission.findMany({ select: { code: true } });
       const existingCodes = new Set(existing.map((p: any) => String(p?.code || "").toLowerCase()));
       const missingDefinitions = ASSIGNABLE_PERMISSION_DEFINITIONS.filter(
-        (def) => !existingCodes.has(def.code.toLowerCase())
+        (def) =>
+          isPermissionBackendEnforced(def.code) &&
+          !existingCodes.has(def.code.toLowerCase())
       );
       if (missingDefinitions.length > 0 && typeof (db.permission as any)?.createMany === "function") {
         await (db.permission as any).createMany({
@@ -134,7 +119,7 @@ export async function POST(req: NextRequest) {
     }
 
     const code = (body.code || body.name.toUpperCase().replace(/\s+/g, "_")).trim().toUpperCase();
-    if (RESERVED_PRIVILEGED_ROLE_CODES.has(code)) {
+    if (BUILT_IN_ROLE_CODES.has(code)) {
       return NextResponse.json(
         { success: false, error: `Forbidden: Role code '${code}' is reserved for system administrators.` },
         { status: 403 }
@@ -227,7 +212,7 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Role not found or access denied." }, { status: 404 });
     }
 
-    if (existing.isSystem || RESERVED_PRIVILEGED_ROLE_CODES.has((existing.code || "").toUpperCase())) {
+    if (existing.isSystem || BUILT_IN_ROLE_CODES.has((existing.code || "").toUpperCase())) {
       return NextResponse.json({ success: false, error: "System or reserved roles cannot be modified." }, { status: 403 });
     }
 
@@ -255,6 +240,25 @@ export async function PUT(req: NextRequest) {
           return NextResponse.json(
             { success: false, error: "Forbidden: Tenant-defined roles cannot be granted 'admin:all' permission." },
             { status: 403 }
+          );
+        }
+        const existingAssignments = await db.rolePermission.findMany({
+          where: { roleId: id },
+          select: { permissionId: true },
+        });
+        const existingPermissionIds = new Set(existingAssignments.map((assignment) => assignment.permissionId));
+        const unsupportedNewPermissions = requestedPerms.filter(
+          (permission) =>
+            !isPermissionBackendEnforced(permission.code) &&
+            !existingPermissionIds.has(permission.id)
+        );
+        if (unsupportedNewPermissions.length > 0) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: `These permission codes are not assignable until backend enforcement exists: ${unsupportedNewPermissions.map((permission) => permission.code).join(", ")}.`,
+            },
+            { status: 400 }
           );
         }
       }
@@ -331,7 +335,7 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Role not found or access denied." }, { status: 404 });
     }
 
-    if (existing.isSystem || RESERVED_PRIVILEGED_ROLE_CODES.has((existing.code || "").toUpperCase())) {
+    if (existing.isSystem || BUILT_IN_ROLE_CODES.has((existing.code || "").toUpperCase())) {
       return NextResponse.json({ success: false, error: "System or reserved roles cannot be deleted." }, { status: 403 });
     }
 

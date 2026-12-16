@@ -15,6 +15,7 @@ import {
   Sparkles,
   ExternalLink,
   KeyRound,
+  Settings,
 } from "lucide-react";
 import { NotificationDropdown } from "@/components/shared/NotificationDropdown";
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
@@ -115,19 +116,16 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
   const hideAdminProfileOptions =
     resolvedRole === "ACCOUNTANT" || resolvedRole === "TRANSPORT_OFFICER";
 
-  const displayedName = isInstitutionAdminRole
-    ? "Darshan"
-    : isLoadingUser
-      ? "Loading..."
-      : currentUser?.fullName || "Administrator";
+  const displayedName = isLoadingUser
+    ? "Loading..."
+    : currentUser?.fullName || (isInstitutionAdminRole ? "Institution Admin" : "Administrator");
 
   const userInitials = useMemo(() => {
-    if (isInstitutionAdminRole) return "DA";
     if (!currentUser?.fullName) return "AD";
     const parts = currentUser.fullName.trim().split(/\s+/).filter(Boolean);
     if (parts.length === 1) return parts[0].substring(0, 2).toUpperCase();
     return (parts[0][0] + parts[1][0]).toUpperCase();
-  }, [currentUser, isInstitutionAdminRole]);
+  }, [currentUser]);
 
   const roleDisplay = useMemo(() => {
     if (!resolvedRole) {
@@ -329,14 +327,16 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                     >
                       <User className="w-3.5 h-3.5 text-[#64748B]" /> Institution Profile
                     </Link>
-                    <Link
-                      role="menuitem"
-                      href="/admin/roles-permissions"
-                      onClick={() => setShowProfileMenu(false)}
-                      className="sst-btn-glass flex w-full items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium text-[#1E293B] transition-all"
-                    >
-                      <Sparkles className="w-3.5 h-3.5 text-[#F5A000]" /> Roles & Access
-                    </Link>
+                    {!isInstitutionAdminRole && (
+                      <Link
+                        role="menuitem"
+                        href="/admin/roles-permissions"
+                        onClick={() => setShowProfileMenu(false)}
+                        className="sst-btn-glass flex w-full items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium text-[#1E293B] transition-all"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-[#F5A000]" /> Roles & Access
+                      </Link>
+                    )}
                   </>
                 )}
                 <button
@@ -350,6 +350,16 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                 >
                   <KeyRound className="w-3.5 h-3.5 text-[#F5A000]" /> Security & Password
                 </button>
+                {isInstitutionAdminRole && (
+                  <Link
+                    role="menuitem"
+                    href="/admin/settings"
+                    onClick={() => setShowProfileMenu(false)}
+                    className="sst-btn-glass flex w-full items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium text-[#1E293B] transition-all"
+                  >
+                    <Settings className="w-3.5 h-3.5 text-[#64748B]" /> Institution Settings
+                  </Link>
+                )}
                 <button
                   type="button"
                   role="menuitem"

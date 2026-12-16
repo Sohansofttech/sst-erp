@@ -6,7 +6,7 @@ import db from "@/lib/db";
 import { prisma as platformDb } from "@/lib/super-admin/prisma";
 import { getPortalAccessIssue } from "@/lib/super-admin/portal-access-message";
 import { assertActiveSubscription, SubscriptionExpiredError } from "./subscription-guard";
-import { hasPermission, isAdminPortalRole, isFullAdminRole } from "./rbac";
+import { hasPermission, isAdminPortalRole, isAdminRouteRoleAllowed, isFullAdminRole } from "./rbac";
 import { resolveUserPermissionsFromDb } from "./rbac-server";
 import { isTemporaryPasswordActive } from "@/lib/services/credential-management.service";
 import { isInternalDatabaseError } from "@/lib/api/response";
@@ -227,9 +227,7 @@ export async function resolveAdminContext(
 
   // Departmental RBAC enforcement: full admins pass; departmental roles require explicit permission or role match
   if (!isFullAdminRole(liveRoleUpper)) {
-    const roleAllowed = options?.allowedRoles
-      ? options.allowedRoles.some((r) => assignedRoles.includes(r.toUpperCase()))
-      : false;
+    const roleAllowed = isAdminRouteRoleAllowed(liveRoleUpper, assignedRoles, options?.allowedRoles);
     const permAllowed = options?.requiredPermission
       ? hasPermission(permissions, options.requiredPermission, liveRoleUpper)
       : false;

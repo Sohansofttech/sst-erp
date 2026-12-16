@@ -88,6 +88,51 @@ test("verifyPortalPageAccess allows a valid Student session", async () => {
   });
 });
 
+test("Student portal resolves a missing user institution from the linked Student record", async () => {
+  const auth = await verifyPortalPageAccessWithDeps(
+    "STUDENT",
+    makeDeps({
+      findUserById: async () => ({
+        id: "user-stu-1",
+        email: "student@example.edu",
+        fullName: "Test Student",
+        role: "STUDENT",
+        institutionId: null,
+        isActive: true,
+        status: "ACTIVE",
+        passwordHash: "hash-1",
+      }),
+      findStudentInstitutionByUserId: async (userId) =>
+        userId === "user-stu-1" ? "inst-linked" : null,
+    })
+  );
+
+  assert.equal(auth?.institutionId, "inst-linked");
+});
+
+test("Student portal rejects an unlinked Student account without institution association", async () => {
+  await assert.rejects(
+    () =>
+      verifyPortalPageAccessWithDeps(
+        "STUDENT",
+        makeDeps({
+          findUserById: async () => ({
+            id: "user-stu-1",
+            email: "student@example.edu",
+            fullName: "Test Student",
+            role: "STUDENT",
+            institutionId: null,
+            isActive: true,
+            status: "ACTIVE",
+            passwordHash: "hash-1",
+          }),
+          findStudentInstitutionByUserId: async () => null,
+        })
+      ),
+    (err: unknown) => err instanceof RedirectSignal && err.url === "/login?role=student"
+  );
+});
+
 test("verifyPortalPageAccess allows a valid Parent session", async () => {
   const auth = await verifyPortalPageAccessWithDeps(
     "PARENT",

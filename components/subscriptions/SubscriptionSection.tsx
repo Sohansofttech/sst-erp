@@ -20,7 +20,6 @@ import {
   FileText,
   Filter,
   GraduationCap,
-  LockKeyhole,
   Pencil,
   Plus,
   Package,
@@ -74,9 +73,7 @@ export type SubscriptionSectionKey =
   | "institutions"
   | "payments"
   | "invoices"
-  | "renewals"
-  | "reports"
-  | "settings";
+  | "renewals";
 
 const cycleOptions = ["Monthly", "Quarterly", "Yearly"] as const;
 const pageSize = 5;
@@ -291,14 +288,6 @@ function dateLabel(value: string) {
   });
 }
 
-function restrictedNotice(title: string, detail: string) {
-  return (
-    <div className="sc-card">
-      <EmptyState icon={LockKeyhole} title={title} message={detail} />
-    </div>
-  );
-}
-
 function displayStatus(status: string) {
   if (status === "NO_SUBSCRIPTION") return "No subscription assigned";
   if (status === "NO_PAYMENT_RECORD") return "No payment record";
@@ -449,28 +438,11 @@ function LiveInstitutionDetails({ institution, onClose }: { institution: PortalI
 function LiveOverviewSection({
   isInstitutionAdmin,
   data,
-  reports = false,
 }: {
   isInstitutionAdmin: boolean;
   data: PortalOverviewData;
-  reports?: boolean;
 }) {
   const [selectedTransaction, setSelectedTransaction] = useState<PortalTransaction | null>(null);
-  const currencies = useMemo(
-    () => Array.from(new Set(data.monthlyRevenue.flatMap((month) => month.values.map((value) => value.currency)))),
-    [data.monthlyRevenue]
-  );
-  const [selectedCurrency, setSelectedCurrency] = useState("");
-  const chartCurrency = currencies.includes(selectedCurrency) ? selectedCurrency : currencies[0];
-  const monthlyRevenue = useMemo(
-    () =>
-      data.monthlyRevenue.map((month) => ({
-        label: month.label,
-        value: month.values.find((item) => item.currency === chartCurrency)?.amount ?? 0,
-      })),
-    [data.monthlyRevenue, chartCurrency]
-  );
-  const hasRevenue = data.revenueByCurrency.length > 0;
 
   if (isInstitutionAdmin) {
     const institution = data.institution;
@@ -542,18 +514,14 @@ function LiveOverviewSection({
     { label: "Active subscriptions", value: data.activeSubscriptions?.toLocaleString("en-IN") ?? "Unavailable", icon: BadgeCheck, tone: "green" as const },
     { label: "Pending subscriptions", value: data.pendingSubscriptions?.toLocaleString("en-IN") ?? "Unavailable", icon: Clock3, tone: "orange" as const },
     { label: "Expired subscriptions", value: data.expiredSubscriptions?.toLocaleString("en-IN") ?? "Unavailable", icon: Activity, tone: "violet" as const },
-    { label: "Successful payments", value: data.successfulPayments?.toLocaleString("en-IN") ?? "Unavailable", icon: Check, tone: "green" as const },
-    { label: "Pending payments", value: data.pendingPayments?.toLocaleString("en-IN") ?? "Unavailable", icon: Clock3, tone: "orange" as const },
-    { label: "Failed payments", value: data.failedPayments?.toLocaleString("en-IN") ?? "Unavailable", icon: X, tone: "violet" as const },
     { label: "Upcoming renewals", value: data.activeSubscriptions === null ? "Unavailable" : data.upcomingRenewals.length.toLocaleString("en-IN"), icon: CalendarDays, tone: "violet" as const },
-    { label: "Verified revenue", value: !data.revenueAvailable ? "Unavailable" : data.revenueByCurrency.length ? data.revenueByCurrency.map((item) => formatMoney(item.amount, item.currency)).join(" · ") : "0", icon: CircleDollarSign, tone: "blue" as const },
   ];
 
   return (
     <div className="sc-page">
-      <PageHeading eyebrow={reports ? "Analytics workspace" : "Platform billing"} title={reports ? "Revenue & reports" : "Subscription overview"} description="Live subscription, institution and verified payment records from the ERP database." action={<RefreshDataButton />} />
+      <PageHeading eyebrow="Subscription operations" title="Subscription overview" description="Operational health, subscription growth and upcoming lifecycle events across the platform." action={<RefreshDataButton />} />
       {data.errors.length > 0 && <DataErrorNotice message={data.errors.join(" ")} />}
-      <div className="sc-stat-grid">{stats.map((stat) => <StatCard key={stat.label} {...stat} note={stat.label === "Verified revenue" ? "SUCCEEDED payments only" : "Existing ERP records"} />)}</div>
+      <div className="sc-stat-grid">{stats.map((stat) => <StatCard key={stat.label} {...stat} note="Current subscription records" />)}</div>
       <div className="sc-dashboard-grid">
         <section className="sc-card">
           <CardHeading title="Subscription growth" subtitle="Subscriptions created per month · last six months." />
@@ -562,23 +530,17 @@ function LiveOverviewSection({
             : <EmptyState icon={Activity} title="No subscription activity" message="No subscription records were created in this period." />}
         </section>
         <section className="sc-card">
-          <CardHeading title="Verified revenue overview" subtitle={chartCurrency ? `Successful payment amounts · ${chartCurrency} · last six months.` : "No verified payment dates are available for this period."} />
-          {hasRevenue && chartCurrency
-            ? <>
-                {currencies.length > 1 && <label className="sc-form-field">Currency<select aria-label="Revenue chart currency" className="sc-select" onChange={(event) => setSelectedCurrency(event.target.value)} value={chartCurrency}>{currencies.map((currency) => <option key={currency}>{currency}</option>)}</select></label>}
-                {monthlyRevenue.some((item) => item.value > 0) ? <LiveRevenueChart data={monthlyRevenue} /> : <EmptyState icon={CircleDollarSign} title="No recent verified revenue" message="No successful payments were recorded in the last six months." />}
-                {currencies.length > 1 && <p className="sc-inline-note">The verified revenue summary above includes every currency; this chart shows the selected currency only.</p>}
-              </>
-            : <EmptyState icon={CircleDollarSign} title={hasRevenue ? "No recent verified revenue" : "No verified revenue records"} message={!data.revenueAvailable ? "Payment data could not be loaded." : hasRevenue ? "Verified payments exist, but none have a recorded paid date in the chart period." : "No successful payments are available to report."} />}
+          <CardHeading title="Subscription lifecycle" subtitle="Current operational counts by lifecycle stage." />
+          <div className="sc-lifecycle-list">
+            {[
+              { label: "Active", value: data.activeSubscriptions, tone: "green" },
+              { label: "Pending", value: data.pendingSubscriptions, tone: "orange" },
+              { label: "Expired", value: data.expiredSubscriptions, tone: "violet" },
+            ].map((item) => <div className="sc-lifecycle-row" key={item.label}><span>{item.label}</span><div className="sc-lifecycle-track"><span className={`sc-lifecycle-fill sc-lifecycle-${item.tone}`} style={{ width: `${item.value === null ? 0 : Math.max(0, Math.min(100, item.value / Math.max(1, data.activeSubscriptions ?? 0, data.pendingSubscriptions ?? 0, data.expiredSubscriptions ?? 0) * 100))}%` }} /></div><strong>{item.value?.toLocaleString("en-IN") ?? "Unavailable"}</strong></div>)}
+          </div>
         </section>
       </div>
       <div className="sc-dashboard-grid">
-        <section className="sc-card">
-          <CardHeading title="Recent transactions" subtitle="Existing payment records, including non-successful statuses." action={<Link className="sc-button sc-button-quiet" href="/subscriptions/payments">View all <ArrowUpRight size={14} /></Link>} />
-          {data.recentTransactions.length
-            ? <LiveTransactionTable compact rows={data.recentTransactions} />
-            : <EmptyState icon={CreditCard} title="No transaction records" message={data.errors.length ? "Transaction data could not be loaded." : "No payment records are available."} />}
-        </section>
         <section className="sc-card">
           <CardHeading title="Recent subscription activity" subtitle="Recent subscription records from the platform." />
           {data.recentActivity.length
@@ -611,23 +573,6 @@ function LiveBarChart({ data }: { data: Array<{ label: string; value: number }> 
     <div aria-label="Subscription records created per month" className="sc-bar-chart" role="img">
       {data.map((item) => <div className="sc-bar-column" key={item.label}><span className="sc-bar" style={{ height: `${Math.max(4, item.value / maximum * 128)}px` }} /><span className="sc-bar-label">{item.label} · {item.value}</span></div>)}
     </div>
-  );
-}
-
-function LiveRevenueChart({ data }: { data: Array<{ label: string; value: number }> }) {
-  const maximum = Math.max(1, ...data.map((item) => item.value));
-  const points = data.map((item, index) => `${25 + index * 46},${145 - item.value / maximum * 110}`);
-  const line = points.join(" ");
-  const area = `M ${points[0]} L ${points.slice(1).join(" L ")} L 255,158 L 25,158 Z`;
-  const fillId = `sc-live-revenue-${useId().replaceAll(":", "")}`;
-  return (
-    <svg aria-label="Verified monthly revenue trend" className="sc-chart" role="img" viewBox="0 0 280 184">
-      <defs><linearGradient id={fillId} x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stopColor="#ed9b47" stopOpacity=".25" /><stop offset="100%" stopColor="#ed9b47" stopOpacity=".01" /></linearGradient></defs>
-      {[36, 76, 116, 156].map((y) => <line className="sc-chart-gridline" key={y} x1="22" x2="260" y1={y} y2={y} />)}
-      <path className="sc-chart-area" d={area} fill={`url(#${fillId})`} />
-      <polyline className="sc-chart-line" points={line} />
-      {data.map((item, index) => <g key={item.label}><circle className="sc-chart-point" cx={25 + index * 46} cy={145 - item.value / maximum * 110} r="3.5" /><text className="sc-chart-label" textAnchor="middle" x={25 + index * 46} y="177">{item.label}</text></g>)}
-    </svg>
   );
 }
 
@@ -672,6 +617,9 @@ function LiveInstitutionsSection({
   const pageRows = filtered.slice((page - 1) * pageSize, page * pageSize);
   const activeCount = countedRecords.filter((item) => item.subscriptionStatus === "ACTIVE").length;
   const noSubscriptionCount = countedRecords.filter((item) => item.subscriptionStatus === "NO_SUBSCRIPTION").length;
+  const studentCountValue = data.studentCountsAvailable && countedRecords.every((item) => item.students !== null)
+    ? countedRecords.reduce((total, item) => total + (item.students ?? 0), 0).toLocaleString("en-IN")
+    : "Unavailable";
 
   return (
     <div className="sc-page">
@@ -679,7 +627,7 @@ function LiveInstitutionsSection({
         eyebrow={isInstitutionAdmin ? "Institution workspace" : "Platform portfolio"}
         title={isInstitutionAdmin ? "Student usage & subscription" : "Institution subscriptions"}
         description={isInstitutionAdmin ? "Subscription and student capacity for your institution only." : "Institution records and subscription assignments from the ERP database."}
-        action={<div className="sc-plan-actions">{!isInstitutionAdmin && catalogue && <InstitutionAssignment catalogue={catalogue} initialPlanId={initialPlanId} institutions={data.records.filter((item) => item.billingLinked && !item.archived)} />}<RefreshDataButton /></div>}
+        action={<div className="sc-toolbar-actions">{!isInstitutionAdmin && catalogue && <InstitutionAssignment catalogue={catalogue} initialPlanId={initialPlanId} institutions={data.records.filter((item) => item.billingLinked && !item.archived)} />}<RefreshDataButton /></div>}
       />
       {data.error && <DataErrorNotice message={data.error} />}
       {data.warnings.length > 0 && <DataErrorNotice message={`${data.warnings.join(" ")} Some fields are marked unavailable rather than estimated.`} />}
@@ -689,11 +637,11 @@ function LiveInstitutionsSection({
         <StatCard icon={Building2} label={isInstitutionAdmin ? "My institution" : "Institutions"} value={data.error ? "Unavailable" : countedRecords.length.toLocaleString("en-IN")} note={isInstitutionAdmin ? "Institution records" : "Non-archived platform institutions"} tone="blue" />
         <StatCard icon={BadgeCheck} label="Institutions with active subscription" value={data.subscriptionDataAvailable ? activeCount.toLocaleString("en-IN") : "Unavailable"} note="Current institution assignments" tone="green" />
         <StatCard icon={Package} label="Without subscription" value={data.subscriptionDataAvailable ? noSubscriptionCount.toLocaleString("en-IN") : "Unavailable"} note="Institutions remain listed" tone="violet" />
-        <StatCard icon={GraduationCap} label="Student counts" value={data.studentCountsAvailable ? "Available" : "Unavailable"} note="Counted by institution ID" tone="orange" />
+        <StatCard icon={GraduationCap} label="Registered students" value={studentCountValue} note="Sum of institution-specific student counts" tone="orange" />
       </div>
       <section className="sc-card">
         <CardHeading title={isInstitutionAdmin ? "My institution record" : "Institution register"} subtitle="No institution is omitted for having no subscription." />
-        <div className="sc-toolbar">
+        <div className="sc-toolbar sc-institution-toolbar">
           {!isInstitutionAdmin && <select aria-label="Institution record view" className="sc-select" onChange={(event) => { setRecordView(event.target.value); setStatus("all"); setPage(1); }} value={recordView}>
             <option value="managed">Current platform institutions</option><option value="erp">ERP-only institutions</option><option value="archived">Archived platform institutions</option>
           </select>}
@@ -707,8 +655,8 @@ function LiveInstitutionsSection({
         </div>
         {pageRows.length ? (
           <div className="sc-table-wrap">
-            <table className="sc-table">
-              <thead><tr><th>Institution</th><th>Administrator</th><th>Plan</th><th>Amount</th><th>Student Limit</th><th>Registered</th><th>Remaining</th><th>Start date</th><th>Expiry date</th><th>Status</th><th>Payment</th><th>Details / actions</th></tr></thead>
+            <table className="sc-table sc-register-table">
+              <thead><tr><th>Institution / administrator</th><th>Plan &amp; billing</th><th>Student capacity</th><th>Subscription period</th><th>Status</th><th>Payment</th><th>Actions</th></tr></thead>
               <tbody>{pageRows.map((item) => {
                 const limit = !item.billingLinked || item.subscriptionStatus === "NO_SUBSCRIPTION"
                   ? "—"
@@ -722,20 +670,7 @@ function LiveInstitutionsSection({
                     : item.studentLimit === null
                       ? "Unlimited"
                       : (item.remainingCapacity ?? 0).toLocaleString("en-IN");
-                return <tr key={item.id}>{[
-                  <td key="institution"><strong>{item.institution}</strong><small>{item.code}{item.archived ? " · archived" : ""}</small></td>,
-                  <td key="administrator">{item.administrator}</td>,
-                  <td key="plan">{item.plan}{item.pendingPlan && <small>Pending: {item.pendingPlan}</small>}</td>,
-                  <td key="amount">{item.amount !== null && item.currency ? formatMoney(item.amount, item.currency) : "—"}</td>,
-                  <td key="limit">{limit}</td>,
-                  <td key="students">{item.students?.toLocaleString("en-IN") ?? "Unavailable"}</td>,
-                  <td key="remaining">{remaining}</td>,
-                  <td key="starts">{displayDate(item.startsAt)}</td>,
-                  <td key="expires">{displayDate(item.expiresAt)}</td>,
-                  <td key="status"><StatusBadge status={item.subscriptionStatus} /></td>,
-                  <td key="payment"><StatusBadge status={item.paymentStatus} /></td>,
-                  <td key="details"><button aria-label={`View ${item.institution} details`} className="sc-button sc-button-quiet" onClick={() => setSelected(item)} type="button"><Eye size={14} /> View</button>{!isInstitutionAdmin && item.reconciliationAvailable && <LegacyReconciliationAction institution={item} />}{!isInstitutionAdmin && item.billingLinked && catalogue && data.subscriptionDataAvailable && <InstitutionActions institution={item} catalogue={catalogue} />}</td>,
-                ]}</tr>;
+                return <tr key={item.id}><td><button aria-label={`View ${item.institution} details`} className="sc-institution-open" onClick={() => setSelected(item)} type="button">{item.institution}</button><small>{item.code}{item.archived ? " · archived" : ""}</small><small>{item.administrator}</small></td><td>{item.plan}{item.pendingPlan && <small>Pending: {item.pendingPlan}</small>}<small>{item.amount !== null && item.currency ? formatMoney(item.amount, item.currency) : "—"} · {item.billingCycle === "CUSTOM" ? `${item.customCycleDays ?? "Custom"} days` : item.billingCycle?.toLowerCase() ?? "—"}</small></td><td><strong>{item.students?.toLocaleString("en-IN") ?? "Unavailable"}</strong><small>{limit} students · {remaining} remaining</small></td><td><span>{displayDate(item.startsAt)} – {displayDate(item.expiresAt)}</span></td><td><StatusBadge status={item.subscriptionStatus} /></td><td><StatusBadge status={item.paymentStatus} /></td><td><div className="sc-row-action-wrap">{!isInstitutionAdmin && item.reconciliationAvailable && <LegacyReconciliationAction institution={item} />}{!isInstitutionAdmin && item.billingLinked && catalogue && data.subscriptionDataAvailable && <InstitutionActions institution={item} catalogue={catalogue} onView={() => setSelected(item)} />}</div></td></tr>;
               })}</tbody>
             </table>
           </div>
@@ -1469,82 +1404,6 @@ function RenewalsSection({ isInstitutionAdmin }: { isInstitutionAdmin: boolean }
   );
 }
 
-function ReportsSection({ isInstitutionAdmin }: { isInstitutionAdmin: boolean }) {
-  const [period, setPeriod] = useState("6-months");
-  const [plan, setPlan] = useState("all");
-  if (isInstitutionAdmin) {
-    return restrictedNotice("Reports are not available", "Institution Admins can view only their own subscription, payments and invoices. Platform revenue reports are restricted to Super Admins.");
-  }
-  return (
-    <div className="sc-page">
-      <PageHeading eyebrow="Analytics workspace" title="Revenue & reports" description="Illustrative charts and figures for preview only. No live financial data is loaded." action={<button className="sc-button" disabled title="Report export is not connected" type="button"><Download size={14} /> Export report</button>} />
-      <div className="sc-toolbar">
-        <label className="sc-form-field">Report period<select className="sc-select" onChange={(event) => setPeriod(event.target.value)} value={period}><option value="6-months">Last 6 months</option><option value="12-months">Last 12 months</option><option value="ytd">Year to date</option></select></label>
-        <label className="sc-form-field">Plan<select className="sc-select" onChange={(event) => setPlan(event.target.value)} value={plan}><option value="all">All plans</option>{SAMPLE_PLANS.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select></label>
-        <span className="sc-sample-tag"><Filter size={11} /> Filters: preview only</span>
-      </div>
-      <div className="sc-stat-grid">
-        <StatCard icon={CircleDollarSign} label="Sample revenue" value="₹1.28M" note="not financial data" tone="blue" />
-        <StatCard icon={ArrowUpRight} label="Sample revenue change" value="+8.4%" note="illustrative" tone="green" />
-        <StatCard icon={Building2} label="Plan distribution" value="4 plans" note={`filter: ${plan}`} />
-        <StatCard icon={CreditCard} label="Payment statuses" value="3 groups" note="illustrative" tone="violet" />
-      </div>
-      <div className="sc-dashboard-grid">
-        <section className="sc-card"><CardHeading title="Monthly revenue" subtitle={`Illustrative values · ${period}`} action={<SampleTag />} /><LineChart /></section>
-        <section className="sc-card"><CardHeading title="Subscription distribution" subtitle="Plan-level institution count example." action={<SampleTag />} />
-          <ul className="sc-list">{SAMPLE_PLANS.map((item, index) => {
-            const values = [42, 31, 19, 8];
-            return <li className="sc-list-item" key={item.id}><span className="sc-list-main"><strong>{item.name}</strong><small>{values[index]} illustrative assignments</small></span><strong>{Math.round(values[index] / 100 * 100)}%</strong></li>;
-          })}</ul>
-        </section>
-      </div>
-      <div className="sc-two-column">
-        <section className="sc-card"><CardHeading title="Plan-wise institutions" subtitle="Example distribution, not live assignment counts." action={<SampleTag />} /><BarChart /></section>
-        <section className="sc-card"><CardHeading title="Payment status distribution" subtitle="Sample-only status ratio." action={<SampleTag />} />
-          <ul className="sc-list"><li className="sc-list-item"><span className="sc-list-main"><strong>Successful</strong><small>Illustrative status count</small></span><StatusBadge status="Succeeded" /></li><li className="sc-list-item"><span className="sc-list-main"><strong>Pending</strong><small>Illustrative status count</small></span><StatusBadge status="Pending" /></li><li className="sc-list-item"><span className="sc-list-main"><strong>Failed</strong><small>Illustrative status count</small></span><StatusBadge status="Failed" /></li></ul>
-        </section>
-      </div>
-    </div>
-  );
-}
-
-function SettingsSection({ isInstitutionAdmin }: { isInstitutionAdmin: boolean }) {
-  const [settings, setSettings] = useState({ renewalReminders: true, paymentAlerts: true, invoiceEmails: false });
-  if (isInstitutionAdmin) {
-    return restrictedNotice("Platform settings are restricted", "Subscription and billing configuration is available to Super Admins only. Your own plan details remain available in My Subscription.");
-  }
-  const toggle = (key: keyof typeof settings) => setSettings((current) => ({ ...current, [key]: !current[key] }));
-
-  return (
-    <div className="sc-page">
-      <PageHeading eyebrow="Workspace preferences" title="Subscription settings" description="Preview settings controls. Changes are held only in this page's temporary state and are not saved." />
-      <section className="sc-card">
-        <CardHeading title="Subscription settings" subtitle="Operational defaults (preview only)." />
-        <div className="sc-settings-row"><span className="sc-settings-copy"><strong>Default billing cycle</strong><small>Used as the initial cycle when creating a sample plan.</small></span><select className="sc-select" defaultValue="Monthly"><option>Monthly</option><option>Quarterly</option><option>Yearly</option></select></div>
-        <div className="sc-settings-row"><span className="sc-settings-copy"><strong>Student capacity warnings</strong><small>Preview warning threshold for plan capacity.</small></span><select className="sc-select" defaultValue="80%"><option>70%</option><option>80%</option><option>90%</option></select></div>
-      </section>
-      <section className="sc-card">
-        <CardHeading title="Notification preferences" subtitle="These toggles do not send or change real notifications." />
-        <div className="sc-settings-row"><span className="sc-settings-copy"><strong>Renewal reminders</strong><small>Sample reminder preference.</small></span><button aria-checked={settings.renewalReminders} aria-label="Toggle renewal reminders preview" className="sc-switch" onClick={() => toggle("renewalReminders")} role="switch" type="button" /></div>
-        <div className="sc-settings-row"><span className="sc-settings-copy"><strong>Payment status alerts</strong><small>Sample payment notification preference.</small></span><button aria-checked={settings.paymentAlerts} aria-label="Toggle payment alerts preview" className="sc-switch" onClick={() => toggle("paymentAlerts")} role="switch" type="button" /></div>
-        <div className="sc-settings-row"><span className="sc-settings-copy"><strong>Invoice emails</strong><small>Sample invoice delivery preference.</small></span><button aria-checked={settings.invoiceEmails} aria-label="Toggle invoice emails preview" className="sc-switch" onClick={() => toggle("invoiceEmails")} role="switch" type="button" /></div>
-      </section>
-      <div className="sc-two-column">
-        <section className="sc-card">
-          <CardHeading title="Payment configuration" subtitle="No credentials or API keys are requested or shown." />
-          <div className="sc-settings-row"><span className="sc-settings-copy"><strong>Payment provider</strong><small>Provider setup is outside this UI-only phase.</small></span><span className="sc-not-connected"><LockKeyhole size={13} /> Not connected</span></div>
-          <div className="sc-settings-row"><span className="sc-settings-copy"><strong>Webhook status</strong><small>Provider events are not configured in this preview.</small></span><span className="sc-not-connected"><ShieldCheck size={13} /> Not connected</span></div>
-        </section>
-        <section className="sc-card">
-          <CardHeading title="Invoice settings" subtitle="No financial documents are created by this screen." />
-          <div className="sc-settings-row"><span className="sc-settings-copy"><strong>Invoice numbering</strong><small>Document numbering will use the connected billing system.</small></span><span className="sc-not-connected">Preview only</span></div>
-          <div className="sc-settings-row"><span className="sc-settings-copy"><strong>Invoice currency</strong><small>Currency display is not configured in this UI preview.</small></span><span className="sc-not-connected">Not configured</span></div>
-        </section>
-      </div>
-    </div>
-  );
-}
-
 export function SubscriptionSection({
   section,
   overviewData,
@@ -1582,12 +1441,6 @@ export function SubscriptionSection({
       return <InvoicesSection isInstitutionAdmin={isInstitutionAdmin} />;
     case "renewals":
       return <RenewalsSection isInstitutionAdmin={isInstitutionAdmin} />;
-    case "reports":
-      return overviewData
-        ? <LiveOverviewSection data={overviewData} isInstitutionAdmin={isInstitutionAdmin} reports />
-        : <ReportsSection isInstitutionAdmin={isInstitutionAdmin} />;
-    case "settings":
-      return <SettingsSection isInstitutionAdmin={isInstitutionAdmin} />;
     default:
       return <OverviewSection isInstitutionAdmin={isInstitutionAdmin} />;
   }

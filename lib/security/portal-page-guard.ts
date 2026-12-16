@@ -117,6 +117,13 @@ export async function verifyPortalPageAccess(
           avatarUrl: true,
         },
       }),
+    findStudentInstitutionByUserId: async (userId) => {
+      const student = await db.student.findUnique({
+        where: { userId },
+        select: { institutionId: true },
+      });
+      return student?.institutionId ?? null;
+    },
     computePasswordSignature,
     redirect,
     resolveBranding: resolveServerPortalBranding,

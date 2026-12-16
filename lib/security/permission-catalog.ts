@@ -203,6 +203,42 @@ export const ASSIGNABLE_PERMISSION_DEFINITIONS: AssignablePermissionDefinition[]
     categoryId: "cat-academics-policies",
   },
   {
+    code: PERMISSIONS.EXPENSE_READ,
+    name: "View Expenses",
+    description: "View institution-scoped expenses, categories, and vendors",
+    categoryId: "cat-finance",
+  },
+  {
+    code: PERMISSIONS.EXPENSE_WRITE,
+    name: "Manage Expenses",
+    description: "Create and update institution-scoped expenses, categories, and vendors",
+    categoryId: "cat-finance",
+  },
+  {
+    code: PERMISSIONS.EXPENSE_APPROVE,
+    name: "Approve Expenses",
+    description: "Approve or reject submitted institution-scoped expenses",
+    categoryId: "cat-finance",
+  },
+  {
+    code: PERMISSIONS.EXPENSE_PAY,
+    name: "Record Expense Payments",
+    description: "Mark approved institution-scoped expenses as paid",
+    categoryId: "cat-finance",
+  },
+  {
+    code: PERMISSIONS.EXPENSE_ARCHIVE,
+    name: "Archive Expenses",
+    description: "Archive institution-scoped expenses, vendors, and categories",
+    categoryId: "cat-finance",
+  },
+  {
+    code: PERMISSIONS.EXPENSE_REPORT,
+    name: "View Expense Reports",
+    description: "Access institution-scoped expense reports and exports",
+    categoryId: "cat-finance",
+  },
+  {
     code: PERMISSIONS.HOSTEL_READ,
     name: "View Hostel Operations",
     description: "Inspect hostel buildings, rooms, and bed allocations",
@@ -298,6 +334,18 @@ const DEFINITION_BY_CODE = new Map(
   ASSIGNABLE_PERMISSION_DEFINITIONS.map((def) => [def.code.toLowerCase(), def])
 );
 
+const PERMISSIONS_WITHOUT_BACKEND_ENFORCEMENT = new Set([
+  PERMISSIONS.SECURITY_GATE_WRITE,
+  PERMISSIONS.SECURITY_VISITOR_READ,
+  PERMISSIONS.SECURITY_VISITOR_WRITE,
+  PERMISSIONS.SECURITY_CAMPUS_READ,
+].map((code) => code.toLowerCase()));
+
+export function isPermissionBackendEnforced(code: string): boolean {
+  const normalizedCode = String(code || "").trim().toLowerCase();
+  return DEFINITION_BY_CODE.has(normalizedCode) && !PERMISSIONS_WITHOUT_BACKEND_ENFORCEMENT.has(normalizedCode);
+}
+
 export interface DbPermissionRow {
   id: string;
   code: string;
@@ -310,6 +358,8 @@ export interface GroupedPermissionItem {
   code: string;
   name: string;
   description: string;
+  isSupported: boolean;
+  supportNote: string | null;
 }
 
 export interface GroupedPermissionCategory {
@@ -337,13 +387,23 @@ export function groupDbPermissionsByCategory(
     if (!code || code === PERMISSIONS.ADMIN_ALL) continue;
 
     const meta = DEFINITION_BY_CODE.get(code.toLowerCase());
+    const isSupported = isPermissionBackendEnforced(code);
     const categoryId = meta?.categoryId || "cat-other";
     const list = buckets.get(categoryId) || [];
     list.push({
       id: row.id.trim(),
       code,
       name: row.name?.trim() || meta?.name || code,
-      description: row.description?.trim() || meta?.description || `Permission: ${code}`,
+      description:
+        row.description?.trim() ||
+        meta?.description ||
+        "No backend enforcement mapping is registered for this permission.",
+      isSupported,
+      supportNote: isSupported
+        ? null
+        : meta
+          ? "This permission is not currently enforced by an API."
+          : "Backend enforcement for this database permission has not been verified.",
     });
     buckets.set(categoryId, list);
   }

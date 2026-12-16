@@ -53,10 +53,10 @@ async function runTestSuite() {
     "Direct inline style writingMode: 'vertical-rl' guarantees browser rendering"
   );
 
-  // Verify break column width, background, and alignment are preserved
+  // Verify the redesigned break column stays narrow and visually distinct
   assert(
-    timetableContent.includes('className="p-2 text-center bg-amber-50/30 border-r border-slate-200 align-middle"'),
-    "Break cell layout (w-24, bg-amber-50/30, border, align-middle) is intact"
+    timetableContent.includes('className="w-9 border-r border-slate-200 bg-amber-50/60 p-0 text-center align-middle"'),
+    "Break cell remains compact, amber-tinted, bordered and vertically aligned"
   );
 
   // Verify Morning Tea Break and Lunch Break are both handled by the same p.isBreak block

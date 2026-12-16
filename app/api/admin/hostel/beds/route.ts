@@ -4,10 +4,11 @@ import { PERMISSIONS } from "@/lib/security/rbac";
 import { getHostelBeds, updateBedStatus } from "@/lib/services/institution-admin.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { parsePaginationParams, buildPaginationMeta, PaginationValidationError } from "@/lib/pagination";
+import { getScopedWardenUserId } from "@/lib/hostel/warden-scope";
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, {
+    const { institutionId, userId, userRole } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.HOSTEL_READ,
     });
     await requireReadReq(req, institutionId);
@@ -21,7 +22,8 @@ export async function GET(req: NextRequest) {
     const roomId = req.nextUrl.searchParams.get("roomId");
     const status = req.nextUrl.searchParams.get("status");
 
-    let beds = await getHostelBeds(institutionId, blockId || undefined, roomId || undefined);
+    const wardenUserId = getScopedWardenUserId(userRole, userId);
+    let beds = await getHostelBeds(institutionId, blockId || undefined, roomId || undefined, wardenUserId);
 
     if (status) {
       beds = beds.filter((b: { status: string }) => b.status === status);
@@ -45,7 +47,7 @@ export async function GET(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId, userId } = await resolveAdminContext(req, {
+    const { institutionId, userId, userRole } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.HOSTEL_WRITE,
     });
     await requireWriteReq(req, institutionId);
@@ -67,7 +69,8 @@ export async function PUT(req: NextRequest) {
       );
     }
 
-    const bed = await updateBedStatus(institutionId, bedId, status as any, userId);
+    const wardenUserId = getScopedWardenUserId(userRole, userId);
+    const bed = await updateBedStatus(institutionId, bedId, status as any, userId, wardenUserId);
 
     return NextResponse.json({
       success: true,

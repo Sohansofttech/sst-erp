@@ -1,7 +1,18 @@
 import "server-only";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/super-admin/prisma";
+import { randomUUID } from "node:crypto";
+import {
+  measureSuperAdminDb,
+  measureSuperAdminTask,
+  withSuperAdminDbOperationTimings,
+} from "@/lib/super-admin/performance";
+import {
+  buildSubscriptionDistribution,
+  buildSubscriptionPlanMetrics,
+} from "@/lib/super-admin/subscription-distribution";
 import { expiredSubscriptionWhere, managedPlatformInstitutionWhere } from "@/lib/subscriptions/portal-metrics";
+import { INTERNAL_TEST_SUBSCRIPTION_PLAN_CODES } from "@/lib/subscriptions/plan-availability";
 import {
   buildTimelineBuckets,
   resolveDashboardDateRange,
@@ -25,7 +36,10 @@ export async function getDashboardSummary(filter?: {
   range?: DashboardPresetRange;
   fromStr?: string;
   toStr?: string;
+  correlationId?: string;
 }) {
+  const correlationId = filter?.correlationId ?? randomUUID();
+  const measuredPrisma = withSuperAdminDbOperationTimings(prisma, correlationId, "dashboard");
   const now = new Date();
   const resolvedDefault = resolveDashboardDateRange({ range: filter?.range ?? "12m", now });
   const defaultFrom = resolvedDefault.valid ? resolvedDefault.from : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 11, 1));
@@ -61,8 +75,6 @@ export async function getDashboardSummary(filter?: {
 
   const [
     totalStudents,
-    totalUsers,
-    activeSubscriptions,
     expiredSubscriptions,
     recentInstitutions,
     recentAuditLogs,
@@ -88,39 +100,37 @@ export async function getDashboardSummary(filter?: {
     periodUsers,
     periodSubscriptions,
     periodFailedPayments,
-  ] = await Promise.all([
-    prisma.student.count(),
-    prisma.platformUser.count(),
-    prisma.institutionSubscription.count({ where: activeSubscriptionWhere }),
-    prisma.institutionSubscription.count({ where: expiredSubscriptionWhere(now) }),
-    prisma.platformInstitution.findMany({
+  ] = await measureSuperAdminTask(correlationId, "dashboard.summary.query_fanout", () => Promise.all([
+    measuredPrisma.student.count(),
+    measuredPrisma.institutionSubscription.count({ where: expiredSubscriptionWhere(now) }),
+    measuredPrisma.platformInstitution.findMany({
       where: activityPeriod,
       orderBy: { createdAt: "desc" },
       take: 5,
       select: { id: true, name: true, type: true, status: true, createdAt: true },
     }),
-    prisma.platformAuditLog.findMany({
+    measuredPrisma.platformAuditLog.findMany({
       where: activityPeriod,
       orderBy: { createdAt: "desc" },
       take: 8,
       include: { user: { select: { name: true, email: true } }, institution: { select: { name: true } } },
     }),
-    prisma.platformNotification.findMany({ where: { status: { in: ["PUBLISHED", "SCHEDULED"] } }, orderBy: { createdAt: "desc" }, take: 4, select: { id: true, title: true, status: true, createdAt: true } }),
-    prisma.institutionSubscription.findMany({
+    measuredPrisma.platformNotification.findMany({ where: { status: { in: ["PUBLISHED", "SCHEDULED"] } }, orderBy: { createdAt: "desc" }, take: 4, select: { id: true, title: true, status: true, createdAt: true } }),
+    measuredPrisma.institutionSubscription.findMany({
       where: { ...activeSubscriptionWhere, endsAt: { gte: now, lte: new Date(now.getTime() + 30 * 86400000) } },
       orderBy: { endsAt: "asc" },
       take: 5,
       select: { id: true, endsAt: true, institution: { select: { name: true } } },
     }),
-    prisma.payment.count({ where: { status: "FAILED" } }),
-    prisma.supportTicket.count({ where: { status: { in: ["OPEN", "IN_PROGRESS", "WAITING_FOR_RESPONSE"] } } }),
-    prisma.institutionUsageMetric.findMany({
+    measuredPrisma.payment.count({ where: { status: "FAILED" } }),
+    measuredPrisma.supportTicket.count({ where: { status: { in: ["OPEN", "IN_PROGRESS", "WAITING_FOR_RESPONSE"] } } }),
+    measuredPrisma.institutionUsageMetric.findMany({
       where: { metric: "storage_bytes" },
       distinct: ["institutionId"],
       orderBy: { measuredAt: "desc" },
       select: { value: true },
     }),
-    prisma.$queryRaw<Array<{ idx: number; institutions: bigint; students: bigint; users: bigint; subscriptions: bigint; revenue: Prisma.Decimal }>>`
+    measureSuperAdminDb(correlationId, "dashboard.timeline.aggregate", () => measuredPrisma.$queryRaw<Array<{ idx: number; institutions: bigint; students: bigint; users: bigint; subscriptions: bigint; revenue: Prisma.Decimal }>>`
       WITH periods(idx, start_at, end_at) AS (VALUES ${Prisma.join(boundaries)})
       SELECT p.idx,
         (SELECT count(*) FROM "Institution" x WHERE x."createdAt" >= p.start_at AND x."createdAt" < p.end_at) AS institutions,
@@ -129,33 +139,38 @@ export async function getDashboardSummary(filter?: {
         (SELECT count(*) FROM "InstitutionSubscription" x WHERE x."createdAt" >= p.start_at AND x."createdAt" < p.end_at) AS subscriptions,
         (SELECT COALESCE(sum(x.amount), 0) FROM "Payment" x WHERE x.status = 'SUCCEEDED' AND x."paidAt" >= p.start_at AND x."paidAt" < p.end_at) AS revenue
       FROM periods p
-    `,
-    prisma.$queryRaw<Array<{ label: string; currency: string; value: Prisma.Decimal }>>`
-      SELECT COALESCE(p.name, 'Unassigned') AS label, pay.currency, sum(pay.amount) AS value
-      FROM "Payment" pay
-      JOIN "Invoice" i ON i.id = pay."invoiceId"
-      LEFT JOIN "InstitutionSubscription" s ON s.id = i."subscriptionId"
-      LEFT JOIN "SubscriptionPlan" p ON p.id = s."planId"
-      WHERE pay.status = 'SUCCEEDED' AND pay."paidAt" >= ${from} AND pay."paidAt" < ${until}
-      GROUP BY COALESCE(p.name, 'Unassigned'), pay.currency
-    `,
-    prisma.institutionSubscription.groupBy({ by: ["planId"], where: activeSubscriptionWhere, _count: { _all: true } }).then(async (distribution) => {
-      const plans = await prisma.subscriptionPlan.findMany({
-        where: { id: { in: distribution.map((item) => item.planId) } },
+    `),
+    measureSuperAdminDb(correlationId, "dashboard.revenue.aggregate", () => measuredPrisma.$queryRaw<Array<{ label: string; currency: string; value: Prisma.Decimal }>>`
+      SELECT revenue.label, revenue.currency, sum(revenue.amount) AS value
+      FROM (
+        SELECT CASE WHEN p.code IN (${Prisma.join(INTERNAL_TEST_SUBSCRIPTION_PLAN_CODES)})
+          THEN 'Historical / internal plan' ELSE COALESCE(p.name, 'Unassigned') END AS label,
+          pay.currency, pay.amount
+        FROM "Payment" pay
+        JOIN "Invoice" i ON i.id = pay."invoiceId"
+        LEFT JOIN "InstitutionSubscription" s ON s.id = i."subscriptionId"
+        LEFT JOIN "SubscriptionPlan" p ON p.id = s."planId"
+        WHERE pay.status = 'SUCCEEDED' AND pay."paidAt" >= ${from} AND pay."paidAt" < ${until}
+      ) revenue
+      GROUP BY revenue.label, revenue.currency
+    `),
+    measuredPrisma.institutionSubscription.groupBy({ by: ["planId"], where: activeSubscriptionWhere, _count: { _all: true } }).then(async (distribution) => {
+      const plans = await measuredPrisma.subscriptionPlan.findMany({
+        where: {
+          OR: [
+            { archivedAt: null },
+            { id: { in: distribution.map((item) => item.planId) } },
+          ],
+        },
         select: { id: true, code: true, name: true, price: true, currency: true, billingCycle: true, customCycleDays: true },
       });
-      const planById = new Map(plans.map((plan) => [plan.id, plan]));
-      return distribution.map((item) => {
-        const plan = planById.get(item.planId);
-        const displayLabel = plan?.code === "FREE_TRIAL" || plan?.name === "Free Trial" ? "Trial" : (plan?.name ?? "Unknown plan");
-        return { label: displayLabel, value: item._count._all, plan };
-      });
+      return buildSubscriptionPlanMetrics(plans, distribution);
     }),
-    prisma.institutionSubscription.groupBy({ by: ["status"], _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.status, value: item._count._all }))),
-    prisma.payment.groupBy({ by: ["status"], where: activityPeriod, _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.status, value: item._count._all }))),
-    prisma.platformInstitution.groupBy({ by: ["status"], where: managedPlatformInstitutionWhere, _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.status, value: item._count._all }))),
-    prisma.platformInstitution.groupBy({ by: ["onboardingStage"], _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.onboardingStage, value: item._count._all }))),
-    prisma.platformInstitution.findMany({
+    measuredPrisma.institutionSubscription.groupBy({ by: ["status"], _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.status, value: item._count._all }))),
+    measuredPrisma.payment.groupBy({ by: ["status"], where: activityPeriod, _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.status, value: item._count._all }))),
+    measuredPrisma.platformInstitution.groupBy({ by: ["status"], where: managedPlatformInstitutionWhere, _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.status, value: item._count._all }))),
+    measuredPrisma.platformInstitution.groupBy({ by: ["onboardingStage"], _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.onboardingStage, value: item._count._all }))),
+    measuredPrisma.platformInstitution.findMany({
       where: { archivedAt: null },
       orderBy: { createdAt: "desc" },
       take: 5,
@@ -171,21 +186,23 @@ export async function getDashboardSummary(filter?: {
       const planName = rawPlan ? (rawPlan.code === "FREE_TRIAL" || rawPlan.name === "Free Trial" ? "Trial" : rawPlan.name) : null;
       return { id: institution.id, name: institution.name, status: institution.status, activeUsers: institution._count.memberships, plan: planName };
     })),
-    prisma.institution.findMany({ orderBy: { students: { _count: "desc" } }, take: 5, select: { id: true, name: true, _count: { select: { students: true } } } }).then((institutions) => institutions.map((institution) => ({ id: institution.id, name: institution.name, students: institution._count.students }))),
-    prisma.institutionUsageMetric.findMany({ orderBy: { measuredAt: "desc" }, take: 100, select: { institutionId: true, metric: true, value: true, unit: true, institution: { select: { name: true } } } }),
-    prisma.institutionFeatureOverride.groupBy({ by: ["featureId"], where: { enabled: true }, _count: { _all: true } }).then(async (items) => {
-      const features = await prisma.platformFeature.findMany({ where: { id: { in: items.map((item) => item.featureId) } }, select: { id: true, name: true } });
+    measuredPrisma.institution.findMany({ orderBy: { students: { _count: "desc" } }, take: 5, select: { id: true, name: true, _count: { select: { students: true } } } }).then((institutions) => institutions.map((institution) => ({ id: institution.id, name: institution.name, students: institution._count.students }))),
+    measuredPrisma.institutionUsageMetric.findMany({ orderBy: { measuredAt: "desc" }, take: 100, select: { institutionId: true, metric: true, value: true, unit: true, institution: { select: { name: true } } } }),
+    measuredPrisma.institutionFeatureOverride.groupBy({ by: ["featureId"], where: { enabled: true }, _count: { _all: true } }).then(async (items) => {
+      const features = await measuredPrisma.platformFeature.findMany({ where: { id: { in: items.map((item) => item.featureId) } }, select: { id: true, name: true } });
       const names = new Map(features.map((feature) => [feature.id, feature.name]));
       return items.map((item) => ({ label: names.get(item.featureId) ?? "Unknown feature", value: item._count._all }));
     }),
-    prisma.platformUser.groupBy({ by: ["platformRole"], _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.platformRole, value: item._count._all }))),
-    prisma.platformInstitution.count({ where: { ...managedPlatformInstitutionWhere, ...activityPeriod } }),
-    prisma.student.count({ where: activityPeriod }),
-    prisma.platformUser.count({ where: activityPeriod }),
-    prisma.institutionSubscription.count({ where: activityPeriod }),
-    prisma.payment.count({ where: { status: "FAILED", ...activityPeriod } }),
+    measuredPrisma.platformUser.groupBy({ by: ["platformRole"], _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.platformRole, value: item._count._all }))),
+    measuredPrisma.platformInstitution.count({ where: { ...managedPlatformInstitutionWhere, ...activityPeriod } }),
+    measuredPrisma.student.count({ where: activityPeriod }),
+    measuredPrisma.platformUser.count({ where: activityPeriod }),
+    measuredPrisma.institutionSubscription.count({ where: activityPeriod }),
+    measuredPrisma.payment.count({ where: { status: "FAILED", ...activityPeriod } }),
     void paidPeriod,
-  ]);
+  ]));
+  const totalUsers = roleDistribution.reduce((total, item) => total + item.value, 0);
+  const activeSubscriptions = subscriptionPlanMetrics.reduce((total, item) => total + item.value, 0);
 
   let totalInstitutions = 0;
   let activeInstitutions = 0;
@@ -220,14 +237,14 @@ export async function getDashboardSummary(filter?: {
     : paymentCurrencies.size === 0 ? 0 : null;
 
   const totalsByCurrency = new Map<string, number>();
-  const subscriptionDistribution = subscriptionPlanMetrics.map(({ label, value, plan }) => {
-    if (plan) {
+  for (const { value, plan } of subscriptionPlanMetrics) {
+    if (plan && value > 0) {
       const price = Number(plan.price);
       const monthly = plan.billingCycle === "MONTHLY" ? price : plan.billingCycle === "QUARTERLY" ? price / 3 : plan.billingCycle === "YEARLY" ? price / 12 : plan.customCycleDays ? price * 30 / plan.customCycleDays : null;
       if (monthly !== null) totalsByCurrency.set(plan.currency, (totalsByCurrency.get(plan.currency) ?? 0) + monthly * value);
     }
-    return { label, value };
-  });
+  }
+  const subscriptionDistribution = buildSubscriptionDistribution(subscriptionPlanMetrics);
 
   const monthlyRecurringRevenue = totalsByCurrency.size === 1
     ? { currency: [...totalsByCurrency.keys()][0], amount: [...totalsByCurrency.values()][0] }

@@ -6,6 +6,7 @@ import { prisma as superAdminDb } from "@/lib/super-admin/prisma";
 import { parseUserAgentDevice, listActiveSecuritySessions } from "@/lib/security/session-registry";
 import { getSecurityPasswordPolicy } from "@/lib/security/password-policy";
 import { buildTimelineBuckets, resolveDashboardDateRange } from "@/lib/super-admin/date-range";
+import { measureSecurityTiming } from "@/lib/security/security-timing";
 
 export const AUTH_LOGIN_ACTIONS = [
   "AUTH_LOGIN_SUCCESS",
@@ -168,12 +169,12 @@ function buildInstitutionScopedAuditWhere(institutionId?: string | null): Prisma
 }
 
 export async function listMonitoredInstitutions(): Promise<Array<{ id: string; name: string; code: string | null; status: string }>> {
-  return superAdminDb.platformInstitution.findMany({
+  return measureSecurityTiming("monitoredInstitutions.findMany", () => superAdminDb.platformInstitution.findMany({
     where: { archivedAt: null },
     orderBy: { name: "asc" },
     select: { id: true, name: true, code: true, status: true },
     take: 500,
-  });
+  }));
 }
 
 export async function listLoginHistory(params: {
@@ -271,6 +272,7 @@ export async function listSuspiciousAlerts(params: {
   institutionId?: string | null;
   from?: Date;
   until?: Date;
+  activeSessions?: Awaited<ReturnType<typeof listActiveSecuritySessions>>;
 }): Promise<SuspiciousAlertItem[]> {
   const now = new Date();
   const windowStart = params.from ?? new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
@@ -279,7 +281,7 @@ export async function listSuspiciousAlerts(params: {
 
   const [policy, recentAuthLogs, lockouts, activeSessionsRes, ackSetting] = await Promise.all([
     getSecurityPasswordPolicy(),
-    superAdminDb.platformAuditLog.findMany({
+    measureSecurityTiming("alerts.authAudit.findMany", () => superAdminDb.platformAuditLog.findMany({
       where: {
         AND: [
           { action: { in: [...AUTH_LOGIN_ACTIONS] } },
@@ -289,20 +291,30 @@ export async function listSuspiciousAlerts(params: {
       },
       orderBy: { createdAt: "desc" },
       take: 400,
-      include: {
+      select: {
+        action: true,
+        createdAt: true,
+        result: true,
+        metadata: true,
+        entityId: true,
+        institutionId: true,
+        ipAddress: true,
         user: { select: { email: true } },
         institution: { select: { name: true } },
       },
-    }),
-    superAdminDb.loginRateLimit.findMany({
+    })),
+    measureSecurityTiming("alerts.lockouts.findMany", () => superAdminDb.loginRateLimit.findMany({
       where: {
         OR: [{ lockedUntil: { gt: now } }, { failureCount: { gte: 3 } }],
       },
       orderBy: { updatedAt: "desc" },
       take: 100,
-    }),
-    listActiveSecuritySessions({ institutionId, page: 1, pageSize: 100 }),
-    superAdminDb.platformSetting.findUnique({ where: { key: ACKNOWLEDGED_ALERTS_KEY }, select: { value: true } }).catch(() => null),
+      select: { key: true, lockedUntil: true, failureCount: true, updatedAt: true },
+    })),
+    params.activeSessions ?? listActiveSecuritySessions({ institutionId, page: 1, pageSize: 100 }),
+    measureSecurityTiming("alerts.acknowledgements.findUnique", () =>
+      superAdminDb.platformSetting.findUnique({ where: { key: ACKNOWLEDGED_ALERTS_KEY }, select: { value: true } }).catch(() => null)
+    ),
   ]);
 
   const ackMap = readMeta(ackSetting?.value);
@@ -668,10 +680,11 @@ export async function getSecurityOverview(params: {
   }
 
   const { from, until, fromStr, toStr, range } = effectiveRange;
-  const { buckets } = buildTimelineBuckets(from, until);
+  const { buckets, granularity } = buildTimelineBuckets(from, until);
   const institutionId = params.institutionId?.trim() || null;
   const instFilter = buildInstitutionScopedAuditWhere(institutionId);
   const now = new Date();
+  const activeSessionsPromise = listActiveSecuritySessions({ institutionId, page: 1, pageSize: 100 });
 
   const [
     institutions,
@@ -683,8 +696,8 @@ export async function getSecurityOverview(params: {
     recentAuthForTrend,
   ] = await Promise.all([
     listMonitoredInstitutions(),
-    listActiveSecuritySessions({ institutionId, page: 1, pageSize: 100 }),
-    superAdminDb.platformAuditLog.groupBy({
+    activeSessionsPromise,
+    measureSecurityTiming("overview.loginCounts.groupBy", () => superAdminDb.platformAuditLog.groupBy({
       by: ["result"],
       where: {
         AND: [
@@ -694,11 +707,13 @@ export async function getSecurityOverview(params: {
         ],
       },
       _count: { _all: true },
-    }),
-    listSuspiciousAlerts({ institutionId, from, until }),
-    superAdminDb.loginRateLimit.count({ where: { lockedUntil: { gt: now } } }),
-    superAdminDb.platformAdminMfa.count({ where: { isEnrolled: true } }),
-    superAdminDb.platformAuditLog.findMany({
+    })),
+    activeSessionsPromise.then((activeSessions) =>
+      listSuspiciousAlerts({ institutionId, from, until, activeSessions })
+    ),
+    measureSecurityTiming("overview.activeLockouts.count", () => superAdminDb.loginRateLimit.count({ where: { lockedUntil: { gt: now } } })),
+    measureSecurityTiming("overview.enrolledMfa.count", () => superAdminDb.platformAdminMfa.count({ where: { isEnrolled: true } })),
+    measureSecurityTiming("overview.trendAudit.findMany", () => superAdminDb.platformAuditLog.findMany({
       where: {
         AND: [
           { action: { in: [...AUTH_LOGIN_ACTIONS] } },
@@ -708,26 +723,28 @@ export async function getSecurityOverview(params: {
       },
       select: { createdAt: true, result: true },
       take: 2000,
-    }),
+    })),
   ]);
 
   const successCount = loginCounts.find((c) => c.result === "SUCCESS")?._count._all ?? 0;
   const failedCount = loginCounts.find((c) => c.result === "FAILED")?._count._all ?? 0;
 
-  const trend = buckets.map((bucket) => {
-    const startMs = bucket.start.getTime();
-    const endMs = bucket.end.getTime();
-    let success = 0;
-    let failed = 0;
-    for (const row of recentAuthForTrend) {
-      const ts = row.createdAt.getTime();
-      if (ts >= startMs && ts < endMs) {
-        if (row.result === "FAILED") failed += 1;
-        else success += 1;
-      }
-    }
-    return { label: bucket.label, success, failed };
-  });
+  const trendCounts = buckets.map(() => ({ success: 0, failed: 0 }));
+  const firstBucketStart = buckets[0].start;
+  const bucketWidthMs = granularity === "day" ? 86_400_000 : 7 * 86_400_000;
+  for (const row of recentAuthForTrend) {
+    const timestamp = row.createdAt.getTime();
+    const date = row.createdAt;
+    const bucketIndex = granularity === "month"
+      ? (date.getUTCFullYear() - firstBucketStart.getUTCFullYear()) * 12
+        + date.getUTCMonth() - firstBucketStart.getUTCMonth()
+      : Math.floor((timestamp - firstBucketStart.getTime()) / bucketWidthMs);
+    const bucket = buckets[bucketIndex];
+    if (!bucket || timestamp < bucket.start.getTime() || timestamp >= bucket.end.getTime()) continue;
+    if (row.result === "FAILED") trendCounts[bucketIndex].failed += 1;
+    else trendCounts[bucketIndex].success += 1;
+  }
+  const trend = buckets.map((bucket, index) => ({ label: bucket.label, ...trendCounts[index] }));
 
   return {
     institutions,

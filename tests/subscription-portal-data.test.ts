@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import ts from "typescript";
@@ -116,18 +116,56 @@ test("expired subscription metric includes elapsed trials as well as elapsed act
   ).length, 3);
 });
 
-test("overview uses scoped totals and bounded recent and monthly queries", () => {
+test("overview uses operational subscription queries and bounded recent activity", () => {
   const source = readFileSync(join(process.cwd(), "lib/subscriptions/portal-data.ts"), "utf8");
-  const overview = source.slice(source.indexOf("export async function getPortalOverview"));
-  assert.match(overview, /queryPayments\(scope, 5\)/);
-  assert.match(overview, /where: paymentScope, _count/);
-  assert.match(overview, /where: \{ \.\.\.paymentScope, status: "SUCCEEDED" \}, _sum/);
+  const overview = source.slice(source.indexOf("export async function getPortalOverview"), source.indexOf("function validReportDate"));
+  assert.match(overview, /scope\.role === "INSTITUTION_ADMIN"\s*\? queryPayments\(scope, 5\)/);
+  assert.doesNotMatch(overview, /payment\.groupBy|SUM\(p\.amount\)|"Payment"/);
   assert.match(overview, /institutionSubscription\.count\(\{ where: \{ \.\.\.subscriptionScope, \.\.\.current \} \}\)/);
   assert.match(overview, /institutionSubscription\.count\(\{ where: \{ \.\.\.subscriptionScope, status: "PAST_DUE" \} \}\)/);
   assert.match(overview, /institutionSubscription\.count\(\{ where: \{ \.\.\.subscriptionScope, \.\.\.expiredSubscriptionWhere\(now\) \} \}\)/);
-  assert.match(overview, /paidAt: \{ gte: start, lt: end \}/);
-  assert.match(overview, /createdAt: \{ gte: start, lt: end \}/);
   assert.match(overview, /where: subscriptionScope, orderBy:.*take: 5/);
+});
+
+test("financial report uses only succeeded payment rows for collected revenue and has an independent layout", () => {
+  const source = readFileSync(join(process.cwd(), "lib/subscriptions/portal-data.ts"), "utf8");
+  const report = source.slice(source.indexOf("export async function getPortalRevenueReport"));
+  const overviewPage = readFileSync(join(process.cwd(), "app/subscriptions/page.tsx"), "utf8");
+  const reportsPage = readFileSync(join(process.cwd(), "app/subscriptions/reports/page.tsx"), "utf8");
+  const overviewUi = readFileSync(join(process.cwd(), "components/subscriptions/SubscriptionSection.tsx"), "utf8");
+  const reportsUi = readFileSync(join(process.cwd(), "components/subscriptions/SubscriptionRevenueReports.tsx"), "utf8");
+  assert.match(overviewPage, /getPortalOverview/);
+  assert.doesNotMatch(overviewPage, /getPortalRevenueReport/);
+  assert.match(reportsPage, /getPortalRevenueReport/);
+  assert.doesNotMatch(reportsPage, /getPortalOverview|SubscriptionSection/);
+  assert.match(report, /status: "SUCCEEDED", paidAt: \{ gte: startedAt, lt: endedAt \}/);
+  assert.match(report, /p\.status = 'SUCCEEDED' AND p\."paidAt" >= \$\{startedAt\} AND p\."paidAt" < \$\{endedAt\}/);
+  assert.match(report, /undatedSuccessfulPayments/);
+  assert.match(report, /prisma\.payment\.groupBy\([\s\S]*createdAt: \{ gte: startedAt, lt: endedAt \}/);
+  assert.doesNotMatch(report, /Invoice[\s\S]{0,120}SUM\(i\.total\)|SUM\(i\.total\)/);
+  assert.match(overviewUi, /Subscription lifecycle/);
+  assert.doesNotMatch(overviewUi, /Revenue & reports|Verified revenue overview/);
+  assert.match(reportsUi, /Revenue &amp; reports/);
+  assert.match(reportsUi, /Export CSV/);
+});
+
+test("Subscription Center navigation omits Testing while Trial plan category remains recognized", () => {
+  const navigation = readFileSync(join(process.cwd(), "components/subscriptions/SubscriptionPortalShell.tsx"), "utf8");
+  const routes = readFileSync(join(process.cwd(), "app/subscriptions/reports/page.tsx"), "utf8");
+  const planCatalog = readFileSync(join(process.cwd(), "lib/billing/plan-catalog.ts"), "utf8");
+  assert.doesNotMatch(navigation, /Testing|\/subscriptions\/testing/i);
+  assert.doesNotMatch(routes, /\/subscriptions\/testing/i);
+  assert.match(planCatalog, /SUPPORTED_PLAN_CATEGORIES = \["STANDARD", "PREMIUM", "TRIAL"\]/);
+  assert.match(planCatalog, /isTrialPlanCode/);
+});
+
+test("Subscription Center settings shortcut is removed without removing Super Admin platform settings", () => {
+  const portalNavigation = readFileSync(join(process.cwd(), "components/subscriptions/SubscriptionPortalShell.tsx"), "utf8");
+  const applicationNavigation = readFileSync(join(process.cwd(), "components/layout/Sidebar.tsx"), "utf8");
+  assert.doesNotMatch(portalNavigation, /subscriptions\/settings|\["Settings",/);
+  assert.doesNotMatch(applicationNavigation, /subscriptions\/settings|label: "Settings"/);
+  assert.equal(existsSync(join(process.cwd(), "app/subscriptions/settings/page.tsx")), false);
+  assert.equal(existsSync(join(process.cwd(), "app/super-admin/(protected)/[section]/page.tsx")), true);
 });
 
 test("invoice and payment register queries have tenant-scoped pages", () => {
@@ -144,7 +182,8 @@ test("dashboard history is aggregated by bounded periods and plan currency", () 
   const source = readFileSync(join(process.cwd(), "lib/super-admin/dashboard.ts"), "utf8");
   assert.match(source, /points\.length < 24/);
   assert.match(source, /WITH periods\(idx, start_at, end_at\)/);
-  assert.match(source, /GROUP BY COALESCE\(p\.name, 'Unassigned'\), pay\.currency/);
+  assert.match(source, /SELECT revenue\.label, revenue\.currency, sum\(revenue\.amount\) AS value/);
+  assert.match(source, /GROUP BY revenue\.label, revenue\.currency/);
   assert.doesNotMatch(source, /findMany\(\{ where: activityPeriod, select: \{ createdAt: true \} \}\)/);
 });
 

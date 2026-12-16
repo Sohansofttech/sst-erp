@@ -3,6 +3,7 @@ import Module from "node:module";
 import { NextRequest } from "next/server";
 import { after, before, test } from "node:test";
 import { PERMISSIONS } from "../lib/security/rbac";
+import { getHostelPageExperience } from "../lib/security/hostel-page-routing";
 import { Suspense } from "react";
 
 const INST_ALPHA = "11111111-1111-4111-8111-111111111111";
@@ -12,6 +13,21 @@ let schemaProfile: SchemaProfile = "legacy";
 const capturedSqlCalls: Array<{ sql: string; values: unknown[] }> = [];
 const capturedLeaveInclude: unknown[] = [];
 const sentNotifications: unknown[] = [];
+const capturedQueries: {
+  blockFindManyWhere: unknown[];
+  bedFindManyWhere: unknown[];
+  leaveFindManyWhere: unknown[];
+  maintFindManyWhere: unknown[];
+  blockCountWhere: unknown[];
+} = {
+  blockFindManyWhere: [],
+  bedFindManyWhere: [],
+  leaveFindManyWhere: [],
+  maintFindManyWhere: [],
+  blockCountWhere: [],
+};
+let stubBlockOwnerUserId: string | null = "warden-1";
+let stubLeaveAllocationFound: boolean = true;
 
 const authState: {
   institutionId: string;
@@ -84,11 +100,19 @@ const dbStub: any = {
       hostelLeaveRequest: { update: async (args: any) => ({ id: args.where.id, ...args.data }) },
     }),
   platformSetting: { findUnique: async () => null },
+  hostelAllocation: {
+    findFirst: async () => (stubLeaveAllocationFound ? { id: "alloc-1" } : null),
+    count: async () => 1,
+  },
   hostelBed: {
-    findMany: async () => [
-      { id: "bed-1", status: "VACANT", roomId: "r-1" },
-      { id: "bed-2", status: "OCCUPIED", roomId: "r-1" },
-    ],
+    findMany: async (args: any) => {
+      capturedQueries.bedFindManyWhere.push(args?.where);
+      return [
+        { id: "bed-1", status: "VACANT", roomId: "r-1" },
+        { id: "bed-2", status: "OCCUPIED", roomId: "r-1" },
+      ];
+    },
+    count: async () => 2,
   },
   hostelLeaveRequest: {
     findFirst: async (args: any) => {
@@ -99,10 +123,12 @@ const dbStub: any = {
         approvalRequestId: "ar-1",
         leaveType: "OUT_PASS",
         status: "PENDING",
+        studentId: "student-1",
         student: { userId: "student-user-1" },
       };
     },
     findMany: async (args: any) => {
+      capturedQueries.leaveFindManyWhere.push(args?.where);
       capturedLeaveInclude.push(args?.include);
       return [];
     },
@@ -110,17 +136,35 @@ const dbStub: any = {
   },
   hostelMaintenanceTicket: {
     create: async (args: any) => ({ id: "ticket-1", ...args.data }),
+    findMany: async (args: any) => {
+      capturedQueries.maintFindManyWhere.push(args?.where);
+      return [];
+    },
+    count: async () => 0,
   },
-  hostelBlock: { findFirst: async () => ({ id: "block-1" }) },
-  hostelRoom: { findFirst: async () => ({ id: "room-1" }) },
+  hostelBlock: {
+    findMany: async (args: any) => {
+      capturedQueries.blockFindManyWhere.push(args?.where);
+      return [];
+    },
+    findFirst: async () => ({ id: "block-1", wardenUserId: stubBlockOwnerUserId }),
+    count: async (args: any) => {
+      capturedQueries.blockCountWhere.push(args?.where);
+      return 1;
+    },
+  },
+  hostelRoom: { findFirst: async () => ({ id: "room-1" }), count: async () => 1 },
+  hostelAttendance: { count: async () => 0 },
   auditLog: { create: async () => ({}) },
 };
 
 let isAdminPageAuthorized: any;
 let serviceMod: any;
+let blocksRoute: any;
 let bedsRoute: any;
 let leaveRequestsRoute: any;
 let maintenanceRoute: any;
+let attendanceRoute: any;
 
 const originalLoad = Reflect.get(Module, "_load");
 
@@ -185,9 +229,11 @@ before(async () => {
 
   ({ isAdminPageAuthorized } = await import("../lib/security/admin-page-guard"));
   serviceMod = await import("../lib/services/institution-admin.service");
+  blocksRoute = await import("../app/api/admin/hostel/blocks/route");
   bedsRoute = await import("../app/api/admin/hostel/beds/route");
   leaveRequestsRoute = await import("../app/api/admin/hostel/leave-requests/route");
   maintenanceRoute = await import("../app/api/admin/hostel/maintenance/route");
+  attendanceRoute = await import("../app/api/admin/hostel/attendance/route");
 });
 
 after(() => {
@@ -219,8 +265,17 @@ test("HOSTEL_WARDEN RBAC authorizes hostel pages and denies fees/settings/report
   assert.equal(isAdminPageAuthorized("/admin/hostel-archive", "HOSTEL_WARDEN", overlappingPermissions), false);
 });
 
-test("hostel dashboard returns its instant shell before request-time auth and data resolve", async () => {
-  const { default: HostelPage } = await import("../app/admin/hostel/page");
+test("hostel page routing explicitly separates Institution Admin, Warden, and other roles", () => {
+  assert.equal(getHostelPageExperience("INSTITUTION_ADMIN"), "institution-admin");
+  assert.equal(getHostelPageExperience("ADMIN"), "institution-admin");
+  assert.equal(getHostelPageExperience("HOSTEL_WARDEN"), "warden");
+  assert.equal(getHostelPageExperience("ACCOUNTANT"), "denied");
+  assert.equal(getHostelPageExperience("TRANSPORT_OFFICER"), "denied");
+});
+
+test("hostel dashboard opts out of instant-navigation validation and keeps Suspense fallback", async () => {
+  const { default: HostelPage, instant } = await import("../app/admin/hostel/page");
+  assert.equal(instant, false);
   const shell = HostelPage();
   assert.equal(shell instanceof Promise, false);
   assert.equal(shell.type, Suspense);
@@ -327,4 +382,126 @@ test("hostel API routes enforce HOSTEL permissions, userId requirement, and stat
     })
   );
   assert.equal(maintPostRes.status, 401);
+});
+
+test("hostel list APIs report missing feature tables instead of returning successful empty collections", async () => {
+  schemaProfile = "legacy";
+  serviceMod.resetHostelSchemaCapabilitiesForTests();
+  authState.permissions = [PERMISSIONS.HOSTEL_READ];
+  authState.userId = "warden-1";
+
+  const leaveResponse = await leaveRequestsRoute.GET(new NextRequest("http://localhost/api/admin/hostel/leave-requests"));
+  assert.equal(leaveResponse.status, 503);
+  assert.equal((await leaveResponse.json()).success, false);
+
+  serviceMod.resetHostelSchemaCapabilitiesForTests();
+  const maintenanceResponse = await maintenanceRoute.GET(new NextRequest("http://localhost/api/admin/hostel/maintenance"));
+  assert.equal(maintenanceResponse.status, 503);
+  assert.equal((await maintenanceResponse.json()).success, false);
+
+  serviceMod.resetHostelSchemaCapabilitiesForTests();
+  const attendanceResponse = await attendanceRoute.GET(new NextRequest("http://localhost/api/admin/hostel/attendance"));
+  assert.equal(attendanceResponse.status, 503);
+  assert.equal((await attendanceResponse.json()).success, false);
+
+  serviceMod.resetHostelSchemaCapabilitiesForTests();
+  const blocksResponse = await blocksRoute.GET(new NextRequest("http://localhost/api/admin/hostel/blocks"));
+  assert.equal(blocksResponse.status, 503);
+  assert.equal((await blocksResponse.json()).success, false);
+});
+
+test("HOSTEL_WARDEN APIs and dashboard stats strictly scope reads and writes to assigned blocks", async () => {
+  schemaProfile = "camel";
+  serviceMod.resetHostelSchemaCapabilitiesForTests();
+  capturedQueries.blockFindManyWhere.length = 0;
+  capturedQueries.bedFindManyWhere.length = 0;
+  capturedQueries.leaveFindManyWhere.length = 0;
+  capturedQueries.maintFindManyWhere.length = 0;
+  capturedQueries.blockCountWhere.length = 0;
+
+  authState.role = "HOSTEL_WARDEN";
+  authState.userId = "warden-1";
+  authState.permissions = [PERMISSIONS.HOSTEL_READ, PERMISSIONS.HOSTEL_WRITE];
+
+  const wardenBlocksRes = await blocksRoute.GET(new NextRequest("http://localhost/api/admin/hostel/blocks"));
+  assert.equal(wardenBlocksRes.status, 200);
+  assert.deepEqual(capturedQueries.blockFindManyWhere[0], { institutionId: INST_ALPHA, wardenUserId: "warden-1" });
+
+  // Wardens cannot create global buildings/blocks
+  const createBlockRes = await blocksRoute.POST(
+    new NextRequest("http://localhost/api/admin/hostel/blocks", {
+      method: "POST",
+      body: JSON.stringify({ name: "Unauthorized Block", type: "BOYS" }),
+    }),
+  );
+  assert.equal(createBlockRes.status, 403);
+
+  await bedsRoute.GET(new NextRequest("http://localhost/api/admin/hostel/beds"));
+  assert.deepEqual(capturedQueries.bedFindManyWhere[0], {
+    institutionId: INST_ALPHA,
+    room: { block: { wardenUserId: "warden-1" } },
+  });
+
+  await leaveRequestsRoute.GET(new NextRequest("http://localhost/api/admin/hostel/leave-requests"));
+  assert.deepEqual(capturedQueries.leaveFindManyWhere[0], {
+    institutionId: INST_ALPHA,
+    student: {
+      hostelAllocation: {
+        status: "ACTIVE",
+        bed: { room: { block: { wardenUserId: "warden-1" } } },
+      },
+    },
+  });
+
+  await maintenanceRoute.GET(new NextRequest("http://localhost/api/admin/hostel/maintenance"));
+  assert.deepEqual(capturedQueries.maintFindManyWhere[0], {
+    institutionId: INST_ALPHA,
+    AND: [
+      {
+        OR: [
+          { block: { wardenUserId: "warden-1" } },
+          { room: { block: { wardenUserId: "warden-1" } } },
+          { reportedById: "warden-1" },
+        ],
+      },
+    ],
+  });
+
+  // Out-of-scope leave review rejected with 403
+  stubLeaveAllocationFound = false;
+  const foreignLeaveRes = await leaveRequestsRoute.PUT(
+    new NextRequest("http://localhost/api/admin/hostel/leave-requests", {
+      method: "PUT",
+      body: JSON.stringify({ leaveRequestId: "leave-1", status: "APPROVED" }),
+    }),
+  );
+  assert.equal(foreignLeaveRes.status, 403);
+  stubLeaveAllocationFound = true;
+
+  // Out-of-scope maintenance ticket rejected with 403
+  stubBlockOwnerUserId = "warden-other";
+  const foreignMaintRes = await maintenanceRoute.POST(
+    new NextRequest("http://localhost/api/admin/hostel/maintenance", {
+      method: "POST",
+      body: JSON.stringify({
+        blockId: "block-other",
+        title: "Foreign tap",
+        description: "Outside block",
+        category: "PLUMBING",
+      }),
+    }),
+  );
+  assert.equal(foreignMaintRes.status, 403);
+  stubBlockOwnerUserId = "warden-1";
+
+  // Institution Admin remains unscoped
+  authState.role = "INSTITUTION_ADMIN";
+  authState.userId = "admin-1";
+  authState.permissions = [PERMISSIONS.HOSTEL_READ, PERMISSIONS.HOSTEL_WRITE, PERMISSIONS.ADMIN_ALL];
+  const adminBlocksRes = await blocksRoute.GET(new NextRequest("http://localhost/api/admin/hostel/blocks"));
+  assert.equal(adminBlocksRes.status, 200);
+  assert.deepEqual(capturedQueries.blockFindManyWhere[1], { institutionId: INST_ALPHA });
+
+  await serviceMod.getHostelDashboardStats(INST_ALPHA, "warden-1");
+  assert.deepEqual(capturedQueries.blockCountWhere[0], { institutionId: INST_ALPHA, wardenUserId: "warden-1" });
 });

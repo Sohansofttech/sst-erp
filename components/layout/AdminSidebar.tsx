@@ -130,6 +130,8 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   const isRoleResolved = Boolean(userRole && userRole.trim().length > 0);
   const isAccountant = isRoleResolved && (userRole || "").toUpperCase() === "ACCOUNTANT";
   const isExecutiveSchool = isRoleResolved && isSchoolExecutiveRole(userRole);
+  const isInstitutionAdminRole =
+    isRoleResolved && ["ADMIN", "INSTITUTION_ADMIN"].includes((userRole || "").toUpperCase());
   const isDeptStaff = isRoleResolved && isDepartmentalRole(userRole) && !isExecutiveSchool;
   const homeHref = !isRoleResolved ? "/admin" : isDeptStaff ? getRoleLandingRoute(userRole) : "/admin";
   const badgeText = !isRoleResolved
@@ -180,7 +182,6 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
       ? [{ href: "/admin/transport", label: "Transport", icon: Bus }]
       : []),
     { href: "/admin/events", label: "Events & Resources", icon: CalendarDays },
-    { href: "/admin/gate-management", label: "Gate Management", icon: Shield },
     { href: "/admin/communication", label: "Communication", icon: MessageSquare },
     ...(hasPermission(userPermissions, PERMISSIONS.WELFARE_READ, userRole)
       ? [{ href: "/admin/welfare", label: "Student Welfare", icon: Shield }]
@@ -670,19 +671,21 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
           </Link>
 
           {/* 2. Institution Settings */}
-          <Link
-            href="/admin/settings"
-            onClick={onClose}
-            className={cn(
-              "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
-              pathname === "/admin/settings"
-                ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
-                : "text-white hover:bg-white/10 hover:text-white"
-            )}
-          >
-            <Settings className="w-4 h-4 shrink-0 text-white" />
-            <span>Institution Settings</span>
-          </Link>
+          {!isInstitutionAdminRole && (
+            <Link
+              href="/admin/settings"
+              onClick={onClose}
+              className={cn(
+                "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
+                pathname === "/admin/settings"
+                  ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
+                  : "text-white hover:bg-white/10 hover:text-white"
+              )}
+            >
+              <Settings className="w-4 h-4 shrink-0 text-white" />
+              <span>Institution Settings</span>
+            </Link>
+          )}
 
           {/* 3. Educational Divisions */}
           <Link
@@ -758,7 +761,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
             </div>
           )}
 
-          {/* Section: People & Workload (Exact 7 top-level entries, no nested submenus) */}
+          {/* Section: People & Workload */}
           <div className="pt-3 px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#8EA4C2]">
             People & Workload
           </div>
@@ -795,20 +798,22 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
             <span>{terms.learners}</span>
           </Link>
 
-          {/* 3. Guardians */}
-          <Link
-            href="/admin/guardians"
-            onClick={onClose}
-            className={cn(
-              "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
-              pathname.startsWith("/admin/guardians")
-                ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
-                : "text-white hover:bg-white/10 hover:text-white"
-            )}
-          >
-            <HeartHandshake className="w-4 h-4 shrink-0 text-white" />
-            <span>Guardians</span>
-          </Link>
+          {/* Guardians remain on the sidebar for non-admin roles; Institution Admins use the Students section. */}
+          {!isInstitutionAdminRole && (
+            <Link
+              href="/admin/guardians"
+              onClick={onClose}
+              className={cn(
+                "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
+                pathname.startsWith("/admin/guardians")
+                  ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
+                  : "text-white hover:bg-white/10 hover:text-white"
+              )}
+            >
+              <HeartHandshake className="w-4 h-4 shrink-0 text-white" />
+              <span>Guardians</span>
+            </Link>
+          )}
 
           {/* 4. Faculty & Staff */}
           <Link
@@ -822,7 +827,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
             )}
           >
             <Briefcase className="w-4 h-4 shrink-0 text-white" />
-            <span>{terms.staffNav}</span>
+            <span>{isInstitutionAdminRole ? "Teachers" : terms.staffNav}</span>
           </Link>
 
           {/* 5. Accountant */}
@@ -889,6 +894,22 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
             >
               <Bus className="w-4 h-4 shrink-0 text-white" />
               <span>Transport Manager</span>
+            </Link>
+          )}
+          {/* 8. Gate Management */}
+          {hasPermission(userPermissions, PERMISSIONS.SECURITY_GATE_READ, userRole) && (
+            <Link
+              href="/admin/gate-management"
+              onClick={onClose}
+              className={cn(
+                "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
+                pathname.startsWith("/admin/gate-management")
+                  ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
+                  : "text-white hover:bg-white/10 hover:text-white"
+              )}
+            >
+              <Shield className="w-4 h-4 shrink-0 text-white" />
+              <span>Gate Management</span>
             </Link>
           )}
 

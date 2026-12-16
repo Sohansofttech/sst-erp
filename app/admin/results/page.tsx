@@ -9,12 +9,16 @@ import {
   ResultBatchStatus,
   GradingScaleConfig,
 } from "@/types/institution";
+import { formatResultNumber, normalizeResultBatches, resultNumber } from "@/lib/results/normalize-results";
+import { getResultsSummaryDestination, type ResultsSummaryCardKey } from "@/lib/results/summary-card-actions";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Modal } from "@/components/ui/modal";
 import { Alert } from "@/components/ui/alert";
+import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
+import { AdminSectionTabs } from "@/components/shared/AdminSectionTabs";
 import {
   Table,
   TableHeader,
@@ -75,20 +79,23 @@ function ResultsManagementContent() {
   const [localGradingConfig, setLocalGradingConfig] = useState<GradingScaleConfig>(initialGradingScaleConfig);
   const [resultAudits, setResultAudits] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [resultsLoadError, setResultsLoadError] = useState("");
 
   const loadResultsData = React.useCallback(async () => {
     try {
       setIsLoading(true);
       const res = await fetch("/api/admin/results");
       const json = await res.json();
-      if (json.success) {
-        setResultBatches(json.data || []);
-        if (Array.isArray(json.auditLogs)) {
-          setResultAudits(json.auditLogs);
-        }
+      if (!res.ok || !json.success) throw new Error(json.error || "Unable to load examination results.");
+      if (!Array.isArray(json.data)) throw new Error("The results service returned an invalid response.");
+      setResultBatches(normalizeResultBatches(json.data));
+      if (Array.isArray(json.auditLogs)) {
+        setResultAudits(json.auditLogs);
       }
+      setResultsLoadError("");
     } catch (err) {
       console.error("Error loading results:", err);
+      setResultsLoadError(err instanceof Error ? err.message : "Unable to load examination results.");
     } finally {
       setIsLoading(false);
     }
@@ -155,6 +162,7 @@ function ResultsManagementContent() {
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [classFilter, setClassFilter] = useState<string>("ALL");
+  const [reportsBacklogsOnly, setReportsBacklogsOnly] = useState(false);
 
   // Calculation Workflow States
   const [calcAcademicYearId, setCalcAcademicYearId] = useState<string>(
@@ -209,29 +217,65 @@ function ResultsManagementContent() {
   const metrics = useMemo(() => {
     const totalBatches = resultBatches.length;
     const publishedBatches = resultBatches.filter((b: any) => b.isPublished || b.status === "Published").length;
-    const draftBatches = resultBatches.filter((b: any) => !b.isPublished && b.status !== "Published").length;
+    const draftBatches = resultBatches.filter((batch) => batch.status === "Draft").length;
     const totalStudents = resultBatches.reduce((acc, b) => acc + (b.totalStudents || 0), 0);
-    const passedStudents = resultBatches.reduce((acc, b) => acc + (b.passedStudents || 0), 0);
-    const averagePassRate = totalStudents > 0 ? Math.round((passedStudents / totalStudents) * 100) : 0;
+    const evaluatedBatches = resultBatches.filter((batch) => resultNumber(batch.passPercentage) !== null);
+    const evaluatedStudents = evaluatedBatches.reduce((acc, batch) => acc + batch.totalStudents, 0);
+    const passedStudents = evaluatedBatches.reduce((acc, batch) => acc + batch.passedStudents, 0);
+    const averagePassRate = evaluatedStudents > 0 ? Math.round((passedStudents / evaluatedStudents) * 100) : null;
+    const underReviewBatches = resultBatches.filter((batch) => batch.status === "Under Review").length;
+    const totalBacklogsActive = resultBatches.reduce((total, batch) => total + batch.studentResults.filter((student) => student.hasBacklogs).length, 0);
     return {
       totalBatches,
       publishedBatches,
       draftBatches,
-      underReviewBatches: 0,
+      underReviewBatches,
       totalStudents,
       totalStudentsProcessed: totalStudents,
       passedStudents,
       averagePassRate,
       averagePassPercentage: averagePassRate,
       overallPassPercentage: averagePassRate,
-      totalBacklogsActive: 0,
+      totalBacklogsActive,
     };
   }, [resultBatches]);
+  const highestGradePoint = gradingConfig.grades.length > 0
+    ? Math.max(...gradingConfig.grades.map((grade) => grade.gradePoint))
+    : null;
 
   // Active Batch Object
   const currentBatch = useMemo(() => {
     return resultBatches.find((b) => b.id === selectedBatchId) || resultBatches[0];
   }, [resultBatches, selectedBatchId]);
+
+  const openDirectory = (publicationStatus = "ALL") => {
+    setSearchTerm("");
+    setStatusFilter(publicationStatus);
+    setClassFilter("ALL");
+    setReportsBacklogsOnly(false);
+    setActiveTab("dashboard");
+  };
+
+  const openReports = (backlogsOnly: boolean) => {
+    const targetBatch = backlogsOnly
+      ? resultBatches.find((batch) => batch.studentResults.some((student) => student.hasBacklogs))
+      : currentBatch;
+    if (targetBatch) setSelectedBatchId(targetBatch.id);
+    setReportsBacklogsOnly(backlogsOnly);
+    setActiveTab("reports");
+  };
+
+  const handleSummaryCardClick = (key: ResultsSummaryCardKey) => {
+    const destination = getResultsSummaryDestination(key);
+    if (destination.tab === "dashboard") {
+      openDirectory(destination.status);
+    } else if (destination.tab === "reports") {
+      openReports(destination.backlogsOnly);
+    } else {
+      if (destination.tab === "processing" && currentBatch) setSelectedBatchId(currentBatch.id);
+      setActiveTab(destination.tab);
+    }
+  };
 
   const RESULTS_PAGE_SIZE = 50;
   const [resultsPage, setResultsPage] = useState(1);
@@ -251,7 +295,7 @@ function ResultsManagementContent() {
         (b.className || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
         (b.courseName || "").toLowerCase().includes(searchTerm.toLowerCase());
       const matchStatus = statusFilter === "ALL" || b.status === statusFilter;
-      const matchClass = classFilter === "ALL" || b.classId === classFilter;
+      const matchClass = classFilter === "ALL" || b.classId === classFilter || b.studentResults.some((student) => student.classId === classFilter);
       return matchSearch && matchStatus && matchClass;
     });
   }, [resultBatches, searchTerm, statusFilter, classFilter]);
@@ -501,8 +545,16 @@ function ResultsManagementContent() {
 
   return (
     <div className="space-y-6">
+      {resultsLoadError && (
+        <Alert variant="error" title="Results could not be loaded">
+          <div className="flex items-center justify-between gap-3">
+            <span>{resultsLoadError}</span>
+            <Button variant="outline" size="sm" onClick={loadResultsData}>Retry</Button>
+          </div>
+        </Alert>
+      )}
       {/* Top Breadcrumb & Header Banner */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
+      <div className="flex flex-col gap-3 border-b border-[#E2E8F0] pb-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight">
             Results
@@ -512,12 +564,13 @@ function ResultsManagementContent() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 flex-wrap">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
             size="sm"
             onClick={() => setActiveTab("config")}
-            leftIcon={<Sliders className="w-4 h-4 text-[#F5A000]" />}
+            leftIcon={<Sliders className="w-4 h-4 text-[var(--admin-primary-btn)]" />}
+            className="h-9"
           >
             Grading Rules
           </Button>
@@ -526,6 +579,7 @@ function ResultsManagementContent() {
             size="sm"
             onClick={() => setActiveTab("processing")}
             leftIcon={<GraduationCap className="w-4 h-4" />}
+            className="h-9"
           >
             Compute Results
           </Button>
@@ -550,176 +604,76 @@ function ResultsManagementContent() {
         </div>
       )}
 
-      {/* KPI Metrics Ribbon */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-        <Card className="border-l-4 border-l-[#123B5A]">
-          <div className="p-3.5">
-            <span className="text-[10px] uppercase font-bold text-[#64748B] tracking-wider block">
-              Total Batches
-            </span>
-            <div className="flex items-center justify-between mt-1">
-              <span className="text-xl font-black text-[#1E293B]">{metrics.totalBatches}</span>
-              <BookOpen className="w-4 h-4 text-[#123B5A]/60" />
-            </div>
-            <span className="text-[10px] text-[#64748B] mt-1 block">
-              {metrics.draftBatches} Draft • {metrics.underReviewBatches} Review
-            </span>
-          </div>
-        </Card>
-
-        <Card className="border-l-4 border-l-[#16A34A]">
-          <div className="p-3.5">
-            <span className="text-[10px] uppercase font-bold text-[#64748B] tracking-wider block">
-              Published
-            </span>
-            <div className="flex items-center justify-between mt-1">
-              <span className="text-xl font-black text-[#16A34A]">{metrics.publishedBatches}</span>
-              <CheckCircle2 className="w-4 h-4 text-[#16A34A]/60" />
-            </div>
-            <span className="text-[10px] text-[#64748B] mt-1 block">Official decrees</span>
-          </div>
-        </Card>
-
-        <Card className="border-l-4 border-l-[#F5A000]">
-          <div className="p-3.5">
-            <span className="text-[10px] uppercase font-bold text-[#64748B] tracking-wider block">
-              Processed
-            </span>
-            <div className="flex items-center justify-between mt-1">
-              <span className="text-xl font-black text-[#F5A000]">
-                {metrics.totalStudentsProcessed}
-              </span>
-              <Users className="w-4 h-4 text-[#F5A000]/60" />
-            </div>
-            <span className="text-[10px] text-[#64748B] mt-1 block">Students evaluated</span>
-          </div>
-        </Card>
-
-        <Card className="border-l-4 border-l-[#14B8A6]">
-          <div className="p-3.5">
-            <span className="text-[10px] uppercase font-bold text-[#64748B] tracking-wider block">
-              Pass Rate
-            </span>
-            <div className="flex items-center justify-between mt-1">
-              <span className="text-xl font-black text-[#14B8A6]">
-                {metrics.overallPassPercentage}%
-              </span>
-              <TrendingUp className="w-4 h-4 text-[#14B8A6]/60" />
-            </div>
-            <span className="text-[10px] text-[#64748B] mt-1 block">Institutional aggregate</span>
-          </div>
-        </Card>
-
-        <Card className="border-l-4 border-l-[#DC2626]">
-          <div className="p-3.5">
-            <span className="text-[10px] uppercase font-bold text-[#64748B] tracking-wider block">
-              Backlogs
-            </span>
-            <div className="flex items-center justify-between mt-1">
-              <span className="text-xl font-black text-[#DC2626]">{metrics.totalBacklogsActive}</span>
-              <AlertTriangle className="w-4 h-4 text-[#DC2626]/60" />
-            </div>
-            <span className="text-[10px] text-[#64748B] mt-1 block">Arrears active</span>
-          </div>
-        </Card>
-
-        <Card className="border-l-4 border-l-[#F59E0B]">
-          <div className="p-3.5">
-            <span className="text-[10px] uppercase font-bold text-[#64748B] tracking-wider block">
-              Grading Scale
-            </span>
-            <div className="flex items-center justify-between mt-1">
-              <span className="text-lg font-black text-[#B45309]">10.0 CBCS</span>
-              <Award className="w-4 h-4 text-[#F59E0B]/60" />
-            </div>
-            <span className="text-[10px] text-[#64748B] mt-1 block">
-              IA {gradingConfig.iaWeightage}% / Sem {gradingConfig.semesterExamWeightage}%
-            </span>
-          </div>
-        </Card>
+      {/* Interactive KPI summary */}
+      <div className="grid auto-rows-fr grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
+        <InteractiveSummaryCard
+          label="Total Batches"
+          value={metrics.totalBatches}
+          description={`${metrics.draftBatches} draft · ${metrics.underReviewBatches} under review`}
+          icon={<BookOpen className="h-5 w-5" />}
+          accent="brand"
+          ariaLabel="Total result batches. Open the directory with all batches."
+          onClick={() => handleSummaryCardClick("batches")}
+        />
+        <InteractiveSummaryCard
+          label="Published"
+          value={metrics.publishedBatches}
+          description="Official result batches"
+          icon={<CheckCircle2 className="h-5 w-5" />}
+          accent="green"
+          ariaLabel="Published result batches. Open the directory filtered to published."
+          onClick={() => handleSummaryCardClick("published")}
+        />
+        <InteractiveSummaryCard
+          label="Processed"
+          value={metrics.totalStudentsProcessed}
+          description="Student records across batches"
+          icon={<Users className="h-5 w-5" />}
+          accent="brand"
+          ariaLabel="Processed student records. Open computation and review."
+          onClick={() => handleSummaryCardClick("processed")}
+        />
+        <InteractiveSummaryCard
+          label="Pass Rate"
+          value={metrics.overallPassPercentage === null ? "—" : `${metrics.overallPassPercentage}%`}
+          description="Across evaluated batch records"
+          icon={<TrendingUp className="h-5 w-5" />}
+          accent="brand"
+          ariaLabel="Pass rate. Open result performance reports."
+          onClick={() => handleSummaryCardClick("passRate")}
+        />
+        <InteractiveSummaryCard
+          label="Backlogs"
+          value={metrics.totalBacklogsActive}
+          description="Student batch records with backlogs"
+          icon={<AlertTriangle className="h-5 w-5" />}
+          accent="red"
+          ariaLabel="Backlog cases. Open reports filtered to students with backlogs."
+          onClick={() => handleSummaryCardClick("backlogs")}
+        />
+        <InteractiveSummaryCard
+          label="Grading Scale"
+          value={highestGradePoint === null ? "— CBCS" : `${formatResultNumber(highestGradePoint, 1)} CBCS`}
+          description={`IA ${gradingConfig.iaWeightage}% · Sem ${gradingConfig.semesterExamWeightage}%`}
+          icon={<Award className="h-5 w-5" />}
+          accent="brand"
+          ariaLabel="Grading scale. Open grading rules and weightages."
+          onClick={() => handleSummaryCardClick("gradingScale")}
+        />
       </div>
-
-      {/* Main Tab Navigation */}
-      <div className="flex items-center gap-1.5 border-b border-[#E2E8F0] pb-2 overflow-x-auto">
-        <button
-          onClick={() => setActiveTab("dashboard")}
-          className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition-all shrink-0 ${
-            activeTab === "dashboard"
-              ? "bg-[#123B5A] text-white shadow-xs"
-              : "text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9]"
-          }`}
-        >
-          <FileSpreadsheet className="w-4 h-4" />
-          <span>Result Batches Directory</span>
-          <span className="text-[10px] bg-white/20 px-1.5 py-0.2 rounded font-semibold ml-1">
-            {resultBatches.length}
-          </span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab("processing")}
-          className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition-all shrink-0 ${
-            activeTab === "processing"
-              ? "bg-[#123B5A] text-white shadow-xs"
-              : "text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9]"
-          }`}
-        >
-          <GraduationCap className="w-4 h-4" />
-          <span>Computation & Review Desk</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab("gradecards")}
-          className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition-all shrink-0 ${
-            activeTab === "gradecards"
-              ? "bg-[#123B5A] text-white shadow-xs"
-              : "text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9]"
-          }`}
-        >
-          <FileText className="w-4 h-4" />
-          <span>Student Grade Cards & Transcripts</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab("reports")}
-          className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition-all shrink-0 ${
-            activeTab === "reports"
-              ? "bg-[#123B5A] text-white shadow-xs"
-              : "text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9]"
-          }`}
-        >
-          <Award className="w-4 h-4" />
-          <span>Reports & Backlogs</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab("config")}
-          className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition-all shrink-0 ${
-            activeTab === "config"
-              ? "bg-[#123B5A] text-white shadow-xs"
-              : "text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9]"
-          }`}
-        >
-          <Sliders className="w-4 h-4" />
-          <span>Grading Scale & Weightages</span>
-        </button>
-
-        <button
-          onClick={() => setActiveTab("audit")}
-          className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold transition-all shrink-0 ${
-            activeTab === "audit"
-              ? "bg-[#123B5A] text-white shadow-xs"
-              : "text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9]"
-          }`}
-        >
-          <ShieldCheck className="w-4 h-4" />
-          <span>Publication & Audit Trail</span>
-          <span className="text-[10px] bg-white/20 px-1.5 py-0.2 rounded font-semibold ml-1">
-            {resultAudits.length}
-          </span>
-        </button>
-      </div>
-
+      <AdminSectionTabs
+        ariaLabel="Results sections"
+        activeId={activeTab}
+        onSelect={setActiveTab}
+        tabs={[
+          { id: "dashboard", label: "Result Batches Directory", icon: <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />, badge: resultBatches.length },
+          { id: "processing", label: "Computation & Review Desk", icon: <GraduationCap className="h-3.5 w-3.5 shrink-0" /> },
+          { id: "gradecards", label: "Student Grade Cards & Transcripts", icon: <FileText className="h-3.5 w-3.5 shrink-0" /> },
+          { id: "reports", label: "Reports & Backlogs", icon: <Award className="h-3.5 w-3.5 shrink-0" /> },
+          { id: "config", label: "Grading Scale & Weightages", icon: <Sliders className="h-3.5 w-3.5 shrink-0" /> },
+          { id: "audit", label: "Publication & Audit Trail", icon: <ShieldCheck className="h-3.5 w-3.5 shrink-0" />, badge: resultAudits.length },
+        ]}
+      />
       {/* =========================================================================
           TAB 1: RESULT BATCHES DIRECTORY (DASHBOARD)
          ========================================================================= */}
@@ -727,9 +681,9 @@ function ResultsManagementContent() {
         <div className="space-y-4">
           {/* Filter Bar */}
           <Card>
-            <div className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-              <div className="flex items-center gap-3 flex-1">
-                <div className="relative flex-1 max-w-sm">
+            <div className="flex flex-col gap-3 p-4 xl:flex-row xl:items-center xl:justify-between">
+              <div className="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(16rem,1fr)_auto_auto]">
+                <div className="relative min-w-0">
                   <Search className="w-4 h-4 absolute left-3 top-2.5 text-[#94A3B8]" />
                   <Input
                     placeholder="Search by program, class or batch title..."
@@ -742,7 +696,7 @@ function ResultsManagementContent() {
                 <select
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value)}
-                  className="h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[#F5A000]"
+                  className="h-9 min-w-0 rounded-lg border border-[#E2E8F0] bg-white px-3 text-xs text-[#1E293B] focus:outline-hidden focus:border-[var(--admin-primary-btn)] focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn)]"
                 >
                   <option value="ALL">All Publication Statuses</option>
                   <option value="Draft">Draft</option>
@@ -754,7 +708,7 @@ function ResultsManagementContent() {
                 <select
                   value={classFilter}
                   onChange={(e) => setClassFilter(e.target.value)}
-                  className="h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[#F5A000]"
+                  className="h-9 min-w-0 rounded-lg border border-[#E2E8F0] bg-white px-3 text-xs text-[#1E293B] focus:outline-hidden focus:border-[var(--admin-primary-btn)] focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn)]"
                 >
                   <option value="ALL">All Cohort Classes</option>
                   {classes.map((cls) => (
@@ -765,10 +719,11 @@ function ResultsManagementContent() {
                 </select>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
                 <Button
                   variant="outline"
                   size="sm"
+                  className="h-9"
                   onClick={() => {
                     setSearchTerm("");
                     setStatusFilter("ALL");
@@ -783,6 +738,7 @@ function ResultsManagementContent() {
                   size="sm"
                   onClick={() => setActiveTab("processing")}
                   leftIcon={<GraduationCap className="w-4 h-4" />}
+                  className="h-9"
                 >
                   New Result Cycle
                 </Button>
@@ -808,7 +764,7 @@ function ResultsManagementContent() {
                 </TableHeader>
                 <TableBody>
                   {filteredBatches.length === 0 ? (
-                    <TableEmpty colSpan={8} message="No result batches matching selected filters." />
+                    <TableEmpty colSpan={8} message={resultBatches.length ? "No result batches match the selected filters." : isLoading ? "Loading examination results…" : "No examination results are available yet."} />
                   ) : (
                     filteredBatches.map((batch) => {
                       const statusConf = BATCH_STATUS_CONFIG[batch.status];
@@ -838,7 +794,7 @@ function ResultsManagementContent() {
 
                           <TableCell>
                             <span className="text-[11px] font-medium text-[#1E293B] bg-[#F1F5F9] px-2 py-0.5 rounded border border-[#E2E8F0]">
-                              IA {batch.iaWeightage}% : Exam {batch.semesterExamWeightage}%
+                              IA {formatResultNumber(batch.iaWeightage, 0)}% : Exam {formatResultNumber(batch.semesterExamWeightage, 0)}%
                             </span>
                           </TableCell>
 
@@ -862,20 +818,20 @@ function ResultsManagementContent() {
                           <TableCell className="text-center">
                             <span
                               className={`font-bold text-xs ${
-                                batch.passPercentage >= 75
+                                (resultNumber(batch.passPercentage) ?? -1) >= 75
                                   ? "text-[#16A34A]"
-                                  : batch.passPercentage >= 50
+                                  : (resultNumber(batch.passPercentage) ?? -1) >= 50
                                   ? "text-[#D97706]"
                                   : "text-[#DC2626]"
                               }`}
                             >
-                              {batch.passPercentage}%
+                              {formatResultNumber(batch.passPercentage, 0)}{resultNumber(batch.passPercentage) === null ? "" : "%"}
                             </span>
                           </TableCell>
 
                           <TableCell className="text-center">
-                            <span className="font-bold text-xs text-[#F5A000]">
-                              {batch.batchAverageSgpa.toFixed(2)}
+                            <span className="font-bold text-xs text-[var(--admin-primary-btn)]">
+                              {formatResultNumber(batch.batchAverageSgpa)}
                             </span>
                           </TableCell>
 
@@ -903,7 +859,7 @@ function ResultsManagementContent() {
                                   setGradeCardStudentId(batch.studentResults[0]?.studentId || "");
                                   setActiveTab("gradecards");
                                 }}
-                                className="h-7 text-xs px-2 text-[#F5A000]"
+                                className="h-7 text-xs px-2 text-[var(--admin-primary-btn)]"
                               >
                                 <FileText className="w-3.5 h-3.5" />
                               </Button>
@@ -920,10 +876,10 @@ function ResultsManagementContent() {
 
                               {batch.status === "Draft" && (
                                 <Button
-                                  variant="primary"
+                                  variant="outline"
                                   size="sm"
                                   onClick={() => handleTransitionStatus(batch, "Under Review")}
-                                  className="h-7 text-[11px] px-2 bg-[#D97706] hover:bg-[#B45309]"
+                                  className="h-7 border-[#D97706] bg-[#D97706] px-2 text-[11px] text-white hover:bg-[#B45309]"
                                 >
                                   Submit Review
                                 </Button>
@@ -931,10 +887,10 @@ function ResultsManagementContent() {
 
                               {batch.status === "Under Review" && (
                                 <Button
-                                  variant="primary"
+                                  variant="outline"
                                   size="sm"
                                   onClick={() => handleTransitionStatus(batch, "Approved")}
-                                  className="h-7 text-[11px] px-2 bg-[#0D9488] hover:bg-[#0F766E]"
+                                  className="h-7 border-[#0D9488] bg-[#0D9488] px-2 text-[11px] text-white hover:bg-[#0F766E]"
                                 >
                                   Approve
                                 </Button>
@@ -942,10 +898,10 @@ function ResultsManagementContent() {
 
                               {batch.status === "Approved" && (
                                 <Button
-                                  variant="primary"
+                                  variant="outline"
                                   size="sm"
                                   onClick={() => handleTransitionStatus(batch, "Published")}
-                                  className="h-7 text-[11px] px-2 bg-[#16A34A] hover:bg-[#15803D]"
+                                  className="h-7 border-[#16A34A] bg-[#16A34A] px-2 text-[11px] text-white hover:bg-[#15803D]"
                                 >
                                   Publish
                                 </Button>
@@ -998,7 +954,7 @@ function ResultsManagementContent() {
           <Card>
             <div className="p-5 border-b border-[#E2E8F0]">
               <div className="flex items-center gap-2 mb-1">
-                <span className="text-xs font-bold text-[#F5A000] uppercase tracking-wider">
+                <span className="text-xs font-bold text-[var(--admin-primary-btn)] uppercase tracking-wider">
                   Calculation Engine
                 </span>
                 <span className="text-[#CBD5E1]">•</span>
@@ -1021,7 +977,7 @@ function ResultsManagementContent() {
                   <select
                     value={calcAcademicYearId}
                     onChange={(e) => setCalcAcademicYearId(e.target.value)}
-                    className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[#F5A000]"
+                    className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[var(--admin-primary-btn)] focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn)]"
                   >
                     {academicYears.map((ay) => (
                       <option key={ay.id} value={ay.id}>
@@ -1038,7 +994,7 @@ function ResultsManagementContent() {
                   <select
                     value={calcCourseId}
                     onChange={(e) => setCalcCourseId(e.target.value)}
-                    className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[#F5A000]"
+                    className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[var(--admin-primary-btn)] focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn)]"
                   >
                     {courses.map((crs) => (
                       <option key={crs.id} value={crs.id}>
@@ -1055,7 +1011,7 @@ function ResultsManagementContent() {
                   <select
                     value={calcClassId}
                     onChange={(e) => setCalcClassId(e.target.value)}
-                    className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[#F5A000]"
+                    className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[var(--admin-primary-btn)] focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn)]"
                   >
                     {classes.map((cls) => (
                       <option key={cls.id} value={cls.id}>
@@ -1072,7 +1028,7 @@ function ResultsManagementContent() {
                   <select
                     value={calcSectionId}
                     onChange={(e) => setCalcSectionId(e.target.value)}
-                    className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[#F5A000]"
+                    className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[var(--admin-primary-btn)] focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn)]"
                   >
                     <option value="ALL">All Sections (Cohort Consolidated)</option>
                     {sections.map((sec) => (
@@ -1106,7 +1062,7 @@ function ResultsManagementContent() {
                   <select
                     value={calcExamId}
                     onChange={(e) => setCalcExamId(e.target.value)}
-                    className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[#F5A000]"
+                    className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[var(--admin-primary-btn)] focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn)]"
                   >
                     <option value="">-- No Direct Exam Link --</option>
                     {examinations.map((ex) => (
@@ -1191,7 +1147,7 @@ function ResultsManagementContent() {
                 <div className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
                   <div>
                     <div className="flex items-center gap-2 mb-1">
-                      <span className="text-xs font-bold text-[#123B5A]">Batch Review:</span>
+                      <span className="text-xs font-bold text-[var(--admin-primary-btn)]">Batch Review:</span>
                       <h3 className="text-base font-extrabold text-[#1E293B]">
                         {currentBatch.batchName}
                       </h3>
@@ -1219,10 +1175,10 @@ function ResultsManagementContent() {
 
                     {currentBatch.status === "Draft" && (
                       <Button
-                        variant="primary"
+                        variant="outline"
                         size="sm"
                         onClick={() => handleTransitionStatus(currentBatch, "Under Review")}
-                        className="bg-[#D97706] hover:bg-[#B45309]"
+                        className="border-[#D97706] bg-[#D97706] text-white hover:bg-[#B45309]"
                         leftIcon={<Send className="w-3.5 h-3.5" />}
                       >
                         Submit for Review
@@ -1231,10 +1187,10 @@ function ResultsManagementContent() {
 
                     {currentBatch.status === "Under Review" && (
                       <Button
-                        variant="primary"
+                        variant="outline"
                         size="sm"
                         onClick={() => handleTransitionStatus(currentBatch, "Approved")}
-                        className="bg-[#0D9488] hover:bg-[#0F766E]"
+                        className="border-[#0D9488] bg-[#0D9488] text-white hover:bg-[#0F766E]"
                         leftIcon={<Check className="w-3.5 h-3.5" />}
                       >
                         Approve Results
@@ -1243,10 +1199,10 @@ function ResultsManagementContent() {
 
                     {currentBatch.status === "Approved" && (
                       <Button
-                        variant="primary"
+                        variant="outline"
                         size="sm"
                         onClick={() => handleTransitionStatus(currentBatch, "Published")}
-                        className="bg-[#16A34A] hover:bg-[#15803D]"
+                        className="border-[#16A34A] bg-[#16A34A] text-white hover:bg-[#15803D]"
                         leftIcon={<ShieldCheck className="w-3.5 h-3.5" />}
                       >
                         Publish Official Results
@@ -1277,8 +1233,8 @@ function ResultsManagementContent() {
                       Detailed subject scores, letter grades, credit points, and SGPA/CGPA evaluation.
                     </span>
                   </div>
-                  <span className="text-xs font-semibold text-[#123B5A] bg-[#EFF6FF] px-2.5 py-1 rounded border border-[#BFDBFE]">
-                    Batch Avg SGPA: {currentBatch.batchAverageSgpa.toFixed(2)}
+                  <span className="text-xs font-semibold text-[var(--admin-primary-btn)] bg-[#EFF6FF] px-2.5 py-1 rounded border border-[#BFDBFE]">
+                    Batch Avg SGPA: {formatResultNumber(currentBatch.batchAverageSgpa)}
                   </span>
                 </div>
 
@@ -1331,7 +1287,9 @@ function ResultsManagementContent() {
                                         ? "bg-[#DCFCE7] text-[#16A34A]"
                                         : sr.finalStatus === "Absent"
                                         ? "bg-[#FEE2E2] text-[#DC2626]"
-                                        : "bg-[#FEE2E2] text-[#DC2626]"
+                                        : sr.finalStatus === "Fail"
+                                        ? "bg-[#FEE2E2] text-[#DC2626]"
+                                        : "bg-[#F1F5F9] text-[#64748B]"
                                     }`}
                                   >
                                     {sr.letterGrade} ({sr.gradePoint})
@@ -1350,14 +1308,14 @@ function ResultsManagementContent() {
                             </TableCell>
 
                             <TableCell className="text-center">
-                              <span className="font-bold text-xs text-[#F5A000]">
-                                {stu.sgpa.toFixed(2)}
+                              <span className="font-bold text-xs text-[var(--admin-primary-btn)]">
+                                {formatResultNumber(stu.sgpa)}
                               </span>
                             </TableCell>
 
                             <TableCell className="text-center">
-                              <span className="font-bold text-xs text-[#123B5A]">
-                                {stu.cgpa.toFixed(2)}
+                              <span className="font-bold text-xs text-[var(--admin-primary-btn)]">
+                                {formatResultNumber(stu.cgpa)}
                               </span>
                             </TableCell>
 
@@ -1386,7 +1344,7 @@ function ResultsManagementContent() {
                                   setGradeCardStudentId(stu.studentId);
                                   setActiveTab("gradecards");
                                 }}
-                                className="h-7 text-xs px-2 text-[#F5A000]"
+                                className="h-7 text-xs px-2 text-[var(--admin-primary-btn)]"
                                 title="View Grade Card"
                               >
                                 <FileText className="w-3.5 h-3.5" />
@@ -1446,7 +1404,7 @@ function ResultsManagementContent() {
                         setGradeCardStudentId(targetBatch.studentResults[0].studentId);
                       }
                     }}
-                    className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[#F5A000]"
+                    className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[var(--admin-primary-btn)] focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn)]"
                   >
                     {resultBatches.map((b) => (
                       <option key={b.id} value={b.id}>
@@ -1463,7 +1421,7 @@ function ResultsManagementContent() {
                   <select
                     value={selectedStudentResult?.studentId || ""}
                     onChange={(e) => setGradeCardStudentId(e.target.value)}
-                    className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[#F5A000]"
+                    className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[var(--admin-primary-btn)] focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn)]"
                   >
                     {currentBatch?.studentResults.map((s) => (
                       <option key={s.studentId} value={s.studentId}>
@@ -1491,13 +1449,13 @@ function ResultsManagementContent() {
           {selectedStudentResult && currentBatch ? (
             <div className="print-container bg-white p-6 md:p-8 rounded-xl border border-[#CBD5E1] shadow-xs max-w-4xl mx-auto space-y-6">
               {/* Institution Official Header */}
-              <div className="border-b-2 border-[#123B5A] pb-4 flex items-center justify-between">
+              <div className="border-b-2 border-[var(--admin-primary-btn)] pb-4 flex items-center justify-between">
                 <div className="flex items-center gap-3">
-                  <div className="w-12 h-12 rounded-xl bg-[#123B5A] text-white flex items-center justify-center font-black text-xl shadow-xs">
+                  <div className="w-12 h-12 rounded-xl bg-[var(--admin-primary-btn)] text-[var(--admin-primary-btn-text)] flex items-center justify-center font-black text-xl shadow-xs">
                     SST
                   </div>
                   <div>
-                    <h2 className="text-xl font-black text-[#123B5A] tracking-tight uppercase">
+                    <h2 className="text-xl font-black text-[var(--admin-primary-btn)] tracking-tight uppercase">
                       {profile.name}
                     </h2>
                     <p className="text-xs text-[#475569] font-medium">
@@ -1510,7 +1468,7 @@ function ResultsManagementContent() {
                 </div>
 
                 <div className="text-right">
-                  <span className="inline-block text-[11px] uppercase tracking-wider font-extrabold bg-[#123B5A] text-white px-2.5 py-1 rounded">
+                  <span className="inline-block text-[11px] uppercase tracking-wider font-extrabold bg-[var(--admin-primary-btn)] text-[var(--admin-primary-btn-text)] px-2.5 py-1 rounded">
                     Official Grade Card
                   </span>
                   <span className="text-[11px] text-[#64748B] block mt-1">
@@ -1533,7 +1491,7 @@ function ResultsManagementContent() {
                   <span className="text-[10px] font-bold text-[#64748B] uppercase block">
                     Roll Number
                   </span>
-                  <strong className="text-sm font-extrabold text-[#F5A000]">
+                  <strong className="text-sm font-extrabold text-[var(--admin-primary-btn)]">
                     {selectedStudentResult.rollNumber}
                   </strong>
                 </div>
@@ -1588,15 +1546,15 @@ function ResultsManagementContent() {
               {/* Subject Breakdown Table */}
               <div className="overflow-x-auto">
                 <table className="w-full text-xs border border-[#CBD5E1]">
-                  <thead className="bg-[#123B5A] text-white">
+                  <thead className="bg-[var(--admin-primary-btn)] text-[var(--admin-primary-btn-text)]">
                     <tr>
                       <th className="p-2.5 text-left font-bold">Subject Code & Name</th>
                       <th className="p-2.5 text-center font-bold">Credits</th>
                       <th className="p-2.5 text-center font-bold">
-                        IA ({currentBatch.iaWeightage}%)
+                        IA ({formatResultNumber(currentBatch.iaWeightage, 0)}%)
                       </th>
                       <th className="p-2.5 text-center font-bold">
-                        Exam ({currentBatch.semesterExamWeightage}%)
+                        Exam ({formatResultNumber(currentBatch.semesterExamWeightage, 0)}%)
                       </th>
                       <th className="p-2.5 text-center font-bold">Total (100)</th>
                       <th className="p-2.5 text-center font-bold">Letter Grade</th>
@@ -1614,20 +1572,20 @@ function ResultsManagementContent() {
                         </td>
                         <td className="p-2.5 text-center font-semibold">{subj.credits}</td>
                         <td className="p-2.5 text-center">
-                          {subj.iaMarksObtained} / {subj.iaMaxMarks}
+                          {formatResultNumber(subj.iaMarksObtained, 1)} / {formatResultNumber(subj.iaMaxMarks, 1)}
                         </td>
                         <td className="p-2.5 text-center">
-                          {subj.semesterExamMarksObtained} / {subj.semesterExamMaxMarks}
+                          {formatResultNumber(subj.semesterExamMarksObtained, 1)} / {formatResultNumber(subj.semesterExamMaxMarks, 1)}
                         </td>
                         <td className="p-2.5 text-center font-bold text-[#1E293B]">
-                          {subj.totalWeightedScore}
+                          {formatResultNumber(subj.totalWeightedScore, 1)}
                         </td>
-                        <td className="p-2.5 text-center font-extrabold text-[#123B5A]">
+                        <td className="p-2.5 text-center font-extrabold text-[var(--admin-primary-btn)]">
                           {subj.letterGrade}
                         </td>
-                        <td className="p-2.5 text-center font-bold">{subj.gradePoint}</td>
-                        <td className="p-2.5 text-center font-bold text-[#F5A000]">
-                          {subj.creditPoints}
+                        <td className="p-2.5 text-center font-bold">{formatResultNumber(subj.gradePoint, 1)}</td>
+                        <td className="p-2.5 text-center font-bold text-[var(--admin-primary-btn)]">
+                          {formatResultNumber(subj.creditPoints, 1)}
                         </td>
                         <td className="p-2.5 text-center">
                           <span
@@ -1643,18 +1601,18 @@ function ResultsManagementContent() {
                       </tr>
                     ))}
                   </tbody>
-                  <tfoot className="bg-[#F8FAFC] font-bold text-xs border-t-2 border-[#123B5A]">
+                  <tfoot className="bg-[#F8FAFC] font-bold text-xs border-t-2 border-[var(--admin-primary-btn)]">
                     <tr>
-                      <td className="p-2.5 text-left font-black text-[#123B5A]">
+                      <td className="p-2.5 text-left font-black text-[var(--admin-primary-btn)]">
                         Semester Aggregate
                       </td>
                       <td className="p-2.5 text-center font-black">
                         {selectedStudentResult.totalCreditsRegistered}
                       </td>
-                      <td colSpan={5} className="p-2.5 text-right font-black text-[#123B5A]">
+                      <td colSpan={5} className="p-2.5 text-right font-black text-[var(--admin-primary-btn)]">
                         Total Credit Points Earned:
                       </td>
-                      <td className="p-2.5 text-center font-black text-[#F5A000]">
+                      <td className="p-2.5 text-center font-black text-[var(--admin-primary-btn)]">
                         {selectedStudentResult.totalCreditPoints}
                       </td>
                       <td className="p-2.5 text-center font-black text-[#16A34A]">
@@ -1666,7 +1624,7 @@ function ResultsManagementContent() {
               </div>
 
               {/* Performance Summary Banner */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-4 rounded-xl bg-gradient-to-r from-[#123B5A] to-[#1E4D82] text-white">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-4 rounded-xl bg-[var(--admin-primary-btn)] text-[var(--admin-primary-btn-text)]">
                 <div>
                   <span className="text-[10px] text-[#93C5FD] uppercase font-bold tracking-wider block">
                     Credits Earned
@@ -1681,7 +1639,7 @@ function ResultsManagementContent() {
                     Semester SGPA
                   </span>
                   <span className="text-2xl font-black text-[#FDE047]">
-                    {selectedStudentResult.sgpa.toFixed(2)}
+                    {formatResultNumber(selectedStudentResult.sgpa)}
                   </span>
                 </div>
                 <div>
@@ -1689,14 +1647,14 @@ function ResultsManagementContent() {
                     Cumulative CGPA
                   </span>
                   <span className="text-2xl font-black text-[#67E8F9]">
-                    {selectedStudentResult.cgpa.toFixed(2)}
+                    {formatResultNumber(selectedStudentResult.cgpa)}
                   </span>
                 </div>
                 <div>
                   <span className="text-[10px] text-[#93C5FD] uppercase font-bold tracking-wider block">
                     Classification
                   </span>
-                  <span className="text-xs font-extrabold text-white block mt-1">
+                  <span className="text-xs font-extrabold text-[var(--admin-primary-btn-text)] block mt-1">
                     {selectedStudentResult.classification}
                   </span>
                 </div>
@@ -1773,7 +1731,7 @@ function ResultsManagementContent() {
 
                   return (
                     <div key={g.grade} className="flex items-center gap-3 text-xs">
-                      <span className="w-8 font-extrabold text-[#123B5A]">{g.grade}</span>
+                      <span className="w-8 font-extrabold text-[var(--admin-primary-btn)]">{g.grade}</span>
                       <div className="flex-1 h-3.5 bg-[#F1F5F9] rounded-full overflow-hidden">
                         <div
                           className={`h-full ${
@@ -1861,18 +1819,30 @@ function ResultsManagementContent() {
 
           {/* Dedicated Backlog Roster */}
           <Card>
-            <div className="p-4 border-b border-[#E2E8F0] flex items-center justify-between">
+            <div className="flex flex-col gap-3 border-b border-[#E2E8F0] p-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <h3 className="text-sm font-bold text-[#DC2626] flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 text-[#DC2626]" /> Active Arrear & Backlog Roster
+                <h3 className={`flex items-center gap-2 text-sm font-bold ${reportsBacklogsOnly ? "text-[#DC2626]" : "text-[#1E293B]"}`}>
+                  <AlertTriangle className={`h-4 w-4 ${reportsBacklogsOnly ? "text-[#DC2626]" : "text-[#64748B]"}`} />
+                  {reportsBacklogsOnly ? "Active Arrear & Backlog Roster" : "Student Result Roster"}
                 </h3>
                 <span className="text-xs text-[#64748B]">
-                  Students needing re-evaluation or supplementary examination registration.
+                  {reportsBacklogsOnly ? "Students needing re-evaluation or supplementary examination registration." : "Student result records in the selected examination batch."}
                 </span>
               </div>
-              <Badge variant="error" size="sm">
-                {currentBatch.studentResults.filter((s) => s.hasBacklogs).length} Backlog Cases
-              </Badge>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-md border border-[#E2E8F0] p-0.5" aria-label="Report roster filter">
+                  {[{ label: "All Students", value: false }, { label: "Backlogs Only", value: true }].map((option) => (
+                    <button
+                      key={option.label}
+                      type="button"
+                      aria-pressed={reportsBacklogsOnly === option.value}
+                      onClick={() => setReportsBacklogsOnly(option.value)}
+                      className={`rounded px-2.5 py-1.5 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn)] ${reportsBacklogsOnly === option.value ? "bg-[var(--admin-primary-btn)] text-[var(--admin-primary-btn-text)]" : "text-[#475569] hover:bg-[#F1F5F9]"}`}
+                    >{option.label}</button>
+                  ))}
+                </div>
+                {reportsBacklogsOnly && <Badge variant="error" size="sm">{currentBatch.studentResults.filter((s) => s.hasBacklogs).length} Backlog Cases</Badge>}
+              </div>
             </div>
 
             <div className="overflow-x-auto">
@@ -1881,18 +1851,18 @@ function ResultsManagementContent() {
                   <TableRow>
                     <TableHead>Roll No</TableHead>
                     <TableHead>Student Name</TableHead>
-                    <TableHead>Failed Subject(s)</TableHead>
+                    <TableHead>Backlog Subject(s)</TableHead>
                     <TableHead className="text-center">Credits Earned / Total</TableHead>
                     <TableHead className="text-center">Current SGPA</TableHead>
                     <TableHead className="text-right">Action</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {currentBatch.studentResults.filter((s) => s.hasBacklogs).length === 0 ? (
-                    <TableEmpty colSpan={6} message="No backlog cases recorded in this batch! 100% pass rate achieved." />
+                  {currentBatch.studentResults.filter((s) => !reportsBacklogsOnly || s.hasBacklogs).length === 0 ? (
+                    <TableEmpty colSpan={6} message={reportsBacklogsOnly ? "No backlog cases are recorded in this batch." : "No student result records are available in this batch."} />
                   ) : (
                     currentBatch.studentResults
-                      .filter((s) => s.hasBacklogs)
+                      .filter((s) => !reportsBacklogsOnly || s.hasBacklogs)
                       .map((stu) => (
                         <TableRow key={stu.studentId} className="hover:bg-[#F8FAFC]">
                           <TableCell className="font-bold text-xs text-[#1E293B]">
@@ -1903,6 +1873,7 @@ function ResultsManagementContent() {
                           </TableCell>
                           <TableCell>
                             <div className="flex items-center gap-1.5 flex-wrap">
+                              {stu.backlogSubjectCodes.length === 0 && <span className="text-xs text-[#94A3B8]">None</span>}
                               {stu.backlogSubjectCodes.map((code) => (
                                 <span
                                   key={code}
@@ -1917,7 +1888,7 @@ function ResultsManagementContent() {
                             {stu.totalCreditsEarned} / {stu.totalCreditsRegistered}
                           </TableCell>
                           <TableCell className="text-center font-extrabold text-xs text-[#DC2626]">
-                            {stu.sgpa.toFixed(2)}
+                            {formatResultNumber(stu.sgpa)}
                           </TableCell>
                           <TableCell className="text-right">
                             <Button
@@ -1927,7 +1898,7 @@ function ResultsManagementContent() {
                                 setGradeCardStudentId(stu.studentId);
                                 setActiveTab("gradecards");
                               }}
-                              className="h-7 text-xs px-2 text-[#F5A000]"
+                              className="h-7 text-xs px-2 text-[var(--admin-primary-btn)]"
                             >
                               Inspect Grade Card
                             </Button>
@@ -1940,6 +1911,15 @@ function ResultsManagementContent() {
             </div>
           </Card>
         </div>
+      )}
+
+      {activeTab === "reports" && !currentBatch && (
+        <Card>
+          <div className="p-8 text-center text-sm text-[#64748B]">
+            <Award className="mx-auto mb-2 h-8 w-8 text-[var(--admin-primary-btn)]" />
+            No result batches are available to report yet.
+          </div>
+        </Card>
       )}
 
       {/* =========================================================================
@@ -1959,7 +1939,7 @@ function ResultsManagementContent() {
               </div>
 
               <Button
-                variant="primary"
+                variant="outline"
                 size="sm"
                 onClick={handleSaveGradingConfig}
                 leftIcon={<Check className="w-4 h-4" />}
@@ -1988,7 +1968,7 @@ function ResultsManagementContent() {
               {/* Weightage Balancer Section */}
               <div className="p-4 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-4">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#123B5A] uppercase tracking-wider">
+                  <span className="text-xs font-bold text-[var(--admin-primary-btn)] uppercase tracking-wider">
                     Assessment Weightage Distribution
                   </span>
                   <span
@@ -2079,7 +2059,7 @@ function ResultsManagementContent() {
                     <TableBody>
                       {localGradingConfig.grades.map((gradeItem, idx) => (
                         <TableRow key={gradeItem.grade}>
-                          <TableCell className="font-bold text-xs text-[#123B5A]">
+                          <TableCell className="font-bold text-xs text-[var(--admin-primary-btn)]">
                             {gradeItem.grade}
                           </TableCell>
 
@@ -2224,7 +2204,7 @@ function ResultsManagementContent() {
                             <div>
                               <span>{audit.studentName}</span>
                               {audit.subjectCode && (
-                                <span className="text-[10px] text-[#F5A000] block">
+                                <span className="text-[10px] text-[var(--admin-primary-btn)] block">
                                   Subject: {audit.subjectCode}
                                 </span>
                               )}
@@ -2237,13 +2217,13 @@ function ResultsManagementContent() {
                         <TableCell className="text-xs text-[#475569] max-w-sm">
                           <span>{audit.reason}</span>
                           {audit.previousValue && audit.newValue && (
-                            <span className="text-[10px] text-[#123B5A] font-semibold block mt-0.5">
+                            <span className="text-[10px] text-[var(--admin-primary-btn)] font-semibold block mt-0.5">
                               {audit.previousValue} → {audit.newValue}
                             </span>
                           )}
                         </TableCell>
 
-                        <TableCell className="text-xs font-semibold text-[#123B5A]">
+                        <TableCell className="text-xs font-semibold text-[var(--admin-primary-btn)]">
                           {audit.performedBy}
                         </TableCell>
                       </TableRow>
@@ -2315,7 +2295,7 @@ function ResultsManagementContent() {
                 variant="primary"
                 size="sm"
                 onClick={handleConfirmPublication}
-                className="bg-[#16A34A] hover:bg-[#15803D]"
+                className="border-[#16A34A] bg-[#16A34A] text-white hover:bg-[#15803D]"
                 leftIcon={<ShieldCheck className="w-4 h-4" />}
               >
                 Publish Results
@@ -2366,7 +2346,7 @@ function ResultsManagementContent() {
                     const subj = stu?.subjectResults.find((s) => s.subjectCode === selectedSubjectForCorrection) || stu?.subjectResults[0];
                     if (subj) setNewScoreInput(subj.totalWeightedScore);
                   }}
-                  className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[#F5A000]"
+                  className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[var(--admin-primary-btn)] focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn)]"
                 >
                   {correctionModalBatch.studentResults.map((stu) => (
                     <option key={stu.studentId} value={stu.studentId}>
@@ -2388,7 +2368,7 @@ function ResultsManagementContent() {
                     const subj = stu?.subjectResults.find((s) => s.subjectCode === e.target.value);
                     if (subj) setNewScoreInput(subj.totalWeightedScore);
                   }}
-                  className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[#F5A000]"
+                  className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] bg-white focus:outline-hidden focus:border-[var(--admin-primary-btn)] focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn)]"
                 >
                   {correctionModalBatch.studentResults[0]?.subjectResults.map((subj) => (
                     <option key={subj.subjectId} value={subj.subjectCode}>
@@ -2422,7 +2402,7 @@ function ResultsManagementContent() {
                   value={correctionReason}
                   onChange={(e) => setCorrectionReason(e.target.value)}
                   placeholder="e.g. Re-evaluation committee revised query optimization question paper marks (+4)."
-                  className="w-full p-2.5 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] focus:outline-hidden focus:border-[#F5A000]"
+                  className="w-full p-2.5 border border-[#E2E8F0] rounded-lg text-xs text-[#1E293B] focus:outline-hidden focus:border-[var(--admin-primary-btn)] focus-visible:ring-2 focus-visible:ring-[var(--admin-primary-btn)]"
                 />
               </div>
             </div>
@@ -2432,10 +2412,10 @@ function ResultsManagementContent() {
                 Cancel
               </Button>
               <Button
-                variant="primary"
+                variant="outline"
                 size="sm"
                 onClick={handleSubmitCorrection}
-                className="bg-[#D97706] hover:bg-[#B45309]"
+                className="border-[#D97706] bg-[#D97706] text-white hover:bg-[#B45309]"
                 leftIcon={<Edit3 className="w-4 h-4" />}
               >
                 Apply Correction Decree
@@ -2476,7 +2456,7 @@ export default function ResultsManagementPage() {
     <Suspense
       fallback={
         <div className="p-8 text-center text-[#64748B]">
-          <GraduationCap className="w-8 h-8 animate-bounce mx-auto text-[#F5A000] mb-2" />
+          <GraduationCap className="w-8 h-8 animate-bounce mx-auto text-[var(--admin-primary-btn)] mb-2" />
           <p className="font-semibold text-sm">Loading Results & Grade Management Console...</p>
         </div>
       }

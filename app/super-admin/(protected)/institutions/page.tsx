@@ -1,17 +1,18 @@
 import Link from "next/link";
-import { Building2, Search } from "lucide-react";
+import { Building2, ExternalLink, Eye, Search } from "lucide-react";
 import { prisma } from "@/lib/super-admin/prisma";
 import { Prisma } from "@prisma/client";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import { CreateInstitutionForm } from "@/components/super-admin/create-institution-form";
 import { connection } from "next/server";
 import { describeInstitutionType } from "@/lib/institution-type-config";
-import { CopyPortalUrlButton } from "@/components/super-admin/copy-portal-url";
 import { openInstitutionSupportPortal } from "./actions";
-import { getInstitutionPortalUrl } from "@/lib/super-admin/institution-portal";
 import { getPortalAccessMessage, isPortalAccessIssue } from "@/lib/super-admin/portal-access-message";
 import { z } from "zod";
 import { managedPlatformInstitutionWhere } from "@/lib/subscriptions/portal-metrics";
+import { randomUUID } from "node:crypto";
+import { measureSuperAdminDb, scheduleSuperAdminPageTiming, startSuperAdminTimer } from "@/lib/super-admin/performance";
+import { availablePlanCodeFilter } from "@/lib/subscriptions/plan-availability";
 
 const pageSize = 20;
 export const instant = false;
@@ -21,7 +22,10 @@ async function fetchInstitutions(where: Prisma.PlatformInstitutionWhereInput, sk
 
 export default async function InstitutionsPage({ searchParams }: { searchParams: Promise<{ q?: string | string[]; page?: string | string[]; type?: string | string[]; status?: string | string[]; portalIssue?: string | string[]; portalInstitution?: string | string[] }> }) {
   await connection();
+  const pageStartedAt = startSuperAdminTimer();
+  const correlationId = randomUUID();
   await requireSuperAdmin();
+  scheduleSuperAdminPageTiming(correlationId, "institutions", pageStartedAt);
   const params = await searchParams;
   const search = (Array.isArray(params.q) ? params.q[0] : params.q)?.trim().slice(0, 100) ?? "";
   const page = Math.max(1, Number(Array.isArray(params.page) ? params.page[0] : params.page) || 1);
@@ -35,37 +39,34 @@ export default async function InstitutionsPage({ searchParams }: { searchParams:
     ...(status ? { status } : {}),
     ...(search ? { OR: [{ name: { contains: search, mode: "insensitive" as const } }, { slug: { contains: search, mode: "insensitive" as const } }, { code: { contains: search, mode: "insensitive" as const } }] } : {}),
   };
-  let plans: { id: string; name: string; price: number; currency: string; studentLimit: number | null; institutionTypes: Array<"COLLEGE" | "SCHOOL" | "ACADEMY"> }[] = [];
-  let plansUnavailable = false;
-  try {
-    const activePlans = await prisma.subscriptionPlan.findMany({
-      where: { isActive: true, archivedAt: null },
+  const [plansResult, rowsResult, totalResult, primaryResult] = await Promise.allSettled([
+    measureSuperAdminDb(correlationId, "institutions.active_plans", () => prisma.subscriptionPlan.findMany({
+      where: { isActive: true, archivedAt: null, ...availablePlanCodeFilter() },
       orderBy: [{ price: "asc" }, { name: "asc" }],
       select: { id: true, name: true, price: true, currency: true, studentLimit: true, institutionTypes: true },
       take: 100,
-    });
-    plans = activePlans.map((plan) => ({
-      ...plan,
-      price: Number(plan.price),
-      institutionTypes: plan.institutionTypes.filter(
-        (type): type is "COLLEGE" | "SCHOOL" | "ACADEMY" =>
-          type === "COLLEGE" || type === "SCHOOL" || type === "ACADEMY",
-      ),
-    }));
-  } catch {
-    plansUnavailable = true;
-  }
+    })),
+    measureSuperAdminDb(correlationId, "institutions.page_records", () => fetchInstitutions(where, (page - 1) * pageSize)),
+    measureSuperAdminDb(correlationId, "institutions.filtered_count", () => prisma.platformInstitution.count({ where })),
+    measureSuperAdminDb(correlationId, "institutions.primary_setting", () => prisma.platformSetting.findUnique({ where: { key: "primary_institution_id" } })),
+  ]);
+  const plansUnavailable = plansResult.status === "rejected";
+  const plans = plansResult.status === "fulfilled"
+    ? plansResult.value.map((plan) => ({
+        ...plan,
+        price: Number(plan.price),
+        institutionTypes: plan.institutionTypes.filter(
+          (type): type is "COLLEGE" | "SCHOOL" | "ACADEMY" =>
+            type === "COLLEGE" || type === "SCHOOL" || type === "ACADEMY",
+        ),
+      }))
+    : [];
   let rows: Awaited<ReturnType<typeof fetchInstitutions>> = [];
   let total = 0;
   let primaryId: string | null = null;
   let unavailable = false;
   let institutionFetchError: string | null = null;
   try {
-    const [rowsResult, totalResult, primaryResult] = await Promise.allSettled([
-      fetchInstitutions(where, (page - 1) * pageSize),
-      prisma.platformInstitution.count({ where }),
-      prisma.platformSetting.findUnique({ where: { key: "primary_institution_id" } }),
-    ]);
     if (rowsResult.status === "rejected" || totalResult.status === "rejected") {
       const error = rowsResult.status === "rejected"
         ? rowsResult.reason
@@ -103,7 +104,10 @@ export default async function InstitutionsPage({ searchParams }: { searchParams:
     portalNotice = getPortalAccessMessage(rawIssue, noticeName);
   }
   return <div className="sa-module-page">
-    <div className="sa-page-intro"><div><h2>Institution Management</h2><p>Register institutions and monitor their platform status.</p></div></div>
+    <div className="sa-page-intro">
+      <div><h2>Institution Management &amp; Onboarding</h2><p>Register institutions, review onboarding progress, and manage their platform status.</p></div>
+      <Link href="/super-admin/onboarding" className="sa-button sa-button-secondary sa-institution-onboarding-link">Onboarding workflow</Link>
+    </div>
     {portalNotice && <p className="sa-data-error" role="alert">{portalNotice}</p>}
     <CreateInstitutionForm plans={plans} plansUnavailable={plansUnavailable} />
     <section className="sa-card sa-module-panel">
@@ -116,17 +120,10 @@ export default async function InstitutionsPage({ searchParams }: { searchParams:
         <div className="sa-empty-state"><Building2 size={20} /><strong>No institutions found</strong><span>{search ? "Try another search." : "Create an institution using the form above."}</span></div>
       ) : (
         <div className="sa-table-wrap">
-          <table className="sa-table">
+          <table className="sa-table sa-institution-table">
             <thead><tr><th>Institution</th><th>Type</th><th>Status</th><th>Members</th><th>Subscriptions</th><th>Registered</th><th>Actions</th></tr></thead>
             <tbody>
               {rows.map((row) => {
-                const portalUrl = getInstitutionPortalUrl({
-                  id: row.id,
-                  name: row.name,
-                  code: row.code,
-                  slug: row.slug,
-                  type: row.type,
-                });
                 return (
                   <tr key={row.id}>
                     <td><Link href={`/super-admin/institutions/${row.id}`} className="sa-table-link">{row.name}{row.id === primaryId && <span className="sa-status-badge sa-status-active" style={{ marginLeft: 6, fontSize: "0.68rem" }}>Default Portal</span>}</Link><small>{row.code ?? row.slug}</small></td>
@@ -135,14 +132,19 @@ export default async function InstitutionsPage({ searchParams }: { searchParams:
                     <td>{row._count.memberships}</td>
                     <td>{row._count.subscriptions}</td>
                     <td>{row.createdAt.toLocaleDateString("en-IN")}</td>
-                    <td>
-                      <div className="sa-action-row" style={{ flexWrap: "wrap" }}>
-                        <Link href={`/super-admin/institutions/${row.id}`} className="sa-small-link">View Details</Link>
+                    <td className="sa-institution-actions-cell">
+                      <div className="sa-institution-actions">
+                        <Link href={`/super-admin/institutions/${row.id}`} className="sa-institution-action">
+                          <Eye size={14} aria-hidden="true" />
+                          <span>View Details</span>
+                        </Link>
                         <form action={openInstitutionSupportPortal}>
                           <input type="hidden" name="institutionId" value={row.id} />
-                          <button type="submit" className="sa-small-link">Open Institution Portal</button>
+                          <button type="submit" className="sa-institution-action">
+                            <ExternalLink size={14} aria-hidden="true" />
+                            <span>Open Institution Portal</span>
+                          </button>
                         </form>
-                        <CopyPortalUrlButton url={portalUrl} className="sa-small-link" label="Copy Portal URL" />
                       </div>
                     </td>
                   </tr>

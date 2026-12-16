@@ -1,4 +1,5 @@
 import type { DashboardSummary } from "@/lib/super-admin/dashboard";
+import { resolveDashboardDateRange } from "@/lib/super-admin/date-range";
 
 export type DashboardFilterParams = {
   range: string;
@@ -15,9 +16,11 @@ const CACHE_TTL_MS = 60_000;
 const MAX_CACHE_ENTRIES = 20;
 const REQUEST_TIMEOUT_MS = 15_000;
 const STORAGE_KEY = "sa_dashboard_filters_v1";
+const ALLOWED_RANGES = new Set(["7d", "30d", "90d", "12m", "custom"]);
 
 const summaryCache = new Map<string, CacheEntry>();
 const inflightRequests = new Map<string, Promise<DashboardSummary>>();
+let cacheGeneration = 0;
 
 export function buildDashboardCacheKey(filters: DashboardFilterParams): string {
   return JSON.stringify({
@@ -59,8 +62,38 @@ export function setCachedDashboardSummary(
 }
 
 export function invalidateSuperAdminDashboardCache(): void {
+  cacheGeneration += 1;
   summaryCache.clear();
   inflightRequests.clear();
+}
+
+export function clearSuperAdminDashboardClientState(): void {
+  invalidateSuperAdminDashboardCache();
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
+export function buildDashboardHref(filters: DashboardFilterParams | null): string {
+  if (!filters) return "/super-admin";
+
+  const params = new URLSearchParams();
+  const range = ALLOWED_RANGES.has(filters.range) ? filters.range : "12m";
+  params.set("range", range);
+
+  if (range === "custom") {
+    const resolved = resolveDashboardDateRange({ range, from: filters.from, to: filters.to });
+    if (!resolved.valid) {
+      return "/super-admin";
+    }
+    params.set("from", filters.from);
+    params.set("to", filters.to);
+  }
+
+  return `/super-admin?${params.toString()}`;
 }
 
 export function persistDashboardFilters(filters: DashboardFilterParams): void {
@@ -98,6 +131,7 @@ export async function fetchDashboardSummaryWithCache(
   }
 ): Promise<DashboardSummary> {
   const forceRefresh = options?.forceRefresh ?? false;
+  const generation = cacheGeneration;
   if (!forceRefresh) {
     const cached = getCachedDashboardSummary(filters);
     if (cached) return cached;
@@ -139,7 +173,9 @@ export async function fetchDashboardSummaryWithCache(
         throw new Error(payload.error || `Request failed (${response.status})`);
       }
 
-      setCachedDashboardSummary(filters, payload.data);
+      if (generation === cacheGeneration) {
+        setCachedDashboardSummary(filters, payload.data);
+      }
       return payload.data;
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") {

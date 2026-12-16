@@ -8,6 +8,7 @@ import {
   normalizeStudentPreferences,
   resolveNotificationDeliveryForUser,
 } from "../lib/student/settings-shared";
+import { getStudentSettingsHref } from "../components/layout/Header";
 
 test("normalizes and merges notification, appearance, and accessibility preferences safely", () => {
   const normalized = normalizeStudentPreferences({
@@ -142,7 +143,7 @@ test("enforces RBAC across Student, Teacher, Institution Admin, and Super Admin 
   assert.match(adminStudentsRoute, /PERMISSIONS\.STUDENTS_READ/);
 });
 
-test("student navigation exposes Profile, Settings, and Logout without fake 2FA", () => {
+test("student profile menu links to Settings only for Students", () => {
   const headerSrc = fs.readFileSync(
     path.join(process.cwd(), "components/layout/Header.tsx"),
     "utf8",
@@ -150,11 +151,9 @@ test("student navigation exposes Profile, Settings, and Logout without fake 2FA"
   assert.match(headerSrc, /\/student\/profile/);
   assert.match(headerSrc, /\/student\/settings/);
 
-  const sidebarSrc = fs.readFileSync(
-    path.join(process.cwd(), "components/layout/Sidebar.tsx"),
-    "utf8",
-  );
-  assert.match(sidebarSrc, /label:\s*"Settings",\s*href:\s*"\/student\/settings"/);
+  assert.equal(getStudentSettingsHref("STUDENT"), "/student/settings");
+  assert.equal(getStudentSettingsHref("PARENT"), null);
+  assert.equal(getStudentSettingsHref("INSTITUTION_ADMIN"), null);
 });
 
 test("client settings components never import server-only database modules", () => {

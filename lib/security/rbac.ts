@@ -24,6 +24,13 @@ export const FULL_ADMIN_ROLES = [
 
 export const RESERVED_PRIVILEGED_ROLE_CODES = new Set<string>(FULL_ADMIN_ROLES);
 
+export const BUILT_IN_ROLE_CODES = new Set<string>([
+  ...FULL_ADMIN_ROLES,
+  ...DEPARTMENTAL_ROLES,
+  "SECURITY_GUARD",
+  "SECURITY_SUPERVISOR",
+]);
+
 export const ADMIN_PORTAL_ROLES = [
   ...FULL_ADMIN_ROLES,
   ...DEPARTMENTAL_ROLES,
@@ -225,6 +232,17 @@ export function isFullAdminRole(role?: string | null): boolean {
 export function isAdminPortalRole(role?: string | null): boolean {
   const upper = (role || "").toUpperCase();
   return (ADMIN_PORTAL_ROLES as readonly string[]).includes(upper);
+}
+
+export function isAdminRouteRoleAllowed(
+  userRole: string,
+  assignedRoles: readonly string[],
+  allowedRoles?: readonly string[],
+): boolean {
+  if (isFullAdminRole(userRole)) return true;
+  if (!allowedRoles) return false;
+  const assigned = new Set(assignedRoles.map((role) => role.toUpperCase()));
+  return allowedRoles.some((role) => assigned.has(role.toUpperCase()));
 }
 
 export function getRoleLandingRoute(role?: string | null): string {

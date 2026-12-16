@@ -57,6 +57,7 @@ const AdminLayoutInner: React.FC<{
   const activeTheme = theme || DEFAULT_INSTITUTION_THEME;
   const pathname = usePathname();
   const router = useRouter();
+  const mainScrollRef = useRef<HTMLElement | null>(null);
   const isHostelWarden = (userRole || "").trim().toUpperCase() === "HOSTEL_WARDEN";
   // Modules that do not apply to this institution type are blocked by URL as well as hidden in navigation.
   const gatedPath = isGatedAdminPath(pathname);
@@ -73,6 +74,13 @@ const AdminLayoutInner: React.FC<{
   useEffect(() => {
     if (gateViewState === "module_not_allowed") router.replace("/admin");
   }, [gateViewState, router]);
+
+  useEffect(() => {
+    const mainEl = mainScrollRef.current;
+    if (mainEl && typeof mainEl.scrollTo === "function") {
+      mainEl.scrollTo({ top: 0, behavior: "auto" });
+    }
+  }, [pathname]);
 
   return (
     <div
@@ -146,6 +154,7 @@ const AdminLayoutInner: React.FC<{
         )}
         <MustChangePasswordBanner />
         <main
+          ref={mainScrollRef}
           className="flex-1 overflow-y-auto p-4 md:p-6 lg:p-8"
           style={{ backgroundColor: activeTheme.workspaceBackground }}
         >

@@ -1,4 +1,5 @@
 import "server-only";
+import { cache } from "react";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { hasSuperAdminRole, isDatabaseUuid } from "@/lib/super-admin/authorization";
@@ -26,7 +27,7 @@ export interface SuperAdminActor {
  *    `platformRole === "SUPER_ADMIN"`, and `status === "ACTIVE"`.
  * 4. Never auto-provisions, repairs, or creates `PlatformUser` records.
  */
-export async function requireSuperAdmin(): Promise<SuperAdminActor> {
+async function resolveSuperAdminActor(): Promise<SuperAdminActor> {
   // 1. Check ERP JWT Session (unified login / cookie auth)
   const session = await getSession();
   if (session) {
@@ -71,21 +72,22 @@ export async function requireSuperAdmin(): Promise<SuperAdminActor> {
       throw new Error("Super Admin access is required: session is invalid or expired.");
     }
 
-    const sessionValidity = await isSessionActiveAndValid({
-      userId: dbUser.id,
-      jti: session.jti ?? null,
-      iat: session.iat ?? null,
-    });
+    const [sessionValidity, platformUser] = await Promise.all([
+      isSessionActiveAndValid({
+        userId: dbUser.id,
+        jti: session.jti ?? null,
+        iat: session.iat ?? null,
+      }),
+      prisma.platformUser.findUnique({
+        where: { id: dbUser.id },
+        select: { id: true, email: true, platformRole: true, status: true },
+      }),
+    ]);
     if (!sessionValidity.valid) {
       throw new Error("Super Admin access is required: session has been revoked.");
     }
 
     // Require exact PlatformUser.id === dbUser.id correspondence (no email fallback, no auto-provisioning)
-    const platformUser = await prisma.platformUser.findUnique({
-      where: { id: dbUser.id },
-      select: { id: true, email: true, platformRole: true, status: true },
-    });
-
     if (
       !platformUser ||
       !emailsMatch(platformUser.email, dbUser.email) ||
@@ -113,8 +115,11 @@ export async function requireSuperAdmin(): Promise<SuperAdminActor> {
     if (mfaRecord && mfaRecord.isEnrolled) {
       redirect("/super-admin/login?error=mfa_required");
     }
-  } catch (mfaErr: any) {
-    if (mfaErr?.digest?.startsWith("NEXT_REDIRECT")) {
+  } catch (mfaErr: unknown) {
+    const isRedirect = typeof mfaErr === "object" && mfaErr !== null &&
+      "digest" in mfaErr && typeof mfaErr.digest === "string" &&
+      mfaErr.digest.startsWith("NEXT_REDIRECT");
+    if (isRedirect) {
       throw mfaErr;
     }
     console.error("[RequireSuperAdmin] Database failure checking MFA enrollment (failing closed):", mfaErr);
@@ -132,3 +137,7 @@ export async function requireSuperAdmin(): Promise<SuperAdminActor> {
 
   return { id: platformUser.id, email: platformUser.email ?? user.email ?? null, developmentMode: false };
 }
+
+// React's server cache is scoped to one render/request, so a layout and its page
+// can share the same verified actor without carrying authorization across users.
+export const requireSuperAdmin = cache(resolveSuperAdminActor);

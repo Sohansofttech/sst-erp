@@ -10,6 +10,7 @@ import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
 import { DepartmentStaffPanel } from "@/components/admin/DepartmentStaffPanel";
 import { AdmissionEnquiriesPanel, type SeatAvailabilityItem } from "@/components/admin/AdmissionEnquiriesPanel";
 import { TabParamSync } from "@/components/shared/TabParamSync";
+import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 
 const ADMISSIONS_TABS = ["overview", "enquiries", "applications", "documents", "followups", "history", "team"] as const;
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -48,6 +49,7 @@ import {
   ShieldCheck,
   ArrowRight,
   Download,
+  Clock,
 } from "lucide-react";
 import {
   AdmissionApplication,
@@ -352,6 +354,18 @@ export default function AdmissionsPage() {
       enrolled: admissions.filter((a) => a.isConvertedToStudent).length,
     };
   }, [admissions]);
+
+  const recentAdmissions = useMemo(
+    () => [...admissions]
+      .sort((a, b) => new Date(b.appliedDate).getTime() - new Date(a.appliedDate).getTime())
+      .slice(0, 5),
+    [admissions],
+  );
+
+  const openApplicationsWithStatus = (nextStatus: string) => {
+    setStatusFilter(nextStatus);
+    setActiveTab("applications");
+  };
 
   // Open Add Application Modal
   const handleOpenAddModal = () => {
@@ -717,7 +731,7 @@ export default function AdmissionsPage() {
             Process candidate applications, track verification checklists, and register approved applicants.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-center shrink-0">
+        <div className="flex shrink-0 flex-wrap items-center gap-2.5 self-start sm:ml-auto sm:justify-end sm:self-center">
           <Button
             variant="outline"
             size="sm"
@@ -785,83 +799,143 @@ export default function AdmissionsPage() {
         ))}
       </div>
 
-      {/* KPI Cards Grid */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 md:gap-4">
-        <Card className="border-l-4 border-l-[#123B5A]">
-          <CardContent className="p-4">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#123B5A]">
-              Total Applications
-            </span>
-            <h3 className="text-2xl font-black text-[#123B5A] mt-1">{stats.total}</h3>
-            <p className="text-[11px] text-[#64748B] mt-0.5">{stats.submitted} New Submissions</p>
-          </CardContent>
-        </Card>
+      {activeTab === "overview" && (
+        <section className="space-y-5" aria-label="Admissions overview">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5 md:gap-4">
+            <InteractiveSummaryCard
+              label="Total Applications"
+              value={stats.total}
+              description={`${stats.submitted} new submissions`}
+              icon={<FileText className="h-5 w-5" />}
+              accent="navy"
+              selected={statusFilter === "ALL"}
+              onClick={() => openApplicationsWithStatus("ALL")}
+              ariaLabel={`Show all ${stats.total} applications`}
+            />
+            <InteractiveSummaryCard
+              label="Under Review"
+              value={stats.underReview}
+              description="Verification in progress"
+              icon={<ShieldCheck className="h-5 w-5" />}
+              accent="amber"
+              selected={statusFilter === "Under Review"}
+              onClick={() => openApplicationsWithStatus("Under Review")}
+              ariaLabel={`Show ${stats.underReview} applications under review`}
+            />
+            <InteractiveSummaryCard
+              label="Approved"
+              value={stats.approved}
+              description={`${stats.enrolled} enrolled as students`}
+              icon={<UserCheck className="h-5 w-5" />}
+              accent="green"
+              selected={statusFilter === "Approved"}
+              onClick={() => openApplicationsWithStatus("Approved")}
+              ariaLabel={`Show ${stats.approved} approved applications`}
+            />
+            <InteractiveSummaryCard
+              label="Waitlisted"
+              value={stats.waitlisted}
+              description="Round 2 candidates"
+              icon={<History className="h-5 w-5" />}
+              accent="purple"
+              selected={statusFilter === "Waitlisted"}
+              onClick={() => openApplicationsWithStatus("Waitlisted")}
+              ariaLabel={`Show ${stats.waitlisted} waitlisted applications`}
+            />
+            <InteractiveSummaryCard
+              label="Rejected"
+              value={stats.rejected}
+              description="Cutoff / documents"
+              icon={<X className="h-5 w-5" />}
+              accent="red"
+              selected={statusFilter === "Rejected"}
+              onClick={() => openApplicationsWithStatus("Rejected")}
+              ariaLabel={`Show ${stats.rejected} rejected applications`}
+            />
+          </div>
 
-        <Card className="border-l-4 border-l-[#F59E0B]">
-          <CardContent className="p-4">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#D97706]">
-              Under Review
-            </span>
-            <h3 className="text-2xl font-black text-[#D97706] mt-1">{stats.underReview}</h3>
-            <p className="text-[11px] text-[#64748B] mt-0.5">Verification in Progress</p>
-          </CardContent>
-        </Card>
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-sm font-bold text-[#1E293B]">Admissions Pipeline Summary</CardTitle>
+              </CardHeader>
+              <CardContent className="grid grid-cols-1 gap-x-8 gap-y-1 text-xs sm:grid-cols-2">
+                {[
+                  { label: "Submitted", value: stats.submitted, color: "text-[#1E293B]" },
+                  { label: "Under Review", value: stats.underReview, color: "text-[#D97706]" },
+                  { label: "Approved", value: stats.approved, color: "text-[#16A34A]" },
+                  { label: "Waitlisted", value: stats.waitlisted, color: "text-[#7C3AED]" },
+                  { label: "Rejected", value: stats.rejected, color: "text-[#DC2626]" },
+                  { label: "Enrolled Students", value: stats.enrolled, color: "text-[#123B5A]" },
+                  { label: "Pending Follow-ups", value: followUps.filter((followUp) => followUp.status === "PENDING").length, color: "text-[#7C3AED]" },
+                ].map((item) => (
+                  <div key={item.label} className="flex items-center justify-between gap-3 border-b border-[#F1F5F9] py-2">
+                    <span className="text-[#64748B]">{item.label}</span>
+                    <span className={`font-bold ${item.color}`}>{item.value}</span>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
 
-        <Card className="border-l-4 border-l-[#16A34A]">
-          <CardContent className="p-4">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#16A34A]">
-              Approved
-            </span>
-            <h3 className="text-2xl font-black text-[#16A34A] mt-1">{stats.approved}</h3>
-            <p className="text-[11px] text-[#16A34A] font-semibold mt-0.5">
-              {stats.enrolled} Enrolled as Students
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card className="border-l-4 border-l-[#8B5CF6]">
-          <CardContent className="p-4">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#7C3AED]">
-              Waitlisted
-            </span>
-            <h3 className="text-2xl font-black text-[#7C3AED] mt-1">{stats.waitlisted}</h3>
-            <p className="text-[11px] text-[#64748B] mt-0.5">Round 2 Candidates</p>
-          </CardContent>
-        </Card>
-
-        <Card className="border-l-4 border-l-[#DC2626]">
-          <CardContent className="p-4">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#DC2626]">
-              Rejected
-            </span>
-            <h3 className="text-2xl font-black text-[#DC2626] mt-1">{stats.rejected}</h3>
-            <p className="text-[11px] text-[#64748B] mt-0.5">Cutoff / Documents</p>
-          </CardContent>
-        </Card>
-      </div>
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-sm font-bold text-[#1E293B]">
+                  <Clock className="h-4 w-4 text-[#F5A000]" />
+                  Recent Application Activity
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {isAdmissionsLoading ? (
+                  <p className="py-4 text-center text-xs text-[#64748B]">Loading recent applications…</p>
+                ) : recentAdmissions.length === 0 ? (
+                  <p className="py-4 text-center text-xs text-[#64748B]">No applications have been submitted yet.</p>
+                ) : (
+                  recentAdmissions.map((app) => (
+                    <div key={app.id} className="flex min-w-0 items-center justify-between gap-3 rounded-lg border border-[#F1F5F9] bg-[#F8FAFC] px-3 py-2.5">
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-semibold text-[#1E293B]">{app.applicantFullName}</p>
+                        <p className="mt-0.5 truncate text-[11px] text-[#64748B]" title={`${app.applicationNumber} · ${app.courseName}`}>
+                          {app.applicationNumber} · {app.courseName}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 flex-col items-end gap-1">
+                        {getStatusBadge(app.status)}
+                        <span className="text-[10px] text-[#94A3B8]">{app.appliedDate}</span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </section>
+      )}
 
       {/* Filter and Search Bar */}
+      {activeTab === "applications" && (
       <Card>
         <CardContent className="p-4">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="grid grid-cols-1 items-center gap-3 lg:grid-cols-[minmax(320px,1fr)_auto]">
             {/* Search Input */}
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 absolute left-3 top-3 text-[#64748B]" />
+            <div className="relative min-w-0">
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
               <input
                 type="text"
                 placeholder="Search by applicant name, Application ID, email, or phone..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-9 pr-4 py-2 text-xs rounded-lg border border-[#E2E8F0] focus:border-[#F5A000] focus:outline-none"
+                aria-label="Search admission applications"
+                className="h-10 w-full rounded-lg border border-[#E2E8F0] bg-white py-2 pl-9 pr-4 text-sm focus:border-[#F5A000] focus:outline-none focus:ring-2 focus:ring-[#F5A000]/20"
               />
             </div>
 
             {/* Dropdown Filters */}
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 lg:justify-end">
               <select
+                aria-label="Application status filter"
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none"
+                className="h-10 min-w-[150px] rounded-lg border border-[#E2E8F0] bg-white px-3 text-sm text-[#1E293B] focus:border-[#F5A000] focus:outline-none focus:ring-2 focus:ring-[#F5A000]/20"
               >
                 <option value="ALL">All Statuses</option>
                 <option value="Submitted">Submitted</option>
@@ -872,9 +946,10 @@ export default function AdmissionsPage() {
               </select>
 
               <select
+                aria-label="Department filter"
                 value={deptFilter}
                 onChange={(e) => setDeptFilter(e.target.value)}
-                className="px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[160px] truncate"
+                className="h-10 max-w-full min-w-[150px] truncate rounded-lg border border-[#E2E8F0] bg-white px-3 text-sm text-[#1E293B] focus:border-[#F5A000] focus:outline-none focus:ring-2 focus:ring-[#F5A000]/20"
               >
                 <option value="ALL">All Departments</option>
                 {departments.map((d) => (
@@ -885,9 +960,10 @@ export default function AdmissionsPage() {
               </select>
 
               <select
+                aria-label="Program filter"
                 value={courseFilter}
                 onChange={(e) => setCourseFilter(e.target.value)}
-                className="px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none max-w-[160px] truncate"
+                className="h-10 max-w-full min-w-[150px] truncate rounded-lg border border-[#E2E8F0] bg-white px-3 text-sm text-[#1E293B] focus:border-[#F5A000] focus:outline-none focus:ring-2 focus:ring-[#F5A000]/20"
               >
                 <option value="ALL">All Programs</option>
                 {courses.map((c) => (
@@ -916,6 +992,7 @@ export default function AdmissionsPage() {
           </div>
         </CardContent>
       </Card>
+      )}
 
       {saveSuccessMessage && (
         <Alert variant="success">
@@ -935,58 +1012,6 @@ export default function AdmissionsPage() {
             </Button>
           </div>
         </Alert>
-      )}
-
-      {activeTab === "overview" && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-sm font-bold text-[#1E293B]">Admissions Pipeline Summary</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3 text-xs">
-              <div className="flex justify-between py-1.5 border-b border-[#F1F5F9]">
-                <span className="text-[#64748B]">New Submissions</span>
-                <span className="font-bold text-[#1E293B]">{stats.submitted}</span>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-[#F1F5F9]">
-                <span className="text-[#64748B]">Under Review</span>
-                <span className="font-bold text-[#D97706]">{stats.underReview}</span>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-[#F1F5F9]">
-                <span className="text-[#64748B]">Approved (Ready to Enroll)</span>
-                <span className="font-bold text-[#16A34A]">{stats.approved}</span>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-[#F1F5F9]">
-                <span className="text-[#64748B]">Enrolled Students</span>
-                <span className="font-bold text-[#123B5A]">{stats.enrolled}</span>
-              </div>
-              <div className="flex justify-between py-1.5">
-                <span className="text-[#64748B]">Pending Follow-ups</span>
-                <span className="font-bold text-[#7C3AED]">{followUps.filter((f) => f.status === "PENDING").length}</span>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-sm font-bold text-[#1E293B]">Quick Actions</CardTitle>
-            </CardHeader>
-            <CardContent className="flex flex-wrap gap-2">
-              <Button size="sm" variant="primary" onClick={handleOpenAddModal}>
-                Register Applicant
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => setActiveTab("documents")}>
-                Verify Documents
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => setActiveTab("followups")}>
-                Schedule Follow-up
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => setActiveTab("applications")}>
-                Open Applications Queue
-              </Button>
-            </CardContent>
-          </Card>
-        </div>
       )}
 
       {activeTab === "documents" && (
@@ -1268,9 +1293,20 @@ export default function AdmissionsPage() {
       )}
       <Card>
         <CardContent className="p-0">
-          <Table>
+          <Table className={`${canApproveAdmissions ? "min-w-[1165px]" : "min-w-[1125px]"} table-fixed`}>
+            <colgroup>
+              {canApproveAdmissions && <col style={{ width: "40px" }} />}
+              <col style={{ width: "140px" }} />
+              <col style={{ width: "185px" }} />
+              <col style={{ width: "165px" }} />
+              <col style={{ width: "95px" }} />
+              <col style={{ width: "100px" }} />
+              <col style={{ width: "115px" }} />
+              <col style={{ width: "145px" }} />
+              <col style={{ width: "180px" }} />
+            </colgroup>
             <TableHeader>
-              <TableRow>
+              <TableRow className="h-11">
                 {canApproveAdmissions && (
                   <TableHead className="w-10">
                     <input
@@ -1321,8 +1357,8 @@ export default function AdmissionsPage() {
                         </TableCell>
                       )}
                       {/* Application ID */}
-                      <TableCell>
-                        <span className="font-mono text-xs font-bold text-[#123B5A] bg-[#EFF6FF] px-2 py-0.5 rounded border border-[#BFDBFE] whitespace-nowrap inline-block">
+                      <TableCell className="align-middle">
+                        <span className="inline-block whitespace-nowrap rounded border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 font-mono text-xs font-bold text-[#123B5A]">
                           {app.applicationNumber}
                         </span>
                         <span className="block text-[10px] text-[#94A3B8] mt-0.5 whitespace-nowrap">
@@ -1331,17 +1367,17 @@ export default function AdmissionsPage() {
                       </TableCell>
 
                       {/* Applicant */}
-                      <TableCell>
-                        <div className="flex items-center gap-2.5">
+                      <TableCell className="align-middle">
+                        <div className="flex min-w-0 items-center gap-2.5">
                           <div className="w-8 h-8 rounded-full bg-[#123B5A] text-white flex items-center justify-center font-bold text-xs shrink-0">
                             {app.applicantFirstName[0]}
                             {app.applicantLastName[0]}
                           </div>
-                          <div>
-                            <span className="font-semibold text-[#1E293B] block">
+                          <div className="min-w-0">
+                            <span className="block truncate font-semibold text-[#1E293B]" title={app.applicantFullName}>
                               {app.applicantFullName}
                             </span>
-                            <span className="text-[11px] text-[#64748B] block">
+                            <span className="block truncate text-[11px] text-[#64748B]">
                               {app.gender} • {app.dob}
                             </span>
                           </div>
@@ -1349,47 +1385,47 @@ export default function AdmissionsPage() {
                       </TableCell>
 
                       {/* Desired Program */}
-                      <TableCell>
-                        <span className="font-semibold text-[#1E293B] block text-xs truncate max-w-[200px]" title={app.courseName}>
+                      <TableCell className="align-middle">
+                        <span className="block max-w-full truncate text-xs font-semibold text-[#1E293B]" title={app.courseName}>
                           {app.courseName}
                         </span>
-                        <span className="text-[11px] text-[#64748B] block">
+                        <span className="block truncate text-[11px] text-[#64748B]" title={app.departmentName}>
                           {app.departmentName}
                         </span>
                       </TableCell>
 
                       {/* Prior Score */}
-                      <TableCell>
-                        <span className="font-bold text-[#123B5A] text-xs">
+                      <TableCell className="align-middle">
+                        <span className="whitespace-nowrap text-xs font-bold text-[#123B5A]">
                           {app.previousScorePercentage}%
                         </span>
-                        <span className="block text-[10px] text-[#64748B] truncate max-w-[130px]">
+                        <span className="block max-w-full truncate text-[10px] text-[#64748B]" title={app.previousBoardOrUniversity}>
                           {app.previousBoardOrUniversity}
                         </span>
                       </TableCell>
 
                       {/* Documents Status */}
-                      <TableCell>
-                        <div className="flex items-center gap-1.5">
-                          <div className="w-16 bg-[#E2E8F0] rounded-full h-2 overflow-hidden">
+                      <TableCell className="align-middle">
+                        <div className="flex items-center gap-2 whitespace-nowrap">
+                          <div className="h-2 w-16 shrink-0 overflow-hidden rounded-full bg-[#E2E8F0]">
                             <div
                               className="bg-[#14B8A6] h-full"
                               style={{ width: `${(verifiedDocs / totalDocs) * 100}%` }}
                             />
                           </div>
-                          <span className="text-[11px] text-[#64748B] font-mono">
+                          <span className="font-mono text-[11px] text-[#64748B]">
                             {verifiedDocs}/{totalDocs}
                           </span>
                         </div>
                       </TableCell>
 
                       {/* Application Status */}
-                      <TableCell>{getStatusBadge(app.status)}</TableCell>
+                      <TableCell className="whitespace-nowrap align-middle">{getStatusBadge(app.status)}</TableCell>
 
                       {/* Student Enrollment Status */}
-                      <TableCell>
+                      <TableCell className="align-middle">
                         {app.isConvertedToStudent ? (
-                          <div className="flex items-center gap-1 text-[11px] font-bold text-[#16A34A] bg-[#DCFCE7] px-2 py-0.5 rounded-md border border-[#BBF7D0] w-fit">
+                          <div className="inline-flex max-w-full items-center gap-1 rounded-md border border-[#BBF7D0] bg-[#DCFCE7] px-2 py-1 text-[11px] font-bold text-[#16A34A]">
                             <UserCheck className="w-3.5 h-3.5" />
                             <span>
                               {(app as any).convertedStudent?.hasActiveEnrollment
@@ -1402,51 +1438,63 @@ export default function AdmissionsPage() {
                             variant="secondary"
                             size="sm"
                             onClick={() => handleOpenConvertModal(app)}
-                            className="text-[11px] py-1 px-2 h-auto"
+                            className="h-8 max-w-full px-2 text-[11px]"
                             leftIcon={<UserPlus className="w-3 h-3" />}
                           >
                             Enroll Student
                           </Button>
                         ) : (
-                          <span className="text-[11px] text-[#94A3B8]">Not Enrolled</span>
+                          <span className="whitespace-nowrap text-[11px] text-[#94A3B8]">Not Enrolled</span>
                         )}
                       </TableCell>
 
                       {/* Actions */}
-                      <TableCell className="text-right whitespace-nowrap">
+                      <TableCell className="whitespace-nowrap text-right align-middle">
                         <div className="flex items-center justify-end gap-1 whitespace-nowrap">
-                          <button data-icon-only="true"
+                          <button
+                            type="button"
+                            data-icon-only="true"
                             onClick={() => handleOpenDetails(app)}
-                            className="p-1.5 rounded text-[#64748B] hover:text-[#F5A000] hover:bg-[#EFF6FF] transition-colors cursor-pointer"
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[#64748B] transition-colors hover:bg-[#EFF6FF] hover:text-[#F5A000] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A000]"
                             title="View Full Application"
+                            aria-label={`View application ${app.applicationNumber}`}
                           >
                             <Eye className="w-4 h-4" />
                           </button>
 
-                          <button data-icon-only="true"
+                          <button
+                            type="button"
+                            data-icon-only="true"
                             onClick={() => handleOpenStatusModal(app)}
-                            className="p-1.5 rounded text-[#64748B] hover:text-[#D97706] hover:bg-[#FEF3C7] transition-colors cursor-pointer"
-                            title="Update Status / Add Review Remarks"
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[#64748B] transition-colors hover:bg-[#FEF3C7] hover:text-[#D97706] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D97706]"
+                            title="Review application and update status"
+                            aria-label={`Review application ${app.applicationNumber}`}
                           >
-                            <CheckCircle2 className="w-4 h-4" />
+                            <ShieldCheck className="w-4 h-4" />
                           </button>
 
-                          <button data-icon-only="true"
+                          <button
+                            type="button"
+                            data-icon-only="true"
                             onClick={() => handleOpenEditModal(app)}
-                            className="p-1.5 rounded text-[#64748B] hover:text-[#1E293B] hover:bg-[#F1F5F9] transition-colors cursor-pointer"
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[#64748B] transition-colors hover:bg-[#F1F5F9] hover:text-[#1E293B] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A]"
                             title="Edit Application"
+                            aria-label={`Edit application ${app.applicationNumber}`}
                           >
                             <Edit2 className="w-4 h-4" />
                           </button>
 
-                          <button data-icon-only="true"
+                          <button
+                            type="button"
+                            data-icon-only="true"
                             onClick={() => {
                               if (confirm(`Delete application ${app.applicationNumber} for ${app.applicantFullName}?`)) {
                                 handleDeleteAdmission(app.id);
                               }
                             }}
-                            className="p-1.5 rounded text-[#DC2626] hover:bg-[#FEE2E2] transition-colors cursor-pointer"
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-[#DC2626] transition-colors hover:bg-[#FEE2E2] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DC2626]"
                             title="Delete Application"
+                            aria-label={`Delete application ${app.applicationNumber}`}
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>

@@ -38,14 +38,20 @@ import {
   X,
   Award,
   KeyRound,
-  Archive,
   RotateCcw,
-  AlertTriangle,
 } from "lucide-react";
 import { StaffItem, StaffEmploymentType, StaffStatus } from "@/types/institution";
 import { CredentialManagementModal } from "@/components/admin/CredentialManagementModal";
 import { EmailDispatchModal } from "@/components/admin/EmailDispatchModal";
 import { isTeachingFacultyTitle, PortalAccountStatus } from "@/lib/utils/credential-helpers";
+import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
+import {
+  getStaffSummaryCounts,
+  matchesStaffDirectoryView,
+  matchesStaffSummaryFilter,
+  type StaffDirectoryView,
+  type StaffSummaryFilter,
+} from "@/lib/staff-directory";
 
 export default function StaffPage() {
   const {
@@ -55,9 +61,6 @@ export default function StaffPage() {
     refreshStaff,
     addStaff,
     updateStaff,
-    deactivateStaff,
-    archiveStaff,
-    restoreStaff,
     departments,
     roles,
   } = useInstitution();
@@ -73,18 +76,16 @@ export default function StaffPage() {
   const [typeFilter, setTypeFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [roleFilter, setRoleFilter] = useState("ALL");
-  const [directoryView, setDirectoryView] = useState<"active" | "archived">("active");
+  const [directoryView, setDirectoryView] = useState<StaffDirectoryView>("active");
+  const [summaryFilter, setSummaryFilter] = useState<StaffSummaryFilter>("ALL");
 
   // Modals
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState<StaffItem | null>(null);
   const [viewingStaff, setViewingStaff] = useState<StaffItem | null>(null);
 
-  const [isArchiveModalOpen, setIsArchiveModalOpen] = useState(false);
-  const [archivingStaff, setArchivingStaff] = useState<StaffItem | null>(null);
-  const [archivingDependencies, setArchivingDependencies] = useState<any | null>(null);
-  const [isLoadingDependencies, setIsLoadingDependencies] = useState(false);
-  const [isArchivingSubmitting, setIsArchivingSubmitting] = useState(false);
+  const [staffPendingDeactivation, setStaffPendingDeactivation] = useState<StaffItem | null>(null);
+  const [isSavingActivation, setIsSavingActivation] = useState(false);
 
   const [isCredentialModalOpen, setIsCredentialModalOpen] = useState(false);
   const [credentialStaff, setCredentialStaff] = useState<StaffItem | null>(null);
@@ -221,23 +222,14 @@ export default function StaffPage() {
     setTimeout(() => setToastMessage(null), 4500);
   };
 
-  // KPI Calculations
-  const stats = useMemo(() => {
-    const total = staff.length;
-    const active = staff.filter((s) => s.status === "Active").length;
-    const onLeave = staff.filter((s) => s.status === "On Leave").length;
-    const archived = staff.filter((s) => s.status === "Archived").length;
-    const fullTime = staff.filter((s) => s.employmentType === "Full-Time").length;
-
-    return { total, active, onLeave, archived, fullTime };
-  }, [staff]);
+  // KPI counts derive from the institution-scoped staff records already loaded by the provider.
+  const stats = useMemo(() => getStaffSummaryCounts(staff), [staff]);
 
   // Filtered Staff
   const filteredStaff = useMemo(() => {
     return staff.filter((st) => {
-      // Filter by directory view (Active vs Archived)
-      if (directoryView === "active" && st.status === "Archived") return false;
-      if (directoryView === "archived" && st.status !== "Archived") return false;
+      if (!matchesStaffDirectoryView(st, directoryView)) return false;
+      if (!matchesStaffSummaryFilter(st, summaryFilter)) return false;
 
       const query = debouncedSearchQuery.toLowerCase();
       const matchesSearch =
@@ -250,69 +242,62 @@ export default function StaffPage() {
         st.qualification.toLowerCase().includes(query) ||
         (st.specialization && st.specialization.toLowerCase().includes(query));
 
-      const matchesDept = deptFilter === "ALL" || st.departmentId === deptFilter;
+      const selectedDepartmentName = departments.find((department) => department.id === deptFilter)?.name;
+      const matchesDept = deptFilter === "ALL" || st.departmentId === deptFilter ||
+        (!!selectedDepartmentName && st.departmentName.toLowerCase() === selectedDepartmentName.toLowerCase());
       const matchesType = typeFilter === "ALL" || st.employmentType === typeFilter;
       const matchesStatus = statusFilter === "ALL" || st.status === statusFilter;
-      const matchesRole = roleFilter === "ALL" || st.assignedRoleId === roleFilter;
+      const matchesRole = roleFilter === "ALL" || st.assignedRoleId === roleFilter ||
+        st.assignedRoleIds?.includes(roleFilter) || st.assignedRoleCodes?.includes(roleFilter);
 
       return matchesSearch && matchesDept && matchesType && matchesStatus && matchesRole;
     });
-  }, [staff, directoryView, debouncedSearchQuery, deptFilter, typeFilter, statusFilter, roleFilter]);
+  }, [staff, departments, directoryView, summaryFilter, debouncedSearchQuery, deptFilter, typeFilter, statusFilter, roleFilter]);
 
-  const handleOpenArchiveModal = async (st: StaffItem) => {
-    setArchivingStaff(st);
-    setArchivingDependencies(null);
-    setIsArchiveModalOpen(true);
-    setIsLoadingDependencies(true);
+  const hasAppliedFilters = Boolean(
+    searchQuery.trim() ||
+    deptFilter !== "ALL" ||
+    typeFilter !== "ALL" ||
+    statusFilter !== "ALL" ||
+    roleFilter !== "ALL" ||
+    summaryFilter !== "ALL" ||
+    directoryView === "all"
+  );
+
+  const saveStaffActivation = async (st: StaffItem, isActive: boolean) => {
+    setIsSavingActivation(true);
     try {
-      const res = await fetch(`/api/admin/staff?id=${encodeURIComponent(st.id)}&dependencies=true`);
-      if (res.ok) {
-        const json = await res.json();
-        if (json.success) {
-          setArchivingDependencies(json.data);
-        }
+      const userId = st.portalUserId || st.id;
+      const response = await fetch("/api/admin/staff", {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: userId, isActive }),
+      });
+      const result = await response.json();
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || `Could not ${isActive ? "activate" : "deactivate"} staff member.`);
       }
-    } catch (err) {
-      console.warn("Failed to fetch teacher dependencies:", err);
+
+      const refreshedStaff = await refreshStaff();
+      const refreshed = refreshedStaff.find((item) => item.id === st.id || item.portalUserId === userId);
+      if (viewingStaff?.id === st.id && refreshed) setViewingStaff(refreshed);
+      showToast("success", `Teacher "${st.fullName}" ${isActive ? "activated" : "deactivated"}.`);
+      setStaffPendingDeactivation(null);
+    } catch (error) {
+      showToast("error", error instanceof Error ? error.message : "Staff status could not be updated.");
+      await refreshStaff();
     } finally {
-      setIsLoadingDependencies(false);
+      setIsSavingActivation(false);
     }
   };
 
-  const handleConfirmArchive = async (force: boolean = false) => {
-    if (!archivingStaff) return;
-    setIsArchivingSubmitting(true);
-    try {
-      const res = await archiveStaff(archivingStaff.id, force);
-      if (!res.success) {
-        showToast("error", res.message);
-        return;
-      }
-      showToast("success", res.message);
-      setIsArchiveModalOpen(false);
-      setArchivingStaff(null);
-      setArchivingDependencies(null);
-    } catch (err: any) {
-      showToast("error", err?.message || "Failed to archive staff member.");
-    } finally {
-      setIsArchivingSubmitting(false);
+  const requestStaffActivationChange = (st: StaffItem) => {
+    if (st.status === "Active" || st.status === "On Leave") {
+      setStaffPendingDeactivation(st);
+    } else if (st.status === "Inactive") {
+      void saveStaffActivation(st, true);
     }
-  };
-
-  const handleConfirmRestore = async (st: StaffItem) => {
-    if (
-      !confirm(
-        `Restore teacher "${st.fullName}" (${st.employeeId}) to the active Staff Directory?\n\nHistorical academic, attendance, and exam records will remain intact. Portal access remains dormant until fresh credentials are setup.`
-      )
-    ) {
-      return;
-    }
-    const res = await restoreStaff(st.id);
-    if (!res.success) {
-      showToast("error", res.message);
-      return;
-    }
-    showToast("success", res.message);
   };
 
   // Form State
@@ -326,7 +311,7 @@ export default function StaffPage() {
     phone: "",
     designation: "Assistant Professor",
     departmentId: departments[0]?.id || "dept-cse",
-    employmentType: "Full-Time" as StaffEmploymentType,
+    employmentType: "Full-Time" as StaffEmploymentType | "Unspecified",
     joiningDate: new Date().toISOString().split("T")[0],
     qualification: "",
     specialization: "",
@@ -478,7 +463,7 @@ export default function StaffPage() {
         addressLine: formData.addressLine.trim() || undefined,
         isTeachingFaculty: isTeachingFacultyTitle(formData.designation.trim(), roleName),
       });
-      showToast("success", `Staff record for "${formData.firstName} ${formData.lastName}" updated.`);
+      showToast("success", `Teacher record for "${formData.firstName} ${formData.lastName}" updated.`);
     } else {
       let createdServerStaff: any = null;
       try {
@@ -538,16 +523,10 @@ export default function StaffPage() {
         });
       }
 
-      showToast("success", `Staff member provisioned with Employee ID: ${created.employeeId}`);
+      showToast("success", `Teacher profile created with Employee ID: ${created.employeeId}`);
     }
 
     setIsFormModalOpen(false);
-  };
-
-  const handleToggleStatus = (st: StaffItem) => {
-    deactivateStaff(st.id);
-    const nextStatus = st.status === "Active" ? "Inactive" : "Active";
-    showToast("info", `Staff member "${st.fullName}" status updated to ${nextStatus}.`);
   };
 
   const handleSetStatus = (stId: string, status: StaffStatus) => {
@@ -576,16 +555,26 @@ export default function StaffPage() {
           </Alert>
         </div>
       )}
+      {staffError && (
+        <Alert variant="error">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <span>{staffError}</span>
+            <Button type="button" variant="outline" size="sm" onClick={() => void refreshStaff()}>
+              Retry loading teachers
+            </Button>
+          </div>
+        </Alert>
+      )}
 
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 pb-5">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 mt-1 flex items-center gap-2.5">
             <Briefcase className="h-6 w-6 text-[#123B5A]" />
-            Staff & Faculty
+            Teachers
           </h1>
-          <p className="text-sm text-slate-600 mt-1">
-            Maintain institutional faculty directory, department appointments, and employee records.
+          <p className="text-sm text-slate-600 mt-1 select-none">
+            Maintain teacher records, department appointments, and employee information.
           </p>
         </div>
 
@@ -601,76 +590,66 @@ export default function StaffPage() {
             className="gap-2 bg-[#F5A000] hover:bg-[#F5A000]/90 text-white shadow-sm"
           >
             <Plus className="h-4 w-4" />
-            Add Staff Member
+            Add Teacher
           </Button>
         </div>
       </div>
 
       {/* KPI Stat Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="border-slate-200 shadow-sm bg-white hover:border-slate-300 transition-colors">
-          <CardContent className="p-5 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-                Total Staff
-              </p>
-              <h3 className="text-2xl font-bold text-slate-900 mt-1">{stats.total}</h3>
-              <p className="text-xs text-slate-500 mt-0.5">Faculty & administrative personnel</p>
-            </div>
-            <div className="h-12 w-12 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
-              <Users className="h-6 w-6" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-slate-200 shadow-sm bg-white hover:border-slate-300 transition-colors">
-          <CardContent className="p-5 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-                Active Staff
-              </p>
-              <h3 className="text-2xl font-bold text-teal-600 mt-1">{stats.active}</h3>
-              <p className="text-xs text-slate-500 mt-0.5">Currently on duty</p>
-            </div>
-            <div className="h-12 w-12 rounded-xl bg-teal-50 text-teal-600 flex items-center justify-center">
-              <CheckCircle2 className="h-6 w-6" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-slate-200 shadow-sm bg-white hover:border-slate-300 transition-colors">
-          <CardContent className="p-5 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-                Full-Time Staff
-              </p>
-              <h3 className="text-2xl font-bold text-indigo-600 mt-1">{stats.fullTime}</h3>
-              <p className="text-xs text-slate-500 mt-0.5">Permanent institutional faculty</p>
-            </div>
-            <div className="h-12 w-12 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-              <Award className="h-6 w-6" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-slate-200 shadow-sm bg-white hover:border-slate-300 transition-colors">
-          <CardContent className="p-5 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">
-                On Leave / Inactive
-              </p>
-              <h3 className="text-2xl font-bold text-amber-600 mt-1">
-                {stats.onLeave + (stats.total - stats.active - stats.onLeave)}
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">Sabbatical or inactive status</p>
-            </div>
-            <div className="h-12 w-12 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
-              <Clock className="h-6 w-6" />
-            </div>
-          </CardContent>
-        </Card>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 lg:gap-4">
+        <InteractiveSummaryCard
+          label="Total Teachers"
+          value={stats.total}
+          description="Teachers and institution personnel"
+          icon={<Users className="h-5 w-5" />}
+          accent="navy"
+          selected={summaryFilter === "ALL" && directoryView === "all"}
+          onClick={() => {
+            setSummaryFilter("ALL");
+            setDirectoryView("all");
+          }}
+          preventTextSelection
+        />
+        <InteractiveSummaryCard
+          label="Active Teachers"
+          value={stats.active}
+          description="Currently on duty"
+          icon={<CheckCircle2 className="h-5 w-5" />}
+          accent="teal"
+          selected={summaryFilter === "ACTIVE"}
+          onClick={() => {
+            setDirectoryView("all");
+            setSummaryFilter((current) => current === "ACTIVE" ? "ALL" : "ACTIVE");
+          }}
+          preventTextSelection
+        />
+        <InteractiveSummaryCard
+          label="Full-Time Teachers"
+          value={stats.fullTime}
+          description="Full-time teaching and institutional personnel"
+          icon={<Award className="h-5 w-5" />}
+          accent="indigo"
+          selected={summaryFilter === "FULL_TIME"}
+          onClick={() => {
+            setDirectoryView("all");
+            setSummaryFilter((current) => current === "FULL_TIME" ? "ALL" : "FULL_TIME");
+          }}
+          preventTextSelection
+        />
+        <InteractiveSummaryCard
+          label="On Leave / Inactive"
+          value={stats.onLeaveOrInactive}
+          description="Sabbatical or inactive status"
+          icon={<Clock className="h-5 w-5" />}
+          accent="amber"
+          selected={summaryFilter === "ON_LEAVE_INACTIVE"}
+          onClick={() => {
+            setDirectoryView("all");
+            setSummaryFilter((current) => current === "ON_LEAVE_INACTIVE" ? "ALL" : "ON_LEAVE_INACTIVE");
+          }}
+          preventTextSelection
+        />
       </div>
-
       {/* Filter and Search Bar */}
       <Card className="border-slate-200 shadow-sm bg-white">
         <CardContent className="p-4 space-y-4">
@@ -678,10 +657,10 @@ export default function StaffPage() {
             <div className="relative flex-1">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
               <Input
-                placeholder="Search staff by name, employee ID, email, designation, qualification, or domain..."
+                placeholder="Search teachers by name, employee ID, email, designation, qualification, or domain..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-9 bg-slate-50 border-slate-200 focus:bg-white text-sm"
+                className="pl-9 bg-slate-50 border-slate-200 focus:bg-white text-sm select-text"
               />
               {searchQuery && (
                 <button
@@ -698,7 +677,7 @@ export default function StaffPage() {
               <select
                 value={deptFilter}
                 onChange={(e) => setDeptFilter(e.target.value)}
-                className="text-xs font-medium bg-slate-50 border border-slate-200 rounded-md px-3 py-2 text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#F5A000]"
+                className="text-xs font-medium bg-slate-50 border border-slate-200 rounded-md px-3 py-2 text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#F5A000] select-none"
               >
                 <option value="ALL">All Departments</option>
                 {departments.map((d) => (
@@ -712,20 +691,21 @@ export default function StaffPage() {
               <select
                 value={typeFilter}
                 onChange={(e) => setTypeFilter(e.target.value)}
-                className="text-xs font-medium bg-slate-50 border border-slate-200 rounded-md px-3 py-2 text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#F5A000]"
+                className="text-xs font-medium bg-slate-50 border border-slate-200 rounded-md px-3 py-2 text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#F5A000] select-none"
               >
                 <option value="ALL">All Employment Types</option>
                 <option value="Full-Time">Full-Time</option>
                 <option value="Part-Time">Part-Time</option>
                 <option value="Contract">Contract</option>
                 <option value="Visiting">Visiting</option>
+                <option value="Unspecified">Not specified</option>
               </select>
 
               {/* Assigned Role */}
               <select
                 value={roleFilter}
                 onChange={(e) => setRoleFilter(e.target.value)}
-                className="text-xs font-medium bg-slate-50 border border-slate-200 rounded-md px-3 py-2 text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#F5A000]"
+                className="text-xs font-medium bg-slate-50 border border-slate-200 rounded-md px-3 py-2 text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#F5A000] select-none"
               >
                 <option value="ALL">All Access Roles</option>
                 {roles.map((r) => (
@@ -747,7 +727,7 @@ export default function StaffPage() {
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="text-xs font-medium bg-slate-50 border border-slate-200 rounded-md px-3 py-2 text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#F5A000]"
+                className="text-xs font-medium bg-slate-50 border border-slate-200 rounded-md px-3 py-2 text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#F5A000] select-none"
               >
                 <option value="ALL">All Status</option>
                 <option value="Active">Active Only</option>
@@ -758,26 +738,27 @@ export default function StaffPage() {
           </div>
 
           {/* Active filters pill display */}
-          {(searchQuery ||
-            deptFilter !== "ALL" ||
-            typeFilter !== "ALL" ||
-            statusFilter !== "ALL" ||
-            roleFilter !== "ALL") && (
-            <div className="flex items-center gap-2 pt-2 border-t border-slate-100 text-xs text-slate-600">
+          {hasAppliedFilters && (
+            <div className="flex flex-col gap-2 border-t border-slate-100 pt-3 text-xs text-slate-600 sm:flex-row sm:items-center sm:justify-between">
               <span className="font-semibold">Filtered results: {filteredStaff.length}</span>
-              <span className="text-slate-300">•</span>
-              <button
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
                 onClick={() => {
                   setSearchQuery("");
                   setDeptFilter("ALL");
                   setTypeFilter("ALL");
                   setStatusFilter("ALL");
                   setRoleFilter("ALL");
+                  setSummaryFilter("ALL");
+                  setDirectoryView((current) => current === "all" ? "active" : current);
                 }}
-                className="text-blue-600 hover:underline font-medium"
+                className="h-9 gap-2 self-start border-slate-300 bg-white px-3 font-medium text-slate-700 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-[#F5A000] sm:self-auto"
               >
+                <RotateCcw className="h-3.5 w-3.5" />
                 Reset All Filters
-              </button>
+              </Button>
             </div>
           )}
         </CardContent>
@@ -786,78 +767,83 @@ export default function StaffPage() {
       {/* Staff Master Directory Table */}
       <Card className="border-slate-200 shadow-sm bg-white overflow-hidden">
         <CardHeader className="p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <CardTitle className="text-base font-semibold text-slate-800 flex items-center gap-2">
-            <span>{directoryView === "active" ? "Staff Directory" : "Archived Staff Directory"}</span>
+          <CardTitle className="text-base font-semibold text-slate-800 flex items-center gap-2 select-none">
+            <span>{directoryView === "deactivated" ? "Deactivated Teachers Directory" : "Teachers Directory"}</span>
             <span className="text-xs font-normal text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
               {filteredStaff.length} personnel
             </span>
           </CardTitle>
 
           <div className="flex items-center gap-2">
-            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs" role="group" aria-label="Staff directory views">
               <button
                 type="button"
-                onClick={() => setDirectoryView("active")}
-                className={`px-3 py-1 font-medium rounded-md transition-all cursor-pointer ${
+                aria-pressed={directoryView === "active"}
+                onClick={() => { setDirectoryView("active"); setSummaryFilter("ALL"); }}
+                className={`px-3 py-1 font-medium rounded-md transition-all cursor-pointer select-none ${
                   directoryView === "active"
                     ? "bg-white text-slate-900 shadow-sm"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                Active Staff ({stats.total - stats.archived})
+                Active Teachers ({stats.active + staff.filter((item) => item.status === "On Leave").length})
               </button>
               <button
                 type="button"
-                onClick={() => setDirectoryView("archived")}
-                className={`px-3 py-1 font-medium rounded-md transition-all cursor-pointer ${
-                  directoryView === "archived"
+                aria-pressed={directoryView === "deactivated"}
+                onClick={() => { setDirectoryView("deactivated"); setSummaryFilter("ALL"); }}
+                className={`px-3 py-1 font-medium rounded-md transition-all cursor-pointer select-none ${
+                  directoryView === "deactivated"
                     ? "bg-slate-800 text-white shadow-sm"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
-                Archived Records ({stats.archived})
+                Deactivated Teachers ({stats.deactivated})
               </button>
             </div>
           </div>
         </CardHeader>
         <div className="overflow-x-auto">
-          <Table>
+          <Table className="min-w-[1565px] table-fixed">
             <TableHeader>
               <TableRow className="bg-slate-50/80">
-                <TableHead className="w-[120px]">Employee ID</TableHead>
-                <TableHead>Staff Member</TableHead>
-                <TableHead>Designation & Department</TableHead>
-                <TableHead>Type</TableHead>
-                <TableHead>Assigned Role</TableHead>
-                <TableHead>Contact Details</TableHead>
-                <TableHead>Joining Date</TableHead>
-                <TableHead className="text-center">Portal Access</TableHead>
-                <TableHead className="text-center">Status</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
+                <TableHead className="w-[112px]">Employee ID</TableHead>
+                <TableHead className="w-[210px]">Teacher</TableHead>
+                <TableHead className="w-[200px] whitespace-normal leading-4">Designation & Department</TableHead>
+                <TableHead className="w-[145px]">Employment Type</TableHead>
+                <TableHead className="w-[160px]">Assigned Role</TableHead>
+                <TableHead className="w-[210px]">Contact Details</TableHead>
+                <TableHead className="w-[112px]">Joining Date</TableHead>
+                <TableHead className="w-[150px] text-center">Portal Access</TableHead>
+                <TableHead className="w-[110px] text-center">Status</TableHead>
+                <TableHead className="w-[156px] text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {filteredStaff.length === 0 ? (
-                <TableEmpty colSpan={10} message="No staff records match your criteria." />
+                <TableEmpty colSpan={10} message={staffError ? "Teacher records could not be loaded." : "No teacher records match your criteria."} />
               ) : (
                 filteredStaff.map((st) => (
                   <TableRow key={st.id} className="hover:bg-slate-50/60 transition-colors">
                     {/* ID */}
-                    <TableCell className="font-mono text-xs font-semibold text-[#123B5A] whitespace-nowrap">
+                    <TableCell className="whitespace-nowrap px-3 py-3 font-mono text-xs font-semibold text-[#123B5A]">
                       {st.employeeId}
                     </TableCell>
 
                     {/* Name & Initials */}
-                    <TableCell>
+                    <TableCell className="px-3 py-3">
                       <div className="flex items-center gap-3">
-                        <div className="h-9 w-9 rounded-full bg-[#123B5A]/10 text-[#123B5A] font-bold text-xs flex items-center justify-center shrink-0 border border-slate-200">
+                        <div className="h-9 w-9 self-center rounded-full bg-[#123B5A]/10 text-[#123B5A] font-bold text-xs flex items-center justify-center shrink-0 border border-slate-200">
                           {st.firstName[0]}
                           {st.lastName[0]}
                         </div>
-                        <div>
+                        <div className="min-w-0">
                           <button
+                            type="button"
                             onClick={() => setViewingStaff(st)}
-                            className="font-medium text-slate-900 text-sm hover:text-blue-600 transition-colors text-left"
+                            title={st.fullName}
+                            aria-label={`View teacher profile for ${st.fullName}`}
+                            className="block max-w-[138px] appearance-none border-0 bg-transparent p-0 font-sans line-clamp-2 break-words text-left text-sm font-semibold leading-5 text-slate-900 no-underline hover:text-slate-950 hover:no-underline focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A] focus-visible:ring-offset-1"
                           >
                             {st.fullName}
                           </button>
@@ -871,20 +857,20 @@ export default function StaffPage() {
                     </TableCell>
 
                     {/* Designation & Dept */}
-                    <TableCell>
-                      <div className="text-xs font-medium text-slate-800">
+                    <TableCell className="px-3 py-3">
+                      <div className="max-w-[165px] truncate text-xs font-medium text-slate-800" title={st.designation}>
                         {st.designation}
                       </div>
                       <div className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
                         <Building className="h-3 w-3 text-slate-400" />
-                        <span className="truncate max-w-[170px]" title={st.departmentName}>
+                        <span className="max-w-[145px] truncate" title={st.departmentName}>
                           {st.departmentName}
                         </span>
                       </div>
                     </TableCell>
 
                     {/* Type */}
-                    <TableCell>
+                    <TableCell className="px-3 py-3">
                       <span
                         className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
                           st.employmentType === "Full-Time"
@@ -894,28 +880,28 @@ export default function StaffPage() {
                             : "bg-slate-100 text-slate-700 border border-slate-200"
                         }`}
                       >
-                        {st.employmentType}
+                        {st.employmentType === "Unspecified" ? "Not specified" : st.employmentType}
                       </span>
                     </TableCell>
 
                     {/* Assigned Role */}
-                    <TableCell>
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-slate-100 text-slate-800 border border-slate-200">
+                    <TableCell className="px-3 py-3">
+                      <span className="inline-flex max-w-full items-center gap-1 truncate rounded border border-slate-200 bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-800" title={st.assignedRoleName}>
                         <ShieldCheck className="h-3 w-3 text-[#123B5A]" />
-                        {st.assignedRoleName}
+                        <span className="truncate">{st.assignedRoleName}</span>
                       </span>
                     </TableCell>
 
                     {/* Contact */}
-                    <TableCell>
+                    <TableCell className="px-3 py-3">
                       <div className="space-y-0.5 text-xs">
                         <div className="flex items-center gap-1.5 text-slate-700">
                           <Phone className="h-3 w-3 text-slate-400" />
-                          <span>{st.phone}</span>
+                          <span className="whitespace-nowrap" title={st.phone}>{st.phone || "—"}</span>
                         </div>
                         <div className="flex items-center gap-1.5 text-slate-500">
                           <Mail className="h-3 w-3 text-slate-400" />
-                          <span className="truncate max-w-[160px]" title={st.email}>
+                          <span className="max-w-[155px] truncate" title={st.email}>
                             {st.email}
                           </span>
                         </div>
@@ -923,7 +909,7 @@ export default function StaffPage() {
                     </TableCell>
 
                     {/* Joining Date */}
-                    <TableCell className="text-xs text-slate-600">
+                    <TableCell className="whitespace-nowrap px-3 py-3 text-xs text-slate-600">
                       {new Date(st.joiningDate).toLocaleDateString("en-IN", {
                         day: "numeric",
                         month: "short",
@@ -932,12 +918,12 @@ export default function StaffPage() {
                     </TableCell>
 
                     {/* Portal Access */}
-                    <TableCell className="text-center">
+                    <TableCell className="px-3 py-3 text-center">
                       {getStaffPortalBadge(st)}
                     </TableCell>
 
                     {/* Status */}
-                    <TableCell className="text-center">
+                    <TableCell className="px-3 py-3 text-center">
                       <Badge
                         variant={
                           st.status === "Active"
@@ -952,13 +938,14 @@ export default function StaffPage() {
                     </TableCell>
 
                     {/* Actions */}
-                    <TableCell className="text-right whitespace-nowrap">
-                      <div className="flex items-center justify-end gap-1 whitespace-nowrap">
+                    <TableCell className="whitespace-nowrap px-3 py-3 text-right">
+                      <div className="flex items-center justify-end gap-0.5 whitespace-nowrap">
                         <Button
                           variant="ghost"
                           size="sm"
                           onClick={() => handleOpenCredentialModal(st)}
                           title="Manage Portal Credentials & Access"
+                          aria-label={`Manage portal access for ${st.fullName}`}
                           className="h-8 w-8 p-0 text-amber-500 hover:text-amber-600 hover:bg-amber-50"
                         >
                           <KeyRound className="h-4 w-4" />
@@ -972,6 +959,7 @@ export default function StaffPage() {
                             setIsEmailModalOpen(true);
                           }}
                           title="Send Direct Email / Onboarding Invitation"
+                          aria-label={`Send email to ${st.fullName}`}
                           className="h-8 w-8 p-0 text-[#123B5A] hover:bg-[#EFF6FF]"
                         >
                           <Mail className="h-4 w-4" />
@@ -982,6 +970,7 @@ export default function StaffPage() {
                           size="sm"
                           onClick={() => setViewingStaff(st)}
                           title="View Full Profile"
+                          aria-label={`View ${st.fullName}`}
                           className="h-8 w-8 p-0 text-slate-600 hover:text-blue-600"
                         >
                           <Eye className="h-4 w-4" />
@@ -992,49 +981,37 @@ export default function StaffPage() {
                           size="sm"
                           onClick={() => openEditModal(st)}
                           title="Edit Details"
+                          aria-label={`Edit ${st.fullName}`}
                           className="h-8 w-8 p-0 text-slate-600 hover:text-slate-900"
                         >
                           <Edit2 className="h-4 w-4" />
                         </Button>
 
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => handleToggleStatus(st)}
-                          title={st.status === "Active" ? "Deactivate / Set Inactive" : "Set Active"}
-                          className={`h-8 w-8 p-0 ${
-                            st.status === "Active"
-                              ? "text-rose-600 hover:text-rose-700 hover:bg-rose-50"
-                              : "text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50"
-                          }`}
-                        >
-                          {st.status === "Active" ? (
-                            <UserX className="h-4 w-4" />
-                          ) : (
-                            <UserCheck className="h-4 w-4" />
-                          )}
-                        </Button>
-
-                        {st.status !== "Archived" ? (
+                        {st.status === "Active" || st.status === "On Leave" ? (
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => handleOpenArchiveModal(st)}
-                            title="Archive Teacher / Staff (Preserve Records)"
-                            className="h-8 w-8 p-0 text-slate-400 hover:text-red-600 hover:bg-red-50"
+                            onClick={() => requestStaffActivationChange(st)}
+                            title={`Deactivate ${st.fullName}`}
+                            aria-label={`Deactivate ${st.fullName}`}
+                            className="h-8 w-8 p-0 text-rose-600 hover:bg-rose-50 hover:text-rose-700"
                           >
-                            <Archive className="h-4 w-4" />
+                            <UserX className="h-4 w-4" />
+                          </Button>
+                        ) : st.status === "Inactive" ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => requestStaffActivationChange(st)}
+                            title={`Activate ${st.fullName}`}
+                            aria-label={`Activate ${st.fullName}`}
+                            disabled={isSavingActivation}
+                            className="h-8 w-8 p-0 text-emerald-600 hover:bg-emerald-50 hover:text-emerald-700"
+                          >
+                            <UserCheck className="h-4 w-4" />
                           </Button>
                         ) : (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => handleConfirmRestore(st)}
-                            title="Restore Teacher / Staff Record"
-                            className="h-8 w-8 p-0 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50"
-                          >
-                            <RotateCcw className="h-4 w-4" />
-                          </Button>
+                          <span className="px-2 text-xs font-medium text-slate-500">Archived</span>
                         )}
                       </div>
                     </TableCell>
@@ -1047,12 +1024,12 @@ export default function StaffPage() {
       </Card>
 
       {/* =========================================================================
-          MODAL 1: ADD / EDIT STAFF MEMBER
+          MODAL 1: ADD / EDIT TEACHER
       ========================================================================= */}
       <Modal
         isOpen={isFormModalOpen}
         onClose={() => setIsFormModalOpen(false)}
-        title={editingStaff ? `Edit Staff Member (${editingStaff.employeeId})` : "Add Staff Member"}
+        title={editingStaff ? `Edit Teacher (${editingStaff.employeeId})` : "Add Teacher"}
         maxWidth="lg"
       >
         <form onSubmit={handleSaveStaff} className="space-y-4">
@@ -1227,6 +1204,7 @@ export default function StaffPage() {
                 <option value="Part-Time">Part-Time</option>
                 <option value="Contract">Contract</option>
                 <option value="Visiting">Visiting</option>
+                <option value="Unspecified">Not specified</option>
               </select>
             </div>
 
@@ -1324,20 +1302,20 @@ export default function StaffPage() {
               type="submit"
               className="bg-[#F5A000] hover:bg-[#F5A000]/90 text-white"
             >
-              {editingStaff ? "Save Changes" : "Register Staff Member"}
+              {editingStaff ? "Save Changes" : "Register Teacher"}
             </Button>
           </div>
         </form>
       </Modal>
 
       {/* =========================================================================
-          MODAL 2: 360-DEGREE STAFF PROFILE VIEW
+          MODAL 2: TEACHER PROFILE VIEW
       ========================================================================= */}
       {viewingStaff && (
         <Modal
           isOpen={true}
           onClose={() => setViewingStaff(null)}
-          title={`Staff Profile: ${viewingStaff.fullName}`}
+          title={`Teacher Profile: ${viewingStaff.fullName}`}
           maxWidth="lg"
         >
           <div className="space-y-6">
@@ -1591,7 +1569,7 @@ export default function StaffPage() {
                 className="gap-1.5"
               >
                 <Edit2 className="h-3.5 w-3.5" />
-                Edit Staff Details
+                Edit Teacher Details
               </Button>
 
               <Button
@@ -1654,104 +1632,33 @@ export default function StaffPage() {
       />
 
       {/* ================================================================= */}
-      {/* TEACHER / STAFF ARCHIVE CONFIRMATION MODAL                        */}
-      {/* ================================================================= */}
-      {archivingStaff && (
+      {staffPendingDeactivation && (
         <Modal
-          isOpen={isArchiveModalOpen}
-          onClose={() => {
-            if (!isArchivingSubmitting) {
-              setIsArchiveModalOpen(false);
-              setArchivingStaff(null);
-              setArchivingDependencies(null);
-            }
-          }}
-          title={`Archive Staff Member: ${archivingStaff.fullName}`}
-          description="Soft-archive teacher profile and safely revoke login access."
+          isOpen={true}
+          onClose={() => { if (!isSavingActivation) setStaffPendingDeactivation(null); }}
+          title="Deactivate teacher?"
+          description="This disables the teacher account while preserving the employee record and its history."
           maxWidth="md"
           footer={
-            <div className="flex items-center justify-end gap-2 w-full">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setIsArchiveModalOpen(false);
-                  setArchivingStaff(null);
-                  setArchivingDependencies(null);
-                }}
-                disabled={isArchivingSubmitting}
-              >
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setStaffPendingDeactivation(null)} disabled={isSavingActivation}>
                 Cancel
               </Button>
               <Button
-                variant="primary"
-                size="sm"
-                className="bg-red-600 hover:bg-red-700 text-white"
-                onClick={() => handleConfirmArchive(archivingDependencies?.hasActiveAssignments || false)}
-                disabled={isArchivingSubmitting || isLoadingDependencies}
+                type="button"
+                className="bg-rose-600 text-white hover:bg-rose-700"
+                onClick={() => void saveStaffActivation(staffPendingDeactivation, false)}
+                disabled={isSavingActivation}
               >
-                {isArchivingSubmitting
-                  ? "Archiving..."
-                  : archivingDependencies?.hasActiveAssignments
-                  ? "Reassign & Confirm Archive"
-                  : "Confirm Archive"}
+                {isSavingActivation ? "Deactivating..." : "Confirm Deactivation"}
               </Button>
             </div>
           }
         >
-          <div className="space-y-4 text-sm text-slate-700">
-            <div className="bg-slate-50 p-3 rounded-lg border border-slate-200 space-y-1 text-xs">
-              <div><span className="font-semibold text-slate-900">Name:</span> {archivingStaff.fullName}</div>
-              <div><span className="font-semibold text-slate-900">Employee ID:</span> {archivingStaff.employeeId}</div>
-              <div><span className="font-semibold text-slate-900">Designation:</span> {archivingStaff.designation}</div>
-              <div><span className="font-semibold text-slate-900">Department:</span> {archivingStaff.departmentName}</div>
-              <div><span className="font-semibold text-slate-900">Email:</span> {archivingStaff.email}</div>
-            </div>
-
-            <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 text-xs space-y-1">
-              <div className="font-semibold flex items-center gap-1.5 text-amber-800">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                Archival Impact & Security Safeguards:
-              </div>
-              <ul className="list-disc list-inside space-y-0.5 text-amber-800">
-                <li>Teacher login and portal access will be deactivated immediately.</li>
-                <li>All historical attendance logs, grading, and timetable history will be permanently preserved.</li>
-                <li>Teacher will be moved to the Archived Records view.</li>
-              </ul>
-            </div>
-
-            {isLoadingDependencies ? (
-              <div className="text-xs text-slate-500 italic py-2 text-center">
-                Checking active timetable allocations & teaching dependencies...
-              </div>
-            ) : archivingDependencies?.hasActiveAssignments ? (
-              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-red-900 text-xs space-y-2">
-                <div className="font-semibold text-red-800 flex items-center gap-1.5">
-                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
-                  Active Teaching Assignments Detected ({archivingDependencies.activeSlots.length}):
-                </div>
-                <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
-                  {archivingDependencies.activeSlots.map((slot: any) => (
-                    <div key={slot.id} className="bg-white p-1.5 rounded border border-red-100 flex justify-between items-center text-[11px]">
-                      <div>
-                        <span className="font-bold text-slate-800">{slot.subjectName}</span> ({slot.courseName} - Sec {slot.section})
-                      </div>
-                      <div className="text-slate-500 font-mono">
-                        {slot.dayOfWeek} {slot.startTime}-{slot.endTime} {slot.roomNumber ? `(${slot.roomNumber})` : ""}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                <p className="text-[11px] text-red-700">
-                  Completing archival will require resolving or reassigning these active periods.
-                </p>
-              </div>
-            ) : (
-              <div className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 p-2 rounded flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                No active timetable assignments detected. Safe to archive immediately.
-              </div>
-            )}
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+            <p><span className="font-semibold text-slate-900">Teacher:</span> {staffPendingDeactivation.fullName}</p>
+            <p><span className="font-semibold text-slate-900">Employee ID:</span> {staffPendingDeactivation.employeeId}</p>
+            <p><span className="font-semibold text-slate-900">Designation:</span> {staffPendingDeactivation.designation}</p>
           </div>
         </Modal>
       )}

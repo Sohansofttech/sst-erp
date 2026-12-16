@@ -292,7 +292,7 @@ export async function GET(req: NextRequest) {
         }),
         getDailyFeeCollectionSummary(
           institutionId,
-          req.nextUrl.searchParams.get("date") || undefined,
+          req.nextUrl.searchParams.get("date") || startDateStr || undefined,
           targetDivisionId
         ),
       ]);

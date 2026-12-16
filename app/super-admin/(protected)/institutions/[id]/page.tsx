@@ -15,17 +15,19 @@ import {
   openInstitutionSupportPortal,
 } from "../actions";
 import { getInstitutionPortalUrl } from "@/lib/super-admin/institution-portal";
-import { CopyPortalUrlButton } from "@/components/super-admin/copy-portal-url";
 import { ProvisionAdminForm } from "@/components/super-admin/provision-admin-form";
 import { EditInstitutionForm } from "@/components/super-admin/edit-institution-form";
 import { DestructiveActionDialog } from "@/components/super-admin/destructive-action-dialog";
 import { connection } from "next/server";
 import { describeInstitutionType } from "@/lib/institution-type-config";
+import { randomUUID } from "node:crypto";
+import { scheduleSuperAdminPageTiming, startSuperAdminTimer } from "@/lib/super-admin/performance";
 
 export const instant = false;
 
 export default async function InstitutionDetailsPage({ params }: { params: Promise<{ id: string }> }) {
   await connection();
+  scheduleSuperAdminPageTiming(randomUUID(), "institution_detail", startSuperAdminTimer());
   await requireSuperAdmin();
   const { id } = await params;
   const institution = await prisma.platformInstitution.findUnique({ where: { id }, include: {
@@ -88,7 +90,71 @@ export default async function InstitutionDetailsPage({ params }: { params: Promi
     slug: institution.slug,
     type: institution.type,
   });
-  return <div className="sa-module-page"><Link href="/super-admin/institutions" className="sa-small-link">← Institution Management</Link><div className="sa-page-intro"><div><h2>{institution.name}</h2><p>{institution.code ?? institution.slug} · {describeInstitutionType(institution.type)}{institution.category ? ` · ${institution.category}` : ""} · registered {institution.createdAt.toLocaleDateString("en-IN")}</p></div><span className={`sa-status-badge sa-status-${institution.status.toLowerCase()}`}>{institution.status}</span></div>
+  return <div className="sa-module-page sa-institution-details-page">
+    <Link href="/super-admin/institutions" className="sa-small-link">Back to institutions</Link>
+    <header className="sa-card sa-institution-hero">
+      <div className="sa-institution-hero-copy">
+        <p className="sa-institution-eyebrow">Institution overview</p>
+        <div className="sa-institution-title-row">
+          <h2>{institution.name}</h2>
+          <span className={`sa-status-badge sa-status-${institution.status.toLowerCase()}`}>{institution.status}</span>
+        </div>
+        {institution.category && <p className="sa-institution-category">{institution.category}</p>}
+        <div className="sa-institution-meta">
+          <span><strong>Institution code</strong>{institution.code ?? "Not configured"}</span>
+          <span><strong>Type</strong>{describeInstitutionType(institution.type)}</span>
+          <span><strong>Registered</strong>{institution.createdAt.toLocaleDateString("en-IN")}</span>
+        </div>
+      </div>
+      <div className="sa-institution-hero-actions">
+        {isPrimary && <span className="sa-institution-default-badge" role="status">Default Portal Institution</span>}
+        {!institution.archivedAt && (
+          <>
+            {!isPrimary && (
+              <form action={setPrimaryInstitution}>
+                <input type="hidden" name="id" value={id} />
+                <button type="submit" className="sa-button sa-button-secondary">Set as Default Portal</button>
+              </form>
+            )}
+            <form action={openInstitutionSupportPortal}>
+              <input type="hidden" name="institutionId" value={institution.id} />
+              <button type="submit" className="sa-button sa-button-primary">Open Institution Portal</button>
+            </form>
+            <div className="sa-institution-lifecycle-actions">
+              <DestructiveActionDialog
+                action={updateInstitutionStatus}
+                buttonText={institution.status === "ACTIVE" ? "Suspend Institution" : "Activate Institution"}
+                buttonClass={`sa-button ${institution.status === "ACTIVE" ? "sa-button-warning" : "sa-button-secondary"}`}
+                dialogTitle={institution.status === "ACTIVE" ? "Suspend Institution" : "Activate Institution"}
+                dialogDescription={
+                  institution.status === "ACTIVE"
+                    ? `Are you sure you want to suspend "${institution.name}"? Users belonging to this institution will immediately lose access to their portals until it is reactivated.`
+                    : `Are you sure you want to reactivate "${institution.name}"? This will restore portal access for users in this institution.`
+                }
+                confirmButtonText={institution.status === "ACTIVE" ? "Suspend Institution" : "Activate Institution"}
+                isDestructive={institution.status === "ACTIVE"}
+              >
+                <input type="hidden" name="id" value={id} />
+                <input type="hidden" name="status" value={institution.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE"} />
+              </DestructiveActionDialog>
+              <DestructiveActionDialog
+                action={archiveInstitution}
+                buttonText="Archive Institution"
+                buttonClass="sa-button sa-button-danger"
+                dialogTitle="Archive Institution"
+                dialogDescription={`Archiving "${institution.name}" is a critical operation. It will permanently disable portal access, suspend all subscriptions, and mark this tenant as archived.`}
+                confirmButtonText="Archive Institution"
+                confirmInputMatch={institution.name}
+                confirmInputLabel={`Type the institution name "${institution.name}" to confirm archival:`}
+                isDestructive={true}
+              >
+                <input type="hidden" name="id" value={id} />
+              </DestructiveActionDialog>
+            </div>
+          </>
+        )}
+      </div>
+    </header>
     {institution.archivedAt && <p className="sa-form-message sa-warning-box">Archived on {institution.archivedAt.toLocaleDateString("en-IN")}.</p>}
     {secondaryWarnings.length > 0 && (
       <div className="sa-form-message sa-warning-box" role="alert">
@@ -96,72 +162,56 @@ export default async function InstitutionDetailsPage({ params }: { params: Promi
         <div>{secondaryWarnings.join(" ")}</div>
       </div>
     )}
-    {!institution.archivedAt && (
-      <div className="sa-action-row">
-        <form action={setPrimaryInstitution}>
-          <input type="hidden" name="id" value={id} />
-          <button
-            type="submit"
-            className={`sa-button ${isPrimary ? "sa-button-secondary" : "sa-button-primary"}`}
-            disabled={isPrimary}
-          >
-            {isPrimary ? "★ Default Portal Institution" : "Set as Default Portal Institution"}
-          </button>
-        </form>
-        <form action={openInstitutionSupportPortal}>
-          <input type="hidden" name="institutionId" value={institution.id} />
-          <button type="submit" className="sa-button sa-button-secondary">Open Institution Portal</button>
-        </form>
-        <DestructiveActionDialog
-          action={updateInstitutionStatus}
-          buttonText={institution.status === "ACTIVE" ? "Suspend institution" : "Activate institution"}
-          buttonClass="sa-button sa-button-secondary"
-          dialogTitle={institution.status === "ACTIVE" ? "Suspend Institution" : "Activate Institution"}
-          dialogDescription={
-            institution.status === "ACTIVE"
-              ? `Are you sure you want to suspend "${institution.name}"? Users belonging to this institution will immediately lose access to their portals until it is reactivated.`
-              : `Are you sure you want to reactivate "${institution.name}"? This will restore portal access for users in this institution.`
-          }
-          confirmButtonText={institution.status === "ACTIVE" ? "Suspend Institution" : "Activate Institution"}
-          isDestructive={institution.status === "ACTIVE"}
-        >
-          <input type="hidden" name="id" value={id} />
-          <input type="hidden" name="status" value={institution.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE"} />
-        </DestructiveActionDialog>
-        <DestructiveActionDialog
-          action={archiveInstitution}
-          buttonText="Archive institution"
-          buttonClass="sa-button sa-button-danger"
-          dialogTitle="Archive Institution"
-          dialogDescription={`Archiving "${institution.name}" is a critical operation. It will permanently disable portal access, suspend all subscriptions, and mark this tenant as archived.`}
-          confirmButtonText="Archive Institution"
-          confirmInputMatch={institution.name}
-          confirmInputLabel={`Type the institution name "${institution.name}" to confirm archival:`}
-          isDestructive={true}
-        >
-          <input type="hidden" name="id" value={id} />
-        </DestructiveActionDialog>
+    <section className="sa-card sa-institution-portal-card" aria-labelledby="institution-portal-access-title">
+      <div className="sa-institution-card-heading">
+        <div>
+          <h3 id="institution-portal-access-title">Institution Portal Access</h3>
+          <p>Portal address and domain configuration for this institution.</p>
+        </div>
       </div>
-    )}
-    <section className="sa-card sa-module-panel" style={{ marginTop: "1rem" }}>
-      <h3 className="sa-section-title" style={{ marginTop: 0 }}>Institution Portal Access</h3>
-      <div className="sa-module-grid">
-        <div><strong>Institution name</strong><p>{institution.name}</p></div>
-        <div><strong>Institution code</strong><p>{institution.code ?? "Not configured"}</p></div>
-        <div><strong>Institution type</strong><p>{describeInstitutionType(institution.type)}</p></div>
-        <div><strong>Domain/subdomain status</strong><p>{institution.domains.length ? institution.domains.map((domain) => `${domain.domain} — ${domain.status}`).join(", ") : "No domain configured"}</p></div>
-      </div>
-      <p className="sa-muted-copy" style={{ wordBreak: "break-all" }}>Current portal URL: {portalUrl}</p>
-      <div className="sa-action-row">
-        <form action={openInstitutionSupportPortal}>
-          <input type="hidden" name="institutionId" value={institution.id} />
-          <button type="submit" className="sa-button sa-button-primary">Open Institution Portal</button>
-        </form>
-        <CopyPortalUrlButton url={portalUrl} />
-        <Link className="sa-button sa-button-secondary" href="/super-admin/domains">Manage Domain</Link>
+      <div className="sa-institution-portal-layout">
+        <dl className="sa-institution-portal-details">
+          <div><dt>Institution name</dt><dd>{institution.name}</dd></div>
+          <div><dt>Institution code</dt><dd>{institution.code ?? "Not configured"}</dd></div>
+          <div><dt>Institution type</dt><dd>{describeInstitutionType(institution.type)}</dd></div>
+          <div className="sa-institution-domain-detail">
+            <dt>Domain / subdomain status</dt>
+            <dd>
+              {institution.domains.length
+                ? institution.domains.map((domain) => (
+                  <span className="sa-institution-domain-status" key={domain.id}>
+                    <strong>{domain.domain}</strong>
+                    <span>{domain.status}</span>
+                  </span>
+                ))
+                : <span className="sa-muted-copy">No domain configured</span>}
+            </dd>
+          </div>
+        </dl>
+        <div className="sa-institution-portal-actions">
+          <div className="sa-institution-portal-url">
+            <span>Current portal URL</span>
+            <code>{portalUrl}</code>
+          </div>
+          <div className="sa-institution-portal-buttons">
+            <form action={openInstitutionSupportPortal}>
+              <input type="hidden" name="institutionId" value={institution.id} />
+              <button type="submit" className="sa-button sa-button-primary">Open Institution Portal</button>
+            </form>
+            <Link className="sa-button sa-button-secondary" href="/super-admin/domains">Manage Domain</Link>
+          </div>
+        </div>
       </div>
     </section>
-    <h3 className="sa-section-title">Institution details</h3><EditInstitutionForm institution={editableInstitution} />
+    <section className="sa-institution-edit-section" aria-labelledby="institution-details-title">
+      <div className="sa-institution-card-heading">
+        <div>
+          <h3 id="institution-details-title">Institution details</h3>
+          <p>Update institution identity, contact details, address and configuration.</p>
+        </div>
+      </div>
+      <EditInstitutionForm institution={editableInstitution} />
+    </section>
     <div className="sa-module-grid">
       <section className="sa-card sa-module-panel" style={{ gridColumn: "1 / -1" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>

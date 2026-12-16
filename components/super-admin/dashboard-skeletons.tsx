@@ -19,7 +19,7 @@ export function SuperAdminDashboardSkeleton() {
 
       <section className="sa-stats sa-dashboard-stats" aria-label="Loading KPI cards">
         {Array.from({ length: 6 }, (_, index) => (
-          <SuperAdminKpiSkeleton key={index} />
+          <SuperAdminKpiSkeleton key={index} iconPosition="left" />
         ))}
       </section>
 

@@ -26,6 +26,10 @@ interface HeaderProps {
   onMenuToggle: () => void;
 }
 
+export function getStudentSettingsHref(portalType: HeaderProps["portalType"]): string | null {
+  return portalType === "STUDENT" ? "/student/settings" : null;
+}
+
 export const Header: React.FC<HeaderProps> = ({
   portalType,
   userFullName = "User",
@@ -65,6 +69,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   const effectiveAvatarUrl =
     avatarOverride !== undefined ? avatarOverride : userAvatarUrl;
+  const studentSettingsHref = getStudentSettingsHref(portalType);
 
   const handleLogout = async () => {
     try {
@@ -166,25 +171,31 @@ export const Header: React.FC<HeaderProps> = ({
             aria-expanded={isProfileMenuOpen}
             aria-label="User Profile Menu"
           >
-            <div className="w-8 h-8 rounded-full overflow-hidden bg-[var(--portal-sidebar-bg,#123B5A)] text-[var(--portal-sidebar-text,#FFFFFF)] flex items-center justify-center font-bold text-xs shadow-xs shrink-0">
-              {effectiveAvatarUrl ? (
-                <img
-                  src={effectiveAvatarUrl}
-                  alt={userFullName}
-                  className="w-full h-full object-cover"
-                />
-              ) : (
-                userFullName
-                  .split(" ")
-                  .map((n) => n[0])
-                  .join("")
-                  .substring(0, 2)
-                  .toUpperCase()
-              )}
-            </div>
+            {portalType !== "STUDENT" && (
+              <div className="w-8 h-8 rounded-full overflow-hidden bg-[var(--portal-sidebar-bg,#123B5A)] text-[var(--portal-sidebar-text,#FFFFFF)] flex items-center justify-center font-bold text-xs shadow-xs shrink-0">
+                {effectiveAvatarUrl ? (
+                  <img
+                    src={effectiveAvatarUrl}
+                    alt={userFullName}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  userFullName
+                    .split(" ")
+                    .map((n) => n[0])
+                    .join("")
+                    .substring(0, 2)
+                    .toUpperCase()
+                )}
+              </div>
+            )}
             <div className="hidden md:block text-left">
               <p className="text-xs font-semibold text-[var(--portal-primary-text,#1E293B)] leading-tight">
-                Hi, <span className="text-[#0EA5E9] font-bold">{userFullName}</span>
+                {portalType === "STUDENT" ? (
+                  <span className="text-[#0EA5E9] font-bold">{userFullName}</span>
+                ) : (
+                  <>Hi, <span className="text-[#0EA5E9] font-bold">{userFullName}</span></>
+                )}
               </p>
               <p
                 className="text-[11px] text-[var(--portal-secondary-text,#64748B)] truncate max-w-[160px]"
@@ -214,9 +225,9 @@ export const Header: React.FC<HeaderProps> = ({
                 <User className="w-3.5 h-3.5 text-[#38BDF8]" />
                 <span>My Profile</span>
               </Link>
-              {portalType === "STUDENT" && (
+              {studentSettingsHref && (
                 <Link
-                  href="/student/settings"
+                  href={studentSettingsHref}
                   role="menuitem"
                   onClick={() => setIsProfileMenuOpen(false)}
                   className="flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-white/10 hover:text-white transition-colors"

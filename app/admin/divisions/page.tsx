@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from "react";
 import { useDivision } from "@/lib/division-store";
-import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -73,6 +73,8 @@ export interface DivisionRecord {
   };
 }
 
+type DivisionSummaryFilter = "all" | "active" | "default" | "types";
+
 const TYPE_CONFIG: Record<DivisionType, { label: string; icon: React.ComponentType<{ className?: string }>; color: string }> = {
   MONTESSORI: { label: "Montessori / Early", icon: Sparkles, color: "bg-purple-100 text-purple-800 border-purple-200" },
   SCHOOL: { label: "K-10 School", icon: School, color: "bg-blue-100 text-blue-800 border-blue-200" },
@@ -84,6 +86,7 @@ const TYPE_CONFIG: Record<DivisionType, { label: string; icon: React.ComponentTy
 export default function DivisionsManagementPage() {
   const { refreshDivisions } = useDivision();
   const [divisions, setDivisions] = useState<DivisionRecord[]>([]);
+  const [summaryFilter, setSummaryFilter] = useState<DivisionSummaryFilter>("all");
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -134,6 +137,35 @@ export default function DivisionsManagementPage() {
   useEffect(() => {
     fetchDivisions();
   }, [fetchDivisions]);
+
+  const activeDivisionCount = divisions.filter((division) => division.status === "ACTIVE").length;
+  const defaultDivision = divisions.find((division) => division.isDefault);
+  const divisionTypes = Array.from(new Set(divisions.map((division) => division.type))).sort((a, b) => {
+    const labelA = TYPE_CONFIG[a]?.label || a;
+    const labelB = TYPE_CONFIG[b]?.label || b;
+    return labelA.localeCompare(labelB);
+  });
+  const visibleDivisions = (() => {
+    switch (summaryFilter) {
+      case "active":
+        return divisions.filter((division) => division.status === "ACTIVE");
+      case "default":
+        return divisions.filter((division) => division.isDefault);
+      case "types":
+        return divisionTypes.flatMap((divisionType) =>
+          divisions.filter((division) => division.type === divisionType),
+        );
+      default:
+        return divisions;
+    }
+  })();
+
+  const summaryFilterLabel = {
+    all: "all divisions",
+    active: "active divisions",
+    default: "the default division",
+    types: "divisions grouped by type",
+  }[summaryFilter];
 
   const handleOpenCreateModal = () => {
     setEditingDivision(null);
@@ -363,96 +395,114 @@ export default function DivisionsManagementPage() {
       )}
 
       {/* Overview Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="bg-white border-gray-200 shadow-sm">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-gray-500">Total Divisions</p>
-              <p className="text-2xl font-bold text-gray-900">{divisions.length}</p>
-            </div>
-            <div className="h-10 w-10 rounded-lg bg-indigo-50 flex items-center justify-center text-indigo-600">
-              <Layers className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="bg-white border-gray-200 shadow-sm">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-gray-500">Active Divisions</p>
-              <p className="text-2xl font-bold text-green-600">
-                {divisions.filter((d) => d.status === "ACTIVE").length}
-              </p>
-            </div>
-            <div className="h-10 w-10 rounded-lg bg-green-50 flex items-center justify-center text-green-600">
-              <ShieldCheck className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="bg-white border-gray-200 shadow-sm">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-gray-500">Default Division</p>
-              <p className="text-sm font-semibold text-gray-900 truncate max-w-[140px]">
-                {divisions.find((d) => d.isDefault)?.name || "None"}
-              </p>
-            </div>
-            <div className="h-10 w-10 rounded-lg bg-amber-50 flex items-center justify-center text-amber-600">
-              <Star className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="bg-white border-gray-200 shadow-sm">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-medium text-gray-500">Division Types</p>
-              <p className="text-2xl font-bold text-purple-600">
-                {new Set(divisions.map((d) => d.type)).size}
-              </p>
-            </div>
-            <div className="h-10 w-10 rounded-lg bg-purple-50 flex items-center justify-center text-purple-600">
-              <Sparkles className="h-5 w-5" />
-            </div>
-          </CardContent>
-        </Card>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 lg:gap-4">
+        <InteractiveSummaryCard
+          label="Total Divisions"
+          value={divisions.length}
+          icon={<Layers className="h-5 w-5" />}
+          accent="indigo"
+          selected={summaryFilter === "all"}
+          preventTextSelection
+          onClick={() => setSummaryFilter("all")}
+          ariaLabel={`Show all divisions (${divisions.length})`}
+          disabled={isLoading}
+        />
+        <InteractiveSummaryCard
+          label="Active Divisions"
+          value={activeDivisionCount}
+          icon={<ShieldCheck className="h-5 w-5" />}
+          accent="green"
+          selected={summaryFilter === "active"}
+          preventTextSelection
+          onClick={() => setSummaryFilter("active")}
+          ariaLabel={`Show active divisions (${activeDivisionCount})`}
+          disabled={isLoading}
+        />
+        <InteractiveSummaryCard
+          label="Default Division"
+          value={defaultDivision?.name || "None"}
+          icon={<Star className="h-5 w-5" />}
+          accent="amber"
+          selected={summaryFilter === "default"}
+          preventTextSelection
+          onClick={() => setSummaryFilter("default")}
+          ariaLabel={defaultDivision ? `Show default division: ${defaultDivision.name}` : "Show default division; none configured"}
+          disabled={isLoading}
+        />
+        <InteractiveSummaryCard
+          label="Division Types"
+          value={divisionTypes.length}
+          icon={<Sparkles className="h-5 w-5" />}
+          accent="purple"
+          selected={summaryFilter === "types"}
+          preventTextSelection
+          onClick={() => setSummaryFilter("types")}
+          ariaLabel={`Show divisions grouped by type (${divisionTypes.length} types)`}
+          disabled={isLoading}
+        />
       </div>
 
       {/* Main Divisions Table */}
-      <Card className="bg-white border-gray-200 shadow-sm">
-        <CardHeader className="p-4 border-b border-gray-100 flex flex-row items-center justify-between">
-          <CardTitle className="text-base font-semibold text-gray-900">
-            Registered Divisions ({divisions.length})
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="p-0 overflow-x-auto">
-          {isLoading ? (
-            <div className="p-8 text-center flex flex-col items-center justify-center text-gray-500">
-              <Loader2 className="h-8 w-8 animate-spin text-indigo-600 mb-2" />
-              <p className="text-sm">Loading divisions...</p>
+      <section className="space-y-3">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <h2 className="text-base font-semibold text-slate-900">
+            Registered Divisions ({visibleDivisions.length})
+          </h2>
+          {summaryFilter !== "all" && (
+            <div className="flex items-center gap-3 text-xs leading-5 text-slate-500" aria-live="polite">
+              <span>Showing {summaryFilterLabel}</span>
+              <Button
+                variant="outline"
+                size="sm"
+                type="button"
+                onClick={() => setSummaryFilter("all")}
+                className="rounded-md border-slate-300 bg-white px-3 font-medium text-[#123B5A] hover:border-slate-400 hover:bg-slate-50 hover:text-[#0D2B42] active:bg-slate-100 focus-visible:ring-2 focus-visible:ring-[#123B5A] focus-visible:ring-offset-2"
+              >
+                Show all
+              </Button>
             </div>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow className="bg-gray-50">
-                  <TableHead className="w-[40px]"></TableHead>
+          )}
+        </div>
+        {isLoading ? (
+          <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-white p-8 text-center text-slate-500 shadow-sm">
+            <Loader2 className="mb-2 h-8 w-8 animate-spin text-indigo-600" />
+            <p className="text-sm">Loading divisions...</p>
+          </div>
+        ) : (
+          <Table className="min-w-[1280px] table-fixed">
+            <colgroup>
+              <col style={{ width: "280px" }} />
+              <col style={{ width: "150px" }} />
+              <col style={{ width: "170px" }} />
+              <col style={{ width: "120px" }} />
+              <col style={{ width: "260px" }} />
+              <col style={{ width: "300px" }} />
+            </colgroup>
+            <TableHeader className="bg-slate-50">
+              <TableRow className="hover:bg-slate-50">
                   <TableHead>Division Name & Details</TableHead>
                   <TableHead>Code & Slug</TableHead>
                   <TableHead>Type</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead>Linked Records</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
+                  <TableHead className="whitespace-nowrap pr-4 text-right">Actions</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
                 {divisions.length === 0 ? (
                   <TableEmpty
-                    colSpan={7}
+                    colSpan={6}
                     message="No divisions configured. Create your first educational division (e.g. School, College, or Academy) to get started."
                   />
+                ) : visibleDivisions.length === 0 ? (
+                  <TableEmpty
+                    colSpan={6}
+                    message={summaryFilter === "default"
+                      ? "No default division is configured. Set a division as default to see it here."
+                      : "No active divisions are available to display."}
+                  />
                 ) : (
-                  divisions.map((div) => {
+                  visibleDivisions.map((div, index) => {
                     const typeInfo = TYPE_CONFIG[div.type] || {
                       label: div.type,
                       icon: Building2,
@@ -460,57 +510,70 @@ export default function DivisionsManagementPage() {
                     };
                     const IconComp = typeInfo.icon;
                     const branding = div.academicSettings || {};
+                    const startsTypeGroup = summaryFilter === "types" && (
+                      index === 0 || visibleDivisions[index - 1].type !== div.type
+                    );
 
                     return (
-                      <TableRow key={div.id} className="hover:bg-gray-50/80 transition-colors">
-                        <TableCell className="pl-4">
-                          <div
-                            className="w-3 h-8 rounded-full"
-                            style={{ backgroundColor: branding.brandColor || "#cbd5e1" }}
-                            title={`Brand Color: ${branding.brandColor || "Default"}`}
-                          />
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex items-center gap-2">
-                            <span className="font-semibold text-gray-900">{div.name}</span>
-                            {div.isDefault && (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs font-semibold bg-amber-100 text-amber-800 border border-amber-200">
-                                <Star className="h-3 w-3 fill-amber-500 text-amber-500" />
-                                Default
-                              </span>
-                            )}
+                      <React.Fragment key={div.id}>
+                        {startsTypeGroup && (
+                          <TableRow className="bg-slate-50 hover:bg-slate-50">
+                            <TableCell colSpan={6} className="py-2 text-xs font-semibold uppercase tracking-wide text-slate-600">
+                              {typeInfo.label}
+                            </TableCell>
+                          </TableRow>
+                        )}
+                        <TableRow className="hover:bg-gray-50/80 transition-colors">
+                        <TableCell className="align-top">
+                          <div className="flex min-w-0 items-start gap-3">
+                            <div
+                              className="mt-0.5 h-10 w-1.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: branding.brandColor || "#cbd5e1" }}
+                              title={`Brand Color: ${branding.brandColor || "Default"}`}
+                            />
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="break-words font-semibold text-gray-900">{div.name}</span>
+                                {div.isDefault && (
+                                  <span className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-200 bg-amber-100 px-1.5 py-0.5 text-xs font-semibold text-amber-800">
+                                    <Star className="h-3 w-3 fill-amber-500 text-amber-500" />
+                                    Default
+                                  </span>
+                                )}
+                              </div>
+                              {div.description && (
+                                <p className="break-words text-xs text-gray-500">{div.description}</p>
+                              )}
+                              {branding.tagline && (
+                                <p className="break-words text-xs italic text-gray-400">"{branding.tagline}"</p>
+                              )}
+                            </div>
                           </div>
-                          {div.description && (
-                            <p className="text-xs text-gray-500 truncate max-w-sm">{div.description}</p>
-                          )}
-                          {branding.tagline && (
-                            <p className="text-xs italic text-gray-400 truncate max-w-sm">"{branding.tagline}"</p>
-                          )}
                         </TableCell>
-                        <TableCell>
-                          <div className="flex flex-col gap-0.5">
-                            <span className="font-mono text-xs font-bold text-gray-700 bg-gray-100 px-1.5 py-0.5 rounded w-max">
+                        <TableCell className="align-top">
+                          <div className="flex min-w-0 flex-col items-start gap-1">
+                            <span className="max-w-full whitespace-nowrap rounded bg-gray-100 px-1.5 py-0.5 font-mono text-xs font-bold text-gray-700">
                               {div.code}
                             </span>
-                            <span className="font-mono text-xs text-gray-400">/{div.slug}</span>
+                            <span className="max-w-full break-all font-mono text-xs text-gray-400">/{div.slug}</span>
                           </div>
                         </TableCell>
-                        <TableCell>
-                          <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${typeInfo.color}`}>
-                            <IconComp className="h-3.5 w-3.5" />
+                        <TableCell className="align-top">
+                          <span className={`inline-flex max-w-full items-center gap-1.5 whitespace-normal break-words rounded-full border px-2.5 py-1 text-xs font-medium ${typeInfo.color}`}>
+                            <IconComp className="h-3.5 w-3.5 shrink-0" />
                             {typeInfo.label}
                           </span>
                         </TableCell>
-                        <TableCell>
+                        <TableCell className="align-top">
                           <Badge
                             variant={div.status === "ACTIVE" ? "success" : div.status === "ARCHIVED" ? "destructive" : "secondary"}
-                            className="text-xs capitalize"
+                            className="whitespace-nowrap text-xs capitalize"
                           >
                             {div.status.toLowerCase()}
                           </Badge>
                         </TableCell>
                         <TableCell>
-                          <div className="text-xs text-gray-600 space-y-0.5">
+                          <div className="min-w-0 space-y-0.5 whitespace-normal break-words text-xs text-gray-600">
                             <div>
                               <strong>{div._count?.departments ?? 0}</strong> depts ·{" "}
                               <strong>{div._count?.courses ?? 0}</strong> courses ·{" "}
@@ -522,15 +585,15 @@ export default function DivisionsManagementPage() {
                             </div>
                           </div>
                         </TableCell>
-                        <TableCell className="text-right pr-4">
-                          <div className="flex items-center justify-end gap-1">
+                        <TableCell className="pr-4 align-top">
+                          <div className="flex flex-nowrap items-center justify-end gap-1.5">
                             {!div.isDefault && div.status === "ACTIVE" && (
                               <Button
                                 variant="ghost"
                                 size="sm"
                                 onClick={() => handleSetDefault(div)}
                                 title="Set as default division"
-                                className="h-8 px-2 text-xs text-amber-600 hover:text-amber-700 hover:bg-amber-50"
+                                className="h-8 shrink-0 px-2 text-xs text-amber-600 hover:bg-amber-50 hover:text-amber-700"
                               >
                                 <Star className="h-3.5 w-3.5 mr-1" />
                                 Set Default
@@ -541,7 +604,7 @@ export default function DivisionsManagementPage() {
                               size="sm"
                               onClick={() => handleToggleStatus(div)}
                               title={div.status === "ACTIVE" ? "Deactivate division" : "Activate division"}
-                              className={`h-8 px-2 text-xs ${div.status === "ACTIVE" ? "text-rose-600 hover:text-rose-700 hover:bg-rose-50" : "text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50"}`}
+                                className={`h-8 shrink-0 px-2 text-xs ${div.status === "ACTIVE" ? "text-rose-600 hover:bg-rose-50 hover:text-rose-700" : "text-emerald-600 hover:bg-emerald-50 hover:text-emerald-700"}`}
                             >
                               {div.status === "ACTIVE" ? "Deactivate" : "Activate"}
                             </Button>
@@ -550,7 +613,7 @@ export default function DivisionsManagementPage() {
                               size="sm"
                               onClick={() => handleOpenEditModal(div)}
                               title="Edit division"
-                              className="h-8 w-8 p-0 text-indigo-600 hover:text-indigo-700 hover:bg-indigo-50"
+                              className="h-8 w-8 shrink-0 p-0 text-indigo-600 hover:bg-indigo-50 hover:text-indigo-700"
                             >
                               <Edit2 className="h-3.5 w-3.5" />
                             </Button>
@@ -563,21 +626,21 @@ export default function DivisionsManagementPage() {
                                 setDeleteModalOpen(true);
                               }}
                               title="Delete or Archive division"
-                              className="h-8 w-8 p-0 text-red-600 hover:text-red-700 hover:bg-red-50"
+                              className="h-8 w-8 shrink-0 p-0 text-red-600 hover:bg-red-50 hover:text-red-700"
                             >
                               <Trash2 className="h-3.5 w-3.5" />
                             </Button>
                           </div>
                         </TableCell>
                       </TableRow>
+                      </React.Fragment>
                     );
                   })
                 )}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
+            </TableBody>
+          </Table>
+        )}
+      </section>
 
       {/* Create / Edit Division Modal */}
       <Modal

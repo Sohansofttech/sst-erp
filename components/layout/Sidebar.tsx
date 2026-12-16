@@ -8,7 +8,6 @@ import { clearClientSessionCache } from "@/lib/auth/client-session";
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
 import {
   LayoutDashboard,
-  User,
   GraduationCap,
   Calendar,
   CheckCircle2,
@@ -23,7 +22,6 @@ import {
   ShieldCheck,
   AlertTriangle,
   Package,
-  Settings,
   Users2,
   MessageSquare,
   X,
@@ -101,7 +99,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { label: "Campus Services", href: "/student/campus-services", icon: Building2 },
     { label: "Mentoring & Log Book", href: "/student/mentoring", icon: Users2, collegeOnly: true },
     { label: "Feedback & Inquiries", href: "/student/feedback", icon: MessageSquare },
-    { label: "Settings", href: "/student/settings", icon: Settings },
   ];
 
   const parentNavItems = [
@@ -134,13 +131,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { label: "Invoices & Receipts", href: "/subscriptions/invoices", icon: FileText },
     { label: "Renewals & Upgrades", href: "/subscriptions/renewals", icon: CalendarDays },
     { label: "Revenue & Reports", href: "/subscriptions/reports", icon: CircleDollarSign },
-    { label: "Settings", href: "/subscriptions/settings", icon: Settings },
   ];
 
   const navItems = pathname.startsWith("/subscriptions")
     ? isInstitutionAdmin
       ? subscriptionNavItems.filter(({ href }) =>
-          href !== "/subscriptions/reports" && href !== "/subscriptions/settings"
+          href !== "/subscriptions/reports"
         )
       : subscriptionNavItems
     : isParent
@@ -307,7 +303,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           })}
         </div>
 
-        {/* Sidebar Footer with Session Sign Out */}
+        {/* Sidebar Footer with Session Sign Out (hidden for Student portal) */}
+        {userRole !== "STUDENT" && (
         <div className="p-3 border-t border-white/15 shrink-0">
           <button
             onClick={handleLogout}
@@ -317,6 +314,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span>Sign Out Session</span>
           </button>
         </div>
+        )}
       </aside>
     </>
   );

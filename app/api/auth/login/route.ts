@@ -506,6 +506,20 @@ export async function POST(req: NextRequest) {
 
       if (studentRecord) {
         studentId = studentRecord.id;
+        if (!user.institutionId) {
+          institutionId = studentRecord.institutionId;
+          if (!(await isInstitutionOperational(studentRecord.institutionId))) {
+            return NextResponse.json(
+              { success: false, error: "This institution is not currently operational." },
+              { status: 403 }
+            );
+          }
+        }
+      } else {
+        return NextResponse.json(
+          { success: false, error: "Student account is not linked to an active student profile." },
+          { status: 403 }
+        );
       }
     } else if (userRole === "PARENT" || userRole === "GUARDIAN") {
       redirectUrl = "/parent/dashboard";
@@ -723,7 +737,7 @@ export async function POST(req: NextRequest) {
       fullName: user.fullName || "",
       name: user.fullName || "",
       role: (userRole as any) || "STUDENT",
-      institutionId: fullInst?.id || user.institutionId || "",
+      institutionId: fullInst?.id || user.institutionId || institutionId || "",
       institutionName,
       institutionCode: fullInst?.code || null,
       institutionSlug: fullInst?.slug || null,
@@ -777,7 +791,7 @@ export async function POST(req: NextRequest) {
       email: user.email,
       fullName: user.fullName || null,
       role: userRole || "STUDENT",
-      institutionId: fullInst?.id || user.institutionId || null,
+      institutionId: fullInst?.id || user.institutionId || institutionId || null,
       institutionName: institutionName || null,
       ipAddress: clientIp,
       userAgent,
@@ -790,7 +804,7 @@ export async function POST(req: NextRequest) {
       userId: user.id,
       email: user.email,
       role: userRole || "STUDENT",
-      institutionId: fullInst?.id || user.institutionId || null,
+      institutionId: fullInst?.id || user.institutionId || institutionId || null,
       institutionName: institutionName || null,
       ipAddress: clientIp,
       userAgent,

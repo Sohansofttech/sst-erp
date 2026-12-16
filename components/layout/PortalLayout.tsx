@@ -170,7 +170,7 @@ const PortalLayoutFrame: React.FC<PortalLayoutProps> = ({
       <div className="flex-1 flex flex-col min-w-0 min-h-screen lg:h-screen lg:overflow-hidden print:h-auto print:overflow-visible">
         <div className="print:hidden">
           <Header
-            portalType={effectiveRole}
+            portalType={portalType}
             userFullName={user?.fullName || "User"}
             userRole={effectiveRole}
             userEmail={user?.email}

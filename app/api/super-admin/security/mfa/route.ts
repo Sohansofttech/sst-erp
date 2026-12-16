@@ -101,7 +101,7 @@ export async function POST(req: NextRequest) {
       const confirmed = await confirmAdminMfaEnrollment(actor.id, parsed.data.totpCode);
       if (!confirmed) {
         return NextResponse.json(
-          { success: false, error: "Invalid verification code. Please check your authenticator app." },
+          { success: false, error: "Invalid or expired verification code. Enter a current code or restart setup." },
           { status: 400, headers: PRIVATE_NO_STORE_HEADERS }
         );
       }

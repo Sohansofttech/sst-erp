@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useCallback, useRef } from "react";
 import Link from "next/link";
-import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { useRouter } from "next/navigation";
+import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -20,19 +21,20 @@ import {
   Clock,
   Download,
   Filter,
-  ChevronLeft,
-  ChevronRight,
-  Loader2,
+  RefreshCw,
   MapPin,
-  Shield,
+  AlertCircle,
   AlertTriangle,
   CheckCircle,
   XCircle,
 } from "lucide-react";
 import { useDebounce } from "@/hooks/useDebounce";
-import { format, startOfDay, endOfDay, subDays, addDays } from "date-fns";
+import { format, startOfDay, endOfDay, subDays } from "date-fns";
+import { LatestRequestTracker, readApiCollection, readApiError } from "@/lib/hostel/api-collections";
+import { SummaryMetricCard } from "@/components/shared/InteractiveSummaryCard";
 
 interface InOutContentProps {
+  embedded?: boolean;
   auth: {
     userId: string;
     role: string;
@@ -71,50 +73,88 @@ interface InOutContentProps {
   }>;
 }
 
-export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutContentProps) {
-  const [logs, setLogs] = useState(initialLogs);
-  const [dateRange, setDateRange] = useState<{ from: Date; to: Date }>({
+export default function InOutContent({ embedded = false, auth, blocks, logs: initialLogs }: InOutContentProps) {
+  const router = useRouter();
+  const [logs, setLogs] = useState(Array.isArray(initialLogs) ? initialLogs : []);
+  const [dateRange, setDateRange] = useState<{ from: Date; to: Date }>(() => ({
     from: startOfDay(subDays(new Date(), 7)),
     to: endOfDay(new Date()),
-  });
+  }));
   const [selectedBlockId, setSelectedBlockId] = useState<string>("all");
   const [selectedGateId, setSelectedGateId] = useState<string>("all");
   const [typeFilter, setTypeFilter] = useState<string>("all");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [showFilters, setShowFilters] = useState(false);
+  const requestTracker = useRef(new LatestRequestTracker());
 
   const debouncedSearch = useDebounce(searchQuery, 300);
 
-  const loadLogs = async () => {
+  const [prevInitialLogs, setPrevInitialLogs] = useState(initialLogs);
+  if (initialLogs !== prevInitialLogs) {
+    setPrevInitialLogs(initialLogs);
+    if (Array.isArray(initialLogs)) {
+      setLogs(initialLogs);
+    }
+  }
+
+  const loadLogs = useCallback(async () => {
+    const requestId = requestTracker.current.begin();
+    const roleUpper = (auth.role || "").trim().toUpperCase();
+    if (roleUpper === "HOSTEL_WARDEN") {
+      // Preserve Warden assigned-block SSR isolation rather than querying global security logs
+      router.refresh();
+      return;
+    }
+
+    const controller = new AbortController();
     setIsLoading(true);
     try {
-      const params = new URLSearchParams();
-      params.set("from", format(dateRange.from, "yyyy-MM-dd"));
-      params.set("to", format(dateRange.to, "yyyy-MM-dd"));
-      if (selectedBlockId !== "all") params.set("blockId", selectedBlockId);
-      if (selectedGateId !== "all") params.set("gateId", selectedGateId);
-      if (typeFilter !== "all") params.set("type", typeFilter);
-      if (statusFilter !== "all") params.set("status", statusFilter);
-      params.set("limit", "200");
-
-      const response = await fetch(`/api/admin/security/campus-inout?${params}`);
-      if (response.ok) {
-        const data = await response.json();
-        setLogs(data.logs);
+      const response = await fetch("/api/admin/gate-management?tab=campus_logs&take=100", {
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        throw await readApiError(response, "Unable to refresh campus in/out logs.");
       }
+      const payload = await response.json();
+      const rawLogs = readApiCollection<{
+        id: string;
+        studentId: string;
+        logType?: string;
+        gateName?: string | null;
+        timestamp: Date | string;
+        verifiedBy?: string | null;
+        student?: { id?: string; fullName?: string | null; rollNumber?: string | null } | null;
+      }>(payload, ["data", "logs"], "Campus in/out logs");
+      if (!requestTracker.current.isCurrent(requestId)) return;
+      setLogs(
+        rawLogs.map((log) => ({
+          id: log.id,
+          studentId: log.studentId,
+          student: {
+            id: log.student?.id || log.studentId,
+            fullName: log.student?.fullName || "Unknown Student",
+            studentId: log.student?.rollNumber || log.studentId,
+            hostelAllocation: null,
+          },
+          type: (log.logType === "ENTRY" ? "ENTRY" : "EXIT") as "ENTRY" | "EXIT",
+          gateId: log.id,
+          gate: { name: log.gateName || "Main Gate", location: "Campus Entrance" },
+          timestamp: log.timestamp,
+          verifiedBy: log.verifiedBy ? { fullName: log.verifiedBy } : undefined,
+          status: "VERIFIED" as const,
+        })),
+      );
+      setLoadError(null);
     } catch (error) {
-      console.error("Failed to load logs:", error);
+      if (!requestTracker.current.isCurrent(requestId) || (error instanceof DOMException && error.name === "AbortError")) return;
+      setLoadError(error instanceof Error ? error.message : "Unable to refresh campus in/out logs.");
     } finally {
-      setIsLoading(false);
+      if (requestTracker.current.isCurrent(requestId)) setIsLoading(false);
     }
-  };
-
-  // Load logs with filters
-  useEffect(() => {
-    loadLogs();
-  }, [dateRange, selectedBlockId, selectedGateId, typeFilter, statusFilter, loadLogs]);
+  }, [auth.role, router]);
 
   const getTypeColor = (type: string) => {
     return type === "ENTRY" ? "bg-green-100 text-green-800" : "bg-blue-100 text-blue-800";
@@ -148,10 +188,20 @@ export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutC
   );
 
   const filteredLogs = logs.filter(log => {
-    const matchesSearch = log.student.fullName.toLowerCase().includes(debouncedSearch.toLowerCase()) ||
-      log.student.studentId.toLowerCase().includes(debouncedSearch.toLowerCase()) ||
-      log.purpose?.toLowerCase().includes(debouncedSearch.toLowerCase());
-    return matchesSearch;
+    const query = debouncedSearch.toLowerCase();
+    const matchesSearch = !query ||
+      log.student.fullName.toLowerCase().includes(query) ||
+      log.student.studentId.toLowerCase().includes(query) ||
+      log.purpose?.toLowerCase().includes(query);
+    const matchesBlock = selectedBlockId === "all" || log.student.hostelAllocation?.room?.block?.name === blocks.find(b => b.id === selectedBlockId)?.name;
+    const matchesGate = selectedGateId === "all" || log.gateId === selectedGateId;
+    const matchesType = typeFilter === "all" || log.type === typeFilter;
+    const matchesStatus = statusFilter === "all" || log.status === statusFilter;
+    const logTime = new Date(log.timestamp).getTime();
+    const fromTime = Number.isFinite(dateRange.from.getTime()) ? startOfDay(dateRange.from).getTime() : 0;
+    const toTime = Number.isFinite(dateRange.to.getTime()) ? endOfDay(dateRange.to).getTime() : Number.MAX_SAFE_INTEGER;
+    const matchesDate = Number.isNaN(logTime) || (logTime >= fromTime && logTime <= toTime);
+    return matchesSearch && matchesBlock && matchesGate && matchesType && matchesStatus && matchesDate;
   });
 
   // Stats
@@ -169,10 +219,6 @@ export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutC
 
   const formatDateTime = (date: Date | string) => {
     return format(new Date(date), "MMM dd, yyyy HH:mm");
-  };
-
-  const formatTime = (date: Date | string) => {
-    return format(new Date(date), "HH:mm:ss");
   };
 
   const advancedFilters = showFilters ? (
@@ -249,104 +295,109 @@ export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutC
   ) : null;
 
   return (
-    <div className="min-h-screen bg-[#EEF1F5] text-[#202936] font-sans p-4 md:p-6 lg:p-8">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0] mb-6">
-        <div>
-          <Link
-            href="/admin/hostel"
-            className="text-sm text-[#64748B] hover:text-[#123B5A] transition-colors mb-2 inline-block flex items-center gap-1"
+    <div className="space-y-6">
+      {!embedded && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
+          <div>
+            <Link
+              href="/admin/hostel"
+              className="text-xs font-semibold text-[#64748B] hover:text-[#123B5A] transition-colors mb-1.5 inline-flex items-center gap-1"
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              Back to Hostel Management
+            </Link>
+            <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight">
+              In/Out Register
+            </h1>
+            <p className="text-sm text-[#64748B] mt-1">
+              Monitor and verify student entry and exit movements for {auth.institutionName || "your institution"}.
+            </p>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 px-3.5 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5"
+              onClick={() => void loadLogs()}
+              disabled={isLoading}
+            >
+              <RefreshCw className={`w-4 h-4 ${isLoading ? "animate-spin" : ""}`} />
+              <span>{isLoading ? "Refreshing…" : "Refresh"}</span>
+            </Button>
+            <Button variant="outline" size="sm" className="h-9 px-3.5 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5">
+              <Download className="w-4 h-4" />
+              <span>Export CSV</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 px-3.5 rounded-lg border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5"
+              onClick={() => setShowFilters(!showFilters)}
+            >
+              <Filter className="w-4 h-4" />
+              <span>Filters</span>
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {loadError && (
+        <div role="alert" className="flex items-start gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-sm text-[#B91C1C]">
+          <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+          <span className="flex-1">{loadError}</span>
+          <button
+            type="button"
+            className="text-xs font-semibold underline underline-offset-2 cursor-pointer"
+            onClick={() => void loadLogs()}
+            disabled={isLoading}
           >
-            <Building2 className="w-4 h-4" />
-            Back to Dashboard
-          </Link>
-          <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight">
-            Student In/Out Logs
-          </h1>
-          <p className="text-sm text-[#64748B] mt-1">
-            Monitor and verify student entry/exit movements at hostel gates
-          </p>
+            Retry
+          </button>
         </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" leftIcon={<Download className="w-4 h-4" />}>
-            Export CSV
-          </Button>
-          <Button variant="outline" leftIcon={<Filter className="w-4 h-4" />} onClick={() => setShowFilters(!showFilters)}>
-            Filters
-          </Button>
-        </div>
-      </div>
+      )}
 
       {/* Stats Summary */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#64748B] uppercase">Total Logs</p>
-              <h3 className="text-2xl font-black text-[#1E293B] mt-1">{stats.total}</h3>
-            </div>
-            <div className="w-12 h-12 rounded-lg bg-[#123B5A]/10 flex items-center justify-center text-[#123B5A]">
-              <DoorOpen className="w-6 h-6" />
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#16A34A] uppercase flex items-center gap-1">
-                <LogIn className="w-3.5 h-3.5" /> Entries
-              </p>
-              <h3 className="text-2xl font-black text-[#16A34A] mt-1">{stats.entries}</h3>
-            </div>
-            <div className="w-12 h-12 rounded-lg bg-[#16A34A]/10 flex items-center justify-center text-[#16A34A]">
-              <LogIn className="w-6 h-6" />
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#3B82F6] uppercase flex items-center gap-1">
-                <LogOut className="w-3.5 h-3.5" /> Exits
-              </p>
-              <h3 className="text-2xl font-black text-[#3B82F6] mt-1">{stats.exits}</h3>
-            </div>
-            <div className="w-12 h-12 rounded-lg bg-[#3B82F6]/10 flex items-center justify-center text-[#3B82F6]">
-              <LogOut className="w-6 h-6" />
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#F5A000] uppercase flex items-center gap-1">
-                <Clock className="w-3.5 h-3.5" /> Pending
-              </p>
-              <h3 className="text-2xl font-black text-[#F5A000] mt-1">{stats.pending}</h3>
-            </div>
-            <div className="w-12 h-12 rounded-lg bg-[#F5A000]/10 flex items-center justify-center text-[#F5A000]">
-              <Clock className="w-6 h-6" />
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="border-[#E2E8F0]">
-          <CardContent className="p-4 flex items-center justify-between">
-            <div>
-              <p className="text-xs font-semibold text-[#123B5A] uppercase flex items-center gap-1">
-                <Calendar className="w-3.5 h-3.5" /> Today
-              </p>
-              <h3 className="text-2xl font-black text-[#123B5A] mt-1">{stats.today}</h3>
-            </div>
-            <div className="w-12 h-12 rounded-lg bg-[#123B5A]/10 flex items-center justify-center text-[#123B5A]">
-              <Calendar className="w-6 h-6" />
-            </div>
-          </CardContent>
-        </Card>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5 lg:gap-4">
+        <SummaryMetricCard
+          label="Total Logs"
+          value={stats.total}
+          description="Loaded gate records"
+          icon={<DoorOpen className="h-5 w-5" />}
+          accent="navy"
+        />
+        <SummaryMetricCard
+          label="Entries"
+          value={stats.entries}
+          description="Campus check-ins"
+          icon={<LogIn className="h-5 w-5" />}
+          accent="green"
+        />
+        <SummaryMetricCard
+          label="Exits"
+          value={stats.exits}
+          description="Campus check-outs"
+          icon={<LogOut className="h-5 w-5" />}
+          accent="indigo"
+        />
+        <SummaryMetricCard
+          label="Pending"
+          value={stats.pending}
+          description="Awaiting verification"
+          icon={<Clock className="h-5 w-5" />}
+          accent="amber"
+        />
+        <SummaryMetricCard
+          label="Today"
+          value={stats.today}
+          description="Movements recorded today"
+          icon={<Calendar className="h-5 w-5" />}
+          accent="teal"
+        />
       </div>
 
       {/* Quick Filters */}
-      <Card className="border-[#E2E8F0] mb-4">
-        <CardContent className="p-3">
+      <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white">
+        <CardContent className="p-4">
           <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-2">
               <Label className="text-xs font-medium text-[#64748B]">Date:</Label>
@@ -354,21 +405,27 @@ export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutC
                 <Input
                   type="date"
                   value={format(dateRange.from, "yyyy-MM-dd")}
-                  onChange={(e) => setDateRange(prev => ({ ...prev, from: new Date(e.target.value) }))}
-                  className="w-36 text-sm"
+                  onChange={(e) => {
+                    const next = new Date(e.target.value);
+                    if (!Number.isNaN(next.getTime())) setDateRange(prev => ({ ...prev, from: next }));
+                  }}
+                  className="h-9 w-36 text-xs"
                 />
-                <span className="text-[#94A3B8]">to</span>
+                <span className="text-[#94A3B8] text-xs">to</span>
                 <Input
                   type="date"
                   value={format(dateRange.to, "yyyy-MM-dd")}
-                  onChange={(e) => setDateRange(prev => ({ ...prev, to: new Date(e.target.value) }))}
-                  className="w-36 text-sm"
+                  onChange={(e) => {
+                    const next = new Date(e.target.value);
+                    if (!Number.isNaN(next.getTime())) setDateRange(prev => ({ ...prev, to: next }));
+                  }}
+                  className="h-9 w-36 text-xs"
                 />
               </div>
             </div>
 
-            <Select value={selectedBlockId} onValueChange={setSelectedBlockId} className="w-48">
-              <SelectTrigger className="h-8 text-sm">
+            <Select value={selectedBlockId} onValueChange={setSelectedBlockId} className="w-44">
+              <SelectTrigger className="h-9 text-xs">
                 <SelectValue placeholder="All Blocks" />
               </SelectTrigger>
               <SelectContent>
@@ -381,8 +438,8 @@ export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutC
               </SelectContent>
             </Select>
 
-            <Select value={selectedGateId} onValueChange={setSelectedGateId} className="w-48">
-              <SelectTrigger className="h-8 text-sm">
+            <Select value={selectedGateId} onValueChange={setSelectedGateId} className="w-44">
+              <SelectTrigger className="h-9 text-xs">
                 <SelectValue placeholder="All Gates" />
               </SelectTrigger>
               <SelectContent>
@@ -396,7 +453,7 @@ export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutC
             </Select>
 
             <Select value={typeFilter} onValueChange={setTypeFilter} className="w-36">
-              <SelectTrigger className="h-8 text-sm">
+              <SelectTrigger className="h-9 text-xs">
                 <SelectValue placeholder="All Types" />
               </SelectTrigger>
               <SelectContent>
@@ -407,7 +464,7 @@ export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutC
             </Select>
 
             <Select value={statusFilter} onValueChange={setStatusFilter} className="w-36">
-              <SelectTrigger className="h-8 text-sm">
+              <SelectTrigger className="h-9 text-xs">
                 <SelectValue placeholder="All Status" />
               </SelectTrigger>
               <SelectContent>
@@ -424,9 +481,22 @@ export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutC
                 placeholder="Search student, purpose..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-10 text-sm"
+                className="h-9 pl-10 text-xs"
               />
             </div>
+
+            {embedded && (
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" className="h-9 text-xs font-semibold gap-1.5" onClick={() => setShowFilters(!showFilters)}>
+                  <Filter className="w-3.5 h-3.5" />
+                  <span>Filters</span>
+                </Button>
+                <Button variant="outline" size="sm" className="h-9 text-xs font-semibold gap-1.5" onClick={() => void loadLogs()} disabled={isLoading}>
+                  <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
+                  <span>Refresh</span>
+                </Button>
+              </div>
+            )}
           </div>
         </CardContent>
       </Card>
@@ -435,13 +505,19 @@ export default function InOutContent({ auth, blocks, logs: initialLogs }: InOutC
       {advancedFilters}
 
       {/* Logs Table */}
-      <Card className="border-[#E2E8F0]">
+      <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white overflow-hidden">
         <CardContent className="p-0">
           {filteredLogs.length === 0 ? (
             <div className="p-12 text-center text-[#64748B]">
-              <DoorOpen className="w-12 h-12 mx-auto mb-4 text-[#CBD5E1]" />
-              <p className="text-sm">{debouncedSearch ? "No logs match your search." : "No in/out logs for the selected period."}</p>
-              <Button variant="outline" className="mt-4" onClick={loadLogs} leftIcon={<Loader2 className="w-4 h-4" />}>
+              <DoorOpen className="w-10 h-10 mx-auto mb-3 text-[#CBD5E1]" />
+              <p className="text-sm font-medium text-[#1E293B]">
+                {debouncedSearch ? "No logs match your search" : "No in/out logs for the selected period"}
+              </p>
+              <p className="text-xs text-[#64748B] mt-1">
+                {debouncedSearch ? "Try adjusting your search or filter selections." : "Campus entry and exit records will appear here as gate activity is recorded."}
+              </p>
+              <Button variant="outline" size="sm" className="mt-4" disabled={isLoading} onClick={() => void loadLogs()}>
+                <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${isLoading ? "animate-spin" : ""}`} />
                 Refresh
               </Button>
             </div>

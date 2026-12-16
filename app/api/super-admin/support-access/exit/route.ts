@@ -1,7 +1,7 @@
 import { cookies } from "next/headers";
-import { NextResponse } from "next/server";
 import { SUPPORT_ACCESS_COOKIE_NAME, verifySuperAdminSupportToken } from "@/lib/auth/jwt";
 import { prisma } from "@/lib/super-admin/prisma";
+import { redirectToSuperAdminAfterSupportExit } from "@/lib/super-admin/support-access-return";
 
 export async function POST(req: Request) {
   const cookieStore = await cookies();
@@ -26,7 +26,7 @@ export async function POST(req: Request) {
         path: "/",
         expires: new Date(0),
       });
-      return NextResponse.redirect(new URL("/super-admin/institutions", req.url));
+      return redirectToSuperAdminAfterSupportExit(req.url);
     }
     await prisma.$transaction(async (tx) => {
       const session = await tx.supportAccessSession.findUnique({
@@ -63,5 +63,5 @@ export async function POST(req: Request) {
     path: "/",
     expires: new Date(0),
   });
-  return NextResponse.redirect(new URL("/super-admin/institutions", req.url));
+  return redirectToSuperAdminAfterSupportExit(req.url, token?.institutionId);
 }

@@ -230,3 +230,120 @@ These are source/lifecycle request-count observations, not production network ti
 - `tests/portal-role-access.test.ts`: direct execution is incompatible with the installed React Server Components condition (the server React export lacks `createContext`); this role test was not validated in this run.
 - `npm test`: the standard invocation fails because the repository runner imports `server-only` without the React Server Components condition. Retrying with that condition reaches the suite, but its backend task is deferred because the configured database credentials are invalid.
 - No API endpoint implementation or Prisma query/index/schema was changed. No production database query succeeded and no data was modified.
+
+## Performance Optimization Follow-up (2026-12-14)
+
+### Source-level findings and change
+
+- `GET /api/student/dashboard` already ran its independent dashboard reads concurrently and bounded several lists, but it fetched full Student, Enrollment, Course, AcademicYear, Class, ExamSchedule, Notification, Quiz, LMS material, and assessment records where the response uses only a subset. Its exam-result publication check also waited until the complete dashboard query fan-out had finished.
+- The route now uses explicit Prisma `select` projections for those records, preserving the existing filters, limits, authorization, tenant scope, and response fields. The exam-result publication check starts as soon as the result query resolves, overlapping the remaining dashboard reads. No shared cache was added.
+- The institution dashboard already starts its base-metrics and approvals requests in parallel; the multi-division request is also parallel when needed. Its server metrics function fans out 17 independent operations, including repeated fee-table aggregates. Consolidating these was not attempted because its `Promise.allSettled` partial-failure behavior is part of the current contract.
+- `lib/db.ts` configures a process-local `pg` pool (default maximum 10 for local/transaction-pooler connections, 5 otherwise, overridable by `DB_POOL_MAX`). The repository does not establish a Vercel deployment region; the tagged `.env` was not inspected, so the active Supabase region/pooler endpoint and its latency could not be verified.
+- No authenticated production-like browser session or safe live database was available. Therefore no before/after page, navigation, or database latency is claimed. No database schema, index, migration, authentication, RBAC, billing, or payment behavior was changed.
+
+### Validation
+
+- `npx tsc --noEmit --pretty false` passed with a per-command `NODE_OPTIONS=--max-old-space-size=4096`. The default 2 GB Node heap exhausted memory during the initial TypeScript/build attempts.
+- `npm run lint` passed with 0 errors and 2,348 warnings; the changed dashboard route has 8 existing `no-explicit-any` warnings and 0 errors.
+- The focused student dashboard regression case passed (1/1). The complete adjacent test file has one unrelated stale source assertion against `teacher.service.ts` (2 passed, 1 failed). The standard `npm test` command stops at the repository's `server-only` import condition; the runner also requires database fixtures, so it was not rerun with the alternate condition against configured database credentials.
+- `npm run build` passed with `NODE_OPTIONS=--max-old-space-size=4096` (340.28 seconds). Static generation logged subscription and invoice-history errors, although the build exited successfully. Next.js also warned that it detected a parent-level `package-lock.json` outside the repository.
+
+## Dashboard Query Profiling Follow-up (2026-12-14)
+
+### Scope and findings
+
+- Reviewed `lib/services/institution-admin.service.ts`, `lib/super-admin/dashboard.ts`, `app/api/super-admin/dashboard/route.ts`, `lib/super-admin/performance.ts`, `lib/db/role-pools.ts`, and `lib/db.ts`. Existing local Super Admin instrumentation records elapsed time per Prisma operation and role-pool snapshots when `SUPER_ADMIN_PERF_TIMING=1`; the route passes its correlation ID into the service. No live request with these timings was available, and no environment variable was changed.
+- Institution Admin `getDashboardMetrics` has a 17-branch `Promise.allSettled` fan-out: 15 raw SQL operations plus audit-log and subscription-status work. This exceeds the root pool's configured default of 5 or 10 connections and therefore presents a queueing/connection-pressure risk, but actual waits and operation durations were not captured. The subscription-status branch may perform conditional follow-up work and state transitions; it was left unchanged.
+- Fee totals, invoice aggregates, and admission breakdown have different fallback and partial-failure behavior. Combining them without live measurements and targeted failure-case coverage could change which dashboard metrics remain available after an individual query failure; no consolidation was justified.
+- `getAuditLogs` selected `oldValues`, `newValues`, `ipAddress`, and `userId` in both sides of its `UNION ALL`, although its response mapping discarded those columns. The query now selects only `id`, `action`, `tableName`, `recordId`, and `createdAt`. Institution filtering, ordering, pagination, and response shape are unchanged. This reduces data transferred/materialized by that query, but its latency benefit was not measured.
+- Super Admin's role pool defaults to 2 connections. The dashboard starts 26 database operations in its summary fan-out, with two additional dependent lookups in normal execution, so its independent work also exceeds pool capacity structurally. This indicates potential queueing only; there are no measured per-query timings or pool wait counts to rank actual impact.
+- Global aggregate candidates for measurement include the timeline CTE's five correlated aggregates per bucket (up to 45 daily, 24 weekly, or 24 monthly points), revenue join/group aggregation, student-count ordering for top institutions, and the distinct storage-metric query that returns one row per institution. These were not changed without timings or query-plan evidence.
+- No live database timings, query plans, production endpoint timings, or before/after comparison are available. The optional instrumentation was not activated because no authorized live request/logs were available; no configured database credentials or environment files were inspected.
+
+### Validation
+
+- `npx tsc --noEmit --pretty false` passed with `NODE_OPTIONS=--max-old-space-size=4096`.
+- Scoped ESLint for the Institution Admin service and Super Admin dashboard service/API passed with 0 errors and 309 warnings in the Institution Admin service.
+- The focused multi-division dashboard test passed. A mocked `getAuditLogs` check confirmed the response shape is preserved and the discarded columns are absent from the SQL projection.
+- `tests/dashboard-performance.test.ts`: 1/2 passed; the synthetic timing assertion measured 296 ms against its 120 ms threshold. This uses mocked timing and is not evidence of live database performance.
+- `tests/admissions-divisions-regression.test.ts` failed in the pre-existing unrelated `division.service.ts` assertion (`uuid = text`) before reaching the audit-log scenario.
+- `git diff --check` passed for the service and this report. No schema, index, migration, authentication, authorization, tenant-isolation, billing, or payment behavior changed.
+
+## Pool Contention Investigation (2026-12-14)
+
+### Evidence and instrumentation
+
+- Read-only inspection of `lib/db.ts` shows the root `pg.Pool` defaults to 10 connections for localhost/transaction-pooler-style URLs and 5 otherwise, with a 20-second connection timeout and 25-second query timeout. `DB_POOL_MAX` can override the default. `getRootDbPoolStats()` exposes instantaneous total/idle/waiting counts.
+- `lib/db/role-pools.ts` configures the `SUPER_ADMIN` role pool with a maximum of 2 connections and exposes the same instantaneous stats. No pool values, connection strings, or environment file contents were inspected.
+- `getDashboardMetrics` starts 17 `Promise.allSettled` branches (15 raw SQL calls, audit-log query, and subscription-status task). The mocked regression test asserts overlapping raw SQL calls with `maxActive >= 8`; this proves concurrency in the mock, not in a live pool.
+- `getDashboardSummary` starts 26 top-level operations in one `Promise.all`, plus dependent plan/feature lookups in two branches. This establishes that demand can exceed the role pool maximum if all operations overlap; it does not establish that they were waiting in a real request.
+- Existing Super Admin instrumentation is opt-in via `SUPER_ADMIN_PERF_TIMING=1`. Per-Prisma operation timers and explicit raw-query timers report elapsed wall time and before/after pool snapshots; the summary also times the complete query fan-out, and instrumented page rendering has a separate timer. These elapsed values include pool checkout, network round trip, and database execution. Snapshot `waiting` counts can miss transient waits between snapshots. There is no equivalent Institution Admin timing wrapper, nor a handler-wide duration for the Super Admin dashboard API.
+- None of the available timers separately measure connection-acquisition wait versus PostgreSQL execution. No authorized live request/logs or database-side `pg_stat_activity`/query timing sample were available. Therefore there is no evidence that a particular dashboard query spent more time waiting than executing, and pool pressure is **structurally plausible, not proven**.
+
+### Test failure analysis
+
+- `tests/dashboard-performance.test.ts` uses a mocked `$queryRaw` that waits 10 ms per call and checks that its entire `getDashboardMetrics` call completes in under 120 ms. It does not connect to PostgreSQL or exercise a pool. The previously observed 296 ms is therefore a wall-clock duration of this synthetic test path, not a query or database measurement. The test only asserts a lower bound of 8 concurrent mock calls and tenant scoping; its hard wall-clock ceiling is sensitive to event-loop scheduling and host load. On this follow-up, the file passed once and then passed three consecutive reruns; that does not make the 120 ms threshold reliable or establish a production latency.
+- The prior admissions regression failure was reported at `division.service.ts` with PostgreSQL's `uuid = text` operator error, before the audit-log assertion. That service/test path is outside the dashboard audit projection change, and `division.service.ts` is not part of this task's changes; the failure is unrelated to the dashboard optimization and appears pre-existing. A fresh direct rerun could not reach that assertion: the test process failed earlier importing `server-only` under the plain `tsx --test` condition. The runner logged that it loaded local env files but printed no values; none were inspected. The process was stopped after hanging post-failure. No database or production-like test was run.
+
+### Recommendation and validation
+
+- Do not raise pool sizes or consolidate queries on this evidence alone. First collect a correlated, authorized production-like dashboard request with elapsed operation timings, request/fan-out duration, and sampled pool `waitingCount`; use database-side query statistics separately if execution-vs-wait attribution is needed.
+- If those measurements show sustained waits, the safest next experiment is a bounded-concurrency scheduler for independent operations that preserves Institution Admin's per-operation `Promise.allSettled` outcomes and Super Admin's current error contract. Benchmark it against the same dataset/request conditions; it may reduce queue pressure but could increase total wall time. No speedup is claimed or implemented.
+- `tests/dashboard-performance.test.ts`: 4 successful executions in this follow-up (one initial run and three repeat runs). The separate admissions test is blocked by its import condition as detailed above.
+- No application code was changed in this investigation. The report was the only file updated. A repository-wide `git diff --check` also reports trailing whitespace in the pre-existing modified `app/super-admin/(protected)/[section]/page.tsx`; that unrelated file was not changed.
+
+## Optional Dashboard Performance Instrumentation (2026-12-14)
+
+### Changes
+
+- Added server-only, disabled-by-default timing helpers in `lib/db/dashboard-performance.ts`. Institution Admin timing is enabled only with `INSTITUTION_ADMIN_PERF_TIMING=1`; existing Super Admin timing remains enabled only with `SUPER_ADMIN_PERF_TIMING=1`. No flag was enabled or environment setting changed.
+- Both dashboard API handlers now log a correlated route-handler duration and HTTP status to server logs only. No diagnostics or correlation IDs are added to response bodies or headers. Institution IDs, request parameters, SQL, query parameters, results, errors, and personal/payment data are not included.
+- Institution Admin's 15 direct dashboard SQL calls have individual client-call measurements; its audit-log and subscription-status branches are timed as service tasks, explicitly not as single queries. Super Admin's existing Prisma delegate wrapper and explicit raw-query timers now use the same measurement helper; the 26-way summary fan-out is labeled as a dashboard task, not as one query.
+- Timings are named `clientElapsedMs` and explicitly labeled `client_call_includes_pool_acquisition_network_and_database`. They are Prisma/driver-call wall time, **not PostgreSQL execution time**. Request totals use `requestElapsedMs`; grouped service work uses `taskElapsedMs`.
+- `lib/db/pool-diagnostics.ts` adds `active` to the current `pg.Pool` snapshots (`active = totalCount - idleCount`) and reports total, active, idle, and `waitingCount` before/after measured operations and requests. These are reliable instantaneous pool-state counters, not per-query connection-acquisition durations. The Prisma `@prisma/adapter-pg` integration exposes no reliable per-operation checkout-wait timer here; no fragile approximation was added. Pool snapshots can miss short-lived waits between samples.
+- No pool sizes, query concurrency, dashboard behavior, schema, migrations, auth, billing, or payment behavior were changed.
+
+### Validation
+
+- `tests/dashboard-performance-instrumentation.test.ts`: 4/4 passed; verifies opt-in/off behavior, sanitized logs, client-call/request timing shapes, Super Admin Prisma wrapping, and active/idle/waiting pool counts.
+- `tests/dashboard-performance.test.ts`: 2/2 passed after avoiding an unnecessary async wrapper when instrumentation is disabled. The test's existing 120 ms mock timing bound remains host-sensitive; no database or production performance improvement is claimed.
+- `npx tsc --noEmit --pretty false` passed with a per-command 4 GB Node heap.
+- Scoped ESLint passed with 0 errors and 310 warnings; the large Institution Admin service accounts for most existing warnings.
+- Scoped `git diff --check` passed. No live database timings or before/after production measurements were available.
+
+## Timetable Admin Workflow Follow-up
+
+### Changes
+
+- `app/api/admin/timetable/periods/route.ts` provides institution- and academic-year-scoped period reads and writes. Reads are private/no-store; writes require the existing admin write authorization, validate the full schedule, preserve active period records, and persist changes transactionally without deleting omitted records.
+- `lib/timetable/period-schedule.ts` validates 24-hour time ranges, labels, unique entries and interval overlap, then maps validated schedule entries to persistence writes.
+- `app/admin/timetable/page.tsx` now loads the selected year's schedule into an editable Bell Schedule modal, shows loading/error/empty states, and updates the existing timetable configuration only after a successful save. Save feedback clarifies that existing timetable sessions are not rewritten.
+- `app/api/admin/timetable/clear-day/route.ts` and `lib/timetable/clear-day.ts` implement authenticated, institution/division/class/section/year/term/day-scoped deletion. The confirmation identifies the class, section, weekday/date, year and term; the response reports deleted and retained legacy/unscoped counts. No local-store-only clear remains in this page workflow.
+- The faculty selector explains that unlinked teachers are excluded and must be mapped by an authorized administrator. No teacher records are assigned or changed automatically.
+- Added `tests/timetable-admin-workflows.test.ts` for bell-schedule validation/persistence and Clear Day deletion scope/rejection behavior.
+
+### Validation and limitations
+
+- Focused workflow tests: 5/5 passed, including an unauthenticated Clear Day route request rejected with HTTP 401 before database access.
+- Existing safe timetable regression assertions: 28/28 passed.
+- Project TypeScript check (`tsc --noEmit` with 4 GB heap): passed.
+- Scoped ESLint: 0 errors; 11 warnings remain in the timetable page, including pre-existing `any` and effect-related warnings.
+- The database-backed `tests/admin-timetable-integration.test.ts` was not run because it updates existing subject rows and creates/deletes database records. No live database or browser verification was performed; route authorization and Prisma persistence still need integration/manual verification in an isolated test environment.
+- No schema, migration, teacher, timetable-slot, payment, authentication, or billing records were changed by this work.
+
+## Faculty Workload View Follow-up (2026-12-14)
+
+### Findings and changes
+
+- The faculty API previously applied a division `OR` filter through `Teacher.department` and the optional `User.staff` relation. The schema confirms `Teacher.department` is a denormalized string and `User.staff` is optional. `createStaff` creates `User` and `Teacher`, but returns a synthesized Staff-shaped value rather than persisting a `Staff` row. Thus faculty with no persisted Staff/division association could be silently excluded from a selected division, despite existing active Teacher/User records.
+- `app/api/admin/timetable/faculty/route.ts` now loads active tenant Users and tenant Teachers independently, then resolves division links from persisted Staff department IDs, active StaffDivisionAssignments, active User DivisionMemberships, and only unambiguous exact legacy department-string mappings. Institution-wide admins see otherwise-unlinked active faculty with `divisionLinked: false`; division-scoped users continue to receive only explicitly linked faculty. The API continues to return Teacher IDs for timetable relationships and uses User IDs only as separate identity metadata.
+- `app/admin/timetable/page.tsx` labels unlinked faculty, validates the faculty response shape, reports HTTP/status errors with retry, refreshes the selected teacher when division changes, and distinguishes timetable-fetch failures from empty schedules.
+- `app/api/admin/timetable/route.ts` accepts an optional tenant-validated `teacherId`, applies it to the timetable query, and recognizes a section’s class division when filtering schedules. This allows the workload view to request only the selected Teacher’s schedule while retaining institution, division, academic-year, and term filters.
+- Added pure division-resolution tests in `lib/timetable/faculty-scope.ts` and `tests/timetable-faculty-scope.test.ts`.
+
+### Validation and limitations
+
+- Live unauthenticated GETs to `/api/admin/timetable/faculty` and `/api/admin/timetable` both returned HTTP 401 with `{"success":false,"error":"Authentication required. Please log in to access Institution Admin."}`. The shared browser is redirected to the login page, so an authenticated response, actual faculty rows, and the reported authenticated Prisma/server error could not be captured without an authorized session.
+- Faculty scope and timetable workflow tests passed 9/9; the safe timetable regression suite passed 28/28.
+- Project TypeScript passed. Scoped ESLint reported 0 errors and 21 warnings, all existing `any` or effect-related warnings in the timetable page/API.
+- No live database records were read or changed, and no schema or migration changes were made. Authenticated browser/API verification remains required to confirm the institution’s actual records and server-log error.
