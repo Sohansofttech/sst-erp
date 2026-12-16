@@ -245,7 +245,16 @@ export interface AdmissionApplication {
 // -------------------------------------------------------------
 // Student Management Types
 // -------------------------------------------------------------
-export type StudentStatus = "Active" | "Inactive" | "Suspended" | "Alumni" | "Archived";
+export type StudentStatus =
+  | "Active"
+  | "Inactive"
+  | "Suspended"
+  | "Alumni"
+  | "Archived"
+  | "Transferred"
+  | "Withdrawn"
+  | "Graduated"
+  | "On Leave";
 
 export interface EnrollmentHistoryEntry {
   id: string;

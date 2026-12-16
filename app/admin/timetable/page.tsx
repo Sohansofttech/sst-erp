@@ -24,13 +24,22 @@ import {
   BookOpen,
   Settings,
   Check,
+  Printer,
+  History,
+  UserCheck,
 } from "lucide-react";
+import {
+  TimetableSubstitutionsPanel,
+  TimetableRevisionsPanel,
+  openPrintableTimetableWindow,
+} from "@/components/admin/TimetableOperationsPanels";
 import {
   TimetableSlot,
   TimetableDayOfWeek,
   PeriodConfig,
   SubjectType,
 } from "@/types/institution";
+import { timeRangesOverlap } from "@/lib/academics/timetable-conflicts";
 
 const DAYS_OF_WEEK: TimetableDayOfWeek[] = [
   "Monday",
@@ -52,6 +61,7 @@ export default function TimetablePage() {
     subjects,
     staff,
     periodConfigs,
+    updatePeriodConfigs,
     timetableSlots,
     addTimetableSlot,
     updateTimetableSlot,
@@ -65,7 +75,7 @@ export default function TimetablePage() {
 
   // Academic Year & Term Context
   const [selectedAYId, setSelectedAYId] = useState<string>(
-    activeAcademicYear?.id || academicYears[0]?.id || "ay-2026-27"
+    activeAcademicYear?.id || academicYears[0]?.id || ""
   );
   const currentAY = useMemo(
     () => academicYears.find((ay) => ay.id === selectedAYId) || academicYears[0],
@@ -73,22 +83,51 @@ export default function TimetablePage() {
   );
 
   const [selectedTermId, setSelectedTermId] = useState<string>(
-    currentAY?.terms.find((t) => t.isCurrent)?.id || currentAY?.terms[0]?.id || "term-odd-2026"
+    currentAY?.terms.find((t) => t.isCurrent)?.id || currentAY?.terms[0]?.id || ""
   );
 
-  // View Mode: "class" | "teacher" | "day"
-  const [viewMode, setViewMode] = useState<"class" | "teacher" | "day">("class");
+  useEffect(() => {
+    if (!selectedAYId && academicYears.length > 0) {
+      const defAy = activeAcademicYear || academicYears[0];
+      setSelectedAYId(defAy.id);
+    }
+  }, [selectedAYId, academicYears, activeAcademicYear]);
+
+  useEffect(() => {
+    if (currentAY && (!selectedTermId || !currentAY.terms.some((t) => t.id === selectedTermId))) {
+      setSelectedTermId(currentAY.terms.find((t) => t.isCurrent)?.id || currentAY.terms[0]?.id || "");
+    }
+  }, [currentAY, selectedTermId]);
+
+  // View Mode: "class" | "teacher" | "day" | "substitutions" | "revisions"
+  const [viewMode, setViewMode] = useState<
+    "class" | "teacher" | "day" | "substitutions" | "revisions"
+  >("class");
 
   // Selection states for Class View
   const [selectedCourseId, setSelectedCourseId] = useState<string>(courses[0]?.id || "");
   const filteredClasses = useMemo(
-    () => classes.filter((c) => !selectedCourseId || c.courseId === selectedCourseId),
+    () => classes.filter((c) => !selectedCourseId || !c.courseId || c.courseId === selectedCourseId),
     [classes, selectedCourseId]
   );
 
   const [selectedClassId, setSelectedClassId] = useState<string>(
     filteredClasses[0]?.id || classes[0]?.id || ""
   );
+
+  useEffect(() => {
+    if (!selectedCourseId && courses.length > 0) {
+      setSelectedCourseId(courses[0].id);
+    }
+  }, [selectedCourseId, courses]);
+
+  useEffect(() => {
+    if (filteredClasses.length > 0 && !filteredClasses.some((c) => c.id === selectedClassId)) {
+      setSelectedClassId(filteredClasses[0].id);
+    } else if (!selectedClassId && classes.length > 0) {
+      setSelectedClassId(classes[0].id);
+    }
+  }, [filteredClasses, classes, selectedClassId]);
 
   const filteredSections = useMemo(
     () => sections.filter((s) => s.classId === selectedClassId),
@@ -144,6 +183,59 @@ export default function TimetablePage() {
 
   // Period Config Modal
   const [isPeriodModalOpen, setIsPeriodModalOpen] = useState(false);
+  const [editablePeriods, setEditablePeriods] = useState<PeriodConfig[]>(periodConfigs);
+  const [isSavingPeriods, setIsSavingPeriods] = useState(false);
+
+  useEffect(() => {
+    setEditablePeriods(periodConfigs);
+  }, [periodConfigs]);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const q = selectedAYId ? `?academicYearId=${encodeURIComponent(selectedAYId)}` : "";
+        const res = await fetch(`/api/admin/academics/periods${q}`, { cache: "no-store" });
+        const json = await res.json();
+        if (active && res.ok && json.success && Array.isArray(json.data) && json.data.length > 0) {
+          updatePeriodConfigs(json.data);
+        }
+      } catch {
+        // Keep current periodConfigs fallback
+      }
+    })();
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedAYId]);
+
+  const handleSavePeriodConfigs = async () => {
+    setIsSavingPeriods(true);
+    try {
+      const res = await fetch("/api/admin/academics/periods", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          academicYearId: selectedAYId || undefined,
+          periods: editablePeriods,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to save period schedule.");
+      }
+      if (Array.isArray(json.data) && json.data.length > 0) {
+        updatePeriodConfigs(json.data);
+      }
+      showToast("success", "Institution bell schedule saved to database.");
+      setIsPeriodModalOpen(false);
+    } catch (err: any) {
+      showToast("error", err?.message || "Failed to save bell schedule.");
+    } finally {
+      setIsSavingPeriods(false);
+    }
+  };
 
   // Copy Schedule Modal
   const [isCopyModalOpen, setIsCopyModalOpen] = useState(false);
@@ -211,10 +303,10 @@ export default function TimetablePage() {
               termName: "Current Term",
               courseId: s.courseId || s.course?.id || selectedCourseId,
               courseName: s.course?.name || "Academic Program",
-              classId: s.courseId || selectedClassId,
-              className: s.course?.name || activeClass?.name || "Class",
+              classId: s.sectionRel?.classId || s.courseId || selectedClassId,
+              className: s.sectionRel?.class?.name || s.course?.name || activeClass?.name || "Class",
               sectionId: s.sectionId || effectiveSectionId,
-              sectionName: s.section ? `Section ${s.section}` : "Section A",
+              sectionName: s.sectionRel?.name ? `Section ${s.sectionRel.name}` : (s.section ? `Section ${s.section}` : "Section A"),
               dayOfWeek: mappedDay,
               periodNumber: 1,
               periodConfigId: s.periodConfigId || "p-1",
@@ -349,10 +441,44 @@ export default function TimetablePage() {
   // Available room suggestions
   const availableRoomsList = useMemo(() => getAvailableRooms(), [getAvailableRooms]);
 
-  // Live Conflict Detection for current modal form values
+  // Live Conflict Detection for current modal form values (against liveTimetableSlots)
   const currentFormConflicts = useMemo(() => {
-    if (!isSlotModalOpen) return { hasConflicts: false, canProceed: true, conflicts: [] };
+    if (!isSlotModalOpen) return { hasConflicts: false, canProceed: true, conflicts: [] as any[] };
+    const normDay = slotDay.toUpperCase();
+    const conflicts: Array<{ severity: "BLOCKING" | "WARNING"; message: string }> = [];
 
+    for (const existing of liveTimetableSlots) {
+      if (editingSlot?.id && existing.id === editingSlot.id) continue;
+      if (existing.dayOfWeek.toUpperCase() !== normDay) continue;
+      if (!timeRangesOverlap(slotStartTime, slotEndTime, existing.startTime, existing.endTime)) continue;
+
+      if (slotTeacherId && existing.teacherId === slotTeacherId) {
+        conflicts.push({
+          severity: "BLOCKING",
+          message: `Faculty ${existing.teacherName} already scheduled (${existing.startTime}-${existing.endTime}) in ${existing.sectionName}.`,
+        });
+      }
+      if (effectiveSectionId && existing.sectionId === effectiveSectionId) {
+        conflicts.push({
+          severity: "BLOCKING",
+          message: `Section already has ${existing.subjectCode || existing.subjectName} at ${existing.startTime}-${existing.endTime}.`,
+        });
+      }
+      if (
+        slotRoomNumber.trim() &&
+        existing.roomNumber &&
+        existing.roomNumber.trim().toLowerCase() === slotRoomNumber.trim().toLowerCase()
+      ) {
+        conflicts.push({
+          severity: "BLOCKING",
+          message: `Room ${existing.roomNumber} is occupied (${existing.startTime}-${existing.endTime}).`,
+        });
+      }
+    }
+
+    if (conflicts.length > 0) {
+      return { hasConflicts: true, canProceed: false, conflicts };
+    }
     return checkTimetableConflicts({
       id: editingSlot?.id,
       academicYearId: selectedAYId,
@@ -367,6 +493,7 @@ export default function TimetablePage() {
     });
   }, [
     isSlotModalOpen,
+    liveTimetableSlots,
     editingSlot,
     selectedAYId,
     selectedTermId,
@@ -475,6 +602,7 @@ export default function TimetablePage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(editingSlot?.id ? { replaceSlotId: editingSlot.id } : {}),
           sectionId: effectiveSectionId || "A",
           section: activeSection?.name || "A",
           subjectId: slotSubjectId,
@@ -606,6 +734,24 @@ export default function TimetablePage() {
           <Button
             variant="outline"
             size="sm"
+            onClick={() =>
+              openPrintableTimetableWindow({
+                title: `Timetable — ${activeClass?.name || "Class"} ${activeSection?.name || ""}`.trim(),
+                subtitle: `Academic Year: ${currentAY?.name || ""} • Generated ${new Date().toLocaleDateString()}`,
+                slots: effectiveTimetableSlots.filter(
+                  (s) => !effectiveSectionId || s.sectionId === effectiveSectionId
+                ),
+              })
+            }
+            className="gap-1.5 text-slate-700 hover:text-slate-900 border-slate-300"
+          >
+            <Printer className="h-4 w-4 text-slate-500" />
+            Print / PDF
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
             onClick={() => setIsPeriodModalOpen(true)}
             className="gap-1.5 text-slate-700 hover:text-slate-900 border-slate-300"
           >
@@ -706,6 +852,28 @@ export default function TimetablePage() {
             >
               <Calendar className="h-3.5 w-3.5" />
               Day-wise Master View
+            </button>
+            <button
+              onClick={() => setViewMode("substitutions")}
+              className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                viewMode === "substitutions"
+                  ? "bg-white text-[#123B5A] shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <UserCheck className="h-3.5 w-3.5" />
+              Daily Substitutions
+            </button>
+            <button
+              onClick={() => setViewMode("revisions")}
+              className={`shrink-0 whitespace-nowrap px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                viewMode === "revisions"
+                  ? "bg-white text-[#123B5A] shadow-xs"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <History className="h-3.5 w-3.5" />
+              Publish &amp; Revisions
             </button>
           </div>
         </CardContent>
@@ -1359,6 +1527,24 @@ export default function TimetablePage() {
         </div>
       )}
 
+      {viewMode === "substitutions" && (
+        <TimetableSubstitutionsPanel onNotice={showToast} />
+      )}
+
+      {viewMode === "revisions" && (
+        <TimetableRevisionsPanel
+          sectionId={effectiveSectionId || undefined}
+          academicYearId={selectedAYId || undefined}
+          academicTermId={selectedTermId || undefined}
+          slots={effectiveTimetableSlots.filter(
+            (s) => !effectiveSectionId || s.sectionId === effectiveSectionId
+          )}
+          title={`Timetable — ${activeClass?.name || "Class"} ${activeSection?.name || ""}`.trim()}
+          subtitle={`Academic Year: ${currentAY?.name || ""}`}
+          onNotice={showToast}
+        />
+      )}
+
       {/* =========================================================================
           MODAL 1: ASSIGN / EDIT PERIOD SLOT
       ========================================================================= */}
@@ -1597,24 +1783,63 @@ export default function TimetablePage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {periodConfigs.map((p) => (
+                {editablePeriods.map((p, idx) => (
                   <tr key={p.id} className={p.isBreak ? "bg-amber-50/40" : ""}>
                     <td className="p-2.5 font-mono font-bold text-[#123B5A]">
                       {p.isBreak ? "Break" : `P-${p.periodNumber}`}
                     </td>
-                    <td className="p-2.5 font-medium text-slate-800">{p.label}</td>
-                    <td className="p-2.5 font-mono text-slate-600">{p.startTime}</td>
-                    <td className="p-2.5 font-mono text-slate-600">{p.endTime}</td>
-                    <td className="p-2.5 text-center">
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                          p.isBreak
-                            ? "bg-amber-100 text-amber-800"
-                            : "bg-blue-50 text-blue-800"
-                        }`}
+                    <td className="p-2 font-medium text-slate-800">
+                      <input
+                        type="text"
+                        value={p.label}
+                        onChange={(e) => {
+                          const next = [...editablePeriods];
+                          next[idx] = { ...next[idx], label: e.target.value };
+                          setEditablePeriods(next);
+                        }}
+                        className="w-full px-2 py-1 text-xs border border-slate-200 rounded bg-white"
+                      />
+                    </td>
+                    <td className="p-2 font-mono text-slate-600">
+                      <input
+                        type="time"
+                        value={p.startTime}
+                        onChange={(e) => {
+                          const next = [...editablePeriods];
+                          next[idx] = { ...next[idx], startTime: e.target.value };
+                          setEditablePeriods(next);
+                        }}
+                        className="px-2 py-1 text-xs border border-slate-200 rounded bg-white"
+                      />
+                    </td>
+                    <td className="p-2 font-mono text-slate-600">
+                      <input
+                        type="time"
+                        value={p.endTime}
+                        onChange={(e) => {
+                          const next = [...editablePeriods];
+                          next[idx] = { ...next[idx], endTime: e.target.value };
+                          setEditablePeriods(next);
+                        }}
+                        className="px-2 py-1 text-xs border border-slate-200 rounded bg-white"
+                      />
+                    </td>
+                    <td className="p-2 text-center">
+                      <select
+                        value={p.isBreak ? "Break" : p.type}
+                        onChange={(e) => {
+                          const val = e.target.value as PeriodConfig["type"];
+                          const next = [...editablePeriods];
+                          next[idx] = { ...next[idx], type: val, isBreak: val === "Break" };
+                          setEditablePeriods(next);
+                        }}
+                        className="px-2 py-1 text-[11px] font-semibold border border-slate-200 rounded bg-white"
                       >
-                        {p.type}
-                      </span>
+                        <option value="Teaching">Teaching</option>
+                        <option value="Lab">Lab</option>
+                        <option value="Assembly">Assembly</option>
+                        <option value="Break">Break</option>
+                      </select>
                     </td>
                   </tr>
                 ))}
@@ -1622,13 +1847,46 @@ export default function TimetablePage() {
             </table>
           </div>
 
-          <div className="flex items-center justify-end pt-3 border-t border-slate-200">
+          <div className="flex items-center justify-between pt-3 border-t border-slate-200">
             <Button
+              type="button"
               variant="outline"
-              onClick={() => setIsPeriodModalOpen(false)}
+              size="sm"
+              onClick={() => {
+                const nextNum = editablePeriods.filter((x) => !x.isBreak).length + 1;
+                setEditablePeriods([
+                  ...editablePeriods,
+                  {
+                    id: `p-new-${Date.now()}`,
+                    periodNumber: nextNum,
+                    label: `Period ${nextNum}`,
+                    startTime: "16:00",
+                    endTime: "16:45",
+                    durationMinutes: 45,
+                    type: "Teaching",
+                    isBreak: false,
+                  },
+                ]);
+              }}
             >
-              Close
+              + Add Period
             </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                onClick={() => setIsPeriodModalOpen(false)}
+                disabled={isSavingPeriods}
+              >
+                Close
+              </Button>
+              <Button
+                onClick={() => void handleSavePeriodConfigs()}
+                disabled={isSavingPeriods}
+                className="bg-[#123B5A] hover:bg-[#123B5A]/90 text-white"
+              >
+                {isSavingPeriods ? "Saving..." : "Save Bell Schedule"}
+              </Button>
+            </div>
           </div>
         </div>
       </Modal>

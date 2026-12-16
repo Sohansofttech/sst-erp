@@ -10,14 +10,17 @@ import {
   convertAdmissionApplicationToStudent,
   updateAdmissionApplication,
   getAdmissionMeta,
+  getAdmissionSeatAvailability,
   getAdmissionFollowUps,
   createAdmissionFollowUp,
   updateAdmissionFollowUpStatus,
   verifyAdmissionDocuments,
+  updateAdmissionAssessment,
+  sendAdmissionCommunication,
   getAuditLogs,
 } from "@/lib/services/institution-admin.service";
+import { sendAdmissionLifecycleEmail } from "@/lib/services/notification.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
-
 
 export async function GET(req: NextRequest) {
   try {
@@ -29,16 +32,18 @@ export async function GET(req: NextRequest) {
     const includeMeta = req.nextUrl.searchParams.get("includeMeta") === "true";
     const includeHistory = req.nextUrl.searchParams.get("includeHistory") === "true";
 
-    const [applications, meta, followUps, auditLogs] = await Promise.all([
+    const [applications, meta, seatAvailability, followUps, auditLogs] = await Promise.all([
       getAdmissions(institutionId, status),
       includeMeta ? getAdmissionMeta(institutionId) : Promise.resolve(undefined),
+      includeMeta ? getAdmissionSeatAvailability(institutionId) : Promise.resolve(undefined),
       includeHistory ? getAdmissionFollowUps(institutionId) : Promise.resolve(undefined),
       includeHistory
         ? getAuditLogs(institutionId, 50).then((logs) =>
             logs.filter(
               (l: any) =>
                 (l.entityType || "").toUpperCase().includes("ADMISSION") ||
-                (l.action || "").toUpperCase().includes("ADMISSION")
+                (l.action || "").toUpperCase().includes("ADMISSION") ||
+                (l.action || "").toUpperCase().includes("ENQUIRY")
             )
           )
         : Promise.resolve(undefined),
@@ -48,6 +53,7 @@ export async function GET(req: NextRequest) {
       total: applications.length,
       submitted: applications.filter((a: any) => a.status === "SUBMITTED").length,
       underReview: applications.filter((a: any) => a.status === "UNDER_REVIEW").length,
+      assessmentInterview: applications.filter((a: any) => a.status === "ASSESSMENT_INTERVIEW").length,
       approved: applications.filter((a: any) => a.status === "APPROVED").length,
       enrolled: applications.filter((a: any) => a.status === "ENROLLED" || a.convertedStudentId).length,
       rejected: applications.filter((a: any) => a.status === "REJECTED").length,
@@ -59,6 +65,7 @@ export async function GET(req: NextRequest) {
       data: applications,
       summary,
       ...(meta ? { meta } : {}),
+      ...(seatAvailability ? { seatAvailability } : {}),
       ...(followUps ? { followUps } : {}),
       ...(auditLogs ? { auditLogs } : {}),
     });
@@ -106,10 +113,23 @@ export async function POST(req: NextRequest) {
     }
 
     const application = await createAdmissionApplication(institutionId, body);
+    let acknowledgementSent = false;
+    if (body.sendAcknowledgement !== false && body.email) {
+      const ack = await sendAdmissionLifecycleEmail({
+        institutionId,
+        email: String(body.email),
+        applicantName: name,
+        applicationNumber: application.applicationNumber,
+        type: "APPLICATION_ACKNOWLEDGEMENT",
+      });
+      acknowledgementSent = ack.sent;
+    }
+
     return NextResponse.json({
       success: true,
       message: "Admission application registered successfully.",
       data: application,
+      acknowledgementSent,
     });
   } catch (error) {
     return handleAdminApiError(error);
@@ -153,6 +173,51 @@ export async function PUT(req: NextRequest) {
       action === "CONVERT" || action === "APPROVE" || statusUpper === "APPROVED" || statusUpper === "ENROLLED";
     if (requiresApprovalPermission && !hasPermission(permissions, PERMISSIONS.ADMISSIONS_APPROVE, userRole)) {
       throw new ForbiddenError("Forbidden: Admission approval or enrollment requires admissions:approve permission.");
+    }
+
+    if (action === "ASSESSMENT_UPDATE") {
+      const updated = await updateAdmissionAssessment(
+        institutionId,
+        targetId,
+        {
+          assessmentDate: body.assessmentDate,
+          assessmentScore:
+            body.assessmentScore !== undefined && body.assessmentScore !== ""
+              ? Number(body.assessmentScore)
+              : null,
+          assessmentStatus: body.assessmentStatus,
+          assessmentRemarks: body.assessmentRemarks,
+          interviewerName: body.interviewerName,
+          preferredSectionId: body.preferredSectionId,
+          moveToStage: Boolean(body.moveToStage),
+        },
+        userId
+      );
+      return NextResponse.json({
+        success: true,
+        message: "Assessment / interview details updated.",
+        data: updated,
+      });
+    }
+
+    if (action === "SEND_COMMUNICATION") {
+      const result = await sendAdmissionCommunication(
+        institutionId,
+        targetId,
+        {
+          type: body.communicationType || "APPLICATION_ACKNOWLEDGEMENT",
+          customMessage: body.customMessage,
+          missingDocuments: Array.isArray(body.missingDocuments) ? body.missingDocuments : undefined,
+        },
+        userId
+      );
+      return NextResponse.json({
+        success: true,
+        message: result.sent
+          ? `Communication sent to ${result.recipientEmail}.`
+          : `Communication logged (email status: ${result.reason || "unavailable"}).`,
+        data: result,
+      });
     }
 
     if (action === "VERIFY_DOCUMENTS") {

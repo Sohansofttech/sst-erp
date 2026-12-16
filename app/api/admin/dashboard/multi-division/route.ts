@@ -7,7 +7,10 @@ import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 
 export async function GET(req: NextRequest) {
   try {
-    const context = await resolveDivisionContext(req, undefined, { allowUnscoped: true });
+    const context = await resolveDivisionContext(req, undefined, {
+      allowUnscoped: true,
+      allowedRoles: ["SUPER_ADMIN", "ADMIN", "INSTITUTION_ADMIN", "PRINCIPAL", "VICE_PRINCIPAL"],
+    });
     await requireReadReq(req, context.institutionId);
     const institutionId = context.institutionId;
 

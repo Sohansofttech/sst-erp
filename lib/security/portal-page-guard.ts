@@ -70,6 +70,7 @@ export async function resolveServerPortalBranding(params: {
       email: params.email,
       role: portalRole,
       institutionName: resolved.displayName,
+      institutionType: resolved.institutionType,
       institutionCode: resolved.code,
       institutionLogo: resolved.logoUrl,
       avatarUrl: params.avatarUrl ?? null,

@@ -44,6 +44,22 @@ export async function GET(req: NextRequest) {
 
     // PDF download / print-ready HTML path — shared institution-scoped renderer.
     if ((download || print || htmlPreview) && receiptNumber) {
+      const statusCheck = await db.feeReceipt
+        .findFirst({
+          where: { institutionId, receiptNumber },
+          select: { status: true, cancellationReason: true },
+        })
+        .catch(() => null);
+      if (download && statusCheck?.status === "CANCELLED") {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Receipt ${receiptNumber} was cancelled (${statusCheck.cancellationReason || "no reason"}) and cannot be downloaded as a valid receipt.`,
+          },
+          { status: 409 }
+        );
+      }
+
       const model = await loadReceiptPdfModel({ institutionId, receiptNumber });
       if (!model) {
         return NextResponse.json(

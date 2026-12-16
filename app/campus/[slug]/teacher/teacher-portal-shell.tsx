@@ -806,6 +806,11 @@ function TeacherPortalShellInner({
               href: `${base}/mentoring`,
               icon: <HeartHandshake className="size-4" />,
             },
+            {
+              label: "Health & Welfare",
+              href: `${base}/welfare`,
+              icon: <ShieldCheck className="size-4" />,
+            },
           ],
         },
       ]
@@ -959,6 +964,11 @@ function TeacherPortalShellInner({
             icon: <HeartHandshake className="size-4" />,
           },
           {
+            label: "Health & Welfare",
+            href: `${base}/welfare`,
+            icon: <ShieldCheck className="size-4" />,
+          },
+          {
             label: "Log Book",
             href: `${base}/logbook`,
             icon: <BookMarked className="size-4" />,
@@ -981,6 +991,11 @@ function TeacherPortalShellInner({
             label: "Campus",
             href: `${base}/duties`,
             icon: <Briefcase className="size-4" />,
+          },
+          {
+            label: "Library",
+            href: `${base}/library`,
+            icon: <BookOpen className="size-4" />,
           },
           {
             label: "Communication",
@@ -1204,7 +1219,6 @@ function TeacherPortalShellInner({
                   aria-label="User account menu"
                 >
                   <Avatar className="size-8 sm:size-9 ring-2 ring-[var(--portal-accent,#F5A000)]/60">
-                    <AvatarImage src={avatarUrl} alt={user.name} className="object-cover" />
                     <AvatarFallback className="bg-[var(--portal-sidebar-bg,#123B5A)] text-xs font-bold text-[var(--portal-sidebar-text,#FFFFFF)]">
                       {userInitials}
                     </AvatarFallback>

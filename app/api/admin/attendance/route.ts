@@ -1,4 +1,4 @@
-﻿import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
 import { resolveAuthorizedDivisionFilter } from "@/lib/security/division-context";
@@ -14,11 +14,12 @@ import {
   calculateMonthlyAttendance,
   RawAttendanceRecord,
 } from "@/lib/services/attendance-calculator";
+import { loadInstitutionCalendarExclusions } from "@/lib/services/attendance-calendar-context";
 
 export async function GET(req: NextRequest) {
   try {
     const { context, divisionId } = await resolveAuthorizedDivisionFilter(req, {
-      requiredPermission: PERMISSIONS.ADMIN_ALL,
+      requiredPermission: PERMISSIONS.ATTENDANCE_READ,
     });
     const institutionId = context.institutionId;
     await requireReadReq(req, institutionId);
@@ -58,9 +59,15 @@ export async function GET(req: NextRequest) {
       recordedAt: r.recordedAt,
     }));
 
-    const metrics = calculateAttendance(rawItems);
-    const subjectWise = calculateSubjectWiseAttendance(rawItems);
-    const monthly = calculateMonthlyAttendance(rawItems);
+    const exclusions = await loadInstitutionCalendarExclusions(institutionId, academicYearId);
+    const calcOptions = {
+      holidayDates: exclusions.holidayDates,
+      weekendDays: exclusions.weekendDays,
+    };
+
+    const metrics = calculateAttendance(rawItems, calcOptions);
+    const subjectWise = calculateSubjectWiseAttendance(rawItems, calcOptions);
+    const monthly = calculateMonthlyAttendance(rawItems, calcOptions);
 
     return NextResponse.json({
       success: true,
@@ -69,6 +76,7 @@ export async function GET(req: NextRequest) {
       metrics,
       subjectWise,
       monthly,
+      calendarExclusions: exclusions,
     });
   } catch (error) {
     return handleAdminApiError(error);
@@ -78,7 +86,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const { institutionId, userId } = await resolveAdminContext(req, {
-      requiredPermission: PERMISSIONS.ADMIN_ALL,
+      requiredPermission: PERMISSIONS.ATTENDANCE_WRITE,
     });
     await requireWriteReq(req, institutionId);
     const body = await req.json();
@@ -151,10 +159,26 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    let defaultSubjectId = typeof body.subjectId === "string" && body.subjectId.trim() ? body.subjectId.trim() : "";
+    if (!defaultSubjectId && body.records.some((r: any) => !r.subjectId)) {
+      const firstSub = await db.subject.findFirst({
+        where: { institutionId },
+        select: { id: true },
+        orderBy: { name: "asc" },
+      });
+      defaultSubjectId = firstSub?.id || "";
+      if (!defaultSubjectId) {
+        return NextResponse.json(
+          { success: false, error: "Please create at least one subject in Academics before saving attendance." },
+          { status: 400 }
+        );
+      }
+    }
+
     const formattedRecords = body.records.map((r: any) => ({
       studentId: r.studentId,
       sectionId: r.sectionId || body.sectionId,
-      subjectId: r.subjectId || body.subjectId,
+      subjectId: r.subjectId || defaultSubjectId,
       date: new Date(r.date || body.date || new Date()),
       status: r.status,
       recordedByUserId: userId,

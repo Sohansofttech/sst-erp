@@ -2,10 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
 import { getDashboardMetrics } from "@/lib/services/institution-admin.service";
 import { requireReadReq } from "@/lib/security/support-access";
+import { FULL_ADMIN_ROLES } from "@/lib/security/rbac";
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId } = await resolveAdminContext(req, {
+      allowedRoles: [...FULL_ADMIN_ROLES, "PRINCIPAL", "VICE_PRINCIPAL"],
+    });
     await requireReadReq(req, institutionId);
     const data = await getDashboardMetrics(institutionId);
 

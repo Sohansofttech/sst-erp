@@ -13,6 +13,7 @@ import {
   getRoleLandingRoute,
   hasPermission,
   isDepartmentalRole,
+  isSchoolExecutiveRole,
   PERMISSIONS,
   ROLE_LABELS,
 } from "@/lib/security/rbac";
@@ -128,11 +129,12 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   const { profile, activeAcademicYear, isAcademicYearsLoading, institutionKind } = useInstitution();
   const isRoleResolved = Boolean(userRole && userRole.trim().length > 0);
   const isAccountant = isRoleResolved && (userRole || "").toUpperCase() === "ACCOUNTANT";
-  const isDeptStaff = isRoleResolved && isDepartmentalRole(userRole);
+  const isExecutiveSchool = isRoleResolved && isSchoolExecutiveRole(userRole);
+  const isDeptStaff = isRoleResolved && isDepartmentalRole(userRole) && !isExecutiveSchool;
   const homeHref = !isRoleResolved ? "/admin" : isDeptStaff ? getRoleLandingRoute(userRole) : "/admin";
   const badgeText = !isRoleResolved
     ? "..."
-    : isDeptStaff
+    : isDeptStaff || isExecutiveSchool
     ? ROLE_LABELS[(userRole || "").toUpperCase()] || "Staff"
     : "Admin";
   const { activeDivision, activeDivisionId } = useDivision();
@@ -162,15 +164,32 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   );
 
   const campusServiceLinks = [
-    { href: "/admin/roles-permissions", label: "Roles & Permissions", icon: ShieldAlert },
-    { href: "/admin/subscriptions", label: "Subscription Center", icon: CreditCard },
-    { href: "/admin/transport", label: "Transport", icon: Bus },
+    ...(hasPermission(userPermissions, PERMISSIONS.ADMIN_ALL, userRole)
+      ? [
+          { href: "/admin/roles-permissions", label: "Roles & Permissions", icon: ShieldAlert },
+          { href: "/admin/subscriptions", label: "Subscription Center", icon: CreditCard },
+        ]
+      : []),
+    ...(hasPermission(userPermissions, PERMISSIONS.LIBRARY_READ, userRole)
+      ? [{ href: "/admin/library", label: "Library", icon: BookOpen }]
+      : []),
+    ...(hasPermission(userPermissions, PERMISSIONS.INVENTORY_READ, userRole)
+      ? [{ href: "/admin/inventory", label: "Inventory & Assets", icon: Key }]
+      : []),
+    ...(hasPermission(userPermissions, PERMISSIONS.TRANSPORT_READ, userRole)
+      ? [{ href: "/admin/transport", label: "Transport", icon: Bus }]
+      : []),
     { href: "/admin/events", label: "Events & Resources", icon: CalendarDays },
     { href: "/admin/gate-management", label: "Gate Management", icon: Shield },
     { href: "/admin/communication", label: "Communication", icon: MessageSquare },
+    ...(hasPermission(userPermissions, PERMISSIONS.WELFARE_READ, userRole)
+      ? [{ href: "/admin/welfare", label: "Student Welfare", icon: Shield }]
+      : []),
     { href: "/admin/feedback", label: "Grievances & Feedback", icon: HeartHandshake },
     { href: "/admin/approvals", label: "Approvals", icon: CheckSquare },
-    { href: "/admin/audit-logs", label: "Audit Logs", icon: History },
+    ...(hasPermission(userPermissions, PERMISSIONS.ADMIN_ALL, userRole)
+      ? [{ href: "/admin/audit-logs", label: "Audit Logs", icon: History }]
+      : []),
     { href: "/admin/support", label: "Support & Helpdesk", icon: HelpCircle },
   ];
 
@@ -541,6 +560,53 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                     ))}
                   </div>
                 </div>
+              )}
+
+              {hasPermission(userPermissions, PERMISSIONS.LIBRARY_READ, userRole) && (
+                <div className="space-y-0.5">
+                  <Link
+                    href="/admin/library"
+                    onClick={onClose}
+                    className={cn(
+                      "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
+                      pathname.startsWith("/admin/library")
+                        ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
+                        : "text-white hover:bg-white/10 hover:text-white"
+                    )}
+                  >
+                    <BookOpen className="w-4 h-4 shrink-0 text-white" />
+                    <span>Library Management</span>
+                  </Link>
+                  <Link
+                    href="/admin/reports?type=library"
+                    onClick={onClose}
+                    className={cn(
+                      "ml-4 pl-3 border-l border-white/10 flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[11px] transition-colors",
+                      pathname.startsWith("/admin/reports")
+                        ? "bg-[var(--admin-active-nav,#F5A000)] text-white font-semibold shadow-xs"
+                        : "text-[#E2E8F0] hover:bg-white/10 hover:text-white"
+                    )}
+                  >
+                    <BarChart3 className="w-3.5 h-3.5 text-white shrink-0" />
+                    <span>Library Reports</span>
+                  </Link>
+                </div>
+              )}
+
+              {hasPermission(userPermissions, PERMISSIONS.INVENTORY_READ, userRole) && (
+                <Link
+                  href="/admin/inventory"
+                  onClick={onClose}
+                  className={cn(
+                    "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
+                    pathname.startsWith("/admin/inventory")
+                      ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
+                      : "text-white hover:bg-white/10 hover:text-white"
+                  )}
+                >
+                  <Key className="w-4 h-4 shrink-0 text-white" />
+                  <span>Inventory &amp; Assets</span>
+                </Link>
               )}
 
               {hasPermission(userPermissions, PERMISSIONS.STUDENTS_READ, userRole) && (

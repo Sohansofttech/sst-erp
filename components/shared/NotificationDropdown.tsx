@@ -14,6 +14,9 @@ export interface NotificationDropdownItem {
   createdAt: string;
   actionUrl?: string | null;
   actionLabel?: string | null;
+  isEmergency?: boolean;
+  requiresAcknowledgement?: boolean;
+  acknowledgedAt?: string | null;
 }
 
 interface NotificationDropdownProps {
@@ -115,6 +118,25 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
     }
   };
 
+  const acknowledgeNotification = async (id: string) => {
+    try {
+      const res = await fetch("/api/shared/notifications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notificationRecipientId: id, action: "ACKNOWLEDGE" }),
+      });
+      if (res.ok) {
+        const nowIso = new Date().toISOString();
+        setNotifications((prev) =>
+          prev.map((n) => (n.id === id ? { ...n, isRead: true, acknowledgedAt: nowIso } : n))
+        );
+        setUnreadOverride((prev) => (prev !== undefined ? Math.max(0, prev - 1) : undefined));
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
   const unreadCount = unreadOverride ?? notifications.filter((n) => !n.isRead).length;
 
   const getCategoryBadge = (category: string) => {
@@ -202,6 +224,9 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 mb-1 flex-wrap">
                         {getCategoryBadge(item.category)}
+                        {item.isEmergency && (
+                          <Badge variant="error" size="sm">Emergency</Badge>
+                        )}
                         <span className="text-[13px] font-semibold text-[#202936] truncate">
                           {item.title}
                         </span>
@@ -209,6 +234,23 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                       <p className="text-xs text-[#788391] leading-relaxed break-words">
                         {item.message}
                       </p>
+                      {item.requiresAcknowledgement && (
+                        <div className="mt-2">
+                          {item.acknowledgedAt ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                              <Check className="w-3.5 h-3.5" /> Acknowledged
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void acknowledgeNotification(item.id)}
+                              className="inline-flex items-center gap-1 rounded bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-700 cursor-pointer"
+                            >
+                              Acknowledge Notice
+                            </button>
+                          )}
+                        </div>
+                      )}
                       {item.actionUrl && (
                         <Link
                           className="mt-2 inline-block text-xs font-semibold text-[#123B5A] underline"

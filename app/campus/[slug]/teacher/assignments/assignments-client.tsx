@@ -108,6 +108,7 @@ const createAssignmentSchema = z.object({
     .min(1, "Minimum 1 mark")
     .max(200, "Maximum 200 marks"),
   allowLateSubmission: z.boolean(),
+  allowResubmission: z.boolean(),
 })
 
 type CreateAssignmentValues = z.infer<typeof createAssignmentSchema>
@@ -178,11 +179,13 @@ export function TeacherAssignmentsClient({
       dueDate: getDefaultDueDate(),
       maxMarks: 20,
       allowLateSubmission: true,
+      allowResubmission: false,
     },
   })
 
   const selectedAllocId = useWatch({ control, name: "subjectAllocationId" })
   const allowLate = useWatch({ control, name: "allowLateSubmission" })
+  const allowResubmission = useWatch({ control, name: "allowResubmission" })
 
   const fetchInitial = React.useCallback(async () => {
     const { assignments: asgList, subjectAllocs: allocs, activity: events } = await getAssignmentsPageData(slug)
@@ -285,6 +288,7 @@ export function TeacherAssignmentsClient({
           dueDate: values.dueDate,
           maxMarks: values.maxMarks,
           allowLateSubmission: values.allowLateSubmission,
+          allowResubmission: values.allowResubmission,
           attachmentName: attachmentName || undefined,
           attachmentUrl: resolvedAttachmentUrl,
           clearAttachment: clearAttachment && !attachmentFile,
@@ -313,6 +317,7 @@ export function TeacherAssignmentsClient({
         dueDate: values.dueDate,
         maxMarks: values.maxMarks,
         allowLateSubmission: values.allowLateSubmission,
+        allowResubmission: values.allowResubmission,
         attachmentName: attachmentName || undefined,
         attachmentUrl: resolvedAttachmentUrl,
         status: targetStatus,
@@ -332,6 +337,7 @@ export function TeacherAssignmentsClient({
         dueDate: getDefaultDueDate(),
         maxMarks: 20,
         allowLateSubmission: true,
+        allowResubmission: false,
       })
       toast.success(
         targetStatus === "draft"
@@ -359,16 +365,17 @@ export function TeacherAssignmentsClient({
     setValue("description", assignment.description)
     setValue("dueDate", assignment.dueDate)
     setValue("maxMarks", assignment.maxMarks)
-    setValue("allowLateSubmission", assignment.allowLateSubmission !== false)
-    setCreateOpen(true)
-  }
+      setValue("allowLateSubmission", assignment.allowLateSubmission !== false)
+      setValue("allowResubmission", assignment.allowResubmission === true)
+      setCreateOpen(true)
+    }
 
-  const openCreateAssignment = () => {
-    setEditingAssignment(null)
-    setAttachmentFile(null)
-    setClearAttachment(false)
-    setAttachmentName("")
-    reset({ subjectAllocationId: subjectAllocs[0]?.id ?? "", title: "", unit: "", description: "", dueDate: getDefaultDueDate(), maxMarks: 20, allowLateSubmission: true })
+    const openCreateAssignment = () => {
+      setEditingAssignment(null)
+      setAttachmentFile(null)
+      setClearAttachment(false)
+      setAttachmentName("")
+      reset({ subjectAllocationId: subjectAllocs[0]?.id ?? "", title: "", unit: "", description: "", dueDate: getDefaultDueDate(), maxMarks: 20, allowLateSubmission: true, allowResubmission: false })
     setCreateOpen(true)
   }
 
@@ -440,16 +447,21 @@ export function TeacherAssignmentsClient({
       )
       const refreshed = await getAssignmentsPageData(slug)
       setActivity(refreshed.activity)
-      if (sub.status !== "graded") {
+      const wasAlreadyGraded =
+        sub.status === "graded" ||
+        (sub.obtainedMarks !== null && sub.obtainedMarks !== undefined);
+      if (!wasAlreadyGraded) {
         setAssignments((prev) =>
           prev.map((a) =>
             a.id === reviewingAssignment.id
-              ? { ...a, gradedCount: a.gradedCount + 1 }
+              ? { ...a, gradedCount: Math.min(a.submittedCount, a.gradedCount + 1) }
               : a
           )
         )
         setReviewingAssignment((prev) =>
-          prev ? { ...prev, gradedCount: prev.gradedCount + 1 } : prev
+          prev
+            ? { ...prev, gradedCount: Math.min(prev.submittedCount, prev.gradedCount + 1) }
+            : prev
         )
       }
       setGradeErrors((prev) => {
@@ -953,17 +965,31 @@ export function TeacherAssignmentsClient({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2.5 rounded-lg border p-3">
-                <Checkbox
-                  id="asg-late"
-                  checked={allowLate}
-                  onCheckedChange={(checked) =>
-                    setValue("allowLateSubmission", checked === true)
-                  }
-                />
-                <Label htmlFor="asg-late" className="cursor-pointer">
-                  Allow late submissions after due date
-                </Label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="flex items-center gap-2.5 rounded-lg border p-3">
+                  <Checkbox
+                    id="asg-late"
+                    checked={allowLate}
+                    onCheckedChange={(checked) =>
+                      setValue("allowLateSubmission", checked === true)
+                    }
+                  />
+                  <Label htmlFor="asg-late" className="cursor-pointer">
+                    Allow late submissions after due date
+                  </Label>
+                </div>
+                <div className="flex items-center gap-2.5 rounded-lg border p-3">
+                  <Checkbox
+                    id="asg-resubmit"
+                    checked={allowResubmission}
+                    onCheckedChange={(checked) =>
+                      setValue("allowResubmission", checked === true)
+                    }
+                  />
+                  <Label htmlFor="asg-resubmit" className="cursor-pointer">
+                    Allow student resubmissions
+                  </Label>
+                </div>
               </div>
 
               <div className="space-y-1.5">

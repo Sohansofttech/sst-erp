@@ -19,17 +19,21 @@ const ALLOWED_STAFF_ROLES = [
   "TEACHER",
   "STAFF",
   "HOD",
+  "PRINCIPAL",
+  "VICE_PRINCIPAL",
   "ADMISSIONS_OFFICER",
   "ACCOUNTANT",
   "HOSTEL_WARDEN",
   "TRANSPORT_OFFICER",
+  "LIBRARIAN",
+  "INVENTORY_STAFF",
 ] as const;
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, { requiredPermission: PERMISSIONS.ADMIN_ALL });
+    const { institutionId } = await resolveAdminContext(req, { requiredPermission: PERMISSIONS.STAFF_READ });
     await requireReadReq(req, institutionId);
     const id = req.nextUrl.searchParams.get("id");
     const checkDependencies = req.nextUrl.searchParams.get("dependencies") === "true";

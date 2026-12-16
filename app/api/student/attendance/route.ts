@@ -10,6 +10,7 @@ import {
   normalizeAttendanceStatus,
   RawAttendanceRecord,
 } from "@/lib/services/attendance-calculator";
+import { loadInstitutionCalendarExclusions } from "@/lib/services/attendance-calendar-context";
 
 export async function GET(req: NextRequest) {
   try {
@@ -102,10 +103,19 @@ export async function GET(req: NextRequest) {
       recordedAt: r.recordedAt,
     }));
 
+    const exclusions = await loadInstitutionCalendarExclusions(
+      session.institutionId,
+      academicYearId
+    );
+    const calcOptions = {
+      holidayDates: exclusions.holidayDates,
+      weekendDays: exclusions.weekendDays,
+    };
+
     // Centralized calculations
-    const calc = calculateAttendance(rawItems);
-    const subjectWise = calculateSubjectWiseAttendance(rawItems);
-    const monthlyAttendance = calculateMonthlyAttendance(rawItems);
+    const calc = calculateAttendance(rawItems, calcOptions);
+    const subjectWise = calculateSubjectWiseAttendance(rawItems, calcOptions);
+    const monthlyAttendance = calculateMonthlyAttendance(rawItems, calcOptions);
 
     // Absence history - only legitimate unexcused absences and late arrivals
     const absenceHistory = records

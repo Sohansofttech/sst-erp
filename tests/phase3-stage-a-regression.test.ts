@@ -318,20 +318,50 @@ test("P3-TXN-02: issueBook runs in locked $transaction, blocks duplicates, and r
           if (strings.join(" ").includes("FOR UPDATE")) lockIssued = true;
           return [{ id: "book-1" }];
         },
-        approvalRequest: {
+        libraryPolicy: {
+          findFirst: async () => null,
+        },
+        libraryReservation: {
+          findFirst: async () => null,
+          update: async () => ({}),
+        },
+        libraryBook: {
           findFirst: async () => ({
             id: "book-1",
+            institutionId: INST_ID,
             title: "Physics",
-            requestedDataJson: JSON.stringify({ availableCopies: pendingCopies, isbn: "123" }),
+            isbn: "123",
+            availableCopies: pendingCopies,
+            totalCopies: 2,
+            status: "ACTIVE",
           }),
-          findMany: async () =>
-            activeIssueExists ? [{ id: "iss-0", requestedDataJson: JSON.stringify({ bookId: "book-1" }) }] : [],
-          create: async () => ({ id: "iss-1" }),
           updateMany: async ({ data }: any) => {
             if (failUpdate) throw new Error("Simulated update failure");
-            pendingCopies = JSON.parse(data.requestedDataJson).availableCopies;
+            pendingCopies = data.availableCopies;
             return { count: 1 };
           },
+        },
+        libraryBookCopy: {
+          findFirst: async () => ({
+            id: "copy-1",
+            institutionId: INST_ID,
+            bookId: "book-1",
+            accessionNumber: "ACC-123-001",
+            barcode: "LIBACC123001",
+            status: "AVAILABLE",
+          }),
+          update: async () => ({}),
+        },
+        libraryIssue: {
+          findMany: async () =>
+            activeIssueExists ? [{ id: "iss-0", bookId: "book-1", status: "ISSUED" }] : [],
+          create: async ({ data }: any) => ({
+            id: "iss-1",
+            ...data,
+            renewalCount: 0,
+            book: { title: "Physics", isbn: "123" },
+            copy: { accessionNumber: "ACC-123-001", barcode: "LIBACC123001" },
+          }),
         },
       };
       const out = await cb(tx);

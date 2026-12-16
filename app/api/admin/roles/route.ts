@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
-import { PERMISSIONS, RESERVED_PRIVILEGED_ROLE_CODES } from "@/lib/security/rbac";
+import { DEFAULT_ROLE_PERMISSIONS, PERMISSIONS, RESERVED_PRIVILEGED_ROLE_CODES } from "@/lib/security/rbac";
 import { ASSIGNABLE_PERMISSION_DEFINITIONS } from "@/lib/security/permission-catalog";
 import { recordAuditLog } from "@/lib/services/institution-admin.service";
 import db from "@/lib/db";
@@ -150,6 +150,36 @@ export async function POST(req: NextRequest) {
           description: body.description,
         },
       });
+
+      const defaultCodes = DEFAULT_ROLE_PERMISSIONS[code] || [];
+      if (defaultCodes.length > 0) {
+        const missingDefs = ASSIGNABLE_PERMISSION_DEFINITIONS.filter((def) =>
+          defaultCodes.includes(def.code)
+        );
+        if (missingDefs.length > 0 && typeof (tx.permission as any)?.createMany === "function") {
+          await (tx.permission as any).createMany({
+            data: missingDefs.map((def) => ({
+              name: def.name,
+              code: def.code,
+              description: def.description,
+            })),
+            skipDuplicates: true,
+          });
+        }
+        const matchedPerms = await tx.permission.findMany({
+          where: { code: { in: defaultCodes } },
+          select: { id: true },
+        });
+        if (matchedPerms.length > 0 && typeof (tx.rolePermission as any)?.createMany === "function") {
+          await (tx.rolePermission as any).createMany({
+            data: matchedPerms.map((p: any) => ({
+              roleId: created.id,
+              permissionId: p.id,
+            })),
+            skipDuplicates: true,
+          });
+        }
+      }
 
       await recordAuditLog(tx, {
         institutionId,

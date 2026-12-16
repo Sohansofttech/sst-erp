@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { AcademicYear, Term } from "@/types/institution";
 import { formatDate } from "@/lib/utils";
+import { AcademicHolidaysPanel } from "@/components/admin/AcademicHolidaysPanel";
 
 function normalizeDateToYMD(val: any): string {
   if (!val) return "";
@@ -717,6 +718,8 @@ export default function AcademicYearsPage() {
           </div>
         </div>
       </Modal>
+
+      <AcademicHolidaysPanel academicYears={academicYears} />
     </div>
   );
 }

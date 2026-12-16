@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Modal } from "@/components/ui/modal";
 import { Alert } from "@/components/ui/alert";
 import {
+  ASSIGNABLE_PERMISSION_DEFINITIONS,
   groupDbPermissionsByCategory,
   isValidPermissionUuid,
   type DbPermissionRow,
@@ -56,9 +57,28 @@ export default function RolesPermissionsPage() {
         return;
       }
 
-      const rawPermissions: DbPermissionRow[] = Array.isArray(json.data?.permissions)
+      let rawPermissions: DbPermissionRow[] = Array.isArray(json.data?.permissions)
         ? json.data.permissions
         : [];
+      const existingCodes = new Set(rawPermissions.map((p) => String(p.code || "").toLowerCase()));
+      const hasMissingCatalogPerms = ASSIGNABLE_PERMISSION_DEFINITIONS.some(
+        (def) => !existingCodes.has(def.code.toLowerCase())
+      );
+      if (hasMissingCatalogPerms) {
+        try {
+          const initRes = await fetch("/api/admin/roles", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "INITIALIZE_PERMISSIONS" }),
+          });
+          const initJson = await initRes.json();
+          if (initJson.success && Array.isArray(initJson.data?.permissions)) {
+            rawPermissions = initJson.data.permissions;
+          }
+        } catch {
+          // Non-fatal fallback
+        }
+      }
       setDbPermissions(rawPermissions);
 
       const rawRoles = Array.isArray(json.data?.roles) ? json.data.roles : [];

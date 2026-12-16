@@ -30,6 +30,7 @@ import {
 import { PaymentGatewaysSettings } from "@/components/admin/PaymentGatewaysSettings";
 import { InstitutionEmailSettings } from "@/components/admin/InstitutionEmailSettings";
 import { ReceiptTemplateSettings } from "@/components/admin/ReceiptTemplateSettings";
+import { SchoolPoliciesSettings } from "@/components/admin/SchoolPoliciesSettings";
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
 import {
   InstitutionThemeConfig,
@@ -55,8 +56,25 @@ export default function InstitutionSettingsPage() {
     resetToDefaults,
   } = useInstitution();
 
-  // Active settings tab: "profile" | "address" | "appearance" | "gateways" | "email"
-  const [activeTab, setActiveTab] = useState<"profile" | "address" | "appearance" | "gateways" | "email" | "receipt">("appearance");
+  // Active settings tab: "profile" | "address" | "appearance" | "gateways" | "email" | "receipt" | "policies"
+  const [activeTab, setActiveTab] = useState<"profile" | "address" | "appearance" | "gateways" | "email" | "receipt" | "policies">("appearance");
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const tab = new URLSearchParams(window.location.search).get("tab");
+      if (
+        tab === "profile" ||
+        tab === "address" ||
+        tab === "appearance" ||
+        tab === "gateways" ||
+        tab === "email" ||
+        tab === "receipt" ||
+        tab === "policies"
+      ) {
+        setActiveTab(tab);
+      }
+    }
+  }, []);
 
   // Authoritative state derived from InstitutionProvider
   const isLoadingSettings = isProfileLoading;
@@ -439,6 +457,19 @@ export default function InstitutionSettingsPage() {
         >
           <FileText className="w-4 h-4" />
           <span>Fee Receipt Template</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("policies")}
+          className={`flex shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2.5 text-xs font-semibold rounded-t-lg transition-colors border-b-2 cursor-pointer ${
+            activeTab === "policies"
+              ? "border-[#F5A000] text-[#F5A000] bg-white"
+              : "border-transparent text-[#64748B] hover:text-[#1E293B] hover:bg-slate-50"
+          }`}
+        >
+          <Sliders className="w-4 h-4" />
+          <span>School Policies</span>
         </button>
       </div>
 
@@ -1381,6 +1412,8 @@ export default function InstitutionSettingsPage() {
       )}
 
       {activeTab === "receipt" && <ReceiptTemplateSettings />}
+
+      {activeTab === "policies" && <SchoolPoliciesSettings />}
     </div>
   );
 }

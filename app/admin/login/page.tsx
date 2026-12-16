@@ -176,10 +176,14 @@ function LoginContent() {
       const allowedAdminRoles = [
         "ADMIN",
         "INSTITUTION_ADMIN",
+        "PRINCIPAL",
+        "VICE_PRINCIPAL",
         "ADMISSIONS_OFFICER",
         "ACCOUNTANT",
         "HOSTEL_WARDEN",
         "TRANSPORT_OFFICER",
+        "LIBRARIAN",
+        "INVENTORY_STAFF",
         "SECURITY_GUARD",
         "SECURITY_SUPERVISOR",
       ];

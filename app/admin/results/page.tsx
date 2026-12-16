@@ -72,6 +72,7 @@ function ResultsManagementContent() {
   const [sections, setSections] = useState<any[]>([]);
   const [examinations, setExaminations] = useState<any[]>([]);
   const [gradingConfig, setGradingConfig] = useState<GradingScaleConfig>(initialGradingScaleConfig);
+  const [localGradingConfig, setLocalGradingConfig] = useState<GradingScaleConfig>(initialGradingScaleConfig);
   const [resultAudits, setResultAudits] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -82,6 +83,9 @@ function ResultsManagementContent() {
       const json = await res.json();
       if (json.success) {
         setResultBatches(json.data || []);
+        if (Array.isArray(json.auditLogs)) {
+          setResultAudits(json.auditLogs);
+        }
       }
     } catch (err) {
       console.error("Error loading results:", err);
@@ -92,16 +96,45 @@ function ResultsManagementContent() {
 
   const loadAcademics = React.useCallback(async () => {
     try {
-      const [ayRes, cRes, clRes, exRes] = await Promise.all([
+      const [ayRes, cRes, clRes, exRes, gsRes] = await Promise.all([
         fetch("/api/admin/academics/academic-years").then((r) => r.json()).catch(() => ({})),
         fetch("/api/admin/academics/courses").then((r) => r.json()).catch(() => ({})),
         fetch("/api/admin/academics/classes").then((r) => r.json()).catch(() => ({})),
         fetch("/api/admin/examinations").then((r) => r.json()).catch(() => ({})),
+        fetch("/api/admin/academics/grading-scales").then((r) => r.json()).catch(() => ({})),
       ]);
       if (ayRes.success) setAcademicYears(ayRes.data || []);
       if (cRes.success) setCourses(cRes.data || []);
       if (clRes.success) setClasses(clRes.data || []);
       if (exRes.success) setExaminations(exRes.data?.examinations || []);
+      if (gsRes.success && gsRes.data) {
+        const loadedGrades = Array.isArray(gsRes.data.grades) ? gsRes.data.grades : [];
+        const loadedPolicy = gsRes.data.policy;
+        if (loadedGrades.length > 0 || loadedPolicy) {
+          const next: GradingScaleConfig = {
+            ...initialGradingScaleConfig,
+            name: gsRes.data.name || initialGradingScaleConfig.name,
+            ...(loadedPolicy
+              ? {
+                  iaWeightage: Number(
+                    loadedPolicy.iaWeightage ?? initialGradingScaleConfig.iaWeightage
+                  ),
+                  semesterExamWeightage: Number(
+                    loadedPolicy.examWeightage ??
+                      initialGradingScaleConfig.semesterExamWeightage
+                  ),
+                  minAggregatePassingPercentage: Number(
+                    loadedPolicy.minPassPercentage ??
+                      initialGradingScaleConfig.minAggregatePassingPercentage
+                  ),
+                }
+              : {}),
+            ...(loadedGrades.length > 0 ? { grades: loadedGrades } : {}),
+          };
+          setGradingConfig(next);
+          setLocalGradingConfig(next);
+        }
+      }
     } catch (err) {
       console.error("Error loading academics for results:", err);
     }
@@ -154,7 +187,6 @@ function ResultsManagementContent() {
   const [gradeCardStudentId, setGradeCardStudentId] = useState<string>("");
 
   // Grade Scale Config Local State
-  const [localGradingConfig, setLocalGradingConfig] = useState<GradingScaleConfig>(gradingConfig);
   const [configSuccessMessage, setConfigSuccessMessage] = useState("");
   const [configErrorMessage, setConfigErrorMessage] = useState("");
 
@@ -382,13 +414,38 @@ function ResultsManagementContent() {
     }, 1200);
   };
 
-  // Save Grading Config
-  const handleSaveGradingConfig = () => {
+  // Save Grading Config (DB-persisted via /api/admin/academics/grading-scales)
+  const handleSaveGradingConfig = async () => {
     setConfigSuccessMessage("");
     setConfigErrorMessage("");
-    setGradingConfig(localGradingConfig);
-    setConfigSuccessMessage("Grading configuration saved.");
-    setActionAlert({ type: "success", message: "Grading configuration saved." });
+    const totalWeight =
+      Number(localGradingConfig.iaWeightage) + Number(localGradingConfig.semesterExamWeightage);
+    if (totalWeight !== 100) {
+      setConfigErrorMessage("IA Weightage + Final Exam Weightage must equal 100%.");
+      return;
+    }
+    try {
+      const res = await fetch("/api/admin/academics/grading-scales", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: localGradingConfig.name,
+          grades: localGradingConfig.grades,
+          iaWeightage: Number(localGradingConfig.iaWeightage),
+          examWeightage: Number(localGradingConfig.semesterExamWeightage),
+          minPassPercentage: Number(localGradingConfig.minAggregatePassingPercentage),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to save grading configuration.");
+      }
+      setGradingConfig(localGradingConfig);
+      setConfigSuccessMessage("Grading configuration saved to database.");
+      setActionAlert({ type: "success", message: "Grading configuration saved to database." });
+    } catch (err: any) {
+      setConfigErrorMessage(err?.message || "Failed to save grading configuration.");
+    }
   };
 
   // Export Results to CSV

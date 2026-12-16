@@ -55,6 +55,7 @@ interface CachedBrandingEntry {
   institutionId: string;
   brandingDisplayName: string | null;
   instName: string | null;
+  institutionType: string | null;
   code: string | null;
   slug: string | null;
   logoUrl: string | null;
@@ -131,6 +132,7 @@ async function invalidateAllPortalBrandingCaches(institutionId: string): Promise
 export interface ResolvedInstitutionBranding {
   institutionId: string;
   displayName: string;
+  institutionType?: string | null;
   code: string | null;
   slug: string | null;
   logoUrl: string | null;
@@ -180,6 +182,7 @@ function mergeValidatedTheme(
 export interface PreloadedBrandingRecords {
   institution?: {
     name?: string | null;
+    type?: string | null;
     code?: string | null;
     slug?: string | null;
     logoUrl?: string | null;
@@ -205,7 +208,7 @@ async function resolveBrandingUncached(
       : db.institution
           .findUnique({
             where: { id: institutionId },
-            select: { name: true, code: true, slug: true, logoUrl: true },
+            select: { name: true, type: true, code: true, slug: true, logoUrl: true },
           })
           .catch(() => null),
     preloaded && "branding" in preloaded
@@ -229,6 +232,7 @@ async function resolveBrandingUncached(
   ]);
 
   let instName: string | null = nonEmpty(inst?.name);
+  const instType: string | null = nonEmpty((inst as any)?.type);
   let instCode: string | null = nonEmpty(inst?.code);
   let instSlug: string | null = nonEmpty(inst?.slug);
   const instLogoUrl: string | null = nonEmpty(inst?.logoUrl);
@@ -297,6 +301,7 @@ async function resolveBrandingUncached(
     institutionId,
     brandingDisplayName,
     instName,
+    institutionType: instType,
     code: instCode,
     slug: instSlug,
     logoUrl,
@@ -354,6 +359,7 @@ export async function resolveInstitutionBranding(
   return {
     institutionId: entry.institutionId,
     displayName,
+    institutionType: entry.institutionType,
     code: entry.code,
     slug: entry.slug,
     logoUrl: entry.logoUrl,

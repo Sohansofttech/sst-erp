@@ -9,6 +9,7 @@ import {
   getDailyFeeCollectionSummary,
 } from "@/lib/services/institution-admin.service";
 import { getLibraryCirculationReport } from "@/lib/services/library.service";
+import { getExecutiveAnalytics } from "@/lib/services/executive-analytics.service";
 import {
   getConsolidatedInstitutionReport,
   getDivisionSpecificReport,
@@ -63,6 +64,9 @@ export async function GET(req: NextRequest) {
   try {
     const reportType = (req.nextUrl.searchParams.get("type") || "overview").toLowerCase();
     const isFinanceReport = reportType === "finance";
+    const isLibraryReport = reportType === "library";
+    const isAcademicReport =
+      reportType === "academics" || reportType === "executive" || reportType === "at-risk";
     const context = await resolveDivisionContext(req, undefined, {
       allowUnscoped: true,
       ...(isFinanceReport
@@ -70,7 +74,18 @@ export async function GET(req: NextRequest) {
             requiredPermission: PERMISSIONS.REPORTS_FINANCE,
             allowInstitutionWideAccountant: true,
           }
-        : {}),
+        : isLibraryReport
+          ? {
+              requiredPermission: PERMISSIONS?.LIBRARY_READ || "library:read",
+              allowInstitutionWideDepartmental: true,
+            }
+          : isAcademicReport
+            ? {
+                requiredPermission: PERMISSIONS?.REPORTS_ACADEMIC || "reports:academic",
+              }
+            : {
+                requiredPermission: PERMISSIONS.REPORTS_FINANCE,
+              }),
     });
     await requireReadReq(req, context.institutionId);
     const institutionId = context.institutionId;
@@ -356,6 +371,10 @@ export async function GET(req: NextRequest) {
       const totalExams = schedules.length;
       const publishedExams = schedules.filter((s) => s.isPublished).length;
       const overallPassRate = totalResults > 0 ? Number(((passedResults / totalResults) * 100).toFixed(1)) : 0;
+      const executiveAnalytics = await getExecutiveAnalytics({
+        institutionId,
+        divisionId: targetDivisionId,
+      }).catch(() => null);
 
       return NextResponse.json({
         success: true,
@@ -368,13 +387,31 @@ export async function GET(req: NextRequest) {
           passedResults,
           overallPassRate,
           schedules,
+          executiveAnalytics,
         },
+      });
+    }
+
+    // 4b. Principal/VP Executive Analytics & At-Risk Snapshot
+    if (reportType === "executive" || reportType === "at-risk") {
+      const executiveAnalytics = await getExecutiveAnalytics({
+        institutionId,
+        divisionId: targetDivisionId,
+      });
+      return NextResponse.json({
+        success: true,
+        reportType: "EXECUTIVE",
+        divisionId: targetDivisionId || "ALL_DIVISIONS",
+        data: executiveAnalytics,
       });
     }
 
     // 5. Library Circulation
     if (reportType === "library") {
-      const libReport = await getLibraryCirculationReport(institutionId, targetDivisionId);
+      const libReport = await getLibraryCirculationReport(institutionId, targetDivisionId, {
+        startDate,
+        endDate,
+      });
       return NextResponse.json({
         success: true,
         reportType: "LIBRARY",

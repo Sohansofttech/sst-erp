@@ -946,6 +946,127 @@ export default function DashboardPage() {
         </CardContent>
       </Card>
 
+      {/* Principal / VP Executive Governance & Academic At-Risk Watchlist */}
+      {dashboardData?.executiveAnalytics && (
+        <Card className="shadow-xs border-[#CBD5E1]">
+          <CardHeader className="p-4 pb-2 border-b border-[#E2E8F0]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardTitle className="text-sm font-bold text-[#1E293B] flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#16466C]" />
+                <span>Principal / VP Executive School Health & At-Risk Monitor</span>
+              </CardTitle>
+              <div className="flex items-center gap-3 text-xs">
+                <Link
+                  href="/admin/reports?type=academics"
+                  className="font-semibold text-[#16466C] hover:underline flex items-center gap-1"
+                >
+                  Academic Reports <ArrowRight className="w-3 h-3" />
+                </Link>
+                <Link
+                  href="/admin/welfare"
+                  className="font-semibold text-[#F5A000] hover:underline flex items-center gap-1"
+                >
+                  Student Welfare <ArrowRight className="w-3 h-3" />
+                </Link>
+              </div>
+            </div>
+          </CardHeader>
+          <CardContent className="p-4 space-y-4">
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+              <div className="p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
+                <p className="text-[11px] text-[#64748B]">At-Risk Students</p>
+                <p className="text-lg font-bold text-[#1E293B]">
+                  {dashboardData.executiveAnalytics.kpis?.atRiskStudentsCount ?? 0}
+                </p>
+                <p className="text-[10px] text-red-600 font-semibold">
+                  {dashboardData.executiveAnalytics.kpis?.criticalRiskCount ?? 0} critical
+                </p>
+              </div>
+              <div className="p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
+                <p className="text-[11px] text-[#64748B]">Fee Defaulters</p>
+                <p className="text-lg font-bold text-[#1E293B]">
+                  {dashboardData.executiveAnalytics.kpis?.overdueFeeStudentsCount ?? 0}
+                </p>
+                <p className="text-[10px] text-[#64748B]">students overdue</p>
+              </div>
+              <div className="p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
+                <p className="text-[11px] text-[#64748B]">Open Welfare</p>
+                <p className="text-lg font-bold text-[#1E293B]">
+                  {dashboardData.executiveAnalytics.kpis?.openWelfareIncidentsCount ?? 0}
+                </p>
+                <p className="text-[10px] text-[#64748B]">health & counselling</p>
+              </div>
+              <div className="p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
+                <p className="text-[11px] text-[#64748B]">Library Overdue</p>
+                <p className="text-lg font-bold text-[#1E293B]">
+                  {dashboardData.executiveAnalytics.kpis?.libraryOverdueCount ?? 0}
+                </p>
+                <p className="text-[10px] text-[#64748B]">loans past due</p>
+              </div>
+              <div className="p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
+                <p className="text-[11px] text-[#64748B]">Low Stock Items</p>
+                <p className="text-lg font-bold text-[#1E293B]">
+                  {dashboardData.executiveAnalytics.kpis?.inventoryLowStockCount ?? 0}
+                </p>
+                <p className="text-[10px] text-[#64748B]">below minimum</p>
+              </div>
+              <div className="p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
+                <p className="text-[11px] text-[#64748B]">Fleet Expiry Alerts</p>
+                <p className="text-lg font-bold text-[#1E293B]">
+                  {dashboardData.executiveAnalytics.kpis?.transportComplianceAlertsCount ?? 0}
+                </p>
+                <p className="text-[10px] text-[#64748B]">within 30 days</p>
+              </div>
+            </div>
+
+            {Array.isArray(dashboardData.executiveAnalytics.atRiskStudents) &&
+              dashboardData.executiveAnalytics.atRiskStudents.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold text-[#475569]">
+                    Priority At-Risk Students (Min Attendance{" "}
+                    {dashboardData.executiveAnalytics.thresholds?.minAttendancePct ?? 75}% · Min Pass{" "}
+                    {dashboardData.executiveAnalytics.thresholds?.minPassPct ?? 33}%)
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {dashboardData.executiveAnalytics.atRiskStudents.slice(0, 6).map((s: any) => (
+                      <div
+                        key={s.studentId}
+                        className="flex items-start justify-between gap-2 p-2.5 rounded-lg border border-[#E2E8F0] bg-white"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-[#1E293B] truncate">
+                            {s.fullName}{" "}
+                            {s.className ? (
+                              <span className="font-normal text-[#64748B]">
+                                ({s.className}-{s.sectionName || "A"})
+                              </span>
+                            ) : null}
+                          </p>
+                          <p className="text-[11px] text-[#64748B] truncate">
+                            {(s.riskReasons || []).join(" · ")}
+                          </p>
+                        </div>
+                        <Badge
+                          variant="outline"
+                          className={`text-[10px] shrink-0 ${
+                            s.riskLevel === "CRITICAL"
+                              ? "bg-red-50 text-red-700 border-red-200"
+                              : s.riskLevel === "HIGH"
+                                ? "bg-amber-50 text-amber-700 border-amber-200"
+                                : "bg-slate-50 text-slate-700 border-slate-200"
+                          }`}
+                        >
+                          {s.riskLevel}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+          </CardContent>
+        </Card>
+      )}
+
       {/* 5. Split Section: Live Audit Stream (Left) & Pending Approvals (Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Column: Live Activity Stream (7/12) */}

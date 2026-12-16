@@ -4,20 +4,115 @@ import {
   getResultBatches,
   publishResultBatch,
   saveExamResults,
+  recordAuditLog,
 } from "@/lib/services/institution-admin.service";
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
-
 
 export async function GET(req: NextRequest) {
   try {
     const { institutionId } = await resolveAdminContext(req);
     await requireReadReq(req, institutionId);
-    const batches = await getResultBatches(institutionId);
+
+    const [batches, marksAudits, resultAudits, genericAudits] = await Promise.all([
+      getResultBatches(institutionId),
+      db.marksAuditLog.findMany({
+        where: { institutionId },
+        include: {
+          changedByUser: { select: { name: true, email: true } },
+          assessmentMark: {
+            include: {
+              student: { select: { fullName: true, firstName: true, lastName: true } },
+              marksSheet: {
+                include: {
+                  subject: { select: { code: true, name: true } },
+                },
+              },
+            },
+          },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 100,
+      }),
+      db.resultAuditLog.findMany({
+        where: { institutionId },
+        include: {
+          changedByUser: { select: { name: true, email: true } },
+          resultBatch: { select: { batchName: true, batchNumber: true } },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 100,
+      }),
+      db.auditLog.findMany({
+        where: {
+          institutionId,
+          entityType: {
+            in: ["RESULT_BATCH", "EXAM_RESULT", "SECTION_RESULT", "MARKS_SHEET"],
+          },
+        },
+        include: {
+          user: { select: { name: true, email: true } },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 100,
+      }),
+    ]);
+
+    const normalizedAudits = [
+      ...marksAudits.map((m) => ({
+        id: `marks-${m.id}`,
+        timestamp: m.createdAt,
+        batchName: m.assessmentMark?.marksSheet?.subject?.name || "Assessment Marks",
+        action: m.action || "POST_PUBLICATION_CORRECTION",
+        studentName:
+          m.assessmentMark?.student?.fullName ||
+          `${m.assessmentMark?.student?.firstName || ""} ${m.assessmentMark?.student?.lastName || ""}`.trim() ||
+          null,
+        subjectCode: m.assessmentMark?.marksSheet?.subject?.code || null,
+        reason: m.reason,
+        previousValue:
+          m.previousMarks !== null ? `${Number(m.previousMarks)} marks` : m.previousAttendance || null,
+        newValue:
+          m.newMarks !== null ? `${Number(m.newMarks)} marks` : m.newAttendance || null,
+        performedBy: m.changedByUser?.name || m.changedByUser?.email || "Staff",
+      })),
+      ...resultAudits.map((r) => ({
+        id: `res-${r.id}`,
+        timestamp: r.createdAt,
+        batchName: r.resultBatch?.batchName || r.resultBatch?.batchNumber || "Result Batch",
+        action: r.action || "BATCH_UPDATED",
+        studentName: null,
+        subjectCode: null,
+        reason: r.reason,
+        previousValue:
+          r.previousStatus || (r.previousSgpa !== null ? `SGPA ${Number(r.previousSgpa)}` : null),
+        newValue: r.newStatus || (r.newSgpa !== null ? `SGPA ${Number(r.newSgpa)}` : null),
+        performedBy: r.changedByUser?.name || r.changedByUser?.email || "Admin",
+      })),
+      ...genericAudits.map((g) => {
+        let meta: any = {};
+        try {
+          meta = g.newValuesJson ? JSON.parse(g.newValuesJson) : {};
+        } catch {}
+        return {
+          id: `audit-${g.id}`,
+          timestamp: g.createdAt,
+          batchName: meta.batchName || meta.title || g.entityType,
+          action: g.action,
+          studentName: meta.studentName || null,
+          subjectCode: meta.subjectCode || null,
+          reason: meta.reason || meta.summary || g.action.replace(/_/g, " "),
+          previousValue: meta.previousValue || null,
+          newValue: meta.newValue || null,
+          performedBy: g.user?.name || g.user?.email || "Admin",
+        };
+      }),
+    ].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 
     return NextResponse.json({
       success: true,
       data: batches,
+      auditLogs: normalizedAudits,
     });
   } catch (error) {
     return handleAdminApiError(error);
@@ -26,11 +121,10 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId, userId } = await resolveAdminContext(req);
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
-    // 1. Direct exam results entry
     if (body.results && Array.isArray(body.results)) {
       if (!body.examScheduleId || !body.subjectId) {
         return NextResponse.json(
@@ -43,6 +137,18 @@ export async function POST(req: NextRequest) {
         subjectId: body.subjectId,
         results: body.results,
       });
+      await recordAuditLog(db, {
+        institutionId,
+        userId,
+        action: "SAVE_EXAM_RESULTS",
+        entityType: "EXAM_RESULT",
+        entityId: body.examScheduleId,
+        newValuesJson: JSON.stringify({
+          subjectId: body.subjectId,
+          count: saved.count,
+          summary: `Recorded marks for ${saved.count} students`,
+        }),
+      });
       return NextResponse.json({
         success: true,
         message: `Saved results for ${saved.count} students.`,
@@ -50,7 +156,6 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 2. Create examination result schedule batch
     let academicYearId = body.academicYearId;
     if (!academicYearId) {
       const ay = await db.academicYear.findFirst({
@@ -93,7 +198,7 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId, userId } = await resolveAdminContext(req);
     await requireWriteReq(req, institutionId);
     const { id, action } = await req.json();
 
@@ -103,6 +208,14 @@ export async function PUT(req: NextRequest) {
 
     if (action === "PUBLISH" || action === "Published") {
       const updated = await publishResultBatch(institutionId, id);
+      await recordAuditLog(db, {
+        institutionId,
+        userId,
+        action: "BATCH_PUBLISHED",
+        entityType: "RESULT_BATCH",
+        entityId: id,
+        newValuesJson: JSON.stringify({ summary: "Result batch published to student/parent portals" }),
+      });
       return NextResponse.json({
         success: true,
         message: "Result batch published to students and parents.",
@@ -114,6 +227,14 @@ export async function PUT(req: NextRequest) {
       await db.examSchedule.updateMany({
         where: { id, institutionId },
         data: { isPublished: false },
+      });
+      await recordAuditLog(db, {
+        institutionId,
+        userId,
+        action: "BATCH_UNPUBLISHED",
+        entityType: "RESULT_BATCH",
+        entityId: id,
+        newValuesJson: JSON.stringify({ summary: "Result batch returned to draft" }),
       });
       return NextResponse.json({
         success: true,

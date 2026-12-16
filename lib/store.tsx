@@ -1366,6 +1366,23 @@ export function InstitutionProvider({
       }
       const mapped = json.data.map(mapDbClassToItem);
       setClasses(mapped);
+      const mappedSections: SectionItem[] = json.data.flatMap((cl: any) =>
+        Array.isArray(cl.sections)
+          ? cl.sections.map((sec: any) => ({
+              id: sec.id,
+              name: sec.name,
+              classId: sec.classId || cl.id,
+              roomNumber: sec.roomNumber || "",
+              batchName: sec.batchName || "",
+              maxCapacity: typeof sec.maxCapacity === "number" ? sec.maxCapacity : 40,
+              currentEnrollment: typeof sec.currentEnrollment === "number" ? sec.currentEnrollment : 0,
+              classTeacherName: sec.classTeacher?.user?.name || sec.classTeacherName || "Unassigned",
+            }))
+          : []
+      );
+      if (mappedSections.length > 0) {
+        setSections(mappedSections);
+      }
       return mapped;
     } catch (err: any) {
       console.warn("Could not load classes:", err);
@@ -1428,7 +1445,7 @@ export function InstitutionProvider({
       const collected: any[] = [];
       while (collected.length < total) {
         const res = await fetch(
-          `/api/admin/students?page=${page}&pageSize=${pageSize}&sort=createdAt&order=desc`,
+          `/api/admin/students?page=${page}&pageSize=${pageSize}&status=ALL&sort=createdAt&order=desc`,
           { credentials: "include" }
         );
         const json = await res.json();

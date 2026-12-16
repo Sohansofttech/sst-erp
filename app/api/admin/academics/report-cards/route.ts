@@ -2,9 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { resolveDivisionContext } from "@/lib/security/division-context";
 import { handleAdminApiError } from "@/lib/security/admin-auth";
 import db from "@/lib/db";
-import { calculateGradeLetter } from "@/lib/academics/school-grading";
+import {
+  resolveGradeFromScales,
+  type DbGradingScaleBand,
+} from "@/lib/academics/school-grading";
+import { calculateAttendance, type RawAttendanceRecord } from "@/lib/services/attendance-calculator";
+import { loadInstitutionCalendarExclusions } from "@/lib/services/attendance-calendar-context";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
-
 
 export async function GET(req: NextRequest) {
   try {
@@ -18,7 +22,6 @@ export async function GET(req: NextRequest) {
     const academicTermId = searchParams.get("academicTermId");
     const termName = searchParams.get("termName") || "Term 1";
 
-    // Build student query
     const studentWhere: any = {
       institutionId,
       status: "ACTIVE",
@@ -62,45 +65,83 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // Resolve Academic Term & subjects in parallel
-    const [termObj, subjects] = await Promise.all([
-      academicTermId
-        ? db.academicTerm.findFirst({
-            where: { id: academicTermId, institutionId },
-          })
-        : Promise.resolve(null),
-      db.subject.findMany({
-        where: { institutionId },
-        select: { id: true, name: true, code: true },
-        take: 20,
-      }),
-    ]);
-
-    const effectiveTermName = termObj?.name || termName;
     const studentIds = students.map((s) => s.id);
 
-    // Batch-fetch assessment records for all matched students in one query
-    const allRecords = await db.assessmentRecord.findMany({
-      where: {
-        institutionId,
-        studentId: { in: studentIds },
-        assessmentName: { contains: effectiveTermName, mode: "insensitive" },
-      },
-      include: {
-        subject: { select: { id: true, name: true, code: true } },
-      },
-      orderBy: { conductedDate: "desc" },
-      take: 1000,
-    });
+    const [termObj, gradingScalesRaw, schoolPolicy, exclusions, allRecords, allAttendanceRecs] =
+      await Promise.all([
+        academicTermId
+          ? db.academicTerm.findFirst({
+              where: { id: academicTermId, institutionId },
+            })
+          : Promise.resolve(null),
+        db.gradingScale.findMany({
+          where: { institutionId, isActive: true },
+          orderBy: [{ displayOrder: "asc" }, { minPercentage: "desc" }],
+        }),
+        db.schoolPolicy.findFirst({
+          where: {
+            institutionId,
+            ...(context.activeDivisionId ? { divisionId: context.activeDivisionId } : {}),
+          },
+          orderBy: { createdAt: "asc" },
+        }),
+        loadInstitutionCalendarExclusions(institutionId),
+        db.assessmentRecord.findMany({
+          where: {
+            institutionId,
+            studentId: { in: studentIds },
+          },
+          include: {
+            subject: { select: { id: true, name: true, code: true } },
+          },
+          orderBy: { conductedDate: "desc" },
+          take: 1500,
+        }),
+        db.attendanceRecord.findMany({
+          where: { institutionId, studentId: { in: studentIds } },
+          select: { studentId: true, subjectId: true, date: true, status: true, recordedAt: true },
+          take: 5000,
+        }),
+      ]);
 
-    const recordsByStudent = new Map<string, typeof allRecords>();
-    for (const rec of allRecords) {
+    const effectiveTermName = termObj?.name || termName;
+    const gradingScales: DbGradingScaleBand[] = gradingScalesRaw.map((g) => ({
+      grade: g.grade,
+      minPercentage: Number(g.minPercentage),
+      maxPercentage: Number(g.maxPercentage),
+      gradePoint: Number(g.gradePoint),
+      isPassing: g.isPassing,
+      description: g.description,
+    }));
+    const minPassPercentage = Number(schoolPolicy?.minPassPercentage ?? 33);
+    const showRankOnReportCard = Boolean(schoolPolicy?.showRankOnReportCard ?? false);
+
+    // Filter term-matched assessment records
+    const termRecords = allRecords.filter((rec) =>
+      rec.assessmentName.toLowerCase().includes(effectiveTermName.toLowerCase())
+    );
+    const effectiveAllRecords = termRecords.length > 0 ? termRecords : allRecords;
+
+    const recordsByStudent = new Map<string, typeof effectiveAllRecords>();
+    for (const rec of effectiveAllRecords) {
       const list = recordsByStudent.get(rec.studentId);
       if (list) list.push(rec);
       else recordsByStudent.set(rec.studentId, [rec]);
     }
 
-    // Batch-fetch exam results only for students without term assessment records
+    const attByStudent = new Map<string, RawAttendanceRecord[]>();
+    for (const att of allAttendanceRecs) {
+      const list = attByStudent.get(att.studentId) || [];
+      list.push({
+        studentId: att.studentId,
+        subjectId: att.subjectId || undefined,
+        date: att.date,
+        status: att.status,
+        recordedAt: att.recordedAt,
+      });
+      attByStudent.set(att.studentId, list);
+    }
+
     const missingRecordStudentIds = studentIds.filter((id) => !recordsByStudent.has(id));
     const examResultsByStudent = new Map<string, any[]>();
     if (missingRecordStudentIds.length > 0) {
@@ -117,100 +158,129 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    // Build report cards for each student
-    const reportCards = students.map((student) => {
-        const records = recordsByStudent.get(student.id) ?? [];
-        const examResults = records.length === 0 ? (examResultsByStudent.get(student.id) ?? []) : [];
+    const rawCards = students.map((student) => {
+      const records = recordsByStudent.get(student.id) ?? [];
+      const examResults = records.length === 0 ? examResultsByStudent.get(student.id) ?? [] : [];
 
-        // Build subject breakdown
-        let subjectItems: any[] = [];
-        if (records.length > 0) {
-          subjectItems = records.map((r) => {
-            const pct = r.maxMarks > 0 ? (r.marksObtained / r.maxMarks) * 100 : 0;
-            return {
-              subjectId: r.subjectId,
-              subjectName: r.subject?.name || "Subject",
-              subjectCode: r.subject?.code || "SUB",
-              maxMarks: r.maxMarks,
-              marksObtained: r.marksObtained,
-              percentage: Math.round(pct * 10) / 10,
-              grade: calculateGradeLetter(pct),
-              remarks: r.remarks || "Good Effort",
-            };
-          });
-        } else if (examResults.length > 0) {
-          subjectItems = examResults.map((er) => {
-            const pct = er.maxMarks > 0 ? (er.totalMarks / er.maxMarks) * 100 : 0;
-            return {
-              subjectId: er.subjectId,
-              subjectName: er.subject?.name || "Subject",
-              subjectCode: er.subject?.code || "SUB",
-              maxMarks: er.maxMarks,
-              marksObtained: er.totalMarks,
-              percentage: Math.round(pct * 10) / 10,
-              grade: er.grade || calculateGradeLetter(pct),
-              remarks: er.isPassed ? "Pass" : "Needs Review",
-            };
-          });
-        } else {
-          // If no recorded assessment data yet, generate clean schema for available subjects
-          subjectItems = subjects.slice(0, 5).map((s) => ({
-            subjectId: s.id,
-            subjectName: s.name,
-            subjectCode: s.code,
-            maxMarks: 100,
-            marksObtained: 0,
-            percentage: 0,
-            grade: "N/A",
-            remarks: "Pending Evaluation",
-          }));
-        }
+      let subjectItems: any[] = [];
+      if (records.length > 0) {
+        subjectItems = records.map((r) => {
+          const pct = r.maxMarks > 0 ? (r.marksObtained / r.maxMarks) * 100 : 0;
+          const match = resolveGradeFromScales(pct, gradingScales, minPassPercentage);
+          return {
+            subjectId: r.subjectId,
+            subjectName: r.subject?.name || "Subject",
+            subjectCode: r.subject?.code || "SUB",
+            maxMarks: r.maxMarks,
+            marksObtained: r.marksObtained,
+            percentage: Math.round(pct * 10) / 10,
+            grade: match.grade,
+            gradePoint: match.gradePoint,
+            isPassed: match.isPassing,
+            remarks: r.remarks || match.description || (match.isPassing ? "Pass" : "Needs Support"),
+          };
+        });
+      } else if (examResults.length > 0) {
+        subjectItems = examResults.map((er) => {
+          const pct = er.maxMarks > 0 ? (er.totalMarks / er.maxMarks) * 100 : 0;
+          const match = resolveGradeFromScales(pct, gradingScales, minPassPercentage);
+          return {
+            subjectId: er.subjectId,
+            subjectName: er.subject?.name || "Subject",
+            subjectCode: er.subject?.code || "SUB",
+            maxMarks: er.maxMarks,
+            marksObtained: er.totalMarks,
+            percentage: Math.round(pct * 10) / 10,
+            grade: er.grade || match.grade,
+            gradePoint: match.gradePoint,
+            isPassed: Boolean(er.isPassed && match.isPassing),
+            remarks: match.isPassing ? "Pass" : "Needs Review",
+          };
+        });
+      }
 
-        const totalMax = subjectItems.reduce((acc, s) => acc + (s.maxMarks || 0), 0);
-        const totalObtained = subjectItems.reduce((acc, s) => acc + (s.marksObtained || 0), 0);
-        const overallPercentage = totalMax > 0 ? Math.round((totalObtained / totalMax) * 1000) / 10 : 0;
-        const overallGrade = calculateGradeLetter(overallPercentage);
-        const resultStatus = overallPercentage >= 33 ? "PASSED" : (totalObtained > 0 ? "NEEDS_IMPROVEMENT" : "PENDING");
+      const totalMax = subjectItems.reduce((acc, s) => acc + (s.maxMarks || 0), 0);
+      const totalObtained = subjectItems.reduce((acc, s) => acc + (s.marksObtained || 0), 0);
+      const overallPercentage =
+        totalMax > 0 ? Math.round((totalObtained / totalMax) * 1000) / 10 : 0;
+      const overallMatch =
+        subjectItems.length > 0
+          ? resolveGradeFromScales(overallPercentage, gradingScales, minPassPercentage)
+          : null;
 
-        const primaryClass = student.enrollments[0]?.class;
+      const allSubjectsPassed =
+        subjectItems.length > 0 && subjectItems.every((s) => s.isPassed !== false);
+      const resultStatus =
+        subjectItems.length === 0
+          ? "PENDING"
+          : overallMatch?.isPassing && allSubjectsPassed
+            ? "PASSED"
+            : "NEEDS_IMPROVEMENT";
 
-        return {
-          studentId: student.id,
-          studentName: `${student.firstName} ${student.lastName || ""}`.trim(),
-          admissionNumber: student.admissionNumber || student.rollNumber || "N/A",
-          rollNumber: student.rollNumber || "N/A",
-          divisionName: student.currentDivision?.name || "School Division",
-          divisionType: student.currentDivision?.type || "SCHOOL",
-          className: primaryClass?.name || primaryClass?.gradeLevel || "Grade Standard",
-          gradeLevel: primaryClass?.gradeLevel || "Grade 10",
-          stream: primaryClass?.stream || null,
-          termName: effectiveTermName,
-          academicYear: student.enrollments[0]?.academicYearId || "Current",
-          subjects: subjectItems,
-          totals: {
-            maxMarks: totalMax,
-            obtainedMarks: totalObtained,
-            percentage: overallPercentage,
-            overallGrade,
-            resultStatus,
-          },
-          attendance: {
-            workingDays: 90,
-            presentDays: 84,
-            percentage: 93.3,
-          },
-          teacherRemarks: overallPercentage >= 80
-            ? "Excellent performance throughout the term. Shows great initiative and leadership."
-            : overallPercentage >= 50
-              ? "Good academic progress. Consistent effort required in core quantitative areas."
-              : "Requires additional support and remedial practice.",
-        };
+      const attCalc = calculateAttendance(attByStudent.get(student.id) || [], {
+        holidayDates: exclusions.holidayDates,
+        weekendDays: exclusions.weekendDays,
       });
+
+      const primaryClass = student.enrollments[0]?.class;
+
+      return {
+        studentId: student.id,
+        studentName: `${student.firstName} ${student.lastName || ""}`.trim(),
+        admissionNumber: student.admissionNumber || student.rollNumber || "N/A",
+        rollNumber: student.rollNumber || "N/A",
+        divisionName: student.currentDivision?.name || "School Division",
+        divisionType: student.currentDivision?.type || "SCHOOL",
+        className: primaryClass?.name || primaryClass?.gradeLevel || "Grade Standard",
+        gradeLevel: primaryClass?.gradeLevel || "Grade",
+        stream: primaryClass?.stream || null,
+        termName: effectiveTermName,
+        academicYear: student.enrollments[0]?.academicYearId || "Current",
+        subjects: subjectItems,
+        totals: {
+          maxMarks: totalMax,
+          obtainedMarks: totalObtained,
+          percentage: overallPercentage,
+          overallGrade: overallMatch ? overallMatch.grade : "N/A",
+          resultStatus,
+          rank: null as number | null,
+        },
+        attendance: {
+          workingDays: attCalc.countableSessions,
+          presentDays: Math.round(attCalc.attendedCredits),
+          percentage: attCalc.percentage,
+        },
+        teacherRemarks:
+          subjectItems.length === 0
+            ? "Assessment marks pending entry."
+            : overallPercentage >= 80
+              ? "Excellent performance throughout the term."
+              : overallPercentage >= minPassPercentage
+                ? "Steady academic progress."
+                : "Requires additional support and remedial practice.",
+      };
+    });
+
+    if (showRankOnReportCard) {
+      const rankPool = rawCards
+        .filter((c) => c.totals.resultStatus === "PASSED")
+        .sort((a, b) => b.totals.percentage - a.totals.percentage);
+      rankPool.forEach((card, idx) => {
+        card.totals.rank = idx + 1;
+      });
+    }
 
     return NextResponse.json({
       success: true,
       termName: effectiveTermName,
-      data: reportCards,
+      policy: {
+        minPassPercentage,
+        showRankOnReportCard,
+        iaWeightage: Number(schoolPolicy?.iaWeightage ?? 20),
+        examWeightage: Number(schoolPolicy?.examWeightage ?? 80),
+        usesCustomScale: gradingScales.length > 0,
+      },
+      data: rawCards,
     });
   } catch (error) {
     return handleAdminApiError(error);
@@ -233,7 +303,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Verify student belongs to this institution
     const student = await db.student.findFirst({
       where: { id: studentId, institutionId },
       include: {
@@ -280,7 +349,6 @@ export async function POST(req: NextRequest) {
 
     const effectiveAssessmentName = `${termName || "Term 1"} Examination`;
 
-    // Persist scores atomically inside a single transaction
     const createdRecords = await db.$transaction(async (tx) => {
       const records = [];
       for (const score of subjectScores) {
