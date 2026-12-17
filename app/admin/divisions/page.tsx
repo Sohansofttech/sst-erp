@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
+import Link from "next/link";
 import { useDivision } from "@/lib/division-store";
 import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 import { Button } from "@/components/ui/button";
@@ -89,6 +90,11 @@ export default function DivisionsManagementPage() {
   const [summaryFilter, setSummaryFilter] = useState<DivisionSummaryFilter>("all");
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [loadFailure, setLoadFailure] = useState<{
+    status: number;
+    code?: string;
+    message: string;
+  } | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -120,15 +126,39 @@ export default function DivisionsManagementPage() {
   const fetchDivisions = useCallback(async () => {
     setIsLoading(true);
     setError(null);
+    setLoadFailure(null);
     try {
-      const res = await fetch("/api/admin/divisions");
-      const json = await res.json();
+      const res = await fetch("/api/admin/divisions", {
+        credentials: "include",
+        cache: "no-store",
+      });
+      const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) {
-        throw new Error(json.error || "Failed to load divisions.");
+        const status = res.status;
+        const code = typeof json?.code === "string" ? json.code : undefined;
+        let friendlyMessage = json?.error || "Failed to load divisions.";
+        if (status === 401) {
+          friendlyMessage = "Your session has expired. Please sign in again to manage educational divisions.";
+        } else if (status === 402 || code === "SUBSCRIPTION_EXPIRED" || code === "SUBSCRIPTION_REQUIRED") {
+          friendlyMessage =
+            json?.error ||
+            "An active subscription or valid trial is required to view and manage educational divisions.";
+        } else if (status === 403) {
+          friendlyMessage =
+            json?.error || "You do not have permission to access educational divisions.";
+        } else if (status >= 500) {
+          friendlyMessage =
+            "Educational divisions could not be loaded right now. Please try again.";
+        }
+        setLoadFailure({ status, code, message: friendlyMessage });
+        setError(friendlyMessage);
+        return;
       }
       setDivisions(json.data || []);
-    } catch (err: any) {
-      setError(err.message || "An unexpected error occurred while fetching divisions.");
+    } catch {
+      const message = "Unable to reach the server while loading educational divisions. Please retry.";
+      setLoadFailure({ status: 0, message });
+      setError(message);
     } finally {
       setIsLoading(false);
     }
@@ -375,12 +405,30 @@ export default function DivisionsManagementPage() {
 
       {/* Global Alerts */}
       {error && (
-        <Alert variant="error" className="flex items-center justify-between">
+        <Alert variant="error" className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4" />
+            <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>{error}</span>
           </div>
-          <Button variant="ghost" size="sm" onClick={() => setError(null)}>Dismiss</Button>
+          <div className="flex items-center gap-2">
+            {(loadFailure?.status === 402 ||
+              loadFailure?.code === "SUBSCRIPTION_EXPIRED" ||
+              loadFailure?.code === "SUBSCRIPTION_REQUIRED") && (
+              <Link href="/admin/subscriptions">
+                <Button variant="outline" size="sm">
+                  View Subscriptions
+                </Button>
+              </Link>
+            )}
+            {loadFailure && (
+              <Button variant="outline" size="sm" onClick={fetchDivisions} disabled={isLoading}>
+                Retry
+              </Button>
+            )}
+            <Button variant="ghost" size="sm" onClick={() => setError(null)}>
+              Dismiss
+            </Button>
+          </div>
         </Alert>
       )}
 
@@ -398,47 +446,47 @@ export default function DivisionsManagementPage() {
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 lg:gap-4">
         <InteractiveSummaryCard
           label="Total Divisions"
-          value={divisions.length}
+          value={loadFailure ? "—" : divisions.length}
           icon={<Layers className="h-5 w-5" />}
           accent="indigo"
           selected={summaryFilter === "all"}
           preventTextSelection
           onClick={() => setSummaryFilter("all")}
-          ariaLabel={`Show all divisions (${divisions.length})`}
-          disabled={isLoading}
+          ariaLabel={loadFailure ? "Total Divisions unavailable" : `Show all divisions (${divisions.length})`}
+          disabled={isLoading || Boolean(loadFailure)}
         />
         <InteractiveSummaryCard
           label="Active Divisions"
-          value={activeDivisionCount}
+          value={loadFailure ? "—" : activeDivisionCount}
           icon={<ShieldCheck className="h-5 w-5" />}
           accent="green"
           selected={summaryFilter === "active"}
           preventTextSelection
           onClick={() => setSummaryFilter("active")}
-          ariaLabel={`Show active divisions (${activeDivisionCount})`}
-          disabled={isLoading}
+          ariaLabel={loadFailure ? "Active Divisions unavailable" : `Show active divisions (${activeDivisionCount})`}
+          disabled={isLoading || Boolean(loadFailure)}
         />
         <InteractiveSummaryCard
           label="Default Division"
-          value={defaultDivision?.name || "None"}
+          value={loadFailure ? "—" : defaultDivision?.name || "None"}
           icon={<Star className="h-5 w-5" />}
           accent="amber"
           selected={summaryFilter === "default"}
           preventTextSelection
           onClick={() => setSummaryFilter("default")}
-          ariaLabel={defaultDivision ? `Show default division: ${defaultDivision.name}` : "Show default division; none configured"}
-          disabled={isLoading}
+          ariaLabel={loadFailure ? "Default Division unavailable" : defaultDivision ? `Show default division: ${defaultDivision.name}` : "Show default division; none configured"}
+          disabled={isLoading || Boolean(loadFailure)}
         />
         <InteractiveSummaryCard
           label="Division Types"
-          value={divisionTypes.length}
+          value={loadFailure ? "—" : divisionTypes.length}
           icon={<Sparkles className="h-5 w-5" />}
           accent="purple"
           selected={summaryFilter === "types"}
           preventTextSelection
           onClick={() => setSummaryFilter("types")}
-          ariaLabel={`Show divisions grouped by type (${divisionTypes.length} types)`}
-          disabled={isLoading}
+          ariaLabel={loadFailure ? "Division Types unavailable" : `Show divisions grouped by type (${divisionTypes.length} types)`}
+          disabled={isLoading || Boolean(loadFailure)}
         />
       </div>
 
@@ -446,7 +494,7 @@ export default function DivisionsManagementPage() {
       <section className="space-y-3">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <h2 className="text-base font-semibold text-slate-900">
-            Registered Divisions ({visibleDivisions.length})
+            Registered Divisions ({loadFailure ? "—" : visibleDivisions.length})
           </h2>
           {summaryFilter !== "all" && (
             <div className="flex items-center gap-3 text-xs leading-5 text-slate-500" aria-live="polite">
@@ -467,6 +515,35 @@ export default function DivisionsManagementPage() {
           <div className="flex flex-col items-center justify-center rounded-xl border border-slate-200 bg-white p-8 text-center text-slate-500 shadow-sm">
             <Loader2 className="mb-2 h-8 w-8 animate-spin text-indigo-600" />
             <p className="text-sm">Loading divisions...</p>
+          </div>
+        ) : loadFailure ? (
+          <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-red-200 bg-red-50/60 p-8 text-center shadow-sm">
+            <AlertTriangle className="h-8 w-8 text-red-600" />
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-slate-900">
+                {loadFailure.status === 403
+                  ? "Permission Required"
+                  : loadFailure.status === 402
+                    ? "Active Subscription Required"
+                    : "Unable to Load Divisions"}
+              </p>
+              <p className="text-xs text-slate-600 max-w-md">{loadFailure.message}</p>
+            </div>
+            <div className="flex items-center gap-2">
+              {(loadFailure.status === 402 ||
+                loadFailure.code === "SUBSCRIPTION_EXPIRED" ||
+                loadFailure.code === "SUBSCRIPTION_REQUIRED") && (
+                <Link href="/admin/subscriptions">
+                  <Button size="sm" variant="default">
+                    View Subscriptions
+                  </Button>
+                </Link>
+              )}
+              <Button size="sm" variant="outline" onClick={fetchDivisions}>
+                <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                Retry
+              </Button>
+            </div>
           </div>
         ) : (
           <Table className="min-w-[1280px] table-fixed">

@@ -36,6 +36,10 @@ import {
   updatePersistedFeedbackStatus,
 } from "./feedback-storage";
 import {
+  detectTransportSchemaCapabilities,
+  LEGACY_TRANSPORT_ALLOCATION_SELECT,
+} from "@/lib/services/transport.service";
+import {
   StudentProfileUpdateError,
   normalizeStudentEmail,
   normalizeStudentGender,
@@ -297,7 +301,7 @@ export async function getDashboardMetrics(
       measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_payments", "database_client_call", () => scopedDivisionId ? db.$queryRaw`
         SELECT COALESCE(SUM(fp.amount), 0)::float as total
         FROM fee_payments fp
-        INNER JOIN fee_invoices fi ON fp."feeInvoiceId" = fi.id
+        INNER JOIN fee_invoices fi ON fp."invoiceId" = fi.id
         WHERE fp."institutionId" = ${institutionId} AND fp.status = 'SUCCESS'
           AND (fi."divisionId"::text = ${scopedDivisionId} OR fi."studentId" IN (SELECT id FROM students WHERE "institutionId" = ${institutionId} AND "currentDivisionId"::text = ${scopedDivisionId}))
       ` : db.$queryRaw`
@@ -8126,14 +8130,27 @@ export async function vacateHostelBed(institutionId: string, id: string, adminUs
 
 export async function getTransportAllocations(institutionId: string, divisionId?: string) {
   try {
-    const list = await db.transportAllocation.findMany({
-      where: {
-        institutionId,
-        ...(divisionId ? { student: { currentDivisionId: divisionId } } : {}),
-      },
-      include: { student: { select: ALLOCATION_STUDENT_SELECT } },
-      orderBy: { routeNumber: "asc" },
-    });
+    const caps = await detectTransportSchemaCapabilities();
+    const list = caps.transportAllocationExtended
+      ? await db.transportAllocation.findMany({
+          where: {
+            institutionId,
+            ...(divisionId ? { student: { currentDivisionId: divisionId } } : {}),
+          },
+          include: { student: { select: ALLOCATION_STUDENT_SELECT } },
+          orderBy: { routeNumber: "asc" },
+        })
+      : await db.transportAllocation.findMany({
+          where: {
+            institutionId,
+            ...(divisionId ? { student: { currentDivisionId: divisionId } } : {}),
+          },
+          select: {
+            ...LEGACY_TRANSPORT_ALLOCATION_SELECT,
+            student: { select: ALLOCATION_STUDENT_SELECT },
+          },
+          orderBy: { routeNumber: "asc" },
+        });
     return list || [];
   } catch (err: any) {
     console.error("Transport allocations database query error:", err.message);
@@ -8196,6 +8213,7 @@ export async function createTransportAllocation(
         // 2. Prevent duplicate allocation for the same student
         const existingStudentAlloc = await tx.transportAllocation.findFirst({
           where: { institutionId, studentId: data.studentId },
+          select: { id: true, routeNumber: true },
         });
         if (existingStudentAlloc) {
           throw new Error(
@@ -8203,23 +8221,34 @@ export async function createTransportAllocation(
           );
         }
 
+        const caps = await detectTransportSchemaCapabilities(tx);
+        const createData = {
+          institutionId,
+          studentId: data.studentId,
+          routeId: catalogMatch?.routeId || null,
+          vehicleId: catalogMatch?.vehicleId || null,
+          stopId: matchedStop?.id || null,
+          routeName: data.routeName,
+          routeNumber: data.routeNumber,
+          vehicleNumber: data.vehicleNumber,
+          driverName: data.driverName,
+          driverContact: data.driverContact,
+          pickupPoint: data.pickupPoint,
+          pickupTime: data.pickupTime,
+          dropTime: data.dropTime,
+        };
+        if (caps.transportAllocationExtended) {
+          return await tx.transportAllocation.create({
+            data: createData,
+            include: { student: { select: ALLOCATION_STUDENT_SELECT } },
+          });
+        }
         return await tx.transportAllocation.create({
-          data: {
-            institutionId,
-            studentId: data.studentId,
-            routeId: catalogMatch?.routeId || null,
-            vehicleId: catalogMatch?.vehicleId || null,
-            stopId: matchedStop?.id || null,
-            routeName: data.routeName,
-            routeNumber: data.routeNumber,
-            vehicleNumber: data.vehicleNumber,
-            driverName: data.driverName,
-            driverContact: data.driverContact,
-            pickupPoint: data.pickupPoint,
-            pickupTime: data.pickupTime,
-            dropTime: data.dropTime,
+          data: createData,
+          select: {
+            ...LEGACY_TRANSPORT_ALLOCATION_SELECT,
+            student: { select: ALLOCATION_STUDENT_SELECT },
           },
-          include: { student: { select: ALLOCATION_STUDENT_SELECT } },
         });
       },
       { maxWait: 10000, timeout: 15000 }
@@ -12487,6 +12516,7 @@ export async function restoreGuardian(
 }
 
 export async function getCampusServicesOverview(institutionId: string) {
+  const caps = await detectTransportSchemaCapabilities();
   const [
     hostelAllocations,
     totalHostelAllocations,
@@ -12503,12 +12533,22 @@ export async function getCampusServicesOverview(institutionId: string) {
       take: 100,
     }),
     db.hostelAllocation.count({ where: { institutionId } }),
-    db.transportAllocation.findMany({
-      where: { institutionId },
-      include: { student: { select: { fullName: true, rollNumber: true } } },
-      orderBy: { routeNumber: "asc" },
-      take: 100,
-    }),
+    caps.transportAllocationExtended
+      ? db.transportAllocation.findMany({
+          where: { institutionId },
+          include: { student: { select: { fullName: true, rollNumber: true } } },
+          orderBy: { routeNumber: "asc" },
+          take: 100,
+        })
+      : db.transportAllocation.findMany({
+          where: { institutionId },
+          select: {
+            ...LEGACY_TRANSPORT_ALLOCATION_SELECT,
+            student: { select: { fullName: true, rollNumber: true } },
+          },
+          orderBy: { routeNumber: "asc" },
+          take: 100,
+        }),
     db.transportAllocation.count({ where: { institutionId } }),
     db.resourceBooking.findMany({
       where: { institutionId },

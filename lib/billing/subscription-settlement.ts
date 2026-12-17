@@ -79,6 +79,7 @@ export async function applySubscriptionPurchase(
       await tx.institutionSubscription.update({
         where: { id: existing.id },
         data: { status: "ACTIVE", endsAt, renewsAt: endsAt, cancelledAt: null },
+        select: { id: true },
       });
       appliedPeriod = {
         subscriptionId: existing.id,
@@ -105,6 +106,7 @@ export async function applySubscriptionPurchase(
       await tx.institutionSubscription.update({
         where: { id: item.id },
         data: { status: "CANCELED", cancelledAt: input.paidAt },
+        select: { id: true },
       });
       await tx.subscriptionEvent.create({
         data: {
@@ -184,6 +186,7 @@ export async function applySubscriptionPurchase(
   await tx.invoice.update({
     where: { id: input.invoiceId },
     data: { status: "PAID", paidAt: input.paidAt, subscriptionId },
+    select: { id: true },
   });
 
   return { subscriptionId, startsAt, endsAt };

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireActiveSubscription } from "@/lib/security/admin-auth";
+import { handleAdminApiError, requireActiveSubscription } from "@/lib/security/admin-auth";
+import { isInternalDatabaseError } from "@/lib/api/response";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import { requireReadReq } from "@/lib/security/support-access";
 import { generateFeeImportPreview } from "@/lib/services/fee-import/preview";
@@ -113,19 +114,27 @@ export async function POST(req: NextRequest) {
       data: preview,
     });
   } catch (error) {
-    const errorInfo = error as { message?: unknown; code?: unknown; status?: unknown; statusCode?: unknown };
-    const reason = typeof errorInfo?.message === "string" && errorInfo.message.trim()
-      ? errorInfo.message.trim()
-      : String(error || "Unknown error");
-    const code = errorInfo?.code ? ` (${String(errorInfo.code)})` : "";
+    const errorInfo = error as { message?: unknown; code?: unknown; status?: unknown; statusCode?: unknown; name?: unknown };
     console.error(`Receipt import preview failed during ${phase}:`, error);
     const requestedStatus = Number(errorInfo?.statusCode ?? errorInfo?.status ?? 500);
-    const status = Number.isInteger(requestedStatus) && requestedStatus >= 400 && requestedStatus <= 599
-      ? requestedStatus
-      : 500;
+    if (
+      isInternalDatabaseError(error) ||
+      requestedStatus >= 500 ||
+      requestedStatus === 401 ||
+      requestedStatus === 402 ||
+      requestedStatus === 403 ||
+      errorInfo?.name === "SubscriptionExpiredError" ||
+      errorInfo?.name === "UnauthorizedError" ||
+      errorInfo?.name === "ForbiddenError"
+    ) {
+      return handleAdminApiError(error);
+    }
+    const reason = typeof errorInfo?.message === "string" && errorInfo.message.trim()
+      ? errorInfo.message.trim()
+      : "Invalid fee import workbook.";
     return NextResponse.json(
-      { success: false, error: `Receipt preview failed during ${phase}${code}: ${reason}` },
-      { status }
+      { success: false, error: `Receipt preview failed during ${phase}: ${reason}` },
+      { status: requestedStatus >= 400 && requestedStatus < 500 ? requestedStatus : 400 }
     );
   }
 }

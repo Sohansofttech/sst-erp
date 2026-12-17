@@ -103,8 +103,8 @@ export function DivisionProvider({ children }: { children: React.ReactNode }) {
         headers: { "Cache-Control": "no-store" },
       });
       if (!res.ok) {
-        // Not authenticated or no permission — silently suppress; leave empty
-        if (res.status === 401 || res.status === 403) {
+        // Not authenticated, unpermitted, or subscription-restricted — leave global switcher empty
+        if (res.status === 401 || res.status === 402 || res.status === 403) {
           setDivisions([]);
           return;
         }

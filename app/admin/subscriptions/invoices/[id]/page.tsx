@@ -5,7 +5,10 @@ import { requireRole, UnauthorizedError, ForbiddenError } from "@/lib/auth/sessi
 import db from "@/lib/db";
 import { PrintInvoiceButton } from "@/components/admin/PrintInvoiceButton";
 import styles from "./invoice.module.css";
-import { getHistoricalInstitutionName } from "@/lib/billing/institution-snapshot";
+import {
+  getHistoricalInstitutionName,
+  hasInvoiceSnapshotColumn,
+} from "@/lib/billing/institution-snapshot";
 
 export const instant = false;
 
@@ -23,17 +26,45 @@ export default async function InstitutionInvoicePage({
     throw error;
   }
   const { id } = await params;
+  const includeSnapshot = await hasInvoiceSnapshotColumn(db);
   const invoice = await db.invoice.findFirst({
     where: { id, institutionId: session.institutionId },
-    include: {
+    select: {
+      id: true,
+      invoiceNumber: true,
+      description: true,
+      currency: true,
+      subtotal: true,
+      tax: true,
+      total: true,
+      status: true,
+      issuedAt: true,
+      dueAt: true,
+      paidAt: true,
+      ...(includeSnapshot ? { institutionSnapshot: true } : {}),
       institution: {
         select: { name: true, email: true, address: true, city: true, state: true, postalCode: true, country: true },
       },
-      payments: { orderBy: { createdAt: "desc" } },
+      payments: {
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          status: true,
+          amount: true,
+          currency: true,
+          provider: true,
+          providerReference: true,
+          paidAt: true,
+          createdAt: true,
+        },
+      },
     },
   });
   if (!invoice) notFound();
-  const institutionName = getHistoricalInstitutionName(invoice.institution, invoice.institutionSnapshot);
+  const institutionName = getHistoricalInstitutionName(
+    invoice.institution,
+    "institutionSnapshot" in invoice ? invoice.institutionSnapshot : null,
+  );
 
   const money = (amount: unknown) =>
     new Intl.NumberFormat("en-IN", {

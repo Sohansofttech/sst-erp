@@ -23,6 +23,46 @@ import { INTERNAL_TEST_SUBSCRIPTION_PLAN_CODES, isInternalTestSubscriptionPlan }
 
 const prisma = db;
 
+const SAFE_PLAN_SELECT = {
+  id: true,
+  code: true,
+  name: true,
+  price: true,
+  currency: true,
+  billingCycle: true,
+  customCycleDays: true,
+  isActive: true,
+} satisfies Prisma.SubscriptionPlanSelect;
+
+const SAFE_SUBSCRIPTION_WITH_PLAN_SELECT = {
+  id: true,
+  institutionId: true,
+  planId: true,
+  status: true,
+  startsAt: true,
+  endsAt: true,
+  renewsAt: true,
+  cancelledAt: true,
+  createdById: true,
+  createdAt: true,
+  updatedAt: true,
+  plan: { select: SAFE_PLAN_SELECT },
+} satisfies Prisma.InstitutionSubscriptionSelect;
+
+const SAFE_SUBSCRIPTION_WITH_PLAN_AND_EVENTS_SELECT = {
+  ...SAFE_SUBSCRIPTION_WITH_PLAN_SELECT,
+  events: {
+    where: { action: { in: [...SUBSCRIPTION_LIFECYCLE_EVENT_ACTIONS] } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    select: {
+      id: true,
+      action: true,
+      createdAt: true,
+      details: true,
+    },
+  },
+} satisfies Prisma.InstitutionSubscriptionSelect;
+
 function belongsToInstitution<T extends { institutionId: string | null }>(
   subscription: T | null,
   institutionId: string,
@@ -119,7 +159,7 @@ export async function assignInstitutionTrial(
       institutionId,
       status: { in: ["TRIALING", "ACTIVE"] },
     },
-    include: { plan: true },
+    select: SAFE_SUBSCRIPTION_WITH_PLAN_SELECT,
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
   });
 
@@ -145,7 +185,7 @@ export async function assignInstitutionTrial(
         },
       },
     },
-    include: { plan: true },
+    select: SAFE_SUBSCRIPTION_WITH_PLAN_SELECT,
     orderBy: [{ startsAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
   });
   if (previousTrial) {
@@ -175,9 +215,7 @@ export async function assignInstitutionTrial(
       endsAt: trialEndDate,
       createdById: createdById || null,
     },
-    include: {
-      plan: true,
-    },
+    select: SAFE_SUBSCRIPTION_WITH_PLAN_SELECT,
   });
 
   // 5. Record Subscription Audit Event
@@ -224,13 +262,7 @@ export async function getInstitutionSubscriptionStatus(
   // Select an effective subscription before falling back to historical or upcoming records.
   const subscriptions = await prisma.institutionSubscription.findMany({
     where: { institutionId },
-    include: {
-      plan: true,
-      events: {
-        where: { action: { in: [...SUBSCRIPTION_LIFECYCLE_EVENT_ACTIONS] } },
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      },
-    },
+    select: SAFE_SUBSCRIPTION_WITH_PLAN_AND_EVENTS_SELECT,
   });
   const tenantSubscriptions = subscriptions.filter(
     (subscription): subscription is typeof subscription & { institutionId: string } => subscription.institutionId === institutionId,
@@ -253,13 +285,7 @@ export async function getInstitutionSubscriptionStatus(
       if (trialResult.subscription?.institutionId === institutionId) {
         const trialSubscription = await prisma.institutionSubscription.findUnique({
           where: { id: trialResult.subscription.id },
-          include: {
-            plan: true,
-            events: {
-              where: { action: { in: [...SUBSCRIPTION_LIFECYCLE_EVENT_ACTIONS] } },
-              orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-            },
-          },
+          select: SAFE_SUBSCRIPTION_WITH_PLAN_AND_EVENTS_SELECT,
         });
         if (belongsToInstitution(trialSubscription, institutionId)) sub = trialSubscription;
       }
@@ -297,13 +323,7 @@ export async function getInstitutionSubscriptionStatus(
       const updatedSubscription = await prisma.institutionSubscription.update({
         where: { id: sub.id },
         data: { status: "EXPIRED" },
-        include: {
-          plan: true,
-          events: {
-            where: { action: { in: [...SUBSCRIPTION_LIFECYCLE_EVENT_ACTIONS] } },
-            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-          },
-        },
+        select: SAFE_SUBSCRIPTION_WITH_PLAN_AND_EVENTS_SELECT,
       });
       if (!belongsToInstitution(updatedSubscription, institutionId)) {
         throw new Error("The subscription institution changed while updating its status.");

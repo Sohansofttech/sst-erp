@@ -65,12 +65,20 @@ export default function VehiclesPage() {
 
   const fetchDriversAndAttendants = useCallback(async () => {
     if (!institutionId) return;
-    const [dRes, aRes] = await Promise.all([
-      fetch(`/api/admin/transport/drivers?institutionId=${institutionId}`).then((r) => r.json()),
-      fetch(`/api/admin/transport/attendants?institutionId=${institutionId}`).then((r) => r.json()),
-    ]);
-    if (dRes.success) setDrivers(dRes.data);
-    if (aRes.success) setAttendants(aRes.data);
+    try {
+      const [dRes, aRes] = await Promise.all([
+        fetch(`/api/admin/transport/drivers?institutionId=${institutionId}`)
+          .then((r) => (r.ok ? r.json() : { success: false }))
+          .catch(() => ({ success: false })),
+        fetch(`/api/admin/transport/attendants?institutionId=${institutionId}`)
+          .then((r) => (r.ok ? r.json() : { success: false }))
+          .catch(() => ({ success: false })),
+      ]);
+      if (dRes?.success && Array.isArray(dRes.data)) setDrivers(dRes.data);
+      if (aRes?.success && Array.isArray(aRes.data)) setAttendants(aRes.data);
+    } catch {
+      // Optional driver/attendant dropdowns degrade cleanly when enhancement migration is pending
+    }
   }, [institutionId]);
 
   useEffect(() => {
