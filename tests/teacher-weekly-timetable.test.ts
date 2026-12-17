@@ -1,7 +1,9 @@
 import assert from "node:assert/strict"
 import fs from "node:fs"
+import Module from "node:module"
 import path from "node:path"
 import test from "node:test"
+import { NextRequest } from "next/server"
 import {
   DAYS_OF_WEEK,
   buildClassSectionSummary,
@@ -12,9 +14,14 @@ import {
   getSlotLocationInfo,
   getWeekStartMonday,
   isoDateString,
+  resolveDayHolidayInfo,
   shiftDaySelection,
   shiftWeekDate,
 } from "../lib/teacher/timetable-view"
+import {
+  buildWeeklyTimetablePdfBytes,
+  buildWeeklyTimetablePrintHtml,
+} from "../lib/timetable/pdf-export"
 import type {
   SubjectAllocation,
   TeacherTimetablePeriod,
@@ -170,7 +177,7 @@ test("buildClassSectionSummary derives institution-real class sections from allo
 
 test("week and daily navigation keep weekStart and selectedDay consistent across boundaries", () => {
   assert.equal(DAYS_OF_WEEK.length, 7)
-  const mon = getWeekStartMonday(new Date(2026, 11, 16)) // Dec 16, 2026 (Wed) -> Mon Dec 14
+  const mon = getWeekStartMonday(new Date(2026, 11, 16))
   assert.equal(isoDateString(mon), "2026-12-14")
   assert.equal(formatWeekRangeLabel(mon), "14–20 Dec 2026")
   assert.equal(isoDateString(getDateForWeekday(mon, "Sunday")), "2026-12-20")
@@ -187,27 +194,226 @@ test("week and daily navigation keep weekStart and selectedDay consistent across
   assert.equal(isoDateString(wrapBackward.weekStart), "2026-12-07")
 })
 
-test("Weekly Class Timetable UI removes Short Break & coffee icon while preserving period configuration", () => {
-  const clientSource = fs.readFileSync(
+test("Multi-institution holiday resolution respects each institution's weekend and academic holiday config", () => {
+  const weekMon = new Date(2026, 11, 14) // Mon Dec 14, 2026
+  const satDate = getDateForWeekday(weekMon, "Saturday") // 2026-12-19
+  const sunDate = getDateForWeekday(weekMon, "Sunday") // 2026-12-20
+  const wedDate = getDateForWeekday(weekMon, "Wednesday") // 2026-12-16
+
+  // Institution A: 5-day week (Sat + Sun off)
+  const instACalendar = {
+    workingDays: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
+    weekendDays: ["SATURDAY", "SUNDAY"],
+    holidayDates: [],
+  }
+  assert.equal(resolveDayHolidayInfo("Saturday", satDate, instACalendar).isHoliday, true)
+  assert.equal(resolveDayHolidayInfo("Sunday", sunDate, instACalendar).isHoliday, true)
+  assert.equal(resolveDayHolidayInfo("Wednesday", wedDate, instACalendar).isHoliday, false)
+
+  // Institution B: 6-day week (Saturday working, Sunday off) + one mid-week holiday
+  const instBCalendar = {
+    workingDays: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"],
+    weekendDays: ["SUNDAY"],
+    holidayDates: ["2026-12-16"],
+    holidayTitlesByDate: { "2026-12-16": "Annual Foundation Day" },
+  }
+  assert.equal(resolveDayHolidayInfo("Saturday", satDate, instBCalendar).isHoliday, false)
+  assert.equal(resolveDayHolidayInfo("Sunday", sunDate, instBCalendar).isHoliday, true)
+  const wedHol = resolveDayHolidayInfo("Wednesday", wedDate, instBCalendar)
+  assert.equal(wedHol.isHoliday, true)
+  assert.equal(wedHol.label, "Annual Foundation Day")
+})
+
+test("Shared Print HTML and PDF export omit Short Break, include real classes, and show HOLIDAY on configured days", () => {
+  const weekMon = new Date(2026, 11, 14)
+  const periodRows = [
+    { periodNumber: 1, name: "Period 1", startTime: "08:30", endTime: "09:15", isBreak: false },
+    { periodNumber: 2, name: "Short Break", startTime: "09:15", endTime: "09:30", isBreak: true },
+    { periodNumber: 3, name: "Period 2", startTime: "09:30", endTime: "10:15", isBreak: false },
+  ]
+  const entries = [
+    {
+      id: "e1",
+      day: "Monday" as const,
+      periodNumber: 1,
+      subjectName: "Mathematics",
+      subjectCode: "MATH10",
+      secondaryLine: "Dr. Meera",
+      room: "101",
+      isLab: false,
+    },
+    {
+      id: "e2",
+      day: "Saturday" as const,
+      periodNumber: 1,
+      subjectName: "Special Coding Workshop",
+      subjectCode: "CSW10",
+      secondaryLine: "Prof. Kiran",
+      room: "Computer Lab 2",
+      isLab: true,
+    },
+  ]
+
+  // Institution A (Sat + Sun holiday): Saturday workshop is masked by HOLIDAY in display
+  const instAOptions = {
+    heading: "Weekly Class Timetable",
+    subtitle: "Class 10 — Section A · Academic Year: 2026-27",
+    weekStart: weekMon,
+    periodRows,
+    entries,
+    calendarConfig: {
+      workingDays: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
+      weekendDays: ["SATURDAY", "SUNDAY"],
+      holidayDates: [],
+    },
+  }
+  const htmlA = buildWeeklyTimetablePrintHtml(instAOptions)
+  assert.match(htmlA, /Weekly Class Timetable/)
+  assert.match(htmlA, /Mathematics/)
+  assert.match(htmlA, /HOLIDAY/)
+  assert.equal(/Short Break/i.test(htmlA), false)
+  assert.equal(/Special Coding Workshop/.test(htmlA), false)
+
+  const pdfTextA = Buffer.from(buildWeeklyTimetablePdfBytes(instAOptions)).toString("latin1")
+  assert.ok(pdfTextA.startsWith("%PDF-1.4"))
+  assert.match(pdfTextA, /Weekly Class Timetable/)
+  assert.match(pdfTextA, /HOLIDAY/)
+  assert.equal(/Short Break/i.test(pdfTextA), false)
+
+  // Institution B (Saturday working, Sunday holiday): Saturday class appears cleanly
+  const htmlB = buildWeeklyTimetablePrintHtml({
+    ...instAOptions,
+    calendarConfig: {
+      workingDays: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"],
+      weekendDays: ["SUNDAY"],
+      holidayDates: [],
+    },
+  })
+  assert.match(htmlB, /Special Coding Workshop/)
+  assert.match(htmlB, /Computer Lab 2/)
+})
+
+test("Admin & Teacher Weekly Class Timetable views remove Short Break & preserve Faculty Workload and PeriodConfig", () => {
+  const adminPageSource = fs.readFileSync(
+    path.join(ROOT, "app/admin/timetable/page.tsx"),
+    "utf8"
+  )
+  const adminViewSource = fs.readFileSync(
+    path.join(ROOT, "components/admin/AdminWeeklyTimetableView.tsx"),
+    "utf8"
+  )
+  const teacherClientSource = fs.readFileSync(
     path.join(ROOT, "app/campus/[slug]/teacher/timetable/timetable-client.tsx"),
     "utf8"
   )
-  assert.match(clientSource, /Weekly Class Timetable/)
-  assert.match(clientSource, /Daily View/)
-  assert.match(clientSource, /Weekly View/)
-  assert.match(clientSource, /Previous week/)
-  assert.match(clientSource, /Next week/)
-  assert.match(clientSource, /Today/)
-  assert.match(clientSource, /Print/)
-  assert.match(clientSource, /Download PDF/)
-  assert.equal(/\bCoffee\b/.test(clientSource), false)
-  assert.equal(/print-break/.test(clientSource), false)
-  assert.equal(/Short Break/i.test(clientSource), false)
-
-  // Shared admin bell-schedule break handling remains untouched
   const periodScheduleSource = fs.readFileSync(
     path.join(ROOT, "lib/timetable/period-schedule.ts"),
     "utf8"
   )
+
+  // Admin page uses AdminWeeklyTimetableView while preserving Faculty Workload & Schedule modals
+  assert.match(adminPageSource, /AdminWeeklyTimetableView/)
+  assert.match(adminPageSource, /Faculty Workload View/)
+  assert.match(adminPageSource, /Faculty Schedule:/)
+  assert.match(adminPageSource, /Day-wise Master View/)
+
+  for (const source of [adminViewSource, teacherClientSource]) {
+    assert.match(source, /Weekly Class Timetable/)
+    assert.match(source, /Daily View/)
+    assert.match(source, /Weekly View/)
+    assert.match(source, /Previous week/)
+    assert.match(source, /Next week/)
+    assert.match(source, /Today/)
+    assert.match(source, /Print/)
+    assert.match(source, /Download PDF/)
+    assert.match(source, /HOLIDAY/)
+    assert.equal(/\bCoffee\b/.test(source), false)
+    assert.equal(/print-break/.test(source), false)
+    assert.equal(/Short Break/i.test(source), false)
+  }
+
+  // Underlying database bell-schedule break support remains intact
   assert.match(periodScheduleSource, /PeriodKind = "Teaching" \| "Break" \| "Assembly" \| "Lab"/)
+})
+
+test("GET /api/admin/timetable scopes calendarConfig strictly to authenticated institution", async () => {
+  const originalLoad = Reflect.get(Module, "_load")
+  let activeInst = "11111111-1111-4111-8111-111111111111"
+
+  const policiesByInst: Record<string, string> = {
+    "11111111-1111-4111-8111-111111111111": JSON.stringify([
+      "MONDAY",
+      "TUESDAY",
+      "WEDNESDAY",
+      "THURSDAY",
+      "FRIDAY",
+    ]),
+    "22222222-2222-4222-8222-222222222222": JSON.stringify([
+      "MONDAY",
+      "TUESDAY",
+      "WEDNESDAY",
+      "THURSDAY",
+      "FRIDAY",
+      "SATURDAY",
+      "SUNDAY",
+    ]),
+  }
+
+  const mockDb = {
+    timetableSlot: {
+      findMany: async () => [],
+      count: async () => 0,
+    },
+    academicHoliday: {
+      findMany: async () => [],
+    },
+    schoolPolicy: {
+      findMany: async ({ where }: any) => {
+        const w = policiesByInst[where.institutionId]
+        return w ? [{ divisionId: null, workingDaysJson: w }] : []
+      },
+    },
+  }
+
+  Reflect.set(Module, "_load", function (this: unknown, request: string, ...args: unknown[]) {
+    if (request === "server-only") return {}
+    if (request === "@/lib/db") return { __esModule: true, default: mockDb }
+    if (request === "@/lib/security/division-context") {
+      return {
+        resolveAuthorizedDivisionFilter: async () => ({
+          context: { institutionId: activeInst },
+          divisionId: null,
+        }),
+      }
+    }
+    if (request === "@/lib/security/support-access") {
+      return { requireReadReq: async () => {}, requireWriteReq: async () => {} }
+    }
+    return Reflect.apply(originalLoad, this, [request, ...args])
+  })
+
+  try {
+    const routePath = require.resolve("../app/api/admin/timetable/route")
+    delete require.cache[routePath]
+    const calPath = require.resolve("../lib/services/attendance-calendar-context")
+    delete require.cache[calPath]
+    const { GET } = await import("../app/api/admin/timetable/route?tenant=" + Date.now())
+
+    const resA = await GET(new NextRequest("http://localhost:3000/api/admin/timetable"))
+    const jsonA = await resA.json()
+    assert.equal(resA.status, 200)
+    assert.equal(jsonA.institutionId, "11111111-1111-4111-8111-111111111111")
+    assert.deepEqual(jsonA.calendarConfig.weekendDays, ["SUNDAY", "SATURDAY"])
+
+    activeInst = "22222222-2222-4222-8222-222222222222"
+    const resB = await GET(new NextRequest("http://localhost:3000/api/admin/timetable"))
+    const jsonB = await resB.json()
+    assert.equal(resB.status, 200)
+    assert.equal(jsonB.institutionId, "22222222-2222-4222-8222-222222222222")
+    assert.deepEqual(jsonB.calendarConfig.weekendDays, [])
+  } finally {
+    Reflect.set(Module, "_load", originalLoad)
+    delete require.cache[require.resolve("../app/api/admin/timetable/route")]
+    delete require.cache[require.resolve("../lib/services/attendance-calendar-context")]
+  }
 })

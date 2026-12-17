@@ -32,6 +32,19 @@ export interface SlotLocationInfo {
   isLab: boolean
 }
 
+export interface TimetableCalendarConfig {
+  workingDays?: string[]
+  weekendDays?: string[]
+  holidayDates?: string[]
+  holidayTitlesByDate?: Record<string, string>
+}
+
+export interface DayHolidayInfo {
+  isHoliday: boolean
+  reason: "WEEKEND" | "ACADEMIC_HOLIDAY" | null
+  label: string | null
+}
+
 const BREAK_NAME_REGEX = /\b(?:short\s+)?break\b|\blunch(?:\s+break)?\b|\brecess\b/i
 
 /**
@@ -112,6 +125,54 @@ export function buildWeeklyPeriodRows(
  */
 export function filterTeachingSlots(slots: TimetableSlot[]): TimetableSlot[] {
   return slots.filter((slot) => !isBreakTimetableEntry(slot))
+}
+
+/**
+ * Determines whether a weekday / calendar date is configured as a holiday for the
+ * authenticated institution. Never hardcodes Saturday/Sunday globally: only marks
+ * a day as HOLIDAY when the institution's workingDays/weekendDays or AcademicHoliday
+ * configuration specifies it.
+ */
+export function resolveDayHolidayInfo(
+  day: TimetableDay,
+  date: Date,
+  calendar?: TimetableCalendarConfig | null
+): DayHolidayInfo {
+  if (!calendar) {
+    return { isHoliday: false, reason: null, label: null }
+  }
+
+  const dateKey = isoDateString(date)
+  const holidayTitle = calendar.holidayTitlesByDate?.[dateKey]
+  if (holidayTitle || (calendar.holidayDates || []).includes(dateKey)) {
+    return {
+      isHoliday: true,
+      reason: "ACADEMIC_HOLIDAY",
+      label: holidayTitle || "Academic Holiday",
+    }
+  }
+
+  const upperDay = day.toUpperCase()
+  const weekendSet = new Set(
+    (calendar.weekendDays || []).map((w) => w.trim().toUpperCase()).filter(Boolean)
+  )
+  const workingList = (calendar.workingDays || [])
+    .map((w) => w.trim().toUpperCase())
+    .filter(Boolean)
+
+  const isWeeklyOff =
+    weekendSet.has(upperDay) ||
+    (workingList.length > 0 && !workingList.includes(upperDay))
+
+  if (isWeeklyOff) {
+    return {
+      isHoliday: true,
+      reason: "WEEKEND",
+      label: "Weekly Holiday",
+    }
+  }
+
+  return { isHoliday: false, reason: null, label: null }
 }
 
 /**

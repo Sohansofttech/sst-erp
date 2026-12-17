@@ -412,7 +412,8 @@ export type TimetableDayOfWeek =
   | "Wednesday"
   | "Thursday"
   | "Friday"
-  | "Saturday";
+  | "Saturday"
+  | "Sunday";
 
 export type PeriodType = "Teaching" | "Break" | "Assembly" | "Lab";
 

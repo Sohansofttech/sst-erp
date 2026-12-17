@@ -65,6 +65,7 @@ import {
 } from "@/lib/teacher/timetable-format"
 import {
   DAYS_OF_WEEK,
+  type TimetableCalendarConfig,
   buildClassSectionSummary,
   buildWeeklyPeriodRows,
   filterTeachingSlots,
@@ -75,9 +76,11 @@ import {
   getSlotLocationInfo,
   getWeekStartMonday,
   isoDateString,
+  resolveDayHolidayInfo,
   shiftDaySelection,
   shiftWeekDate,
 } from "@/lib/teacher/timetable-view"
+import { downloadWeeklyTimetablePdf } from "@/lib/timetable/pdf-export"
 import type {
   DepartmentFacultySchedule,
   SubjectAllocation,
@@ -86,144 +89,6 @@ import type {
   TimetableSlot,
 } from "@/types/teacher"
 import { useTeacherRole } from "../teacher-role-context"
-
-function pdfText(value: string): string {
-  return value.normalize("NFKD").replace(/[^\x20-\x7E]/g, "").replace(/[\\()]/g, "\\$&")
-}
-
-function downloadTimetablePdf(
-  slots: TimetableSlot[],
-  periods: TeacherTimetablePeriod[],
-  academicYear: string,
-  classSummary: string | null,
-  weekStart: Date
-) {
-  const teachingSlots = filterTeachingSlots(slots)
-  const periodRows = buildWeeklyPeriodRows(periods, teachingSlots)
-  const slotMap = new Map<string, TimetableSlot[]>()
-  for (const slot of teachingSlots) {
-    const key = `${slot.day}-${slot.period}`
-    const list = slotMap.get(key) ?? []
-    list.push(slot)
-    slotMap.set(key, list)
-  }
-
-  const pageWidth = 842
-  const margin = 24
-  const tableWidth = pageWidth - margin * 2
-  const periodWidth = 48
-  const timeWidth = 76
-  const dayWidth = (tableWidth - periodWidth - timeWidth) / 7
-  const headerHeight = 24
-  const rowHeight = Math.max(28, Math.min(44, 420 / Math.max(periodRows.length, 1)))
-  const top = 516
-  const commands: string[] = []
-  const drawText = (text: string, x: number, y: number, size = 8) => {
-    commands.push(`BT /F1 ${size} Tf ${x.toFixed(2)} ${y.toFixed(2)} Td (${pdfText(text)}) Tj ET`)
-  }
-
-  drawText("Weekly Class Timetable", margin, 565, 18)
-  const metaParts = [
-    classSummary ? `Class & Section: ${classSummary}` : null,
-    `Academic Year: ${academicYear}`,
-    `Week: ${isoDateString(weekStart)} - ${isoDateString(
-      getDateForWeekday(weekStart, "Sunday")
-    )}`,
-  ].filter(Boolean)
-  drawText(metaParts.join("  |  "), margin, 547, 9)
-
-  const xPositions = [margin, margin + periodWidth, margin + periodWidth + timeWidth]
-  for (let i = 0; i <= 7; i++) xPositions.push(margin + periodWidth + timeWidth + dayWidth * i)
-  const tableBottom = top - headerHeight - rowHeight * Math.max(periodRows.length, 1)
-  commands.push("0.84 G 0.6 w")
-  commands.push(`${margin} ${top} m ${margin + tableWidth} ${top} l S`)
-  commands.push(`${margin} ${top - headerHeight} m ${margin + tableWidth} ${top - headerHeight} l S`)
-  commands.push(`${margin} ${tableBottom} m ${margin + tableWidth} ${tableBottom} l S`)
-  for (const x of xPositions) commands.push(`${x.toFixed(2)} ${top} m ${x.toFixed(2)} ${tableBottom} l S`)
-  drawText("Period", margin + 4, top - 16, 7)
-  drawText("Time", margin + periodWidth + 4, top - 16, 7)
-  DAYS_OF_WEEK.forEach((day, index) =>
-    drawText(day, margin + periodWidth + timeWidth + dayWidth * index + 4, top - 16, 7)
-  )
-
-  if (periodRows.length === 0) {
-    drawText("No timetable periods scheduled.", margin + 8, top - headerHeight - 16, 9)
-  } else {
-    periodRows.forEach((row, rowIndex) => {
-      const rowTop = top - headerHeight - rowHeight * rowIndex
-      const rowBottom = rowTop - rowHeight
-      commands.push(`${margin} ${rowBottom} m ${margin + tableWidth} ${rowBottom} l S`)
-      drawText(formatShortPeriodName(row.name, row.periodNumber).slice(0, 10), margin + 4, rowTop - 15, 7)
-      drawText(
-        row.startTime && row.endTime
-          ? formatCompactTimeRange(formatTimeRange12h(row.startTime, row.endTime))
-          : "Not set",
-        margin + periodWidth + 3,
-        rowTop - 15,
-        5.8
-      )
-
-      DAYS_OF_WEEK.forEach((day, dayIndex) => {
-        const entries = slotMap.get(`${day}-${row.periodNumber}`) ?? []
-        const cellX = margin + periodWidth + timeWidth + dayWidth * dayIndex + 4
-        if (entries.length === 0) {
-          drawText("Free", cellX, rowTop - 15, 6.5)
-          return
-        }
-        const entry = entries[0]
-        const suffix = entries.length > 1 ? ` (+${entries.length - 1})` : ""
-        const subjectTitle = (entry.subject || entry.subjectCode || "Class").trim()
-        const { roomLabel, isLab } = getSlotLocationInfo(entry)
-        const locationParts = [
-          roomLabel || null,
-          isLab && !(roomLabel && /\blab\b/i.test(roomLabel)) ? "Lab" : null,
-          entry.status === "cancelled"
-            ? "CANCELLED"
-            : entry.status === "rescheduled"
-              ? "RESCHEDULED"
-              : null,
-        ].filter(Boolean)
-
-        drawText(`${subjectTitle}${suffix}`.slice(0, 21), cellX, rowTop - 10, 6.3)
-        drawText(
-          formatShortClassSection(entry.className, entry.section).slice(0, 21),
-          cellX,
-          rowTop - 18,
-          5.8
-        )
-        if (locationParts.length > 0) {
-          drawText(locationParts.join(" · ").slice(0, 24), cellX, rowTop - 26, 5.4)
-        }
-      })
-    })
-  }
-
-  const stream = commands.join("\n")
-  const objects = [
-    "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
-  ]
-  let pdf = "%PDF-1.4\n"
-  const offsets = [0]
-  objects.forEach((object, index) => {
-    offsets.push(pdf.length)
-    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`
-  })
-  const xrefOffset = pdf.length
-  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
-  for (let i = 1; i < offsets.length; i++) pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`
-  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`
-
-  const url = URL.createObjectURL(new Blob([pdf], { type: "application/pdf" }))
-  const link = document.createElement("a")
-  link.href = url
-  link.download = `weekly-class-timetable-${isoDateString(weekStart)}.pdf`
-  link.click()
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
 
 function detectLivePeriodId(slots: TimetableSlot[]): string | null {
   const now = new Date()
@@ -266,6 +131,9 @@ export function TeacherTimetableClient({
       type: period.type.toLowerCase() as TeacherTimetablePeriod["type"],
     }))
   )
+  const [calendarConfig, setCalendarConfig] = React.useState<TimetableCalendarConfig | null>(
+    initialData?.calendarConfig ?? null
+  )
   const [viewMode, setViewMode] = React.useState<"weekly" | "day" | "department">("weekly")
   const [selectedDay, setSelectedDay] = React.useState<TimetableDay>(() =>
     getDefaultDay()
@@ -293,7 +161,7 @@ export function TeacherTimetableClient({
     setLoading(true)
     setError(null)
     try {
-      const [{ slots: tt, subjectAllocs: subs, periods: configuredPeriods }, deptRes] =
+      const [{ slots: tt, subjectAllocs: subs, periods: configuredPeriods, calendarConfig: cal }, deptRes] =
         await Promise.all([
           getTimetablePageData(slug),
           isHod
@@ -308,6 +176,7 @@ export function TeacherTimetableClient({
           type: period.type.toLowerCase() as TeacherTimetablePeriod["type"],
         }))
       )
+      if (cal) setCalendarConfig(cal)
       if (deptRes) setDeptSchedules(deptRes.schedules)
       hasLoadedBaseRef.current = true
       const teaching = filterTeachingSlots(tt)
@@ -333,7 +202,7 @@ export function TeacherTimetableClient({
         ? getDepartmentTimetableAndAttendance(selectedDay).catch(() => null)
         : Promise.resolve(null),
     ])
-      .then(([{ slots: tt, subjectAllocs: subs, periods: configuredPeriods }, deptRes]) => {
+      .then(([{ slots: tt, subjectAllocs: subs, periods: configuredPeriods, calendarConfig: cal }, deptRes]) => {
         if (!active) return
         setSlots(tt)
         setAllocations(subs)
@@ -343,6 +212,7 @@ export function TeacherTimetableClient({
             type: period.type.toLowerCase() as TeacherTimetablePeriod["type"],
           }))
         )
+        if (cal) setCalendarConfig(cal)
         if (deptRes) setDeptSchedules(deptRes.schedules)
         hasLoadedBaseRef.current = true
         const teaching = filterTeachingSlots(tt)
@@ -539,6 +409,15 @@ export function TeacherTimetableClient({
                       : "Time not set"}
                   </td>
                   {DAYS_OF_WEEK.map((day) => {
+                    const dayDate = getDateForWeekday(weekStart, day)
+                    const holidayInfo = resolveDayHolidayInfo(day, dayDate, calendarConfig)
+                    if (holidayInfo.isHoliday) {
+                      return (
+                        <td key={day} style={{ textAlign: "center", background: "#f8fafc", fontWeight: 700 }}>
+                          HOLIDAY
+                        </td>
+                      )
+                    }
                     const entries = slotLookup.get(`${day}-${row.periodNumber}`) ?? []
                     if (entries.length === 0) {
                       return <td key={day}>Free</td>
@@ -763,13 +642,25 @@ export function TeacherTimetableClient({
                 size="sm"
                 variant="outline"
                 onClick={() =>
-                  downloadTimetablePdf(
-                    teachingSlots,
-                    periods,
-                    academicYear,
-                    classSectionSummary,
-                    weekStart
-                  )
+                  downloadWeeklyTimetablePdf({
+                    heading: "Weekly Class Timetable",
+                    subtitle: summarySubtitle,
+                    weekStart,
+                    periodRows,
+                    entries: teachingSlots.map((s) => ({
+                      id: s.id,
+                      day: s.day,
+                      periodNumber: s.period,
+                      subjectName: s.subject || s.subjectCode || "Class",
+                      subjectCode: s.subjectCode,
+                      secondaryLine: formatShortClassSection(s.className, s.section),
+                      room: s.room,
+                      isLab: getSlotLocationInfo(s).isLab,
+                      status: s.status,
+                    })),
+                    calendarConfig,
+                    fileName: `weekly-class-timetable-${isoDateString(weekStart)}.pdf`,
+                  })
                 }
                 className="rounded-lg border-[#D7DEE8] bg-white text-xs font-semibold text-[#1E293B] hover:bg-[#EEF2F6]"
               >
@@ -858,6 +749,21 @@ export function TeacherTimetableClient({
                               {compactTime}
                             </TableCell>
                             {DAYS_OF_WEEK.map((day) => {
+                              const dayDate = getDateForWeekday(weekStart, day)
+                              const holidayInfo = resolveDayHolidayInfo(day, dayDate, calendarConfig)
+                              if (holidayInfo.isHoliday) {
+                                return (
+                                  <TableCell
+                                    key={day}
+                                    title={holidayInfo.label || "Holiday"}
+                                    className="border-r border-[#E5E9EF] last:border-r-0 bg-slate-50/90 p-2 text-center align-middle"
+                                  >
+                                    <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-[10.5px] font-bold tracking-wider text-slate-600 uppercase">
+                                      HOLIDAY
+                                    </span>
+                                  </TableCell>
+                                )
+                              }
                               const cellSlots =
                                 slotLookup.get(`${day}-${row.periodNumber}`) ?? []
                               if (cellSlots.length === 0) {
@@ -1048,7 +954,19 @@ export function TeacherTimetableClient({
                 </strong>
               </p>
 
-              {daySlots.length === 0 ? (
+              {resolveDayHolidayInfo(selectedDay, selectedDate, calendarConfig).isHoliday ? (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/90 p-8 text-center">
+                  <span className="inline-flex rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-bold tracking-wider text-slate-600 uppercase">
+                    HOLIDAY
+                  </span>
+                  <p className="mt-3 text-sm font-semibold text-slate-800">
+                    {selectedDay} ({formatShortMonthDay(selectedDate)}) is a non-working day
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {resolveDayHolidayInfo(selectedDay, selectedDate, calendarConfig).label}
+                  </p>
+                </div>
+              ) : daySlots.length === 0 ? (
                 <EmptyState
                   compact
                   title={`No periods on ${selectedDay}`}
