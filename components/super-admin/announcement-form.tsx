@@ -25,7 +25,7 @@ export function AnnouncementForm({ institutions }: { institutions: InstitutionOp
     <header className="sa-announcement-heading"><div><span className="sa-eyebrow">PLATFORM COMMUNICATION</span><h3 className="sa-form-title">Create announcement</h3><p>Publish an in-platform notice for all institutions or a selected audience.</p></div></header>
     <div className="sa-announcement-fields">
       <label className="sa-announcement-title">Title<input name="title" required minLength={3} maxLength={160} placeholder="e.g. Scheduled maintenance" /></label>
-      <label className="sa-announcement-message">Message<textarea name="body" required minLength={5} maxLength={5000} rows={5} placeholder="Write the announcement details" /></label>
+      <label className="sa-announcement-message">Message<textarea name="body" required minLength={5} maxLength={5000} rows={4} placeholder="Write the announcement details" /></label>
       <label>Publish status<select name="publishStatus" defaultValue="draft"><option value="draft">Draft</option><option value="publish">Publish now</option></select></label>
       <label>Target audience<select name="targetMode" value={targetMode} onChange={(event) => { const mode = event.target.value as "all" | "selected"; setTargetMode(mode); if (mode === "all") setSelectedIds([]); }}><option value="all">All institutions</option><option value="selected">Selected institutions</option></select></label>
     </div>

@@ -53,8 +53,8 @@ export function abortIfNotLocalTestDb(): void {
 
   const dbName = url.pathname.replace(/^\/+/, "");
 
-  if (dbName !== "erp_sst_test") {
-    throw new Error("Unexpected database name - expected erp_sst_test.");
+  if (dbName !== "sst_erp_test") {
+    throw new Error("Unexpected database name - expected sst_erp_test.");
   }
 }
 

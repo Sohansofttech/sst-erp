@@ -3,6 +3,7 @@
 import { useActionState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
+import { BellOff, Eye, LoaderCircle, Pencil } from "lucide-react";
 import { editAnnouncement, retryAnnouncementEmail, transitionAnnouncement, type AnnouncementRetryState, type AnnouncementTransitionState } from "@/app/super-admin/(protected)/[section]/actions";
 
 export type AnnouncementDeliveryDetail = {
@@ -57,7 +58,7 @@ export function AnnouncementHistoryActions({
 
   return <div className="sa-announcement-history-actions">
     <details className="sa-announcement-edit-details">
-      <summary className="sa-small-link">Edit notice</summary>
+      <summary className="sa-announcement-action sa-announcement-action-secondary" title="Edit this announcement"><Pencil size={14} aria-hidden="true" />Edit notice</summary>
       <form className="sa-row-edit-form" action={editAnnouncement}>
         <input type="hidden" name="id" value={id} />
         <input name="title" defaultValue={title} required minLength={3} maxLength={160} aria-label="Announcement title" />
@@ -66,7 +67,7 @@ export function AnnouncementHistoryActions({
       </form>
     </details>
     <details className="sa-announcement-delivery-details">
-      <summary className="sa-small-link">View delivery details</summary>
+      <summary className="sa-announcement-action sa-announcement-action-secondary" title="View recipient and email delivery results"><Eye size={14} aria-hidden="true" />View delivery details</summary>
       {deliveries.length === 0 ? <p className="sa-muted-copy">No delivery attempts have been recorded for this announcement.</p> : <div className="sa-announcement-delivery-list">
         {deliveries.map((delivery) => <article key={delivery.platformInstitutionId} className="sa-announcement-delivery-item">
           <div className="sa-announcement-delivery-heading"><strong>{delivery.institutionName}</strong><span className={`sa-announcement-status is-${delivery.status.toLowerCase()}`}>{delivery.status.toLowerCase()}</span></div>
@@ -84,9 +85,11 @@ export function AnnouncementHistoryActions({
     <form action={transitionAction} onSubmit={(event) => {
       const nextStatus = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null;
       if (nextStatus?.value === "PUBLISHED" && !window.confirm(`Publish “${title}” to its saved audience? Existing in-app notifications will not be duplicated.`)) event.preventDefault();
+      if (nextStatus?.value === "DEACTIVATED" && !window.confirm(`Deactivate “${title}”? Existing notification and delivery history will be preserved.`)) event.preventDefault();
     }}>
       <input type="hidden" name="id" value={id} />
-      <button className="sa-small-link" name="status" value={status === "PUBLISHED" ? "DEACTIVATED" : "PUBLISHED"} disabled={transitionPending}>
+      <button className={`sa-announcement-action ${status === "PUBLISHED" ? "sa-announcement-action-danger" : "sa-announcement-action-secondary"}`} name="status" value={status === "PUBLISHED" ? "DEACTIVATED" : "PUBLISHED"} disabled={transitionPending} title={status === "PUBLISHED" ? "Deactivate this announcement" : "Publish this announcement"} aria-busy={transitionPending}>
+        {transitionPending ? <LoaderCircle className="sa-announcement-action-spinner" size={14} aria-hidden="true" /> : status === "PUBLISHED" ? <BellOff size={14} aria-hidden="true" /> : <Pencil size={14} aria-hidden="true" />}
         {transitionPending ? "Updating…" : status === "PUBLISHED" ? "Deactivate" : "Publish"}
       </button>
     </form>

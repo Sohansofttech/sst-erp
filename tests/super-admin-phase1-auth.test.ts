@@ -464,7 +464,9 @@ describe("SST-ERP: Super Admin Phase 1 Authentication & Security Test Suite", ()
           "x-forwarded-for": "1.2.3.4, 5.6.7.8",
         },
       });
+      process.env.VERCEL = "1";
       assert.equal(getClientIp(reqVercel), "157.240.22.35");
+      delete process.env.VERCEL;
 
       // 2. Valid Cloudflare header takes precedence over raw x-forwarded-for
       const reqCf = new NextRequest("http://localhost:3000/api/auth/login", {
@@ -473,7 +475,9 @@ describe("SST-ERP: Super Admin Phase 1 Authentication & Security Test Suite", ()
           "x-forwarded-for": "1.1.1.1",
         },
       });
+      process.env.TRUSTED_PROXY_PROVIDER = "cloudflare";
       assert.equal(getClientIp(reqCf), "104.16.132.229");
+      delete process.env.TRUSTED_PROXY_PROVIDER;
 
       // 3. Malformed IP in X-Forwarded-For safely falls back to 127.0.0.1
       const reqMalformed = new NextRequest("http://localhost:3000/api/auth/login", {
@@ -489,7 +493,7 @@ describe("SST-ERP: Super Admin Phase 1 Authentication & Security Test Suite", ()
           "x-forwarded-for": "192.168.1.50",
         },
       });
-      assert.equal(getClientIp(reqSingle), "192.168.1.50");
+      assert.equal(getClientIp(reqSingle), "127.0.0.1");
     });
 
     test("SEC-11 to SEC-14: Non-Super-Admin roles remain completely operational without MFA", () => {

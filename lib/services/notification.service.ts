@@ -1,4 +1,5 @@
 import db from "../db";
+import { prisma as platformDb } from "@/lib/super-admin/prisma";
 import { sendAnnouncementNotification, sendEmail } from "./email.service";
 import {
   resolveNotificationDeliveryForUser,
@@ -21,23 +22,30 @@ export async function filterVisiblePlatformAnnouncements<T extends { id: string;
   const announcementRows = rows.filter((row) => row.category === "ANNOUNCEMENT");
   if (announcementRows.length === 0) return rows;
 
-  const appInstitution = await db.institution.findUnique({ where: { id: applicationInstitutionId }, select: { id: true, code: true, isActive: true } });
-  let platformInstitution = /^[0-9a-f-]{36}$/i.test(applicationInstitutionId)
-    ? await db.platformInstitution.findUnique({ where: { id: applicationInstitutionId }, select: { id: true, code: true, status: true, archivedAt: true } })
+  const appInstitution = await db.institution.findUnique({ where: { id: applicationInstitutionId }, select: { id: true, name: true, code: true, isActive: true } });
+  const platformInstitution = appInstitution
+    ? await platformDb.platformInstitution.findUnique({ where: { id: appInstitution.id }, select: { id: true, name: true, code: true, status: true, archivedAt: true } })
     : null;
-  if (!platformInstitution && appInstitution?.code) {
-    platformInstitution = await db.platformInstitution.findUnique({ where: { code: appInstitution.code }, select: { id: true, code: true, status: true, archivedAt: true } });
-  }
-  const platformAnnouncements = await db.platformNotification.findMany({
-    where: { status: { in: ["PUBLISHED", "DEACTIVATED"] } },
+  const exactMapping = Boolean(platformInstitution
+    && appInstitution
+    && platformInstitution.id === appInstitution.id
+    && platformInstitution.name.trim() === appInstitution.name.trim()
+    && (!platformInstitution.code || !appInstitution.code || platformInstitution.code === appInstitution.code));
+  const platformAnnouncements = await platformDb.platformNotification.findMany({
+    where: {
+      status: { in: ["PUBLISHED", "DEACTIVATED"] },
+      OR: [
+        { targetAll: true },
+        ...(platformInstitution ? [{ targets: { some: { institutionId: platformInstitution.id } } }] : []),
+      ],
+    },
     select: { id: true, status: true, targetAll: true, targets: { select: { institutionId: true } } },
-    orderBy: { createdAt: "desc" },
   });
   const platformStateByAppNotificationId = new Map<string, { isVisible: boolean }>();
   for (const announcement of platformAnnouncements) {
-    const isTargeted = announcement.targetAll || Boolean(platformInstitution && announcement.targets.some((target) => target.institutionId === platformInstitution?.id));
+    const isTargeted = announcement.targetAll || Boolean(exactMapping && platformInstitution && announcement.targets.some((target) => target.institutionId === platformInstitution.id));
     platformStateByAppNotificationId.set(getAnnouncementNotificationId(announcement.id, applicationInstitutionId), {
-      isVisible: announcement.status === "PUBLISHED" && isTargeted && Boolean(appInstitution?.isActive) && platformInstitution?.status === "ACTIVE" && !platformInstitution.archivedAt,
+      isVisible: announcement.status === "PUBLISHED" && isTargeted && exactMapping && Boolean(appInstitution?.isActive) && platformInstitution?.status === "ACTIVE" && !platformInstitution.archivedAt,
     });
   }
   return rows.filter((row) => {
@@ -293,11 +301,12 @@ export async function getUserNotifications(
   return recipients.filter((recipient) => recipient.notification.category !== "ANNOUNCEMENT" || visibleIds.has(recipient.notification.id));
 }
 
-export async function markNotificationAsRead(recipientId: string, userId: string) {
+export async function markNotificationAsRead(recipientId: string, userId: string, institutionId?: string) {
   return await db.notificationRecipient.updateMany({
     where: {
       id: recipientId,
       userId,
+      ...(institutionId ? { notification: { institutionId } } : {}),
     },
     data: {
       isRead: true,

@@ -42,10 +42,9 @@ function isTargeted(announcement: Announcement, institutionId: string): boolean 
 
 async function resolveApplicationInstitution(target: TargetInstitution) {
   const exact = await db.institution.findUnique({ where: { id: target.id }, select: { id: true, name: true, code: true, isActive: true } });
-  if (exact) return exact;
-  if (!target.code) return null;
-  const byCode = await db.institution.findUnique({ where: { code: target.code }, select: { id: true, name: true, code: true, isActive: true } });
-  return byCode?.code === target.code ? byCode : null;
+  if (!exact || exact.name.trim() !== target.name.trim()) return null;
+  if (target.code && exact.code !== target.code) return null;
+  return exact;
 }
 
 async function recordEmailAttempt(input: {
@@ -124,7 +123,7 @@ async function deliverInstitution(announcement: Announcement, target: TargetInst
       platformInstitutionId: target.id,
       institutionName: target.name,
       status: "SKIPPED",
-      skipReason: "No active application institution could be matched by exact ID or unique institution code.",
+      skipReason: "The active application institution could not be verified against the platform institution ID and registered details.",
       targetRecipients: 0,
       inAppRecipientCount: 0,
       emailEligibleCount: 0,
@@ -137,15 +136,33 @@ async function deliverInstitution(announcement: Announcement, target: TargetInst
   }
 
   const memberships = await platformDb.institutionMembership.findMany({
-    where: { institutionId: target.id, status: "ACTIVE", user: { status: "ACTIVE" } },
-    select: { userId: true },
+    where: {
+      institutionId: target.id,
+      status: "ACTIVE",
+      user: { status: "ACTIVE" },
+      roles: {
+        some: {
+          institutionId: target.id,
+          role: { institutionId: target.id, code: { in: ["INSTITUTION_ADMIN", "ADMIN"] } },
+        },
+      },
+    },
+    select: { userId: true, user: { select: { email: true } } },
   });
-  const memberIds = [...new Set(memberships.map((membership) => membership.userId))];
+  const memberEmails = new Map(memberships.map((membership) => [membership.userId, membership.user.email.trim().toLocaleLowerCase()]));
+  const memberIds = [...new Set(memberEmails.keys())];
   const users = memberIds.length ? await db.user.findMany({
-    where: { id: { in: memberIds }, institutionId: appInstitution.id, isActive: true, status: "ACTIVE" },
+    where: {
+      id: { in: memberIds },
+      institutionId: appInstitution.id,
+      role: { in: ["ADMIN", "INSTITUTION_ADMIN"] },
+      isActive: true,
+      status: "ACTIVE",
+    },
     select: { id: true, email: true, name: true, fullName: true },
   }) : [];
-  const uniqueUsers = [...new Map(users.map((user) => [user.id, user])).values()];
+  const verifiedUsers = users.filter((user) => user.email.trim().toLocaleLowerCase() === memberEmails.get(user.id));
+  const uniqueUsers = [...new Map(verifiedUsers.map((user) => [user.id, user])).values()];
   const settings = uniqueUsers.length
     ? await db.platformSetting.findMany({
         where: { key: { in: uniqueUsers.map((user) => `${STUDENT_PREFERENCES_SETTING_PREFIX}${user.id}`) } },
@@ -255,7 +272,13 @@ async function deliverInstitution(announcement: Announcement, target: TargetInst
     emailAcceptedCount,
     emailFailedCount,
     emailPendingCount,
-    ...(!hasSuccessfulDelivery ? { skipReason: uniqueUsers.length ? "Recipient preferences prevented delivery." : "No active institution members were eligible." } : {}),
+    ...(!hasSuccessfulDelivery ? {
+      skipReason: uniqueUsers.length
+        ? "Recipient preferences prevented delivery."
+        : memberships.length
+          ? "No active Institution Admin account matched the verified application institution identity."
+          : "No active Institution Admin membership was eligible.",
+    } : {}),
   };
   await recordDeliverySummary(announcement.id, actorId, summary, appInstitution);
   return summary;
