@@ -99,7 +99,7 @@ export async function getExecutiveAnalytics(params: {
     studentIds.length > 0
       ? db.$queryRaw<Array<{ studentId: string; avg_pct: number }>>`
           SELECT "studentId"::text as "studentId",
-                 AVG(CASE WHEN "totalMarks" > 0 THEN ("marksObtained" / "totalMarks") * 100 ELSE NULL END)::float as avg_pct
+                 AVG(CASE WHEN "maxMarks" > 0 THEN ("totalMarks" / "maxMarks") * 100 ELSE NULL END)::float as avg_pct
           FROM exam_results
           WHERE "institutionId" = ${institutionId}
           GROUP BY "studentId"
@@ -132,7 +132,7 @@ export async function getExecutiveAnalytics(params: {
       SELECT COUNT(*)::int as count
       FROM transport_vehicles
       WHERE "institutionId" = ${institutionId}
-        AND "isActive" = true
+        AND status = 'ACTIVE'
         AND (
           ("insuranceExpiry" IS NOT NULL AND "insuranceExpiry" <= NOW() + INTERVAL '30 days')
           OR ("permitExpiry" IS NOT NULL AND "permitExpiry" <= NOW() + INTERVAL '30 days')

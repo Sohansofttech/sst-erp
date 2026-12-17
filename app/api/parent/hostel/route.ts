@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth/session";
+import { requireAuth, UnauthorizedError, ForbiddenError } from "@/lib/auth/session";
 import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
 import {
   getHostelAllocations,
@@ -40,9 +40,12 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (err: any) {
+    if (err instanceof UnauthorizedError || err?.name === "UnauthorizedError") {
+      return NextResponse.json({ success: false, error: err.message }, { status: 401 });
+    }
     return NextResponse.json(
       { success: false, error: err.message || "Failed to fetch hostel data" },
-      { status: err.name === "ForbiddenError" ? 403 : 500 }
+      { status: err instanceof ForbiddenError || err?.name === "ForbiddenError" ? 403 : 500 }
     );
   }
 }

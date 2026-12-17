@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth } from "@/lib/auth/session";
+import { requireAuth, UnauthorizedError, ForbiddenError } from "@/lib/auth/session";
 import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
 import { submitQuery, getQueries } from "@/lib/services/query-management.service";
 import db from "@/lib/db";
@@ -76,9 +76,12 @@ export async function GET(req: NextRequest) {
       data: combined,
     });
   } catch (err: any) {
+    if (err instanceof UnauthorizedError || err?.name === "UnauthorizedError") {
+      return NextResponse.json({ success: false, error: err.message }, { status: 401 });
+    }
     return NextResponse.json(
       { success: false, error: err.message },
-      { status: err.name === "ForbiddenError" || /unauthorized|forbidden|not linked/i.test(err.message) ? 403 : 500 }
+      { status: err instanceof ForbiddenError || err?.name === "ForbiddenError" || /forbidden|not linked/i.test(err.message) ? 403 : 500 }
     );
   }
 }
@@ -220,9 +223,12 @@ export async function POST(req: NextRequest) {
       data: query,
     });
   } catch (err: any) {
+    if (err instanceof UnauthorizedError || err?.name === "UnauthorizedError") {
+      return NextResponse.json({ success: false, error: err.message }, { status: 401 });
+    }
     return NextResponse.json(
       { success: false, error: err.message },
-      { status: err.name === "ForbiddenError" || /unauthorized|forbidden|not linked/i.test(err.message) ? 403 : 500 }
+      { status: err instanceof ForbiddenError || err?.name === "ForbiddenError" || /forbidden|not linked/i.test(err.message) ? 403 : 500 }
     );
   }
 }
