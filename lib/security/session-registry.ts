@@ -284,7 +284,6 @@ export async function listActiveSecuritySessions(params: {
     measureSecurityTiming("sessions.settingStores.findMany", () => superAdminDb.platformSetting.findMany({
       where: { key: { startsWith: SESSION_SETTING_PREFIX } },
       select: { key: true, value: true },
-      take: 500,
     })),
     measureSecurityTiming("sessions.teacher.findMany", () => superAdminDb.teacherPortalSession.findMany({
       where: {
@@ -293,7 +292,6 @@ export async function listActiveSecuritySessions(params: {
         ...(institutionId ? { institutionId } : {}),
       },
       orderBy: { createdAt: "desc" },
-      take: 200,
       select: {
         id: true,
         userId: true,
@@ -323,7 +321,6 @@ export async function listActiveSecuritySessions(params: {
         requestedBy: { select: { id: true, email: true, name: true } },
       },
       orderBy: { createdAt: "desc" },
-      take: 100,
     })),
   ]);
 

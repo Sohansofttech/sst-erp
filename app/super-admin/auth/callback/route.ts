@@ -2,6 +2,8 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { hasSuperAdminRole } from "@/lib/super-admin/authorization";
 import { prisma } from "@/lib/super-admin/prisma";
+import { getClientIp } from "@/lib/security/client-ip";
+import { recordSecurityAuthEvent } from "@/lib/security/security-centre.service";
 import { normalizePlatformAdminEmail } from "@/lib/super-admin/platform-admin-invitations";
 import {
   getAdminMfaRecord,
@@ -84,6 +86,19 @@ export async function GET(request: NextRequest) {
           await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
           return NextResponse.redirect(new URL("/super-admin/login?error=security_verification_failed", request.url));
         }
+        // Count OAuth sign-ins only after the callback and any MFA challenge
+        // gate have completed. MFA-protected sign-ins are recorded by verify.
+        await recordSecurityAuthEvent({
+          action: "SUPER_ADMIN_LOGIN",
+          success: true,
+          userId: data.user.id,
+          email: data.user.email,
+          role: "SUPER_ADMIN",
+          ipAddress: getClientIp(request.headers),
+          userAgent: request.headers.get("user-agent"),
+          portal: "SUPER_ADMIN",
+          metadata: { authMethod: "OAUTH" },
+        });
       }
       return NextResponse.redirect(new URL(destination, request.url));
     }

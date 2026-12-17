@@ -1,6 +1,6 @@
 import { connection, NextRequest, NextResponse } from "next/server";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
-import { listLoginHistory } from "@/lib/security/security-centre.service";
+import { isMonitoredInstitutionId, listLoginHistory } from "@/lib/security/security-centre.service";
 import { resolveDashboardDateRange } from "@/lib/super-admin/date-range";
 import { handleSuperAdminApiError, PRIVATE_NO_STORE_HEADERS } from "@/lib/super-admin/api-response";
 
@@ -11,6 +11,9 @@ export async function GET(req: NextRequest) {
 
     const { searchParams } = new URL(req.url);
     const institutionId = searchParams.get("institutionId")?.trim() || null;
+    if (institutionId && !(await isMonitoredInstitutionId(institutionId))) {
+      return NextResponse.json({ success: false, error: "Select an active institution from the registry." }, { status: 400, headers: PRIVATE_NO_STORE_HEADERS });
+    }
     const statusRaw = (searchParams.get("status") ?? "ALL").toUpperCase();
     const status = statusRaw === "SUCCESS" || statusRaw === "FAILED" ? statusRaw : "ALL";
     const search = (searchParams.get("search") ?? "").trim();

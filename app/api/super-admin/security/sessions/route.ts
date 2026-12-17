@@ -6,6 +6,7 @@ import {
   revokeAllAccountSessions,
   revokeSecuritySession,
 } from "@/lib/security/session-registry";
+import { isMonitoredInstitutionId } from "@/lib/security/security-centre.service";
 import { handleSuperAdminApiError, PRIVATE_NO_STORE_HEADERS } from "@/lib/super-admin/api-response";
 
 const revokeActionSchema = z.discriminatedUnion("action", [
@@ -30,6 +31,9 @@ export async function GET(req: NextRequest) {
 
     const { searchParams } = new URL(req.url);
     const institutionId = searchParams.get("institutionId")?.trim() || null;
+    if (institutionId && !(await isMonitoredInstitutionId(institutionId))) {
+      return NextResponse.json({ success: false, error: "Select an active institution from the registry." }, { status: 400, headers: PRIVATE_NO_STORE_HEADERS });
+    }
     const search = (searchParams.get("search") ?? "").trim();
     const page = Math.max(1, Math.floor(Number(searchParams.get("page") || 1)) || 1);
     const pageSize = Math.min(100, Math.max(1, Math.floor(Number(searchParams.get("pageSize") || 20)) || 20));

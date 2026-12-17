@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import {
   acknowledgeSuspiciousAlert,
+  isMonitoredInstitutionId,
   listSuspiciousAlerts,
 } from "@/lib/security/security-centre.service";
 import { resolveDashboardDateRange } from "@/lib/super-admin/date-range";
@@ -20,6 +21,9 @@ export async function GET(req: NextRequest) {
 
     const { searchParams } = new URL(req.url);
     const institutionId = searchParams.get("institutionId")?.trim() || null;
+    if (institutionId && !(await isMonitoredInstitutionId(institutionId))) {
+      return NextResponse.json({ success: false, error: "Select an active institution from the registry." }, { status: 400, headers: PRIVATE_NO_STORE_HEADERS });
+    }
     const rangeParam = searchParams.get("range");
     const fromParam = searchParams.get("from");
     const toParam = searchParams.get("to");

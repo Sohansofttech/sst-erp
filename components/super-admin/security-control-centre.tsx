@@ -49,6 +49,8 @@ type SecurityOverviewData = {
     suspiciousAlerts: number;
     activeLockouts: number;
     mfaEnrolledAdmins: number;
+    mfaPendingAdmins: number;
+    mfaNotEnrolledAdmins: number;
   };
   trend: Array<{ label: string; success: number; failed: number }>;
   alertsCountTotal: number;
@@ -911,19 +913,19 @@ export function SecurityControlCentre({
           className="sa-security-kpi"
           label="Active Lockouts"
           value={overview.kpis.activeLockouts}
-          note={institutionId ? "Platform-wide metric; not institution scoped" : "Rate-limited accounts or IPs"}
+          note={institutionId ? "Institution account lockouts; IP limits are platform-wide" : "Active account and IP lockouts"}
           icon={Lock}
           tone="violet"
           loading={overviewLoading}
-          empty={!overviewAvailable || Boolean(institutionId)}
-          emptyText={overviewAvailable ? "N/A" : "Unavailable"}
+          empty={!overviewAvailable}
+          emptyText="Unavailable"
           onClick={!institutionId ? () => setActiveTab("overview") : undefined}
         />
         <SuperAdminKpiCard
           className="sa-security-kpi"
           label="MFA Enrolled Admins"
           value={overview.kpis.mfaEnrolledAdmins}
-          note="Super Admin accounts with 2FA"
+          note={`${overview.kpis.mfaPendingAdmins} pending · ${overview.kpis.mfaNotEnrolledAdmins} not enrolled`}
           icon={ShieldCheck}
           tone="teal"
           loading={overviewLoading}

@@ -94,29 +94,6 @@ export async function signIn(_previousState: LoginState, formData: FormData): Pr
     return { error: "We could not verify your platform access. Please try again later." };
   }
 
-  try {
-    await prisma.platformAuditLog.create({
-      data: {
-        userId: data.user.id,
-        action: "SUPER_ADMIN_LOGIN",
-        entity: "User",
-        entityId: data.user.id,
-        result: "SUCCESS",
-        requestId: crypto.randomUUID(),
-        metadata: {
-          email: parsed.data.email,
-          role: "SUPER_ADMIN",
-          ipAddress: clientIp,
-          userAgent,
-          portal: "SUPER_ADMIN",
-        },
-      },
-    });
-  } catch {
-    await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
-    return { error: "Sign-in could not be recorded. Try again after database access is restored." };
-  }
-
   // Check if Super Admin has MFA enrolled
   try {
     const mfaRecord = await getAdminMfaRecord(data.user.id);
@@ -149,6 +126,31 @@ export async function signIn(_previousState: LoginState, formData: FormData): Pr
     console.error("[Server Action] Database failure verifying Super Admin MFA (failing closed):", mfaErr);
     await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
     return { error: "Authentication service temporarily unavailable. Security verification failed." };
+  }
+
+  // Record the completed password-only sign-in here. MFA-protected sign-ins
+  // are recorded once, after the second factor succeeds in the MFA endpoint.
+  try {
+    await prisma.platformAuditLog.create({
+      data: {
+        userId: data.user.id,
+        action: "SUPER_ADMIN_LOGIN",
+        entity: "User",
+        entityId: data.user.id,
+        result: "SUCCESS",
+        requestId: crypto.randomUUID(),
+        metadata: {
+          email: parsed.data.email,
+          role: "SUPER_ADMIN",
+          ipAddress: clientIp,
+          userAgent,
+          portal: "SUPER_ADMIN",
+        },
+      },
+    });
+  } catch {
+    await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
+    return { error: "Sign-in could not be recorded. Try again after database access is restored." };
   }
 
   redirect("/super-admin");
