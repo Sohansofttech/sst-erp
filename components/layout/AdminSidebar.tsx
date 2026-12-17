@@ -50,6 +50,8 @@ import {
   Sparkles,
   HelpCircle,
   ReceiptText,
+  Route,
+  Navigation,
   Bed,
   DoorOpen,
   Wrench,
@@ -528,39 +530,63 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
               )}
 
               {hasPermission(userPermissions, PERMISSIONS.TRANSPORT_READ, userRole) && (
-                <div className="space-y-0.5">
-                  <Link
-                    href="/admin/transport"
-                    onClick={onClose}
-                    className={cn(
-                      "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
-                      pathname.startsWith("/admin/transport")
-                        ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
-                        : "text-white hover:bg-white/10 hover:text-white"
-                    )}
-                  >
-                    <Bus className="w-4 h-4 shrink-0 text-white" />
-                    <span>Transport Management</span>
-                  </Link>
-                  <div className="ml-4 pl-3 border-l border-white/10 space-y-0.5 py-0.5">
-                    {[
-                      { href: "/admin/transport?tab=overview", label: "Overview" },
-                      { href: "/admin/transport?tab=fleet", label: "Vehicles & Drivers" },
-                      { href: "/admin/transport?tab=routes", label: "Routes & Stops" },
-                      { href: "/admin/transport?tab=allocations", label: "Allocations" },
-                      { href: "/admin/transport?tab=maintenance", label: "Maintenance & Reports" },
-                    ].map((sub) => (
-                      <Link
-                        key={sub.href}
-                        href={sub.href}
-                        onClick={onClose}
-                        className="block px-2.5 py-1 rounded-md text-[11px] text-[#E2E8F0] hover:bg-white/10 hover:text-white transition-colors"
-                      >
-                        {sub.label}
-                      </Link>
-                    ))}
+                <>
+                  <div className="pt-3 px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#8EA4C2]">
+                    DEPARTMENT WORKSPACE
                   </div>
-                </div>
+                  {[
+                    {
+                      href: "/admin/transport",
+                      label: "Transport Management",
+                      icon: Bus,
+                    },
+                    {
+                      href: "/admin/transport/vehicles",
+                      label: "Vehicles",
+                      icon: Bus,
+                    },
+                    {
+                      href: "/admin/transport/drivers",
+                      label: "Drivers",
+                      icon: Users2,
+                    },
+                    {
+                      href: "/admin/transport/attendants",
+                      label: "Attendants",
+                      icon: Users,
+                    },
+                    {
+                      href: "/admin/transport/routes",
+                      label: "Routes & Stops",
+                      icon: Route,
+                    },
+                    {
+                      href: "/admin/transport/schedules",
+                      label: "Schedules",
+                      icon: CalendarDays,
+                    },
+                    {
+                      href: "/admin/transport/allocations",
+                      label: "Allocations",
+                      icon: Navigation,
+                    },
+                  ].map((item) => (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      onClick={onClose}
+                      className={cn(
+                        "flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-semibold transition-colors",
+                        pathname === item.href
+                          ? "bg-[var(--admin-active-nav,#F5A000)] text-white shadow-xs"
+                          : "text-white hover:bg-white/10 hover:text-white"
+                      )}
+                    >
+                      <item.icon className="w-4 h-4 shrink-0 text-white" />
+                      <span>{item.label}</span>
+                    </Link>
+                  ))}
+                </>
               )}
 
               {hasPermission(userPermissions, PERMISSIONS.LIBRARY_READ, userRole) && (
