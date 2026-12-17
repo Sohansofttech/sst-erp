@@ -4,6 +4,7 @@ import {
   resolveNotificationDeliveryForUser,
   STUDENT_PREFERENCES_SETTING_PREFIX,
 } from "@/lib/student/settings";
+import { getAnnouncementNotificationId } from "@/lib/super-admin/announcement-identity";
 
 export interface CreateNotificationParams {
   institutionId: string;
@@ -13,6 +14,37 @@ export interface CreateNotificationParams {
   audienceRole?: "ALL" | "STUDENT" | "PARENT" | "TEACHER";
   recipientUserIds?: string[];
   mandatory?: boolean;
+}
+
+/** Keeps platform notices tied to the real app/platform registry mapping and current publish state. */
+export async function filterVisiblePlatformAnnouncements<T extends { id: string; category: string; institutionId: string }>(rows: T[], applicationInstitutionId: string): Promise<T[]> {
+  const announcementRows = rows.filter((row) => row.category === "ANNOUNCEMENT");
+  if (announcementRows.length === 0) return rows;
+
+  const appInstitution = await db.institution.findUnique({ where: { id: applicationInstitutionId }, select: { id: true, code: true, isActive: true } });
+  let platformInstitution = /^[0-9a-f-]{36}$/i.test(applicationInstitutionId)
+    ? await db.platformInstitution.findUnique({ where: { id: applicationInstitutionId }, select: { id: true, code: true, status: true, archivedAt: true } })
+    : null;
+  if (!platformInstitution && appInstitution?.code) {
+    platformInstitution = await db.platformInstitution.findUnique({ where: { code: appInstitution.code }, select: { id: true, code: true, status: true, archivedAt: true } });
+  }
+  const platformAnnouncements = await db.platformNotification.findMany({
+    where: { status: { in: ["PUBLISHED", "DEACTIVATED"] } },
+    select: { id: true, status: true, targetAll: true, targets: { select: { institutionId: true } } },
+    orderBy: { createdAt: "desc" },
+  });
+  const platformStateByAppNotificationId = new Map<string, { isVisible: boolean }>();
+  for (const announcement of platformAnnouncements) {
+    const isTargeted = announcement.targetAll || Boolean(platformInstitution && announcement.targets.some((target) => target.institutionId === platformInstitution?.id));
+    platformStateByAppNotificationId.set(getAnnouncementNotificationId(announcement.id, applicationInstitutionId), {
+      isVisible: announcement.status === "PUBLISHED" && isTargeted && Boolean(appInstitution?.isActive) && platformInstitution?.status === "ACTIVE" && !platformInstitution.archivedAt,
+    });
+  }
+  return rows.filter((row) => {
+    if (row.category !== "ANNOUNCEMENT") return true;
+    const platformState = platformStateByAppNotificationId.get(row.id);
+    return !platformState || platformState.isVisible;
+  });
 }
 
 /**
@@ -231,7 +263,7 @@ export async function getUserNotifications(
     institutionId = institutionIdParam;
   }
 
-  return await db.notificationRecipient.findMany({
+  const recipients = await db.notificationRecipient.findMany({
     where: {
       userId,
       ...(institutionId
@@ -252,6 +284,13 @@ export async function getUserNotifications(
     },
     take: 50,
   });
+  if (!institutionId) return recipients;
+  const visibleNotificationRows = await filterVisiblePlatformAnnouncements(
+    recipients.map((recipient) => ({ id: recipient.notification.id, category: recipient.notification.category, institutionId: recipient.notification.institutionId })),
+    institutionId,
+  );
+  const visibleIds = new Set(visibleNotificationRows.map((row) => row.id));
+  return recipients.filter((recipient) => recipient.notification.category !== "ANNOUNCEMENT" || visibleIds.has(recipient.notification.id));
 }
 
 export async function markNotificationAsRead(recipientId: string, userId: string) {

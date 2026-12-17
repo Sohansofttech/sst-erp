@@ -53,6 +53,7 @@ import type {
 import { useSubscriptionPortalRole } from "@/components/subscriptions/SubscriptionPortalShell";
 import type { PlanCatalogue } from "@/lib/subscriptions/management-types";
 import { isManagedPlatformInstitution } from "@/lib/subscriptions/portal-metrics";
+import { refreshSubscriptionPortal } from "@/app/subscriptions/actions";
 
 const InstitutionActions = dynamic(
   () => import("@/components/subscriptions/Management").then((m) => m.InstitutionActions),
@@ -198,15 +199,16 @@ function StatCard({
   note,
   icon: Icon,
   tone = "orange",
+  href,
 }: {
   label: string;
   value: string;
   note?: string;
   icon: LucideIcon;
   tone?: "orange" | "green" | "blue" | "violet";
+  href?: string;
 }) {
-  return (
-    <article className="sc-stat-card">
+  const content = <>
       <div className="sc-stat-top">
         <span className="sc-stat-label">{label}</span>
         <span className={`sc-stat-icon sc-stat-icon-${tone}`}><Icon size={16} /></span>
@@ -215,8 +217,10 @@ function StatCard({
         <strong className="sc-stat-value">{value}</strong>
         <span className="sc-stat-sub">{note ?? "illustrative sample"}</span>
       </div>
-    </article>
-  );
+    </>;
+  return href
+    ? <Link aria-label={`${label}: ${value}`} className="sc-stat-card sc-stat-card-link" href={href}>{content}</Link>
+    : <article className="sc-stat-card">{content}</article>;
 }
 
 function LineChart() {
@@ -305,7 +309,12 @@ function RefreshDataButton() {
     <button
       className="sc-button"
       disabled={refreshing}
-      onClick={() => startTransition(() => router.refresh())}
+      onClick={() =>
+        startTransition(async () => {
+          await refreshSubscriptionPortal().catch(() => undefined);
+          router.refresh();
+        })
+      }
       type="button"
     >
       <RefreshCw aria-hidden="true" size={14} />
@@ -510,11 +519,11 @@ function LiveOverviewSection({
   }
 
   const stats = [
-    { label: "Total institutions", value: data.institutionCount?.toLocaleString("en-IN") ?? "Unavailable", icon: Building2, tone: "blue" as const },
-    { label: "Active subscriptions", value: data.activeSubscriptions?.toLocaleString("en-IN") ?? "Unavailable", icon: BadgeCheck, tone: "green" as const },
-    { label: "Pending subscriptions", value: data.pendingSubscriptions?.toLocaleString("en-IN") ?? "Unavailable", icon: Clock3, tone: "orange" as const },
-    { label: "Expired subscriptions", value: data.expiredSubscriptions?.toLocaleString("en-IN") ?? "Unavailable", icon: Activity, tone: "violet" as const },
-    { label: "Upcoming renewals", value: data.activeSubscriptions === null ? "Unavailable" : data.upcomingRenewals.length.toLocaleString("en-IN"), icon: CalendarDays, tone: "violet" as const },
+    { label: "Total institutions", value: data.institutionCount?.toLocaleString("en-IN") ?? "Unavailable", icon: Building2, tone: "blue" as const, href: "/subscriptions/institutions" },
+    { label: "Active subscriptions", value: data.activeSubscriptions?.toLocaleString("en-IN") ?? "Unavailable", icon: BadgeCheck, tone: "green" as const, href: "/subscriptions/institutions?status=ACTIVE" },
+    { label: "Pending subscriptions", value: data.pendingSubscriptions?.toLocaleString("en-IN") ?? "Unavailable", icon: Clock3, tone: "orange" as const, href: "/subscriptions/institutions?status=PAST_DUE" },
+    { label: "Expired subscriptions", value: data.expiredSubscriptions?.toLocaleString("en-IN") ?? "Unavailable", icon: Activity, tone: "violet" as const, href: "/subscriptions/institutions?status=EXPIRED" },
+    { label: "Upcoming renewals", value: data.activeSubscriptions === null ? "Unavailable" : data.upcomingRenewals.length.toLocaleString("en-IN"), icon: CalendarDays, tone: "violet" as const, href: "/subscriptions/renewals?filter=upcoming" },
   ];
 
   return (
@@ -581,14 +590,16 @@ function LiveInstitutionsSection({
   data,
   catalogue,
   initialPlanId,
+  initialStatus,
 }: {
   isInstitutionAdmin: boolean;
   data: PortalInstitutionListData;
   catalogue?: PlanCatalogue;
   initialPlanId?: string;
+  initialStatus?: string;
 }) {
   const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("all");
+  const [status, setStatus] = useState(initialStatus || "all");
   const [sort, setSort] = useState("institution");
   const [recordView, setRecordView] = useState("managed");
   const [page, setPage] = useState(1);
@@ -1411,6 +1422,7 @@ export function SubscriptionSection({
   paymentData,
   catalogue,
   initialPlanId,
+  initialStatus,
 }: {
   section: SubscriptionSectionKey;
   overviewData?: PortalOverviewData;
@@ -1418,6 +1430,7 @@ export function SubscriptionSection({
   paymentData?: PortalPaymentListData;
   catalogue?: PlanCatalogue;
   initialPlanId?: string;
+  initialStatus?: string;
 }) {
   const role = useSubscriptionPortalRole();
   const isInstitutionAdmin = role === "INSTITUTION_ADMIN";
@@ -1431,7 +1444,7 @@ export function SubscriptionSection({
       return <PlansSection isInstitutionAdmin={isInstitutionAdmin} />;
     case "institutions":
       return institutionData
-        ? <LiveInstitutionsSection data={institutionData} isInstitutionAdmin={isInstitutionAdmin} catalogue={catalogue} initialPlanId={initialPlanId} />
+        ? <LiveInstitutionsSection data={institutionData} isInstitutionAdmin={isInstitutionAdmin} catalogue={catalogue} initialPlanId={initialPlanId} initialStatus={initialStatus} />
         : <InstitutionsSection isInstitutionAdmin={isInstitutionAdmin} />;
     case "payments":
       return paymentData

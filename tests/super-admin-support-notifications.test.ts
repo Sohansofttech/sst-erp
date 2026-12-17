@@ -1,9 +1,22 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { test } from "node:test";
 import {
   getSuperAdminSupportNotifications,
   markSuperAdminSupportNotificationRead,
 } from "../lib/super-admin/support-notifications";
+
+test("Global Notifications exposes real support notification counts and ticket navigation", () => {
+  const page = readFileSync(resolve(process.cwd(), "app/super-admin/(protected)/[section]/page.tsx"), "utf8");
+  const bell = readFileSync(resolve(process.cwd(), "components/super-admin/support-notification-bell.tsx"), "utf8");
+  const navigation = readFileSync(resolve(process.cwd(), "components/super-admin/navigation-items.ts"), "utf8");
+  assert.match(navigation, /label: "Global Notifications", href: "\/super-admin\/notifications"/);
+  assert.match(page, /SupportNotificationBell defaultOpen/);
+  assert.match(bell, /fetch\("\/api\/super-admin\/support-notifications"/);
+  assert.match(bell, /router\.push\(`\/super-admin\/support\/\$\{notification\.ticketId\}`\)/);
+  assert.match(bell, /setUnreadCount\(\(current\) => current === null \? null : Math\.max\(0, current - 1\)\)/);
+});
 
 test("support notifications deduplicate ticket events and track read state per platform admin", async () => {
   const previousClients = globalThis.rolePrismaClients;

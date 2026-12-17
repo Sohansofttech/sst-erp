@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useState, type MouseEvent } from "react";
+import { useState, useSyncExternalStore, type MouseEvent } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import Image from "next/image";
@@ -62,6 +62,9 @@ const navigationGroups = [
   "Platform operations",
   "Security & governance",
 ] as const;
+const subscribeToHydration = () => () => {};
+const getClientHydrationSnapshot = () => true;
+const getServerHydrationSnapshot = () => false;
 
 export function SuperAdminShell({
   children,
@@ -77,13 +80,19 @@ export function SuperAdminShell({
   const [profileOpen, setProfileOpen] = useState(false);
 
   const pathname = usePathname();
+  const isHydrated = useSyncExternalStore(
+    subscribeToHydration,
+    getClientHydrationSnapshot,
+    getServerHydrationSnapshot,
+  );
   const router = useRouter();
+  const hydratedPathname = isHydrated ? pathname : null;
 
   const activeItem =
     superAdminNavigation.find(
       (item) =>
         !("showInSidebar" in item && item.showInSidebar === false) &&
-        isSuperAdminNavigationItemActive(pathname, item.href)
+        hydratedPathname !== null && isSuperAdminNavigationItemActive(hydratedPathname, item.href)
     ) ?? superAdminNavigation[0];
 
   function navigateToDashboard(event: MouseEvent<HTMLAnchorElement>) {
@@ -158,19 +167,24 @@ export function SuperAdminShell({
                 .filter((item) => "group" in item && item.group === group && !("showInSidebar" in item && item.showInSidebar === false))
                 .map(({ label, href }) => {
               const Icon = navigationIcons[href] ?? LayoutDashboard;
-              const isActive = isSuperAdminNavigationItemActive(pathname, href);
+              const isActive = hydratedPathname !== null && isSuperAdminNavigationItemActive(hydratedPathname, href);
+              const opensNewTab = href === "/subscriptions";
 
               return (
                 <Link
                   key={href}
                   href={href}
+                  target={opensNewTab ? "_blank" : undefined}
+                  rel={opensNewTab ? "noopener noreferrer" : undefined}
                   prefetch={false}
                   aria-current={isActive ? "page" : undefined}
                   className={`sa-nav-item ${
                     isActive ? "sa-nav-item-active" : ""
                   }`}
                   onClick={
-                    href === "/super-admin"
+                    opensNewTab
+                      ? closeMobileMenu
+                      : href === "/super-admin"
                       ? navigateToDashboard
                       : closeMobileMenu
                   }

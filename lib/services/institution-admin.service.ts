@@ -3,7 +3,7 @@ import type { GuardianRelationship, Prisma } from "@prisma/client";
 import db from "@/lib/db";
 import { measureInstitutionAdminDashboardOperation } from "./institution-admin-performance";
 import { sendAnnouncementNotification, sendPasswordSetupInvitation, sendRoleCredentialInvitation, getAppBaseUrl, getRolePortalLoginUrl } from "./email.service";
-import { sendNotification, notifyStudentAndParents, notifyAdmissionApplicant, sendAdmissionLifecycleEmail, type AdmissionCommunicationType, notifyTransportAssignment, notifySubjectAllocation } from "./notification.service";
+import { filterVisiblePlatformAnnouncements, sendNotification, notifyStudentAndParents, notifyAdmissionApplicant, sendAdmissionLifecycleEmail, type AdmissionCommunicationType, notifyTransportAssignment, notifySubjectAllocation } from "./notification.service";
 import { signPasswordSetupToken } from "@/lib/auth/jwt";
 import { isValidUuid } from "@/lib/utils/credential-helpers";
 import { setBoundedMap } from "@/lib/cache/bounded-cache";
@@ -3911,7 +3911,7 @@ export async function getSecurityStaff(institutionId: string): Promise<SecurityS
     fullName: u.fullName,
     role: u.role as SecurityRole,
     isActive: u.isActive,
-    status: u.status,
+    status: u.status ?? "UNKNOWN",
     lastLoginAt: u.lastLoginAt ? u.lastLoginAt.toISOString() : null,
     createdAt: u.createdAt.toISOString(),
   }));
@@ -3968,7 +3968,7 @@ export async function updateSecurityStaffRole(
     fullName: updatedUser.fullName,
     role: updatedUser.role as SecurityRole,
     isActive: updatedUser.isActive,
-    status: updatedUser.status,
+    status: updatedUser.status ?? "UNKNOWN",
     lastLoginAt: updatedUser.lastLoginAt ? updatedUser.lastLoginAt.toISOString() : null,
     createdAt: updatedUser.createdAt.toISOString(),
   };
@@ -10713,8 +10713,9 @@ export async function getNotifications(institutionId: string) {
       orderBy: { createdAt: "desc" },
       take: 100,
     });
-    if (list && list.length > 0) {
-      const notificationIds = list.map((n) => n.id);
+    const visibleList = await filterVisiblePlatformAnnouncements(list, institutionId);
+    if (visibleList.length > 0) {
+      const notificationIds = visibleList.map((n) => n.id);
       const [counts, ackCounts] = await Promise.all([
         db.notificationRecipient.groupBy({
           by: ["notificationId", "isRead"],
@@ -10739,7 +10740,7 @@ export async function getNotifications(institutionId: string) {
         if (c.isRead) entry.read += n;
         statsMap.set(c.notificationId, entry);
       }
-      return list.map((n) => {
+      return visibleList.map((n) => {
         const s = statsMap.get(n.id) || { total: 0, read: 0 };
         return {
           id: n.id,

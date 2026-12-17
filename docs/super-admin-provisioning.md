@@ -8,11 +8,12 @@ The portal uses:
 
 - `DATABASE_URL` for PostgreSQL/Prisma.
 - `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` for the shared Supabase Auth project.
+- `SUPABASE_SERVICE_ROLE_KEY` for the server-only platform administrator invitation action that creates a secure Supabase Auth invite link. Keep it in the server environment only; never prefix it with `NEXT_PUBLIC_`.
 - `NEXT_PUBLIC_SITE_URL` as the public base URL for Supabase password recovery redirects (`http://localhost:3000` in local development).
 
 Configure `/admin/auth/callback` as an allowed redirect URL in Supabase Auth. Configure Supabase password sign-in and email delivery before expecting reset emails. SMTP/email delivery has not been verified by this code change.
 
-Institution administrator invitations also require a public HTTPS application URL in production (`NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_SITE_URL`, or `APP_BASE_URL`, in that order). Configure either `RESEND_API_KEY` with a verified sender in `EMAIL_FROM` or `INSTITUTION_INVITATION_FROM_EMAIL`, or the SMTP host and credentials. Provider acceptance does not guarantee inbox delivery. If invitation delivery fails after creation, use the existing institution's administrator provisioning action to retry rather than creating the institution again.
+Platform administrator invitations require `SUPABASE_SERVICE_ROLE_KEY` to create the Auth invite link and a public HTTPS application URL in production (`NEXT_PUBLIC_APP_URL`, `NEXT_PUBLIC_SITE_URL`, or `APP_BASE_URL`, in that order). Email delivery uses the central provider: configure `RESEND_API_KEY` with a verified sender in `EMAIL_FROM` or `INSTITUTION_INVITATION_FROM_EMAIL`, or configure SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, and `SMTP_PASSWORD`/`SMTP_PASS`) plus a sender. Provider acceptance does not guarantee inbox delivery.
 
 ## Provision the First Super Admin
 
@@ -25,7 +26,7 @@ Do not place passwords, Supabase service-role keys or database credentials in so
 
 Do not grant the role to an account based only on an email submitted in the UI.
 
-There is no service-role key or agreed user-invitation endpoint configured here, so this portal does not create Auth users or grant roles itself.
+Platform administrator invitations are created only by the authenticated Super Admin server action. Existing account role assignment is separate and does not create a new Auth identity or send a new-user invitation.
 
 ## Database Migration Coordination
 

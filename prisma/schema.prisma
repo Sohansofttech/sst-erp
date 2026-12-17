@@ -333,8 +333,8 @@ model User {
   name            String?
   email           String       @unique
   phone           String?
-  status          UserStatus   @default(ACTIVE)
-  platformRole    PlatformRole @default(NONE)
+  status          String?      @default("ACTIVE") @db.Text
+  platformRole    String?      @default("NONE") @db.Text
   emailVerifiedAt DateTime?
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
@@ -342,7 +342,7 @@ model User {
   auditLogs   AuditLog[]
 
   institutionId   String?
-  institution     Institution? @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  institution     Institution? @relation(fields: [institutionId], references: [id], onDelete: SetNull)
   fullName        String?
   passwordHash    String?
   role            String?      // SUPER_ADMIN, ADMIN, TEACHER, STUDENT, PARENT
@@ -413,19 +413,20 @@ model User {
 
 model AuditLog {
   id            String   @id @default(uuid())
-  institutionId String   @db.Uuid
-  userId        String?  @db.Uuid
+  institutionId String?
+  institutionSnapshot Json?
+  userId        String?
   action        String
   entityType    String
   entityId      String
-  actorUserId   String?  @db.Uuid
+  actorUserId   String?
   oldValuesJson String?
   newValuesJson String?
   userAgent     String?
   ipAddress     String?
   createdAt     DateTime @default(now())
 
-  institution Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  institution Institution? @relation(fields: [institutionId], references: [id], onDelete: SetNull)
   user        User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
   actorUser   User?       @relation("UserAuditActions", fields: [actorUserId], references: [id], onDelete: SetNull)
 
@@ -3812,8 +3813,8 @@ model Feedback {
 // NOTIFICATIONS (SHARED SERVICE)
 // -------------------------------------------------------------
 model Notification {
-  id            String               @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
+  id            String               @id @default(uuid())
+  institutionId String
   title         String
   message       String
   category              String               @default("ANNOUNCEMENT") // ACADEMIC, EXAMINATION, FEE, ANNOUNCEMENT, SYSTEM
@@ -3830,9 +3831,9 @@ model Notification {
 }
 
 model NotificationRecipient {
-  id             String       @id @default(uuid()) @db.Uuid
-  notificationId String @db.Uuid
-  userId         String @db.Uuid
+  id                  String       @id @default(uuid())
+  notificationId      String
+  userId              String
   isRead              Boolean      @default(false)
   readAt              DateTime?
   acknowledgedAt      DateTime?
@@ -4490,7 +4491,8 @@ model InstitutionFeatureOverride {
 
 model InstitutionSubscription {
   id            String             @id @default(uuid()) @db.Uuid
-  institutionId String             @db.Uuid
+  institutionId String?            @db.Uuid
+  institutionSnapshot Json?
   planId        String             @db.Uuid
   status        SubscriptionStatus @default(ACTIVE)
   startsAt      DateTime           @default(now())
@@ -4501,7 +4503,7 @@ model InstitutionSubscription {
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt
 
-  institution PlatformInstitution          @relation(fields: [institutionId], references: [id], onDelete: Restrict)
+  institution PlatformInstitution?         @relation(fields: [institutionId], references: [id], onDelete: SetNull)
   plan        SubscriptionPlan     @relation(fields: [planId], references: [id], onDelete: Restrict)
   createdBy   PlatformUser?                 @relation("SubscriptionCreator", fields: [createdById], references: [id], onDelete: SetNull)
   events      SubscriptionEvent[]
@@ -4530,7 +4532,8 @@ model SubscriptionEvent {
 model Invoice {
   id             String        @id @default(uuid()) @db.Uuid
   invoiceNumber  String        @unique
-  institutionId  String        @db.Uuid
+  institutionId  String?       @db.Uuid
+  institutionSnapshot Json?
   subscriptionId String?       @db.Uuid
   description    String?
   currency       String        @default("INR")
@@ -4544,7 +4547,7 @@ model Invoice {
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
-  institution  PlatformInstitution              @relation(fields: [institutionId], references: [id], onDelete: Restrict)
+  institution  PlatformInstitution?             @relation(fields: [institutionId], references: [id], onDelete: SetNull)
   subscription InstitutionSubscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
   payments     Payment[]
   checkoutRequest SubscriptionCheckoutRequest?

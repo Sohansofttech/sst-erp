@@ -45,7 +45,7 @@ const nextConfig: NextConfig = {
         source: "/:path*",
         headers: securityHeaders,
       },
-      ...["/super-admin/:path*", "/api/super-admin/:path*"].map((source) => ({
+      ...["/super-admin/:path*", "/api/super-admin/:path*", "/subscriptions/:path*"].map((source) => ({
         source,
         headers: [{ key: "Cache-Control", value: "private, no-store" }],
       })),

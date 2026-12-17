@@ -347,6 +347,16 @@ export async function POST(req: NextRequest) {
       } catch (membershipErr) {
         // Platform table update is safe/non-blocking
       }
+    } else if (user.role?.toUpperCase() === "SUPER_ADMIN") {
+      try {
+        await db.$executeRaw`
+          UPDATE "User"
+          SET status = 'ACTIVE'::"UserStatus", "emailVerifiedAt" = COALESCE("emailVerifiedAt", NOW()), "updatedAt" = NOW()
+          WHERE id::text = ${user.id} AND LOWER(email) = LOWER(${user.email})
+        `;
+      } catch {
+        // Platform table update is safe/non-blocking
+      }
     }
 
     // Resolve authenticated user's institution slug from trusted database record

@@ -184,6 +184,9 @@ export async function POST(req: NextRequest) {
     }
 
     const institutionId = orderPayment.invoice.institutionId;
+    if (!institutionId) {
+      return billingJson({ success: false, error: "This invoice is retained as historical billing data and cannot be settled." }, { status: 409 });
+    }
     const notes = payment.notes;
     const noteInstitutionId = typeof notes?.institution_id === "string" && notes.institution_id.trim()
       ? notes.institution_id.trim()

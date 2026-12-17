@@ -8,9 +8,27 @@
  * 4. Notifications: In-app notifications & email dispatch on ticket events.
  */
 
+import { createHash } from "node:crypto";
 import db from "@/lib/db";
 import { sendEmail, getAppBaseUrl } from "@/lib/services/email.service";
+import { supportPriorityLabel } from "@/lib/support-priority";
 import { clampLimit, clampPage } from "@/lib/pagination";
+
+function escapeSupportEmailHtml(value: string): string {
+  const escaped: Record<string, string> = {
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  };
+  return value.replace(/[&<>"']/g, (character) => escaped[character] ?? character);
+}
+
+function supportEmailIdempotencyKey(event: string, values: unknown[]): string {
+  const digest = createHash("sha256").update(JSON.stringify(values)).digest("hex");
+  return `support-${event}:${digest}`;
+}
 
 export type TicketCategory =
   | "Login & Authentication"
@@ -119,15 +137,6 @@ export function sanitizeSupportAttachmentUrl(url?: string | null): string | unde
     return undefined;
   }
   return undefined;
-}
-
-function escapeSupportHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
 }
 
 /**
@@ -313,24 +322,43 @@ export async function createSupportTicket(params: {
     const appUrl = getAppBaseUrl();
     const superAdminSupportUrl = `${appUrl}/super-admin/support/${ticket.id}`;
     const safeUrl = sanitizeSupportAttachmentUrl(attachmentUrl);
+    const safeTicketNumber = escapeSupportEmailHtml(ticket.ticketNumber);
+    const safeInstitutionName = escapeSupportEmailHtml(inst.name);
+    const safeSubject = escapeSupportEmailHtml(subject.trim());
+    const safeCategory = escapeSupportEmailHtml(category);
+    const safeRelatedModule = escapeSupportEmailHtml(relatedModule || "General");
+    const safeDescription = escapeSupportEmailHtml(description.trim());
     await sendEmail({
       to: process.env.SUPPORT_NOTIFICATION_EMAIL || "support@sohansofttech.com",
-      subject: `[${ticket.ticketNumber}] New Ticket: ${subject.trim()} — ${inst.name}`,
+      idempotencyKey: `support-ticket-created:${ticket.id}`,
+      subject: `[${ticket.ticketNumber}] New Ticket: ${subject.trim().replace(/[\r\n]+/g, " ")} — ${inst.name.replace(/[\r\n]+/g, " ")}`,
+      text: [
+        "New Institution Support Ticket",
+        `Ticket Number: ${ticket.ticketNumber}`,
+        `Institution: ${inst.name}`,
+        `Category: ${category}`,
+        `Priority: ${supportPriorityLabel(priority)}`,
+        `Related Module: ${relatedModule || "General"}`,
+        `Description: ${description.trim()}`,
+        ...(safeUrl ? [`Attachment: ${safeUrl}`] : []),
+        `View in Super Admin Portal: ${superAdminSupportUrl}`,
+      ].join("\n"),
       html: `
         <div style="font-family: Arial, sans-serif; padding: 20px; background-color: #f8fafc; color: #1e293b;">
           <div style="max-width: 600px; margin: auto; background: #fff; border-radius: 8px; border: 1px solid #e2e8f0; padding: 24px;">
             <h2 style="margin: 0 0 16px 0; color: #123b5a;">New Institution Support Ticket</h2>
-            <p style="margin: 0 0 12px 0;"><strong>Ticket Number:</strong> ${escapeSupportHtml(ticket.ticketNumber)}</p>
-            <p style="margin: 0 0 12px 0;"><strong>Institution:</strong> ${escapeSupportHtml(inst.name)}</p>
-            <p style="margin: 0 0 12px 0;"><strong>Category:</strong> ${escapeSupportHtml(category)}</p>
-            <p style="margin: 0 0 12px 0;"><strong>Priority:</strong> <span style="font-weight: 700; color: ${priority === 'URGENT' || priority === 'HIGH' ? '#dc2626' : '#2563eb'};">${escapeSupportHtml(priority)}</span></p>
-            <p style="margin: 0 0 12px 0;"><strong>Related Module:</strong> ${escapeSupportHtml(relatedModule || 'General')}</p>
+            <p style="margin: 0 0 12px 0;"><strong>Ticket Number:</strong> ${safeTicketNumber}</p>
+            <p style="margin: 0 0 12px 0;"><strong>Institution:</strong> ${safeInstitutionName}</p>
+            <p style="margin: 0 0 12px 0;"><strong>Subject:</strong> ${safeSubject}</p>
+            <p style="margin: 0 0 12px 0;"><strong>Category:</strong> ${safeCategory}</p>
+            <p style="margin: 0 0 12px 0;"><strong>Priority:</strong> <span style="font-weight: 700; color: ${priority === 'URGENT' || priority === 'HIGH' ? '#dc2626' : '#2563eb'};">${escapeSupportEmailHtml(supportPriorityLabel(priority))}</span></p>
+            <p style="margin: 0 0 12px 0;"><strong>Related Module:</strong> ${safeRelatedModule}</p>
             <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 16px 0;" />
             <h3 style="margin: 0 0 8px 0; font-size: 15px;">Description:</h3>
-            <p style="white-space: pre-wrap; background: #f1f5f9; padding: 12px; border-radius: 6px; font-size: 13px; line-height: 1.5;">${escapeSupportHtml(description.trim())}</p>
-            ${safeUrl ? `<p style="margin: 12px 0;"><strong>Attachment:</strong> <a href="${escapeSupportHtml(safeUrl)}">${escapeSupportHtml(attachmentName || 'View Attachment')}</a></p>` : ''}
+            <p style="white-space: pre-wrap; background: #f1f5f9; padding: 12px; border-radius: 6px; font-size: 13px; line-height: 1.5;">${safeDescription}</p>
+            ${safeUrl ? `<p style="margin: 12px 0;"><strong>Attachment:</strong> <a href="${escapeSupportEmailHtml(safeUrl)}">${escapeSupportEmailHtml(attachmentName || "View Attachment")}</a></p>` : ''}
             <div style="margin-top: 24px; text-align: center;">
-              <a href="${escapeSupportHtml(superAdminSupportUrl)}" style="background-color: #f5a000; color: #fff; text-decoration: none; padding: 10px 20px; border-radius: 6px; font-weight: 700; display: inline-block;">View in Super Admin Portal &rarr;</a>
+              <a href="${escapeSupportEmailHtml(superAdminSupportUrl)}" style="background-color: #f5a000; color: #fff; text-decoration: none; padding: 10px 20px; border-radius: 6px; font-weight: 700; display: inline-block;">View in Super Admin Portal &rarr;</a>
             </div>
           </div>
         </div>
@@ -667,18 +695,33 @@ export async function replyToSupportTicketFromInstitution(params: {
   // Notify assigned Super Admin
   try {
     const notifyEmail = ticket.assignedTo?.email || process.env.SUPPORT_NOTIFICATION_EMAIL || "support@sohansofttech.com";
+    const safeTicketNumber = escapeSupportEmailHtml(ticket.ticketNumber);
+    const safeSubject = escapeSupportEmailHtml(ticket.subject);
+    const safeSenderName = escapeSupportEmailHtml(senderName || "Institution Administrator");
+    const safeInstitutionName = escapeSupportEmailHtml(ticket.institution.name);
+    const safeMessage = escapeSupportEmailHtml(message.trim());
+    const superAdminSupportUrl = `${getAppBaseUrl()}/super-admin/support/${ticket.id}`;
     await sendEmail({
       to: notifyEmail,
-      subject: `[${ticket.ticketNumber}] New Reply from ${ticket.institution.name}`,
+      idempotencyKey: supportEmailIdempotencyKey("institution-reply", [ticket.id, senderName, message.trim()]),
+      subject: `[${ticket.ticketNumber}] New Reply from ${ticket.institution.name.replace(/[\r\n]+/g, " ")}`,
+      text: [
+        "Institution Replied to Support Ticket",
+        `Ticket: ${ticket.ticketNumber} — ${ticket.subject}`,
+        `From: ${senderName} (${ticket.institution.name})`,
+        `Reply: ${message.trim()}`,
+        `View in Super Admin Portal: ${superAdminSupportUrl}`,
+      ].join("\n"),
       html: `
         <div style="font-family: Arial, sans-serif; padding: 20px; background-color: #f8fafc; color: #1e293b;">
           <div style="max-width: 600px; margin: auto; background: #fff; border-radius: 8px; border: 1px solid #e2e8f0; padding: 24px;">
             <h2 style="margin: 0 0 16px 0; color: #123b5a;">Institution Replied to Support Ticket</h2>
-            <p><strong>Ticket:</strong> ${ticket.ticketNumber} — ${ticket.subject}</p>
-            <p><strong>From:</strong> ${senderName} (${ticket.institution.name})</p>
+            <p><strong>Ticket:</strong> ${safeTicketNumber} — ${safeSubject}</p>
+            <p><strong>From:</strong> ${safeSenderName} (${safeInstitutionName})</p>
             <div style="background: #f1f5f9; padding: 12px; border-radius: 6px; margin: 16px 0; font-size: 13px; line-height: 1.5;">
-              ${message.trim()}
+              ${safeMessage}
             </div>
+            <p><a href="${escapeSupportEmailHtml(superAdminSupportUrl)}">View this ticket in the Super Admin Portal</a></p>
           </div>
         </div>
       `,
@@ -1086,30 +1129,51 @@ export async function updateSuperAdminTicket(params: {
       });
 
       // Email notification to Institution Admin
+      const safeTicketNumber = escapeSupportEmailHtml(ticket.ticketNumber);
+      const safeSubject = escapeSupportEmailHtml(ticket.subject);
+      const safeStatus = escapeSupportEmailHtml(status || ticket.status);
+      const safeReplyMessage = replyMessage ? escapeSupportEmailHtml(replyMessage.trim()) : "";
       await sendEmail({
         to: targetEmail,
-        subject: `Update on Support Ticket [${ticket.ticketNumber}] — ${ticket.subject}`,
+        idempotencyKey: supportEmailIdempotencyKey("platform-update", [
+          ticket.id,
+          targetEmail,
+          status || ticket.status,
+          priority || ticket.priority,
+          assignedToId ?? ticket.assignedToId,
+          replyMessage?.trim() ?? "",
+          internalNote?.trim() ?? "",
+        ]),
+        subject: `Update on Support Ticket [${ticket.ticketNumber}] — ${ticket.subject.replace(/[\r\n]+/g, " ")}`,
+        text: [
+          "Support Ticket Update",
+          `Ticket Number: ${ticket.ticketNumber}`,
+          `Subject: ${ticket.subject}`,
+          `Current Status: ${status || ticket.status}`,
+          ...(replyMessage ? [`Response from Platform Support: ${replyMessage.trim()}`] : []),
+          `View in Institution Portal: ${institutionTicketUrl}`,
+        ].join("\n"),
         html: `
           <div style="font-family: Arial, sans-serif; padding: 20px; background-color: #f8fafc; color: #1e293b;">
             <div style="max-width: 600px; margin: auto; background: #fff; border-radius: 8px; border: 1px solid #e2e8f0; padding: 24px;">
               <h2 style="margin: 0 0 16px 0; color: #123b5a;">Support Ticket Update</h2>
-              <p><strong>Ticket Number:</strong> ${ticket.ticketNumber}</p>
-              <p><strong>Subject:</strong> ${ticket.subject}</p>
-              <p><strong>Current Status:</strong> <span style="font-weight: 700; color: #f5a000;">${status || ticket.status}</span></p>
+              <p><strong>Ticket Number:</strong> ${safeTicketNumber}</p>
+              <p><strong>Subject:</strong> ${safeSubject}</p>
+              <p><strong>Current Status:</strong> <span style="font-weight: 700; color: #f5a000;">${safeStatus}</span></p>
               ${
                 replyMessage
                   ? `
                 <div style="margin: 16px 0;">
                   <h3 style="font-size: 14px; margin: 0 0 6px 0;">Response from Platform Support:</h3>
                   <div style="background: #f1f5f9; padding: 12px; border-radius: 6px; font-size: 13px; line-height: 1.5;">
-                    ${replyMessage.trim()}
+                    ${safeReplyMessage}
                   </div>
                 </div>
               `
                   : ""
               }
               <div style="margin-top: 24px; text-align: center;">
-                <a href="${institutionTicketUrl}" style="background-color: #f5a000; color: #fff; text-decoration: none; padding: 10px 20px; border-radius: 6px; font-weight: 700; display: inline-block;">View in Institution Portal &rarr;</a>
+                <a href="${escapeSupportEmailHtml(institutionTicketUrl)}" style="background-color: #f5a000; color: #fff; text-decoration: none; padding: 10px 20px; border-radius: 6px; font-weight: 700; display: inline-block;">View in Institution Portal &rarr;</a>
               </div>
             </div>
           </div>

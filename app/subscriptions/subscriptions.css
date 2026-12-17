@@ -514,6 +514,23 @@
   box-shadow: 0 3px 12px #24364b08;
 }
 
+.sc-stat-card-link {
+  color: inherit;
+  text-decoration: none;
+  transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease;
+}
+
+.sc-stat-card-link:hover {
+  border-color: #d9a15b;
+  box-shadow: 0 7px 20px #24364b12;
+  transform: translateY(-1px);
+}
+
+.sc-stat-card-link:focus-visible {
+  outline: 3px solid #e8a84f;
+  outline-offset: 3px;
+}
+
 .sc-stat-card.sc-report-kpi {
   min-height: 126px;
   border-radius: 14px;

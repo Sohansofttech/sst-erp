@@ -898,3 +898,11 @@ export async function getInstitutionHistory(institutionId: string) {
     })),
   };
 }
+
+export async function refreshSubscriptionPortal(): Promise<{ refreshedAt: string }> {
+  const { getSubscriptionPortalScope } = await import("@/lib/subscriptions/portal-data");
+  await getSubscriptionPortalScope();
+  (managementData as { invalidatePlanCatalogueCache?: () => void }).invalidatePlanCatalogueCache?.();
+  revalidatePath("/subscriptions", "layout");
+  return { refreshedAt: new Date().toISOString() };
+}

@@ -73,7 +73,7 @@ export default async function SupportPage({ searchParams }: { searchParams: Prom
 
   return <div className="sa-module-page">
     <div className="sa-page-intro"><div><h2>Support Management</h2><p>Review and respond to support requests from institutions.</p></div></div>
-    <div className="sa-stats">
+    <div className="sa-stats sa-support-kpi-grid">
       {stats.map(({ key, label, value, icon: Icon, color }) => <Link
         className={`sa-stat-link ${isPresetActive(key) ? "sa-stat-link-active" : ""}`}
         href={linkForPreset(key)}

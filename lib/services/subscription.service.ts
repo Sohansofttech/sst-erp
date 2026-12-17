@@ -23,6 +23,13 @@ import { INTERNAL_TEST_SUBSCRIPTION_PLAN_CODES, isInternalTestSubscriptionPlan }
 
 const prisma = db;
 
+function belongsToInstitution<T extends { institutionId: string | null }>(
+  subscription: T | null,
+  institutionId: string,
+): subscription is T & { institutionId: string } {
+  return subscription !== null && subscription.institutionId === institutionId;
+}
+
 export { FREE_TRIAL_PLAN_CODE, TRIAL_PLAN_CODE };
 export const TRIAL_DURATION_DAYS = FREE_TRIAL_DURATION_DAYS;
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -225,7 +232,10 @@ export async function getInstitutionSubscriptionStatus(
       },
     },
   });
-  let sub = selectCurrentSubscription(subscriptions, institutionId, now);
+  const tenantSubscriptions = subscriptions.filter(
+    (subscription): subscription is typeof subscription & { institutionId: string } => subscription.institutionId === institutionId,
+  );
+  let sub = selectCurrentSubscription(tenantSubscriptions, institutionId, now);
 
   // If no subscription exists, check if we should auto-assign a trial for existing institutions
   if (!sub) {
@@ -240,7 +250,19 @@ export async function getInstitutionSubscriptionStatus(
         institutionId: inst.id,
         startsAt: inst.createdAt,
       });
-      sub = trialResult.subscription as any;
+      if (trialResult.subscription?.institutionId === institutionId) {
+        const trialSubscription = await prisma.institutionSubscription.findUnique({
+          where: { id: trialResult.subscription.id },
+          include: {
+            plan: true,
+            events: {
+              where: { action: { in: [...SUBSCRIPTION_LIFECYCLE_EVENT_ACTIONS] } },
+              orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+            },
+          },
+        });
+        if (belongsToInstitution(trialSubscription, institutionId)) sub = trialSubscription;
+      }
     }
   }
 
@@ -272,7 +294,7 @@ export async function getInstitutionSubscriptionStatus(
     (sub.status === "ACTIVE" && isTrialPlanCode(sub.plan.code));
   if (isTimeExpired && isExpiredTrial) {
     try {
-      sub = await prisma.institutionSubscription.update({
+      const updatedSubscription = await prisma.institutionSubscription.update({
         where: { id: sub.id },
         data: { status: "EXPIRED" },
         include: {
@@ -283,6 +305,10 @@ export async function getInstitutionSubscriptionStatus(
           },
         },
       });
+      if (!belongsToInstitution(updatedSubscription, institutionId)) {
+        throw new Error("The subscription institution changed while updating its status.");
+      }
+      sub = updatedSubscription;
 
       await prisma.subscriptionEvent.create({
         data: {

@@ -232,6 +232,9 @@ export async function settleCapturedSubscriptionPaymentInTransaction(
   if (!initialPayment || initialPayment.provider !== provider) {
     throw new BillingIntegrationError("The payment order was not found.", 404, "PAYMENT_ORDER_NOT_FOUND");
   }
+  if (!initialPayment.invoice.institutionId) {
+    throw new BillingIntegrationError("This invoice is retained as historical billing data and cannot be settled.", 409, "INVOICE_INSTITUTION_ARCHIVED");
+  }
   if (input.expectedInstitutionId && initialPayment.invoice.institutionId !== input.expectedInstitutionId) {
     throw new BillingIntegrationError("Payment institution metadata does not match the invoice.", 409, "PAYMENT_TENANT_MISMATCH");
   }
@@ -259,6 +262,9 @@ export async function settleCapturedSubscriptionPaymentInTransaction(
     : initialPayment;
   if (!payment || payment.provider !== provider) {
     throw new BillingIntegrationError("The payment order was not found.", 404, "PAYMENT_ORDER_NOT_FOUND");
+  }
+  if (!payment.invoice.institutionId) {
+    throw new BillingIntegrationError("This invoice is retained as historical billing data and cannot be settled.", 409, "INVOICE_INSTITUTION_ARCHIVED");
   }
   if (input.expectedInstitutionId && payment.invoice.institutionId !== input.expectedInstitutionId) {
     throw new BillingIntegrationError("Payment institution metadata does not match the invoice.", 409, "PAYMENT_TENANT_MISMATCH");
@@ -360,8 +366,9 @@ export async function settleCapturedSubscriptionPaymentInTransaction(
     throw new BillingIntegrationError("The payment order could not be settled.", 409, "PAYMENT_SETTLEMENT_CONFLICT");
   }
 
+  const invoiceInstitutionId = payment.invoice.institutionId;
   const purchase = await applySubscriptionPurchase(tx, {
-    institutionId: payment.invoice.institutionId,
+    institutionId: invoiceInstitutionId,
     invoiceId: payment.invoiceId,
     planId,
     renewalSubscriptionId,
@@ -372,7 +379,7 @@ export async function settleCapturedSubscriptionPaymentInTransaction(
   await tx.subscriptionCheckoutRequest.updateMany({
     where: {
       invoiceId: payment.invoiceId,
-      institutionId: payment.invoice.institutionId,
+      institutionId: invoiceInstitutionId,
       status: { in: ["READY", "ORDER_CREATING", "ORDER_CREATED", "OUTCOME_UNKNOWN"] },
     },
     data: { status: "COMPLETED" },

@@ -19,6 +19,7 @@ import {
   type DashboardPresetRange,
 } from "@/lib/super-admin/date-range";
 import type { DashboardSummary } from "@/lib/super-admin/dashboard";
+import { startDashboardRefreshTimer } from "@/lib/super-admin/dashboard-refresh-timer";
 
 const numberFormat = new Intl.NumberFormat("en-IN");
 
@@ -35,11 +36,13 @@ const PRESETS: Array<{ value: Exclude<DashboardPresetRange, "custom">; label: st
 
 export function AdminDashboard({
   summary: initialSummary,
+  initialLoadedAt = null,
   unavailable: initialUnavailable = false,
   initialError = null,
   filters: initialFilters = { from: "", to: "", range: "12m" },
 }: {
   summary: DashboardSummary | null;
+  initialLoadedAt?: string | null;
   unavailable?: boolean;
   initialError?: string | null;
   filters?: { from: string; to: string; range: string };
@@ -52,6 +55,7 @@ export function AdminDashboard({
   const [errorMsg, setErrorMsg] = useState<string | null>(initialError);
   const [filterError, setFilterError] = useState<string | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(initialLoadedAt);
 
   const [activeFilters, setActiveFilters] = useState<DashboardFilterParams>({
     range: initialFilters.range || "12m",
@@ -62,6 +66,8 @@ export function AdminDashboard({
   const [draftFrom, setDraftFrom] = useState<string>(initialFilters.from || defaultBounds.fromStr);
   const [draftTo, setDraftTo] = useState<string>(initialFilters.to || defaultBounds.toStr);
   const requestIdRef = useRef(0);
+  const requestInFlightRef = useRef(false);
+  const refreshHandlerRef = useRef<() => void>(() => {});
 
   // Seed client cache from SSR payload on initial mount and restore persisted filters if returning
   useEffect(() => {
@@ -84,6 +90,15 @@ export function AdminDashboard({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    refreshHandlerRef.current = refreshDashboard;
+  });
+
+  useEffect(() => startDashboardRefreshTimer(
+    () => refreshHandlerRef.current(),
+    () => document.visibilityState === "visible",
+  ), []);
+
   function syncUrl(filters: DashboardFilterParams) {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams();
@@ -100,6 +115,8 @@ export function AdminDashboard({
     queryFilters: DashboardFilterParams,
     options: { displayFrom: string; displayTo: string; forceRefresh?: boolean }
   ) {
+    if (requestInFlightRef.current) return;
+    requestInFlightRef.current = true;
     const reqId = ++requestIdRef.current;
     setIsRefreshing(true);
     setErrorMsg(null);
@@ -111,6 +128,7 @@ export function AdminDashboard({
       });
       if (reqId !== requestIdRef.current) return;
       setSummary(nextSummary);
+      setLastUpdated(new Date().toISOString());
       setUnavailable(false);
       setActiveFilters({
         range: queryFilters.range,
@@ -130,6 +148,7 @@ export function AdminDashboard({
       if (reqId === requestIdRef.current) {
         setIsRefreshing(false);
       }
+      requestInFlightRef.current = false;
     }
   }
 
@@ -173,7 +192,8 @@ export function AdminDashboard({
     );
   }
 
-  function handleRefresh() {
+  function refreshDashboard() {
+    if (requestInFlightRef.current) return;
     const queryFilters: DashboardFilterParams =
       activeFilters.range === "custom"
         ? { range: "custom", from: activeFilters.from, to: activeFilters.to }
@@ -198,7 +218,7 @@ export function AdminDashboard({
             <strong>Dashboard data is unavailable</strong>
             <p>{errorMsg || "Check the database connection and confirm that the approved Prisma migrations are available. No demo figures are shown."}</p>
           </div>
-          <button type="button" className="sa-button sa-button-secondary" onClick={handleRefresh}>
+            <button type="button" className="sa-button sa-button-secondary" onClick={refreshDashboard}>
             <RefreshCw size={14} /> Retry
           </button>
         </section>
@@ -279,6 +299,7 @@ export function AdminDashboard({
           <p className="sa-eyebrow">PLATFORM OVERVIEW</p>
           <h2 id="welcome-title">Super Admin Dashboard</h2>
           <p>Sohan Soft Tech · Platform Overview &amp; Management</p>
+          {lastUpdated && <p className="sa-last-updated">Last updated {new Date(lastUpdated).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}</p>}
         </div>
         <div className="sa-welcome-actions">
           {isRefreshing && (
@@ -289,7 +310,7 @@ export function AdminDashboard({
           <button
             type="button"
             className="sa-button sa-button-secondary sa-refresh-button"
-            onClick={handleRefresh}
+            onClick={refreshDashboard}
             disabled={isRefreshing}
             title="Refresh dashboard data"
           >
@@ -376,7 +397,7 @@ export function AdminDashboard({
             <strong>Unable to refresh analytics</strong>
             <p>{errorMsg}</p>
           </div>
-          <button type="button" className="sa-button sa-button-secondary" onClick={handleRefresh}>
+          <button type="button" className="sa-button sa-button-secondary" onClick={refreshDashboard}>
             Retry
           </button>
         </section>

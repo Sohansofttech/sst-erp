@@ -5,6 +5,7 @@ import { getSubscriptionPortalScope } from "@/lib/subscriptions/portal-data";
 import { prisma } from "@/lib/super-admin/prisma";
 import { PrintDocumentButton } from "./print-document-button";
 import { z } from "zod";
+import { getHistoricalInstitutionName } from "@/lib/billing/institution-snapshot";
 
 export const instant = false;
 
@@ -22,6 +23,7 @@ export default async function SubscriptionInvoicePage({ params }: { params: Prom
     },
   });
   if (!invoice) notFound();
+  const institutionName = getHistoricalInstitutionName(invoice.institution, invoice.institutionSnapshot);
   const money = (amount: unknown, currency = invoice.currency) => new Intl.NumberFormat("en-IN", {
     style: "currency", currency, maximumFractionDigits: 2,
   }).format(Number(amount));
@@ -39,12 +41,12 @@ export default async function SubscriptionInvoicePage({ params }: { params: Prom
       <header><div><p className="sc-document-brand">SOHAN SOFT TECH · SST-ERP</p><h1>Invoice</h1></div><span className="sc-status" data-status={invoice.status}>{invoice.status}</span></header>
       <dl className="sc-document-grid">
         <div><dt>Invoice number</dt><dd>{invoice.invoiceNumber}</dd></div>
-        <div><dt>Institution</dt><dd>{invoice.institution.name}</dd></div>
+        <div><dt>Institution</dt><dd>{institutionName}</dd></div>
         <div><dt>Issue date</dt><dd>{invoice.issuedAt?.toLocaleDateString("en-IN") ?? "Not issued"}</dd></div>
         <div><dt>Due date</dt><dd>{invoice.dueAt?.toLocaleDateString("en-IN") ?? "Not specified"}</dd></div>
         <div><dt>Plan</dt><dd>{invoice.subscription?.plan.name ?? "Not linked"}</dd></div>
-        <div><dt>Billing email</dt><dd>{invoice.institution.email ?? "Not recorded"}</dd></div>
-        <div className="sc-document-address"><dt>Institution address</dt><dd>{[invoice.institution.address, invoice.institution.city, invoice.institution.state, invoice.institution.postalCode, invoice.institution.country].filter(Boolean).join(", ") || "Not recorded"}</dd></div>
+        <div><dt>Billing email</dt><dd>{invoice.institution?.email ?? "Not recorded"}</dd></div>
+        <div className="sc-document-address"><dt>Institution address</dt><dd>{[invoice.institution?.address, invoice.institution?.city, invoice.institution?.state, invoice.institution?.postalCode, invoice.institution?.country].filter(Boolean).join(", ") || "Not recorded"}</dd></div>
       </dl>
       <table className="sc-document-table"><thead><tr><th>Description</th><th>Subtotal</th><th>Tax</th><th>Total</th></tr></thead><tbody><tr><td>{invoice.description ?? "Platform subscription charges"}</td><td>{money(invoice.subtotal)}</td><td>{money(invoice.tax)}</td><td><strong>{money(invoice.total)}</strong></td></tr></tbody></table>
       <h2>Payment history</h2>

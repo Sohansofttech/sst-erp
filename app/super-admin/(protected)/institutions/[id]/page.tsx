@@ -22,6 +22,7 @@ import { connection } from "next/server";
 import { describeInstitutionType } from "@/lib/institution-type-config";
 import { randomUUID } from "node:crypto";
 import { scheduleSuperAdminPageTiming, startSuperAdminTimer } from "@/lib/super-admin/performance";
+import { OpenInstitutionPortalButton } from "@/components/super-admin/open-institution-portal-button";
 
 export const instant = false;
 
@@ -118,7 +119,7 @@ export default async function InstitutionDetailsPage({ params }: { params: Promi
             )}
             <form action={openInstitutionSupportPortal}>
               <input type="hidden" name="institutionId" value={institution.id} />
-              <button type="submit" className="sa-button sa-button-primary">Open Institution Portal</button>
+              <OpenInstitutionPortalButton />
             </form>
             <div className="sa-institution-lifecycle-actions">
               <DestructiveActionDialog
@@ -196,7 +197,7 @@ export default async function InstitutionDetailsPage({ params }: { params: Promi
           <div className="sa-institution-portal-buttons">
             <form action={openInstitutionSupportPortal}>
               <input type="hidden" name="institutionId" value={institution.id} />
-              <button type="submit" className="sa-button sa-button-primary">Open Institution Portal</button>
+              <OpenInstitutionPortalButton />
             </form>
             <Link className="sa-button sa-button-secondary" href="/super-admin/domains">Manage Domain</Link>
           </div>

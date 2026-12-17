@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { Bell } from "lucide-react";
 import { useRouter } from "next/navigation";
+import { supportPriorityClass, supportPriorityLabel } from "@/lib/support-priority";
 
 type SupportNotification = {
   ticketId: string;
@@ -20,11 +21,11 @@ type NotificationResponse = {
   notifications: SupportNotification[];
 };
 
-export function SupportNotificationBell() {
+export function SupportNotificationBell({ defaultOpen = false }: { defaultOpen?: boolean }) {
   const router = useRouter();
   const [notifications, setNotifications] = useState<SupportNotification[]>([]);
   const [unreadCount, setUnreadCount] = useState<number | null>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
@@ -129,7 +130,7 @@ export function SupportNotificationBell() {
                   >
                     <span className="sa-notification-item-heading">
                       <strong>{notification.institutionName}</strong>
-                      <span className={`sa-notification-priority priority-${notification.priority.toLowerCase()}`}>{notification.priority}</span>
+                      <span className={`sa-notification-priority priority-${supportPriorityClass(notification.priority)}`}>{supportPriorityLabel(notification.priority)}</span>
                     </span>
                     <span className="sa-notification-subject">{notification.subject}</span>
                     <span className="sa-notification-item-meta">

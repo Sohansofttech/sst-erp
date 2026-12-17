@@ -9,6 +9,7 @@ import {
   RawAttendanceRecord,
 } from "@/lib/services/attendance-calculator";
 import { filterPublishedExamResultsForStudent } from "@/lib/services/section-results.service";
+import { filterVisiblePlatformAnnouncements } from "@/lib/services/notification.service";
 
 export async function GET(req: NextRequest) {
   try {
@@ -212,6 +213,8 @@ export async function GET(req: NextRequest) {
           id: true,
           notification: {
             select: {
+              id: true,
+              institutionId: true,
               title: true,
               message: true,
               category: true,
@@ -393,6 +396,12 @@ export async function GET(req: NextRequest) {
 
     const isParent = session.role === "PARENT";
 
+    const visibleNotifications = await filterVisiblePlatformAnnouncements(
+      notifications.map((recipient) => recipient.notification).filter(Boolean),
+      session.institutionId,
+    );
+    const visibleNotificationIds = new Set(visibleNotifications.map((notification) => notification.id));
+
     return NextResponse.json({
       success: true,
       data: {
@@ -469,7 +478,7 @@ export async function GET(req: NextRequest) {
           };
         }),
         notifications: notifications
-          .filter((n) => n && n.notification)
+          .filter((n) => n && n.notification && visibleNotificationIds.has(n.notification.id))
           .map((n) => ({
             id: n.id,
             title: n.notification.title,

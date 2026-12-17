@@ -5,7 +5,9 @@ import { resolveTxt } from "node:dns/promises";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/super-admin/prisma";
+import { getInstitutionDeletionUserMessage, permanentlyDeleteInstitution } from "@/lib/super-admin/deletion-workflow";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
+import { assertInstitutionIsNotProtected } from "@/lib/super-admin/protected-institutions";
 import {
   FREE_TRIAL_PLAN_CODE,
   TRIAL_PLAN_CODE,
@@ -18,6 +20,15 @@ import { describeInstitutionType, isPlanCompatible } from "@/lib/institution-typ
 import { SUPPORT_READ, SUPPORT_WRITE, validateDurationMinutes } from "@/lib/security/support-access";
 import { availablePlanCodeFilter } from "@/lib/subscriptions/plan-availability";
 import { invalidatePlanCatalogueCache } from "@/lib/subscriptions/management-data";
+import { resolveInstitutionBranding, saveInstitutionBranding as persistInstitutionBranding } from "@/lib/services/institution-branding.service";
+import { deliverPlatformAnnouncement, syncPlatformAnnouncementInAppContent, type DeliverySummary } from "@/lib/super-admin/announcement-delivery";
+
+export type BrandingFormState = {
+  success: boolean;
+  message: string;
+  institutionId: string;
+  values: { displayName: string; logoUrl: string; primaryColor: string; secondaryColor: string } | null;
+};
 
 async function audited(actorId: string | null, action: string, entity: string, entityId: string | null, change: (tx: Prisma.TransactionClient) => Promise<unknown>) {
   await prisma.$transaction(async (tx) => {
@@ -193,15 +204,31 @@ export async function createDraftInvoice(formData: FormData) {
   revalidatePath("/super-admin/billing");
 }
 
-export async function saveInstitutionBranding(formData: FormData) {
+export async function saveInstitutionBranding(_previous: BrandingFormState, formData: FormData): Promise<BrandingFormState> {
   const actor = await requireSuperAdmin();
   const input = z.object({ institutionId: z.uuid(), displayName: z.string().trim().max(160).optional(), logoUrl: z.union([z.url().refine((v) => v.startsWith("https://") || v.startsWith("http://")), z.literal("")]).optional(), primaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/), secondaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/) }).safeParse(Object.fromEntries(formData.entries()));
-  if (!input.success) throw new Error("Provide valid branding values and six-digit hex colours.");
-  await prisma.$transaction(async (tx) => {
-    await tx.institutionBranding.upsert({ where: { institutionId: input.data.institutionId }, create: { institutionId: input.data.institutionId, displayName: input.data.displayName || null, logoUrl: input.data.logoUrl || null, primaryColor: input.data.primaryColor, secondaryColor: input.data.secondaryColor }, update: { displayName: input.data.displayName || null, logoUrl: input.data.logoUrl || null, primaryColor: input.data.primaryColor, secondaryColor: input.data.secondaryColor } });
-    await tx.platformAuditLog.create({ data: { userId: actor.id, institutionId: input.data.institutionId, action: "INSTITUTION_BRANDING_UPDATED", entity: "InstitutionBranding", entityId: input.data.institutionId, result: "SUCCESS" } });
-  });
-  revalidatePath("/super-admin/branding");
+  if (!input.success) return { success: false, message: "Provide a valid institution, HTTP/HTTPS logo URL and six-digit hex colours.", institutionId: "", values: null };
+  try {
+    const institution = await prisma.platformInstitution.findUnique({ where: { id: input.data.institutionId }, select: { id: true } });
+    if (!institution) return { success: false, message: "The selected institution no longer exists.", institutionId: "", values: null };
+    await persistInstitutionBranding({
+      institutionId: input.data.institutionId,
+      displayName: input.data.displayName,
+      logoUrl: input.data.logoUrl ?? "",
+      primaryColor: input.data.primaryColor,
+      secondaryColor: input.data.secondaryColor,
+    });
+    const saved = await resolveInstitutionBranding(input.data.institutionId);
+    await prisma.platformAuditLog.create({ data: { userId: actor.id, institutionId: input.data.institutionId, action: "INSTITUTION_BRANDING_UPDATED", entity: "InstitutionBranding", entityId: input.data.institutionId, result: "SUCCESS" } });
+    revalidatePath("/admin");
+    revalidatePath("/admin", "layout");
+    revalidatePath("/api/auth/me");
+    revalidatePath("/super-admin/branding");
+    return { success: true, message: "Branding saved and reloaded for the selected institution.", institutionId: saved.institutionId, values: { displayName: saved.displayName, logoUrl: saved.logoUrl ?? "", primaryColor: saved.primaryColor, secondaryColor: saved.secondaryColor } };
+  } catch (error) {
+    console.error("[SuperAdmin:Branding] Save failed", { name: error instanceof Error ? error.name : "UnknownError" });
+    return { success: false, message: error instanceof Error ? error.message : "Branding could not be saved.", institutionId: "", values: null };
+  }
 }
 
 export async function registerDomain(formData: FormData) {
@@ -507,30 +534,46 @@ export async function updateTicket(formData: FormData) {
         },
       });
     }
-  } catch (err: any) {
-    console.warn("[updateTicket] Non-blocking notification warning:", err?.message);
+  } catch (err: unknown) {
+    console.warn("[updateTicket] Non-blocking notification warning:", err instanceof Error ? err.message : "Unknown notification error");
   }
 
   revalidatePath("/super-admin/support");
 }
 
-export async function updatePlatformUser(formData: FormData) {
+export type PlatformUserUpdateState = { success: boolean; message: string };
+
+export async function updatePlatformUser(
+  _previousState: PlatformUserUpdateState,
+  formData: FormData,
+): Promise<PlatformUserUpdateState> {
   const actor = await requireSuperAdmin();
-  if (!actor.id) throw new Error("Platform user role changes require a real signed-in Super Admin identity, even in development mode.");
+  if (!actor.id) return { success: false, message: "A verified Super Admin identity is required to update platform users." };
   const input = z.object({ id: z.uuid(), name: z.string().trim().min(2).max(160), platformRole: z.enum(["NONE", "SUPER_ADMIN"]), status: z.enum(["ACTIVE", "INACTIVE", "LOCKED"]) }).safeParse(Object.fromEntries(formData.entries()));
-  if (!input.success) throw new Error("Check the account details and platform role.");
-  if (input.data.id === actor.id && (input.data.platformRole !== "SUPER_ADMIN" || input.data.status !== "ACTIVE")) throw new Error("You cannot remove your own active Super Admin access.");
-  await prisma.$transaction(async (tx) => {
-    const current = await tx.platformUser.findUniqueOrThrow({ where: { id: input.data.id }, select: { platformRole: true, status: true } });
-    if (current.platformRole === "SUPER_ADMIN" && current.status === "ACTIVE" && (input.data.platformRole !== "SUPER_ADMIN" || input.data.status !== "ACTIVE")) {
-      const otherAdmins = await tx.platformUser.count({ where: { id: { not: input.data.id }, platformRole: "SUPER_ADMIN", status: "ACTIVE" } });
-      if (otherAdmins === 0) throw new Error("At least one other active Super Admin must remain before this account can be changed.");
-    }
-    const user = await tx.platformUser.update({ where: { id: input.data.id }, data: { name: input.data.name, platformRole: input.data.platformRole, status: input.data.status } });
-    await tx.platformAuditLog.create({ data: { userId: actor.id, action: "PLATFORM_USER_UPDATED", entity: "User", entityId: user.id, result: "SUCCESS", metadata: { previousRole: current.platformRole, platformRole: user.platformRole, previousStatus: current.status, status: user.status } } });
-  }, { isolationLevel: "Serializable" });
-  revalidatePath("/super-admin/users");
-  revalidatePath("/super-admin/platform-users");
+  if (!input.success) return { success: false, message: "Check the account details and choose a valid platform role and status." };
+  if (input.data.id === actor.id && (input.data.platformRole !== "SUPER_ADMIN" || input.data.status !== "ACTIVE")) {
+    return { success: false, message: "You cannot remove your own active Super Admin access." };
+  }
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      const current = await tx.platformUser.findUniqueOrThrow({ where: { id: input.data.id }, select: { platformRole: true, status: true } });
+      if (current.platformRole === "SUPER_ADMIN" && current.status === "ACTIVE" && (input.data.platformRole !== "SUPER_ADMIN" || input.data.status !== "ACTIVE")) {
+        const otherAdmins = await tx.platformUser.count({ where: { id: { not: input.data.id }, platformRole: "SUPER_ADMIN", status: "ACTIVE" } });
+        if (otherAdmins === 0) throw new Error("At least one other active Super Admin must remain before this account can be changed.");
+      }
+      const user = await tx.platformUser.update({ where: { id: input.data.id }, data: { name: input.data.name, platformRole: input.data.platformRole, status: input.data.status } });
+      await tx.platformAuditLog.create({ data: { userId: actor.id, action: "PLATFORM_USER_UPDATED", entity: "User", entityId: user.id, result: "SUCCESS", metadata: { previousRole: current.platformRole, platformRole: user.platformRole, previousStatus: current.status, status: user.status } } });
+    }, { isolationLevel: "Serializable" });
+    revalidatePath("/super-admin/users");
+    revalidatePath("/super-admin/platform-users");
+    return { success: true, message: "Platform user role and status were updated." };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "The platform user update failed for an unknown reason.";
+    const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : undefined;
+    console.error("[SuperAdmin:PlatformUsers] Update failed", { code, name: error instanceof Error ? error.name : "UnknownError" });
+    return { success: false, message: message.slice(0, 500) };
+  }
 }
 
 export async function savePlatformSetting(formData: FormData) {
@@ -549,21 +592,60 @@ export async function savePlatformSetting(formData: FormData) {
 
 export async function createAnnouncement(formData: FormData) {
   const actor = await requireSuperAdmin();
+  if (!actor.id) throw new Error("Your Super Admin session is missing an account ID. Sign in again before publishing.");
+  const actorId = actor.id;
   const input = z.object({ title: z.string().trim().min(3).max(160), body: z.string().trim().min(5).max(5000), publish: z.enum(["draft", "publish"]), targetMode: z.enum(["all", "selected"]) }).safeParse(Object.fromEntries(formData.entries()));
   if (!input.success) throw new Error("Check the announcement title and content.");
-  const targetIds = z.array(z.uuid()).max(500).safeParse(formData.getAll("targetIds"));
+  const targetIds = z.array(z.uuid()).safeParse(formData.getAll("targetIds"));
   if (!targetIds.success || (input.data.targetMode === "selected" && targetIds.data.length === 0)) throw new Error("Select at least one target institution, or choose all institutions.");
   if (input.data.targetMode === "selected") {
     const count = await prisma.platformInstitution.count({ where: { id: { in: targetIds.data }, archivedAt: null } });
     if (count !== new Set(targetIds.data).size) throw new Error("One or more selected institutions are unavailable.");
   }
   const publish = input.data.publish === "publish";
-  await prisma.$transaction(async (tx) => {
-    const notice = await tx.platformNotification.create({ data: { title: input.data.title, body: input.data.body, status: publish ? "PUBLISHED" : "DRAFT", targetAll: input.data.targetMode === "all", publishedAt: publish ? new Date() : null, createdById: actor.id } });
-    if (input.data.targetMode === "selected") await tx.platformNotificationTarget.createMany({ data: targetIds.data.map((institutionId) => ({ notificationId: notice.id, institutionId })) });
-    await tx.platformAuditLog.create({ data: { userId: actor.id, action: publish ? "ANNOUNCEMENT_PUBLISHED" : "ANNOUNCEMENT_DRAFTED", entity: "PlatformNotification", entityId: notice.id, result: "SUCCESS", metadata: { targetMode: input.data.targetMode, targetCount: targetIds.data.length } } });
+  const notice = await prisma.$transaction(async (tx) => {
+    const publishedAt = publish ? new Date() : null;
+    const created = await tx.platformNotification.create({ data: { title: input.data.title, body: input.data.body, status: publish ? "PUBLISHED" : "DRAFT", targetAll: input.data.targetMode === "all", publishedAt, createdById: actor.id } });
+    if (input.data.targetMode === "selected") await tx.platformNotificationTarget.createMany({ data: targetIds.data.map((institutionId) => ({ notificationId: created.id, institutionId })) });
+    await tx.platformAuditLog.create({ data: { userId: actor.id, action: publish ? "ANNOUNCEMENT_PUBLISHED" : "ANNOUNCEMENT_DRAFTED", entity: "PlatformNotification", entityId: created.id, result: "SUCCESS", metadata: { targetMode: input.data.targetMode, targetCount: input.data.targetMode === "all" ? null : targetIds.data.length } } });
+    return created;
   });
   revalidatePath("/super-admin/notifications");
+  if (!publish) return { published: false, summaries: [] as DeliverySummary[], deliveryError: false };
+  try {
+    const summaries = await deliverPlatformAnnouncement(notice.id, actorId);
+    revalidatePath("/super-admin/notifications");
+    return { published: true, summaries, deliveryError: false };
+  } catch (error) {
+    console.error("[SuperAdmin:Announcements] Published announcement delivery processing failed", { announcementId: notice.id, errorName: error instanceof Error ? error.name : "UnknownError" });
+    return { published: true, summaries: [] as DeliverySummary[], deliveryError: true };
+  }
+}
+
+export type AnnouncementActionState = { error: string | null; success: string | null };
+
+export async function submitAnnouncement(_previous: AnnouncementActionState, formData: FormData): Promise<AnnouncementActionState> {
+  try {
+    const normalized = new FormData();
+    for (const [key, value] of formData.entries()) if (key !== "publish" && key !== "publishStatus" && key !== "intent") normalized.append(key, value);
+    const publish = formData.get("intent") ?? formData.get("publishStatus") ?? "draft";
+    normalized.set("publish", publish === "publish" ? "publish" : "draft");
+    const result = await createAnnouncement(normalized);
+    if (!result.published) return { error: null, success: "Draft saved. No notifications were sent." };
+    if (result.deliveryError) return { error: "The announcement is published, but delivery processing could not be completed. Check delivery history before retrying.", success: null };
+    const inApp = result.summaries.reduce((total, item) => total + item.inAppRecipientCount, 0);
+    const accepted = result.summaries.reduce((total, item) => total + item.emailAcceptedCount, 0);
+    const failed = result.summaries.reduce((total, item) => total + item.emailFailedCount, 0);
+    const skipped = result.summaries.filter((item) => item.status === "SKIPPED").length;
+    if (inApp + accepted === 0) return { error: "The announcement was published, but no institution recipients received an in-app notice or provider-accepted email. Review delivery details for skipped or failed targets.", success: null };
+    return { error: null, success: `Announcement published. ${inApp} in-app notifications are available; the email provider accepted ${accepted} email request(s) and ${failed} failed. ${skipped ? `${skipped} institution(s) were skipped; review delivery details.` : "Provider acceptance does not confirm inbox delivery."}` };
+  } catch (error) {
+    const isPrismaError = typeof error === "object" && error !== null && ("code" in error || error instanceof Prisma.PrismaClientKnownRequestError);
+    const message = isPrismaError
+      ? "The announcement could not be saved because the platform database is unavailable or rejected the request. Please retry or contact the administrator."
+      : error instanceof Error ? error.message : "The announcement could not be saved. Please try again.";
+    return { error: message, success: null };
+  }
 }
 
 export async function editAnnouncement(formData: FormData) {
@@ -574,18 +656,60 @@ export async function editAnnouncement(formData: FormData) {
     await tx.platformNotification.update({ where: { id: input.data.id }, data: { title: input.data.title, body: input.data.body } });
     await tx.platformAuditLog.create({ data: { userId: actor.id, action: "ANNOUNCEMENT_UPDATED", entity: "PlatformNotification", entityId: input.data.id, result: "SUCCESS" } });
   });
+  await syncPlatformAnnouncementInAppContent(input.data.id);
   revalidatePath("/super-admin/notifications");
 }
 
-export async function transitionAnnouncement(formData: FormData) {
-  const actor = await requireSuperAdmin();
-  const input = z.object({ id: z.uuid(), status: z.enum(["PUBLISHED", "DEACTIVATED"]) }).safeParse(Object.fromEntries(formData.entries()));
-  if (!input.success) throw new Error("Invalid announcement status.");
-  await prisma.$transaction(async (tx) => {
-    const notice = await tx.platformNotification.update({ where: { id: input.data.id }, data: { status: input.data.status, publishedAt: input.data.status === "PUBLISHED" ? new Date() : undefined } });
-    await tx.platformAuditLog.create({ data: { userId: actor.id, action: input.data.status === "PUBLISHED" ? "ANNOUNCEMENT_PUBLISHED" : "ANNOUNCEMENT_DEACTIVATED", entity: "PlatformNotification", entityId: notice.id, result: "SUCCESS" } });
-  });
-  revalidatePath("/super-admin/notifications");
+export type AnnouncementTransitionState = { success: boolean; message: string };
+
+export async function transitionAnnouncement(_previous: AnnouncementTransitionState, formData: FormData): Promise<AnnouncementTransitionState> {
+  try {
+    const actor = await requireSuperAdmin();
+    if (!actor.id) return { success: false, message: "Your Super Admin session is missing an account ID. Sign in again before updating this announcement." };
+    const actorId = actor.id;
+    const input = z.object({ id: z.uuid(), status: z.enum(["PUBLISHED", "DEACTIVATED"]) }).safeParse(Object.fromEntries(formData.entries()));
+    if (!input.success) return { success: false, message: "Choose a valid announcement status." };
+    await prisma.$transaction(async (tx) => {
+      const notice = await tx.platformNotification.update({ where: { id: input.data.id }, data: { status: input.data.status, publishedAt: input.data.status === "PUBLISHED" ? new Date() : undefined } });
+      await tx.platformAuditLog.create({ data: { userId: actor.id, action: input.data.status === "PUBLISHED" ? "ANNOUNCEMENT_PUBLISHED" : "ANNOUNCEMENT_DEACTIVATED", entity: "PlatformNotification", entityId: notice.id, result: "SUCCESS" } });
+    });
+    if (input.data.status === "PUBLISHED") {
+      const summaries = await deliverPlatformAnnouncement(input.data.id, actorId);
+      const accepted = summaries.reduce((total, item) => total + item.emailAcceptedCount, 0);
+      const failed = summaries.reduce((total, item) => total + item.emailFailedCount, 0);
+      const inApp = summaries.reduce((total, item) => total + item.inAppRecipientCount, 0);
+      revalidatePath("/super-admin/notifications");
+      return { success: inApp + accepted > 0 && failed === 0, message: `Announcement published. ${inApp} in-app notifications are available; the email provider accepted ${accepted} request(s) and ${failed} failed. Provider acceptance does not confirm inbox delivery.` };
+    }
+    revalidatePath("/super-admin/notifications");
+    return { success: true, message: "Announcement deactivated. Its history and recipient read states were preserved." };
+  } catch (error) {
+    console.error("[SuperAdmin:Announcements] Status update failed", { errorName: error instanceof Error ? error.name : "UnknownError" });
+    return { success: false, message: error instanceof Error ? error.message : "The announcement status could not be updated." };
+  }
+}
+
+export type AnnouncementRetryState = { success: boolean; message: string };
+
+export async function retryAnnouncementEmail(_previous: AnnouncementRetryState, formData: FormData): Promise<AnnouncementRetryState> {
+  try {
+    const actor = await requireSuperAdmin();
+    if (!actor.id) return { success: false, message: "Your Super Admin session is missing an account ID. Sign in again before retrying email." };
+    const actorId = actor.id;
+    const input = z.object({ announcementId: z.uuid(), institutionId: z.uuid() }).safeParse(Object.fromEntries(formData.entries()));
+    if (!input.success) return { success: false, message: "The announcement or institution selection is invalid." };
+    const announcement = await prisma.platformNotification.findUnique({ where: { id: input.data.announcementId }, select: { status: true } });
+    if (!announcement || announcement.status !== "PUBLISHED") return { success: false, message: "Only a currently published announcement can retry email delivery." };
+    const summaries = await deliverPlatformAnnouncement(input.data.announcementId, actorId, input.data.institutionId);
+    const summary = summaries[0];
+    revalidatePath("/super-admin/notifications");
+    if (!summary) return { success: false, message: "No delivery record was found for that institution." };
+    const retrySucceeded = summary.emailFailedCount === 0 && summary.emailEligibleCount > 0 && summary.emailAcceptedCount > 0;
+    return { success: retrySucceeded, message: retrySucceeded ? `Retry finished for ${summary.institutionName}. Provider accepted ${summary.emailAcceptedCount} email request(s); no failed attempts remain.` : summary.emailFailedCount > 0 ? `Retry finished for ${summary.institutionName}. ${summary.emailFailedCount} email attempt(s) still failed.` : `No retryable email recipients were found for ${summary.institutionName}.` };
+  } catch (error) {
+    console.error("[SuperAdmin:Announcements] Email retry failed", { errorName: error instanceof Error ? error.name : "UnknownError" });
+    return { success: false, message: error instanceof Error ? error.message : "Email retry could not be completed." };
+  }
 }
 
 export async function issueInvoice(formData: FormData) {
@@ -599,42 +723,71 @@ export async function issueInvoice(formData: FormData) {
   revalidatePath("/super-admin/billing");
 }
 
-export async function requestDeletion(formData: FormData) {
+export async function deleteInstitution(formData: FormData) {
   const actor = await requireSuperAdmin();
-  if (!actor.id) throw new Error("Deletion requests require an identified requester. Sign in with a provisioned Super Admin account.");
-  const actorId = actor.id;
-  const input = z.object({ institutionId: z.uuid(), reason: z.string().trim().min(20).max(2000) }).safeParse(Object.fromEntries(formData.entries()));
-  if (!input.success) throw new Error("A valid institution and a deletion reason of at least 20 characters are required.");
-  await prisma.$transaction(async (tx) => {
-    const request = await tx.institutionDeletionRequest.create({ data: { institutionId: input.data.institutionId, requestedById: actorId, reason: input.data.reason } });
-    await tx.platformAuditLog.create({ data: { userId: actor.id, institutionId: input.data.institutionId, action: "INSTITUTION_DELETION_REQUESTED", entity: "InstitutionDeletionRequest", entityId: request.id, result: "SUCCESS" } });
-  });
+  if (!actor.id) throw new Error("Permanent deletion requires an identified Super Admin.");
+  const input = z.object({
+    institutionId: z.uuid(),
+    institutionName: z.string().min(1).max(200),
+    reason: z.string().trim().min(20).max(2000),
+  }).safeParse(Object.fromEntries(formData.entries()));
+  if (!input.success) throw new Error("Select an institution, type its exact name, and provide a reason of at least 20 characters.");
+  assertInstitutionIsNotProtected(input.data.institutionId);
+  let result: Awaited<ReturnType<typeof permanentlyDeleteInstitution>>;
+  try {
+    result = await permanentlyDeleteInstitution(prisma, {
+      institutionId: input.data.institutionId,
+      reason: input.data.reason,
+      actingSuperAdminId: actor.id,
+      confirmedInstitutionName: input.data.institutionName,
+    });
+  } catch (error) {
+    console.error("[SuperAdmin:Deletion] Institution deletion rolled back", {
+      institutionId: input.data.institutionId,
+      actingSuperAdminId: actor.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw new Error(getInstitutionDeletionUserMessage(error), { cause: error });
+  }
   revalidatePath("/super-admin/deletion");
+  revalidatePath("/super-admin/institutions");
+  revalidatePath("/super-admin/audit-logs");
+  revalidatePath("/super-admin");
+  return result;
 }
 
-export async function reviewDeletionRequest(formData: FormData) {
+export async function recoverInstitutionArchive(formData: FormData) {
   const actor = await requireSuperAdmin();
-  if (!actor.id) throw new Error("Deletion approvals and recovery actions require an identified Super Admin.");
-  const input = z.object({ id: z.uuid(), decision: z.enum(["approve", "reject", "archive", "recover"]) }).safeParse(Object.fromEntries(formData.entries()));
-  if (!input.success) throw new Error("Invalid deletion workflow action.");
-  const request = await prisma.institutionDeletionRequest.findUnique({ where: { id: input.data.id }, select: { id: true, institutionId: true, requestedById: true, status: true, scheduledFor: true, retentionUntil: true } });
-  if (!request) throw new Error("Deletion request not found.");
+  if (!actor.id) throw new Error("Institution recovery requires an identified Super Admin.");
+  const actorId = actor.id;
+  const input = z.object({ id: z.uuid() }).safeParse(Object.fromEntries(formData.entries()));
+  if (!input.success) throw new Error("Invalid institution recovery request.");
   await prisma.$transaction(async (tx) => {
-    if (input.data.decision === "approve" || input.data.decision === "reject") {
-      if (request.status !== "REQUESTED" || request.requestedById === actor.id) throw new Error("A different Super Admin must review a pending request.");
-      const approved = input.data.decision === "approve";
-      await tx.institutionDeletionRequest.update({ where: { id: request.id }, data: { status: approved ? "APPROVED" : "REJECTED", approvedById: actor.id, approvedAt: new Date(), scheduledFor: approved ? new Date(Date.now() + 30 * 86400000) : null, retentionUntil: approved ? new Date(Date.now() + 120 * 86400000) : null } });
-    } else if (input.data.decision === "archive") {
-      if (request.status !== "APPROVED" || !request.scheduledFor || request.scheduledFor > new Date()) throw new Error("This approved request is not yet eligible for archival.");
-      await tx.platformInstitution.update({ where: { id: request.institutionId }, data: { status: "ARCHIVED", archivedAt: new Date() } });
-      await tx.institutionDeletionRequest.update({ where: { id: request.id }, data: { status: "ARCHIVED", completedAt: new Date() } });
-    } else {
-      if (request.status !== "ARCHIVED" || !request.retentionUntil || request.retentionUntil <= new Date()) throw new Error("The recovery retention period has ended or this request is not archived.");
-      await tx.platformInstitution.update({ where: { id: request.institutionId }, data: { status: "PENDING", archivedAt: null } });
-      await tx.institutionDeletionRequest.update({ where: { id: request.id }, data: { status: "RECOVERED" } });
+    const request = await tx.institutionDeletionRequest.findUnique({ where: { id: input.data.id } });
+    if (!request || request.status !== "ARCHIVED" || !request.retentionUntil || request.retentionUntil <= new Date()) {
+      throw new Error("The archive is outside its recovery retention period.");
     }
-    await tx.platformAuditLog.create({ data: { userId: actor.id, institutionId: request.institutionId, action: `DELETION_${input.data.decision.toUpperCase()}`, entity: "InstitutionDeletionRequest", entityId: request.id, result: "SUCCESS", metadata: { priorStatus: request.status } } });
-  });
+    const applicationRegistryExists = await tx.institution.findUnique({ where: { id: request.institutionId }, select: { id: true } });
+    if (!applicationRegistryExists) throw new Error("The matching application-registry institution was not found. Recovery is blocked.");
+    const recovered = await tx.platformInstitution.updateMany({
+      where: { id: request.institutionId, status: "ARCHIVED", archivedAt: { not: null } },
+      data: { status: "PENDING", archivedAt: null },
+    });
+    if (recovered.count !== 1) throw new Error("The institution is no longer in a recoverable archived state.");
+    const applicationRegistry = await tx.institution.updateMany({
+      where: { id: request.institutionId, status: "ARCHIVED" },
+      data: { status: "PENDING", isActive: true },
+    });
+    if (applicationRegistry.count !== 1) throw new Error("The application-registry institution changed during recovery. Recovery was rolled back.");
+    const transitioned = await tx.institutionDeletionRequest.updateMany({
+      where: { id: request.id, status: "ARCHIVED", retentionUntil: { gt: new Date() } },
+      data: { status: "RECOVERED" },
+    });
+    if (transitioned.count !== 1) throw new Error("The archive recovery period has ended.");
+    await tx.platformAuditLog.create({
+      data: { userId: actorId, institutionId: request.institutionId, action: "INSTITUTION_ARCHIVE_RECOVERED", entity: "InstitutionDeletionRequest", entityId: request.id, result: "SUCCESS", metadata: { applicationRegistryRowsUpdated: applicationRegistry.count } },
+    });
+  }, { isolationLevel: "Serializable" });
   revalidatePath("/super-admin/deletion");
   revalidatePath("/super-admin/institutions");
   revalidatePath("/super-admin");

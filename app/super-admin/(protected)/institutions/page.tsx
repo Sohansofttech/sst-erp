@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Building2, ExternalLink, Eye, Search } from "lucide-react";
+import { Building2, Eye, Search } from "lucide-react";
 import { prisma } from "@/lib/super-admin/prisma";
 import { Prisma } from "@prisma/client";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
@@ -13,11 +13,13 @@ import { managedPlatformInstitutionWhere } from "@/lib/subscriptions/portal-metr
 import { randomUUID } from "node:crypto";
 import { measureSuperAdminDb, scheduleSuperAdminPageTiming, startSuperAdminTimer } from "@/lib/super-admin/performance";
 import { availablePlanCodeFilter } from "@/lib/subscriptions/plan-availability";
+import { OpenInstitutionPortalButton } from "@/components/super-admin/open-institution-portal-button";
+import { findPlatformInstitutionList } from "@/lib/super-admin/platform-institution-list";
 
 const pageSize = 20;
 export const instant = false;
 async function fetchInstitutions(where: Prisma.PlatformInstitutionWhereInput, skip: number) {
-  return prisma.platformInstitution.findMany({ where, orderBy: { createdAt: "desc" }, skip, take: pageSize, include: { _count: { select: { memberships: true, subscriptions: true } } } });
+  return findPlatformInstitutionList(where, { skip, take: pageSize });
 }
 
 export default async function InstitutionsPage({ searchParams }: { searchParams: Promise<{ q?: string | string[]; page?: string | string[]; type?: string | string[]; status?: string | string[]; portalIssue?: string | string[]; portalInstitution?: string | string[] }> }) {
@@ -106,7 +108,6 @@ export default async function InstitutionsPage({ searchParams }: { searchParams:
   return <div className="sa-module-page">
     <div className="sa-page-intro">
       <div><h2>Institution Management &amp; Onboarding</h2><p>Register institutions, review onboarding progress, and manage their platform status.</p></div>
-      <Link href="/super-admin/onboarding" className="sa-button sa-button-secondary sa-institution-onboarding-link">Onboarding workflow</Link>
     </div>
     {portalNotice && <p className="sa-data-error" role="alert">{portalNotice}</p>}
     <CreateInstitutionForm plans={plans} plansUnavailable={plansUnavailable} />
@@ -140,10 +141,7 @@ export default async function InstitutionsPage({ searchParams }: { searchParams:
                         </Link>
                         <form action={openInstitutionSupportPortal}>
                           <input type="hidden" name="institutionId" value={row.id} />
-                          <button type="submit" className="sa-institution-action">
-                            <ExternalLink size={14} aria-hidden="true" />
-                            <span>Open Institution Portal</span>
-                          </button>
+                          <OpenInstitutionPortalButton compact />
                         </form>
                       </div>
                     </td>
