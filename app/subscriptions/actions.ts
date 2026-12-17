@@ -1,6 +1,6 @@
 "use server";
 
-import { Prisma } from "@prisma/client";
+import { InstitutionStatus, InstitutionType, Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { prisma } from "@/lib/super-admin/prisma";
@@ -819,8 +819,8 @@ export async function reconcileLegacyInstitution(input: unknown): Promise<Action
           name: legacy.name,
           code: legacy.code,
           slug: legacy.slug,
-          type: legacy.type,
-          status: legacy.status,
+          type: (legacy.type as InstitutionType) || "COLLEGE",
+          status: (legacy.status as InstitutionStatus) || "PENDING",
           email: legacy.email,
           phone: legacy.phone,
           address: legacy.address,

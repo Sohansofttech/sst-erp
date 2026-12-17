@@ -72,8 +72,8 @@ model Institution {
   id        String            @id @default(uuid())
   name      String
   slug      String?           @unique
-  type      InstitutionType   @default(COLLEGE)
-  status    InstitutionStatus @default(PENDING)
+  type      String   @default("COLLEGE")
+  status    String @default("PENDING")
   email     String?
   phone     String?
   address   String?
@@ -293,7 +293,7 @@ model StaffDivisionAssignment {
   updatedAt     DateTime            @updatedAt
 
   institution   Institution         @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  staff         Staff               @relation(fields: [staffId, institutionId], references: [id, institutionId], onDelete: Cascade)
+  staff         Staff               @relation(fields: [staffId], references: [id], onDelete: Cascade)
   division      InstitutionDivision @relation("DivisionStaffAssignments", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Cascade)
 
   @@unique([staffId, divisionId])
@@ -479,8 +479,8 @@ enum SubjectStatus {
 }
 
 model AcademicYear {
-  id            String             @id @default(uuid()) @db.Uuid
-  institutionId String             @db.Uuid
+  id            String             @id @default(uuid())
+  institutionId String
   name          String
   code          String?
   startDate     DateTime
@@ -532,8 +532,8 @@ model AcademicYear {
 
 model AcademicTerm {
   id             String     @id @default(uuid()) @db.Uuid
-  institutionId  String     @db.Uuid
-  academicYearId String     @db.Uuid
+  institutionId  String
+  academicYearId String
   name           String
   code           String?
   startDate      DateTime
@@ -568,7 +568,7 @@ model AcademicHoliday {
   id                String   @id @default(uuid()) @db.Uuid
   institutionId     String
   // Note: academic_years.id is PostgreSQL TEXT; Prisma uses @db.Uuid to match AcademicYear.id while migration SQL creates TEXT.
-  academicYearId    String   @db.Uuid
+  academicYearId    String
   divisionId        String?  @db.Uuid
   title             String
   date              DateTime @db.Date
@@ -581,7 +581,7 @@ model AcademicHoliday {
 
   institution  Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   academicYear AcademicYear         @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: Cascade)
-  division     InstitutionDivision? @relation("DivisionHolidays", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  division     InstitutionDivision? @relation("DivisionHolidays", fields: [divisionId], references: [id], onDelete: Restrict)
 
   @@unique([id, institutionId])
   @@index([institutionId, academicYearId, date])
@@ -619,7 +619,7 @@ model SchoolPolicy {
   updatedAt                   DateTime @updatedAt
 
   institution Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  division    InstitutionDivision? @relation("DivisionSchoolPolicies", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  division    InstitutionDivision? @relation("DivisionSchoolPolicies", fields: [divisionId], references: [id], onDelete: Restrict)
 
   @@unique([institutionId, divisionId])
   @@unique([id, institutionId])
@@ -644,7 +644,7 @@ model Department {
 
   institution Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   division    InstitutionDivision? @relation("DivisionDepartments", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  hodStaff    Staff?               @relation("DepartmentHOD", fields: [hodStaffId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  hodStaff    Staff?               @relation("DepartmentHOD", fields: [hodStaffId], references: [id], onDelete: Restrict)
   staff       Staff[]              @relation("DepartmentStaff")
   courses     Course[]
   subjects    Subject[]
@@ -658,25 +658,25 @@ model Department {
 }
 
 model Course {
-  id             String       @id @default(uuid()) @db.Uuid
-  institutionId  String       @db.Uuid
+  id             String       @id @default(uuid())
+  institutionId  String
   divisionId     String?      @db.Uuid
   departmentId   String?      @db.Uuid
   department     String?
   name           String
   code           String
-  degreeType     DegreeType   @default(UNDERGRADUATE)
+  degreeType     String   @default("UNDERGRADUATE")
   durationYears  Int          @default(4)
   totalSemesters Int          @default(8)
   totalCredits   Int          @default(160)
   description    String?
-  status         CourseStatus @default(ACTIVE)
+  status         String @default("ACTIVE")
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
 
   institution   Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  division      InstitutionDivision? @relation("DivisionCourses", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  departmentRel Department?          @relation(fields: [departmentId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  division      InstitutionDivision? @relation("DivisionCourses", fields: [divisionId], references: [id], onDelete: Restrict)
+  departmentRel Department?          @relation(fields: [departmentId], references: [id], onDelete: Restrict)
   classes     Class[]
   subjects    Subject[]
 
@@ -773,7 +773,7 @@ model Section {
 
   institution  Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   class        Class       @relation(fields: [classId, institutionId], references: [id, institutionId], onDelete: Cascade)
-  classTeacher Staff?      @relation("SectionClassTeacher", fields: [classTeacherStaffId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  classTeacher Staff?      @relation("SectionClassTeacher", fields: [classTeacherStaffId], references: [id], onDelete: Restrict)
 
   students                   Student[]
   studentEnrollmentHistories StudentEnrollmentHistory[]
@@ -801,25 +801,25 @@ model Section {
 }
 
 model Subject {
-  id            String        @id @default(uuid()) @db.Uuid
-  institutionId String        @db.Uuid
+  id            String        @id @default(uuid())
+  institutionId String
   departmentId  String?       @db.Uuid
-  courseId      String?       @db.Uuid
+  courseId      String?
   name          String
   code          String?
-  type          SubjectType   @default(CORE_THEORY)
+  type          String   @default("CORE_THEORY")
   credits       Int           @default(3)
   hoursPerWeek  Int           @default(3)
   isElective    Boolean       @default(false)
   semester      Int?
   syllabus      String?
   description   String?
-  status        SubjectStatus @default(ACTIVE)
+  status        String @default("ACTIVE")
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
 
   institution Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  department  Department? @relation(fields: [departmentId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  department  Department? @relation(fields: [departmentId], references: [id], onDelete: Restrict)
   course      Course?     @relation(fields: [courseId, institutionId], references: [id, institutionId], onDelete: Restrict)
 
   facultySubjectAssignments FacultySubjectAssignment[]
@@ -907,10 +907,10 @@ enum GuardianStatus {
 }
 
 model AdmissionApplication {
-  id                   String                     @id @default(uuid()) @db.Uuid
-  institutionId        String                     @db.Uuid
-  academicYearId       String                     @db.Uuid
-  courseId             String                     @db.Uuid
+  id                   String                     @id @default(uuid())
+  institutionId        String
+  academicYearId       String
+  courseId             String
   applicationNumber    String
   firstName            String
   lastName             String
@@ -929,7 +929,7 @@ model AdmissionApplication {
   guardianEmail        String?
   status               String                     @default("SUBMITTED")
   documentStatus       String                     @default("PENDING")
-  convertedStudentId   String?                    @unique @db.Uuid
+  convertedStudentId   String?                    @unique
   assessmentDate       DateTime?
   assessmentScore      Decimal?                   @db.Decimal(5, 2)
   assessmentStatus     String?
@@ -956,7 +956,7 @@ model AdmissionEnquiry {
   id                     String   @id @default(uuid()) @db.Uuid
   institutionId          String
   // Note: academic_years.id is PostgreSQL TEXT; Prisma uses @db.Uuid to match AcademicYear.id while migration SQL creates TEXT.
-  academicYearId         String?  @db.Uuid
+  academicYearId         String?
   divisionId             String?  @db.Uuid
   enquiryNumber          String
   studentName            String
@@ -977,7 +977,7 @@ model AdmissionEnquiry {
 
   institution  Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   academicYear AcademicYear?        @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: SetNull)
-  division     InstitutionDivision? @relation("DivisionEnquiries", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  division     InstitutionDivision? @relation("DivisionEnquiries", fields: [divisionId], references: [id], onDelete: Restrict)
 
   @@unique([institutionId, enquiryNumber])
   @@unique([id, institutionId])
@@ -988,15 +988,15 @@ model AdmissionEnquiry {
 
 model Staff {
   id              String              @id @default(uuid()) @db.Uuid
-  institutionId   String              @db.Uuid
-  userId          String?             @unique @db.Uuid
+  institutionId   String
+  userId          String?             @unique
   staffEmployeeId String
   firstName       String
   lastName        String
   fullName        String
   email           String
   phone           String
-  departmentId    String              @db.Uuid
+  departmentId    String
   designation     String
   employmentType  StaffEmploymentType @default(FULL_TIME)
   qualification   String?
@@ -1052,7 +1052,7 @@ model Staff {
 
 model TeacherQualification {
   id              String   @id @default(uuid()) @db.Uuid
-  institutionId   String   @db.Uuid
+  institutionId   String
   staffId         String   @db.Uuid
   degree          String?
   specialization  String?
@@ -1074,7 +1074,7 @@ model TeacherQualification {
 
 model TeacherDocument {
   id              String   @id @default(uuid()) @db.Uuid
-  institutionId   String   @db.Uuid
+  institutionId   String
   staffId         String   @db.Uuid
   documentType    String
   title           String?
@@ -1084,7 +1084,7 @@ model TeacherDocument {
   verificationNote String?
   uploadedAt      DateTime?
   reviewedAt      DateTime?
-  reviewedByUserId String?  @db.Uuid
+  reviewedByUserId String?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
@@ -1097,7 +1097,7 @@ model TeacherDocument {
 // This table is intentionally never read by teacher-facing services.
 model TeacherBankInformation {
   id              String   @id @default(uuid()) @db.Uuid
-  institutionId   String   @db.Uuid
+  institutionId   String
   staffId         String   @unique @db.Uuid
   accountHolderName String?
   bankName        String?
@@ -1117,16 +1117,16 @@ model TeacherBankInformation {
 
 model TeacherProfileCorrectionRequest {
   id              String   @id @default(uuid()) @db.Uuid
-  institutionId   String   @db.Uuid
+  institutionId   String
   staffId         String   @db.Uuid
-  requestedByUserId String @db.Uuid
+  requestedByUserId String
   fieldName       String
   currentValue    String?
   requestedValue  String
   reason          String
   status          String   @default("PENDING")
   reviewNote      String?
-  reviewedByUserId String?  @db.Uuid
+  reviewedByUserId String?
   reviewedAt      DateTime?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
@@ -1149,7 +1149,7 @@ model Student {
   fullName              String?
   dob                   DateTime?
   dateOfBirth           DateTime?
-  gender                Gender?
+  gender                String?
   email                 String?
   phone                 String?
   institutionalEmail    String?
@@ -1183,12 +1183,12 @@ model Student {
 
   institution              Institution                @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   user                     User?                      @relation("UserStudentProfile", fields: [userId], references: [id], onDelete: SetNull)
-  currentDivision          InstitutionDivision?       @relation("StudentPrimaryDivision", fields: [currentDivisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  currentDivision          InstitutionDivision?       @relation("StudentPrimaryDivision", fields: [currentDivisionId], references: [id], onDelete: Restrict)
   currentAcademicYear      AcademicYear?              @relation(fields: [currentAcademicYearId, institutionId], references: [id, institutionId], onDelete: Restrict)
   currentCourse            Course?                    @relation(fields: [currentCourseId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  currentDepartment        Department?                @relation(fields: [currentDepartmentId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  currentClass             Class?                     @relation(fields: [currentClassId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  currentSectionRel        Section?                   @relation(fields: [currentSectionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  currentDepartment        Department?                @relation(fields: [currentDepartmentId], references: [id], onDelete: Restrict)
+  currentClass             Class?                     @relation(fields: [currentClassId], references: [id], onDelete: Restrict)
+  currentSectionRel        Section?                   @relation(fields: [currentSectionId], references: [id], onDelete: Restrict)
   guardians                StudentGuardian[]
   enrollmentHistory        StudentEnrollmentHistory[]
   convertedFromApplication AdmissionApplication?      @relation("ApplicationConvertedStudent")
@@ -1261,7 +1261,7 @@ model StudentEnrollmentHistory {
   gradeLevel           String?
   semester             Int?
   enrolledAt           DateTime             @default(now())
-  status               EnrollmentStatus     @default(ACTIVE)
+  status               String     @default("ACTIVE")
   promotionDecision    String?
   sgpa                 Decimal?             @db.Decimal(4, 2)
   cgpa                 Decimal?             @db.Decimal(4, 2)
@@ -1285,8 +1285,8 @@ model StudentEnrollmentHistory {
 
 model Guardian {
   id               String               @id @default(uuid()) @db.Uuid
-  institutionId    String               @db.Uuid
-  userId           String?              @unique @db.Uuid
+  institutionId    String
+  userId           String?              @unique
   guardianUniqueId String
   fullName         String
   relationship     GuardianRelationship @default(OTHER)
@@ -1314,9 +1314,9 @@ model Guardian {
 }
 
 model StudentGuardian {
-  studentId          String               @db.Uuid
+  studentId          String
   guardianId         String               @db.Uuid
-  institutionId      String               @db.Uuid
+  institutionId      String
   relationship       GuardianRelationship @default(OTHER)
   isEmergencyContact Boolean              @default(false)
   canPickup          Boolean              @default(true)
@@ -1333,10 +1333,10 @@ model StudentGuardian {
 
 model FacultySubjectAssignment {
   id             String   @id @default(uuid()) @db.Uuid
-  institutionId  String   @db.Uuid
-  academicYearId String   @db.Uuid
+  institutionId  String
+  academicYearId String
   staffId        String   @db.Uuid
-  subjectId      String   @db.Uuid
+  subjectId      String
   sectionId      String   @db.Uuid
   isPrimary      Boolean  @default(true)
   assignedAt     DateTime @default(now())
@@ -1347,7 +1347,7 @@ model FacultySubjectAssignment {
   academicYear AcademicYear @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: Restrict)
   staff        Staff        @relation(fields: [staffId, institutionId], references: [id, institutionId], onDelete: Restrict)
   subject      Subject      @relation(fields: [subjectId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  section      Section      @relation(fields: [sectionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  section      Section      @relation(fields: [sectionId], references: [id], onDelete: Restrict)
 
   @@unique([academicYearId, staffId, subjectId, sectionId])
   @@unique([id, institutionId])
@@ -1408,9 +1408,9 @@ enum ExamHallStatus {
 
 model PeriodConfig {
   id              String        @id @default(uuid()) @db.Uuid
-  institutionId   String        @db.Uuid
-  academicYearId  String        @db.Uuid
-  academicTermId  String?       @db.Uuid
+  institutionId   String
+  academicYearId  String
+  academicTermId  String? @db.Uuid
   periodNumber    Int
   name            String
   startTime       String
@@ -1437,23 +1437,23 @@ model PeriodConfig {
 }
 
 model TimetableSlot {
-  id             String              @id @default(uuid()) @db.Uuid
-  institutionId  String              @db.Uuid
+  id             String              @id @default(uuid())
+  institutionId  String
   academicYearId String?             @db.Uuid
   academicTermId String?             @db.Uuid
-  courseId       String?             @db.Uuid
+  courseId       String?
   semester       Int?
   section        String?             @default("A")
   sectionId      String?             @db.Uuid
-  subjectId      String              @db.Uuid
+  subjectId      String
   staffId        String?             @db.Uuid
-  teacherId      String?             @db.Uuid
+  teacherId      String?
   periodConfigId String?             @db.Uuid
   startTime      String?
   endTime        String?
   dayOfWeek      DayOfWeek
   roomNumber     String?
-  status         TimetableSlotStatus @default(ACTIVE)
+  status         String @default("ACTIVE")
   remarks        String?
   createdAt      DateTime            @default(now())
   updatedAt      DateTime            @updatedAt
@@ -1461,7 +1461,7 @@ model TimetableSlot {
   institution  Institution   @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   academicYear AcademicYear? @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: Restrict)
   academicTerm AcademicTerm? @relation(fields: [academicTermId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  sectionRel   Section?      @relation(fields: [sectionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  sectionRel   Section?      @relation(fields: [sectionId], references: [id], onDelete: Restrict)
   subject      Subject       @relation(fields: [subjectId, institutionId], references: [id, institutionId], onDelete: Restrict)
   staff        Staff?        @relation(fields: [staffId, institutionId], references: [id, institutionId], onDelete: Restrict)
   periodConfig PeriodConfig? @relation(fields: [periodConfigId, institutionId], references: [id, institutionId], onDelete: Restrict)
@@ -1490,9 +1490,9 @@ model TimetableSubstitution {
   institutionId       String
   date                DateTime @db.Date
   // Note: timetable_slots.id and teachers.id are PostgreSQL TEXT; Prisma uses @db.Uuid to match TimetableSlot.id/Teacher.id while migration SQL creates TEXT.
-  timetableSlotId     String   @db.Uuid
-  originalTeacherId   String?  @db.Uuid
-  substituteTeacherId String   @db.Uuid
+  timetableSlotId     String
+  originalTeacherId   String?
+  substituteTeacherId String
   status              String   @default("ASSIGNED") // ASSIGNED, NOTIFIED, COMPLETED, CANCELLED
   reason              String?
   notes               String?
@@ -1516,7 +1516,7 @@ model TimetableRevision {
   id                String   @id @default(uuid()) @db.Uuid
   institutionId     String
   // Note: academic_years.id is PostgreSQL TEXT; Prisma uses @db.Uuid to match AcademicYear.id while migration SQL creates TEXT.
-  academicYearId    String?  @db.Uuid
+  academicYearId    String?
   academicTermId    String?  @db.Uuid
   sectionId         String?  @db.Uuid
   versionNumber     Int      @default(1)
@@ -1541,10 +1541,10 @@ model TimetableRevision {
 
 model AttendanceThresholdConfig {
   id                          String        @id @default(uuid()) @db.Uuid
-  institutionId               String        @db.Uuid
-  academicYearId              String?       @db.Uuid
-  academicTermId              String?       @db.Uuid
-  courseId                    String?       @db.Uuid
+  institutionId               String
+  academicYearId              String?
+  academicTermId              String? @db.Uuid
+  courseId                    String?
   classId                     String?       @db.Uuid
   minAttendancePercentage     Decimal       @default(75.00) @db.Decimal(5, 2)
   warningAttendancePercentage Decimal       @default(65.00) @db.Decimal(5, 2)
@@ -1558,7 +1558,7 @@ model AttendanceThresholdConfig {
   academicYear AcademicYear? @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: Restrict)
   academicTerm AcademicTerm? @relation(fields: [academicTermId, institutionId], references: [id, institutionId], onDelete: Restrict)
   course       Course?       @relation(fields: [courseId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  class        Class?        @relation(fields: [classId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  class        Class?        @relation(fields: [classId], references: [id], onDelete: Restrict)
 
   @@unique([id, institutionId])
   @@index([institutionId, isActive])
@@ -1567,14 +1567,14 @@ model AttendanceThresholdConfig {
 
 model StudentAttendance {
   id              String           @id @default(uuid()) @db.Uuid
-  institutionId   String           @db.Uuid
-  studentId       String           @db.Uuid
-  academicYearId  String           @db.Uuid
-  academicTermId  String?          @db.Uuid
+  institutionId   String
+  studentId       String
+  academicYearId  String
+  academicTermId  String? @db.Uuid
   classId         String           @db.Uuid
   sectionId       String           @db.Uuid
-  subjectId       String?          @db.Uuid
-  timetableSlotId String?          @db.Uuid
+  subjectId       String?
+  timetableSlotId String?
   periodConfigId  String?          @db.Uuid
   markedByStaffId String           @db.Uuid
   date            DateTime         @db.Date
@@ -1589,8 +1589,8 @@ model StudentAttendance {
   student       Student        @relation(fields: [studentId, institutionId], references: [id, institutionId], onDelete: Restrict)
   academicYear  AcademicYear   @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: Restrict)
   academicTerm  AcademicTerm?  @relation(fields: [academicTermId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  class         Class          @relation(fields: [classId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  section       Section        @relation(fields: [sectionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  class         Class          @relation(fields: [classId], references: [id], onDelete: Restrict)
+  section       Section        @relation(fields: [sectionId], references: [id], onDelete: Restrict)
   subject       Subject?       @relation(fields: [subjectId, institutionId], references: [id, institutionId], onDelete: Restrict)
   timetableSlot TimetableSlot? @relation(fields: [timetableSlotId, institutionId], references: [id, institutionId], onDelete: Restrict)
   periodConfig  PeriodConfig?  @relation(fields: [periodConfigId, institutionId], references: [id, institutionId], onDelete: Restrict)
@@ -1608,12 +1608,12 @@ model StudentAttendance {
 
 model AttendanceCorrectionAudit {
   id                String           @id @default(uuid()) @db.Uuid
-  institutionId     String           @db.Uuid
+  institutionId     String
   attendanceId      String           @db.Uuid
   previousStatus    AttendanceStatus
   newStatus         AttendanceStatus
   reason            String
-  correctedByUserId String           @db.Uuid
+  correctedByUserId String
   correctedAt       DateTime         @default(now())
 
   institution     Institution       @relation(fields: [institutionId], references: [id], onDelete: Cascade)
@@ -1628,7 +1628,7 @@ model AttendanceCorrectionAudit {
 
 model FacultyAttendance {
   id                String                  @id @default(uuid()) @db.Uuid
-  institutionId     String                  @db.Uuid
+  institutionId     String
   staffId           String                  @db.Uuid
   date              DateTime                @db.Date
   checkInTime       DateTime?
@@ -1636,7 +1636,7 @@ model FacultyAttendance {
   workingMinutes    Int?
   status            FacultyAttendanceStatus @default(PRESENT)
   remarks           String?
-  verifiedByUserId  String?                 @db.Uuid
+  verifiedByUserId  String?
   verificationNotes String?
   createdAt         DateTime                @default(now())
   updatedAt         DateTime                @updatedAt
@@ -1653,7 +1653,7 @@ model FacultyAttendance {
 
 model ExamHall {
   id            String         @id @default(uuid()) @db.Uuid
-  institutionId String         @db.Uuid
+  institutionId String
   name          String
   code          String?
   building      String
@@ -1741,9 +1741,9 @@ enum AssessmentContext {
 
 model Examination {
   id                   String        @id @default(uuid()) @db.Uuid
-  institutionId        String        @db.Uuid
-  academicYearId       String        @db.Uuid
-  academicTermId       String?       @db.Uuid
+  institutionId        String
+  academicYearId       String
+  academicTermId       String? @db.Uuid
   name                 String
   code                 String
   type                 ExamType
@@ -1773,9 +1773,9 @@ model Examination {
 
 model ExamSubjectSlot {
   id                 String      @id @default(uuid()) @db.Uuid
-  institutionId      String      @db.Uuid
+  institutionId      String
   examinationId      String      @db.Uuid
-  subjectId          String      @db.Uuid
+  subjectId          String
   classId            String      @db.Uuid
   sectionId          String?     @db.Uuid
   examHallId         String?     @db.Uuid
@@ -1795,8 +1795,8 @@ model ExamSubjectSlot {
   institution      Institution               @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   examination      Examination               @relation(fields: [examinationId, institutionId], references: [id, institutionId], onDelete: Restrict)
   subject          Subject                   @relation(fields: [subjectId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  class            Class                     @relation(fields: [classId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  section          Section?                  @relation(fields: [sectionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  class            Class                     @relation(fields: [classId], references: [id], onDelete: Restrict)
+  section          Section?                  @relation(fields: [sectionId], references: [id], onDelete: Restrict)
   examHall         ExamHall?                 @relation(fields: [examHallId, institutionId], references: [id, institutionId], onDelete: Restrict)
   invigilatorStaff Staff?                    @relation("ExamSlotInvigilator", fields: [invigilatorStaffId, institutionId], references: [id, institutionId], onDelete: Restrict)
 
@@ -1818,16 +1818,16 @@ model ExamSubjectSlot {
 
 model ExamEligibilityOverride {
   id                String         @id @default(uuid()) @db.Uuid
-  institutionId     String         @db.Uuid
+  institutionId     String
   examinationId     String         @db.Uuid
   examSubjectSlotId String?        @db.Uuid
-  studentId         String         @db.Uuid
+  studentId         String
   type              OverrideType
   reason            String
   previousStatus    String?
   status            OverrideStatus @default(PENDING)
-  requestedByUserId String         @db.Uuid
-  approvedByUserId  String?        @db.Uuid
+  requestedByUserId String
+  approvedByUserId  String?
   approvedAt        DateTime?
   remarks           String?
   createdAt         DateTime       @default(now())
@@ -1851,13 +1851,13 @@ model ExamEligibilityOverride {
 
 model IAAssessment {
   id                  String             @id @default(uuid()) @db.Uuid
-  institutionId       String             @db.Uuid
-  academicYearId      String             @db.Uuid
-  academicTermId      String?            @db.Uuid
-  courseId            String             @db.Uuid
+  institutionId       String
+  academicYearId      String
+  academicTermId      String? @db.Uuid
+  courseId            String
   classId             String             @db.Uuid
   sectionId           String             @db.Uuid
-  subjectId           String             @db.Uuid
+  subjectId           String
   name                String
   code                String
   type                IAAssessmentType
@@ -1874,8 +1874,8 @@ model IAAssessment {
   academicYear   AcademicYear  @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: Restrict)
   academicTerm   AcademicTerm? @relation(fields: [academicTermId, institutionId], references: [id, institutionId], onDelete: Restrict)
   course         Course        @relation(fields: [courseId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  class          Class         @relation(fields: [classId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  section        Section       @relation(fields: [sectionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  class          Class         @relation(fields: [classId], references: [id], onDelete: Restrict)
+  section        Section       @relation(fields: [sectionId], references: [id], onDelete: Restrict)
   subject        Subject       @relation(fields: [subjectId, institutionId], references: [id, institutionId], onDelete: Restrict)
   createdByStaff Staff?        @relation("StaffCreatedIAAssessments", fields: [createdById, institutionId], references: [id, institutionId], onDelete: Restrict)
 
@@ -1893,7 +1893,7 @@ model IAAssessment {
 
 model IAComponent {
   id                  String   @id @default(uuid()) @db.Uuid
-  institutionId       String   @db.Uuid
+  institutionId       String
   assessmentId        String   @db.Uuid
   name                String
   type                String?
@@ -1918,20 +1918,20 @@ model IAComponent {
 
 model MarksSheet {
   id                 String            @id @default(uuid()) @db.Uuid
-  institutionId      String            @db.Uuid
+  institutionId      String
   contextType        AssessmentContext
   examinationId      String?           @db.Uuid
   examSubjectSlotId  String?           @db.Uuid
   iaAssessmentId     String?           @db.Uuid
-  academicYearId     String            @db.Uuid
-  academicTermId     String?           @db.Uuid
-  courseId           String            @db.Uuid
+  academicYearId     String
+  academicTermId     String? @db.Uuid
+  courseId           String
   classId            String            @db.Uuid
   sectionId          String            @db.Uuid
-  subjectId          String            @db.Uuid
+  subjectId          String
   evaluatedByStaffId String            @db.Uuid
-  submittedByUserId  String?           @db.Uuid
-  reviewedByUserId   String?           @db.Uuid
+  submittedByUserId  String?
+  reviewedByUserId   String?
   status             MarksSheetStatus  @default(DRAFT)
   submittedAt        DateTime?
   reviewedAt         DateTime?
@@ -1948,8 +1948,8 @@ model MarksSheet {
   academicYear     AcademicYear     @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: Restrict)
   academicTerm     AcademicTerm?    @relation(fields: [academicTermId, institutionId], references: [id, institutionId], onDelete: Restrict)
   course           Course           @relation(fields: [courseId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  class            Class            @relation(fields: [classId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  section          Section          @relation(fields: [sectionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  class            Class            @relation(fields: [classId], references: [id], onDelete: Restrict)
+  section          Section          @relation(fields: [sectionId], references: [id], onDelete: Restrict)
   subject          Subject          @relation(fields: [subjectId, institutionId], references: [id, institutionId], onDelete: Restrict)
   evaluatedByStaff Staff            @relation("StaffEvaluatedMarksSheets", fields: [evaluatedByStaffId, institutionId], references: [id, institutionId], onDelete: Restrict)
   submittedByUser  User?            @relation("MarksSheetSubmittedByUser", fields: [submittedByUserId], references: [id], onDelete: SetNull)
@@ -2009,9 +2009,9 @@ enum SemesterResultStatus {
 
 model StudentAssessmentMark {
   id               String               @id @default(uuid()) @db.Uuid
-  institutionId    String               @db.Uuid
+  institutionId    String
   marksSheetId     String               @db.Uuid
-  studentId        String               @db.Uuid
+  studentId        String
   attendance       MarkAttendanceStatus @default(PRESENT)
   marksObtained    Decimal?             @db.Decimal(5, 2)
   maxMarks         Decimal              @db.Decimal(5, 2)
@@ -2041,10 +2041,10 @@ model StudentAssessmentMark {
 
 model StudentComponentScore {
   id               String   @id @default(uuid()) @db.Uuid
-  institutionId    String   @db.Uuid
+  institutionId    String
   assessmentMarkId String   @db.Uuid
   componentId      String   @db.Uuid
-  studentId        String   @db.Uuid
+  studentId        String
   marksObtained    Decimal? @db.Decimal(5, 2)
   maxMarks         Decimal  @db.Decimal(5, 2)
   isAbsent         Boolean  @default(false)
@@ -2066,7 +2066,7 @@ model StudentComponentScore {
 
 model MarksAuditLog {
   id                 String                @id @default(uuid()) @db.Uuid
-  institutionId      String                @db.Uuid
+  institutionId      String
   assessmentMarkId   String                @db.Uuid
   action             String
   previousMarks      Decimal?              @db.Decimal(5, 2)
@@ -2074,7 +2074,7 @@ model MarksAuditLog {
   previousAttendance MarkAttendanceStatus?
   newAttendance      MarkAttendanceStatus?
   reason             String
-  changedByUserId    String                @db.Uuid
+  changedByUserId    String
   createdAt          DateTime              @default(now())
 
   institution    Institution           @relation(fields: [institutionId], references: [id], onDelete: Cascade)
@@ -2089,8 +2089,8 @@ model MarksAuditLog {
 
 model GradingScale {
   id            String   @id @default(uuid()) @db.Uuid
-  institutionId String   @db.Uuid
-  courseId      String?  @db.Uuid
+  institutionId String
+  courseId      String?
   name          String
   grade         String
   minPercentage Decimal  @db.Decimal(5, 2)
@@ -2114,10 +2114,10 @@ model GradingScale {
 
 model ResultBatch {
   id               String            @id @default(uuid()) @db.Uuid
-  institutionId    String            @db.Uuid
-  academicYearId   String            @db.Uuid
-  academicTermId   String?           @db.Uuid
-  courseId         String            @db.Uuid
+  institutionId    String
+  academicYearId   String
+  academicTermId   String? @db.Uuid
+  courseId         String
   classId          String            @db.Uuid
   examinationId    String?           @db.Uuid
   batchName        String
@@ -2130,7 +2130,7 @@ model ResultBatch {
   passPercentage   Decimal?          @db.Decimal(5, 2)
   processedAt      DateTime?
   publishedAt      DateTime?
-  approvedByUserId String?           @db.Uuid
+  approvedByUserId String?
   approvedAt       DateTime?
   remarks          String?
   createdAt        DateTime          @default(now())
@@ -2140,7 +2140,7 @@ model ResultBatch {
   academicYear   AcademicYear  @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: Restrict)
   academicTerm   AcademicTerm? @relation(fields: [academicTermId, institutionId], references: [id, institutionId], onDelete: Restrict)
   course         Course        @relation(fields: [courseId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  class          Class         @relation(fields: [classId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  class          Class         @relation(fields: [classId], references: [id], onDelete: Restrict)
   examination    Examination?  @relation(fields: [examinationId, institutionId], references: [id, institutionId], onDelete: Restrict)
   approvedByUser User?         @relation("ResultBatchApprovedByUser", fields: [approvedByUserId], references: [id], onDelete: SetNull)
 
@@ -2158,12 +2158,12 @@ model ResultBatch {
 
 model StudentSemesterResult {
   id                  String               @id @default(uuid()) @db.Uuid
-  institutionId       String               @db.Uuid
+  institutionId       String
   resultBatchId       String               @db.Uuid
-  studentId           String               @db.Uuid
-  academicYearId      String               @db.Uuid
-  academicTermId      String?              @db.Uuid
-  courseId            String               @db.Uuid
+  studentId           String
+  academicYearId      String
+  academicTermId      String? @db.Uuid
+  courseId            String
   classId             String               @db.Uuid
   sectionId           String?              @db.Uuid
   semester            Int
@@ -2185,8 +2185,8 @@ model StudentSemesterResult {
   academicYear AcademicYear  @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: Restrict)
   academicTerm AcademicTerm? @relation(fields: [academicTermId, institutionId], references: [id, institutionId], onDelete: Restrict)
   course       Course        @relation(fields: [courseId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  class        Class         @relation(fields: [classId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  section      Section?      @relation(fields: [sectionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  class        Class         @relation(fields: [classId], references: [id], onDelete: Restrict)
+  section      Section?      @relation(fields: [sectionId], references: [id], onDelete: Restrict)
 
   subjectResults StudentSubjectResult[]
   auditLogs      ResultAuditLog[]
@@ -2201,10 +2201,10 @@ model StudentSemesterResult {
 
 model StudentSubjectResult {
   id               String   @id @default(uuid()) @db.Uuid
-  institutionId    String   @db.Uuid
+  institutionId    String
   semesterResultId String   @db.Uuid
-  studentId        String   @db.Uuid
-  subjectId        String   @db.Uuid
+  studentId        String
+  subjectId        String
   internalMarks    Decimal? @db.Decimal(5, 2)
   externalMarks    Decimal? @db.Decimal(5, 2)
   totalMarks       Decimal  @db.Decimal(5, 2)
@@ -2234,7 +2234,7 @@ model StudentSubjectResult {
 
 model ResultAuditLog {
   id               String   @id @default(uuid()) @db.Uuid
-  institutionId    String   @db.Uuid
+  institutionId    String
   resultBatchId    String?  @db.Uuid
   semesterResultId String?  @db.Uuid
   action           String
@@ -2243,7 +2243,7 @@ model ResultAuditLog {
   previousSgpa     Decimal? @db.Decimal(4, 2)
   newSgpa          Decimal? @db.Decimal(4, 2)
   reason           String
-  changedByUserId  String   @db.Uuid
+  changedByUserId  String
   createdAt        DateTime @default(now())
 
   institution    Institution            @relation(fields: [institutionId], references: [id], onDelete: Cascade)
@@ -2449,37 +2449,37 @@ model PromotionStudentRecord {
 
 model PromotionHistory {
   id                 String                 @id @default(uuid()) @db.Uuid
-  institutionId      String                 @db.Uuid
+  institutionId      String
   promotionBatchId   String                 @db.Uuid
   promotionRecordId  String                 @unique @db.Uuid
-  studentId          String                 @db.Uuid
-  fromAcademicYearId String                 @db.Uuid
-  fromCourseId       String                 @db.Uuid
+  studentId          String
+  fromAcademicYearId String
+  fromCourseId       String
   fromClassId        String                 @db.Uuid
   fromSectionId      String?                @db.Uuid
-  toAcademicYearId   String                 @db.Uuid
-  toCourseId         String                 @db.Uuid
+  toAcademicYearId   String
+  toCourseId         String
   toClassId          String                 @db.Uuid
   toSectionId        String?                @db.Uuid
-  decision           PromotionDecision
+  decision           String
   cgpaSnapshot       Decimal?               @db.Decimal(4, 2)
   backlogsSnapshot   Int                    @default(0)
   promotedAt         DateTime               @default(now())
-  executedByUserId   String?                @db.Uuid
+  executedByUserId   String?
   remarks            String?
 
   institution        Institution            @relation(fields: [institutionId], references: [id], onDelete: Restrict)
-  promotionBatch     PromotionBatch         @relation(fields: [promotionBatchId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  promotionRecord    PromotionStudentRecord @relation(fields: [promotionRecordId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  promotionBatch     PromotionBatch         @relation(fields: [promotionBatchId], references: [id], onDelete: Restrict)
+  promotionRecord    PromotionStudentRecord @relation(fields: [promotionRecordId], references: [id], onDelete: Restrict)
   student            Student                @relation(fields: [studentId, institutionId], references: [id, institutionId], onDelete: Restrict)
   fromAcademicYear   AcademicYear           @relation("PromotionHistoryFromYear", fields: [fromAcademicYearId, institutionId], references: [id, institutionId], onDelete: Restrict)
   fromCourse         Course                 @relation("PromotionHistoryFromCourse", fields: [fromCourseId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  fromClass          Class                  @relation("PromotionHistoryFromClass", fields: [fromClassId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  fromSection        Section?               @relation("PromotionHistoryFromSection", fields: [fromSectionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  fromClass          Class                  @relation("PromotionHistoryFromClass", fields: [fromClassId], references: [id], onDelete: Restrict)
+  fromSection        Section?               @relation("PromotionHistoryFromSection", fields: [fromSectionId], references: [id], onDelete: Restrict)
   toAcademicYear     AcademicYear           @relation("PromotionHistoryToYear", fields: [toAcademicYearId, institutionId], references: [id, institutionId], onDelete: Restrict)
   toCourse           Course                 @relation("PromotionHistoryToCourse", fields: [toCourseId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  toClass            Class                  @relation("PromotionHistoryToClass", fields: [toClassId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  toSection          Section?               @relation("PromotionHistoryToSection", fields: [toSectionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  toClass            Class                  @relation("PromotionHistoryToClass", fields: [toClassId], references: [id], onDelete: Restrict)
+  toSection          Section?               @relation("PromotionHistoryToSection", fields: [toSectionId], references: [id], onDelete: Restrict)
   executedByUser     User?                  @relation("PromotionHistoryExecutedByUser", fields: [executedByUserId], references: [id], onDelete: Restrict)
 
   @@unique([id, institutionId])
@@ -2492,18 +2492,18 @@ model PromotionHistory {
 
 model PromotionAuditLog {
   id                String          @id @default(uuid()) @db.Uuid
-  institutionId     String          @db.Uuid
+  institutionId     String
   promotionBatchId  String?         @db.Uuid
-  studentId         String?         @db.Uuid
+  studentId         String?
   action            String
   previousState     String?
   newState          String?
   reason            String
-  performedByUserId String          @db.Uuid
+  performedByUserId String
   createdAt         DateTime        @default(now())
 
   institution       Institution     @relation(fields: [institutionId], references: [id], onDelete: Restrict)
-  promotionBatch    PromotionBatch? @relation(fields: [promotionBatchId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  promotionBatch    PromotionBatch? @relation(fields: [promotionBatchId], references: [id], onDelete: Restrict)
   student           Student?        @relation(fields: [studentId, institutionId], references: [id, institutionId], onDelete: Restrict)
   performedByUser   User            @relation("PromotionAuditPerformedByUser", fields: [performedByUserId], references: [id], onDelete: Restrict)
 
@@ -2545,9 +2545,9 @@ model CertificateTemplate {
 
 model CertificateNumberConfig {
   id              String               @id @default(uuid()) @db.Uuid
-  institutionId   String               @db.Uuid
+  institutionId   String
   templateId      String?              @db.Uuid
-  certificateType CertificateType
+  certificateType String
   prefix          String
   suffix          String?
   includeYear     Boolean              @default(true)
@@ -2562,7 +2562,7 @@ model CertificateNumberConfig {
   updatedAt       DateTime             @updatedAt
 
   institution     Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  template        CertificateTemplate? @relation(fields: [templateId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  template        CertificateTemplate? @relation(fields: [templateId], references: [id], onDelete: Restrict)
 
   @@unique([id, institutionId])
   @@unique([institutionId, certificateType, templateId])
@@ -2572,19 +2572,19 @@ model CertificateNumberConfig {
 
 model CertificateApplication {
   id                String                       @id @default(uuid()) @db.Uuid
-  institutionId     String                       @db.Uuid
+  institutionId     String
   templateId        String                       @db.Uuid
-  studentId         String                       @db.Uuid
+  studentId         String
   applicationNumber String
   purpose           String
   additionalData    String?                      @db.Text
-  status            CertificateApplicationStatus @default(SUBMITTED)
+  status            String @default("SUBMITTED")
   feeCleared        Boolean                      @default(true)
   duesCleared       Boolean                      @default(true)
   submittedAt       DateTime                     @default(now())
-  reviewedByUserId  String?                      @db.Uuid
+  reviewedByUserId  String?
   reviewedAt        DateTime?
-  approvedByUserId  String?                      @db.Uuid
+  approvedByUserId  String?
   approvedAt        DateTime?
   rejectionReason   String?
   remarks           String?
@@ -2592,7 +2592,7 @@ model CertificateApplication {
   updatedAt         DateTime                     @updatedAt
 
   institution       Institution                  @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  template          CertificateTemplate          @relation(fields: [templateId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  template          CertificateTemplate          @relation(fields: [templateId], references: [id], onDelete: Restrict)
   student           Student                      @relation(fields: [studentId, institutionId], references: [id, institutionId], onDelete: Restrict)
   reviewedByUser    User?                        @relation("CertAppReviewedByUser", fields: [reviewedByUserId], references: [id], onDelete: Restrict)
   approvedByUser    User?                        @relation("CertAppApprovedByUser", fields: [approvedByUserId], references: [id], onDelete: Restrict)
@@ -2660,22 +2660,22 @@ model IssuedCertificate {
 
 model CertificateAuditLog {
   id                  String                  @id @default(uuid()) @db.Uuid
-  institutionId       String                  @db.Uuid
+  institutionId       String
   applicationId       String?                 @db.Uuid
   issuedCertificateId String?                 @db.Uuid
-  studentId           String?                 @db.Uuid
+  studentId           String?
   action              String
   previousStatus      String?
   newStatus           String?
   reason              String
-  performedByUserId   String                  @db.Uuid
+  performedByUserId   String
   ipAddress           String?
   userAgent           String?
   createdAt           DateTime                @default(now())
 
   institution         Institution             @relation(fields: [institutionId], references: [id], onDelete: Restrict)
   application         CertificateApplication? @relation(fields: [applicationId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  issuedCertificate   IssuedCertificate?      @relation(fields: [issuedCertificateId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  issuedCertificate   IssuedCertificate?      @relation(fields: [issuedCertificateId], references: [id], onDelete: Restrict)
   student             Student?                @relation(fields: [studentId, institutionId], references: [id, institutionId], onDelete: Restrict)
   performedByUser     User                    @relation("CertAuditPerformedByUser", fields: [performedByUserId], references: [id], onDelete: Restrict)
 
@@ -2691,7 +2691,7 @@ model CertificateAuditLog {
 // ======================================================================// STUDENT & PARENT PORTAL DOMAIN EXTENSIONS
 // ======================================================================
 model StudentDocument {
-  id                 String    @id @default(uuid()) @db.Uuid
+  id                 String    @id @default(uuid())
   institutionId      String?
   studentId          String
   documentType       String    // AADHAAR, BIRTH_CERTIFICATE, TRANSCRIPT, PASSPORT, TRANSFER_CERTIFICATE, ADDRESS_PROOF
@@ -2714,9 +2714,9 @@ model StudentDocument {
 }
 
 model GuardianAccount {
-  id            String   @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  userId        String @db.Uuid   @unique
+  id            String   @id @default(uuid())
+  institutionId String
+  userId        String   @unique
   fullName      String
   phone         String
   relationship  String   // FATHER, MOTHER, GUARDIAN
@@ -2734,9 +2734,9 @@ model GuardianAccount {
 }
 
 model GuardianLink {
-  id                String           @id @default(uuid()) @db.Uuid
+  id                String           @id @default(uuid())
   institutionId     String
-  guardianAccountId String @db.Uuid
+  guardianAccountId String
   studentId         String
   relationship      String           // FATHER, MOTHER, GUARDIAN
   isVerified        Boolean          @default(true)
@@ -2756,9 +2756,9 @@ model GuardianLink {
 // TEACHERS (Integration interface for TM2/Shared)
 // -------------------------------------------------------------
 model Teacher {
-  id            String   @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  userId        String @db.Uuid   @unique
+  id            String   @id @default(uuid())
+  institutionId String
+  userId        String   @unique
   employeeId    String
   department    String
   designation   String
@@ -2784,13 +2784,13 @@ model Teacher {
 // student progresses. Never overwrite previous academic records.
 // -------------------------------------------------------------
 model Enrollment {
-  id                 String               @id @default(uuid()) @db.Uuid
+  id                 String               @id @default(uuid())
   institutionId      String
   divisionId         String?              @db.Uuid
   studentId          String
   classId            String?              @db.Uuid
-  academicYearId     String               @db.Uuid
-  courseId           String?              @db.Uuid
+  academicYearId     String
+  courseId           String?
   semester           Int?
   section            String?              @default("A")
   isPrimary          Boolean              @default(true)
@@ -2802,8 +2802,8 @@ model Enrollment {
 
   institution        Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   student            Student              @relation(fields: [studentId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  division           InstitutionDivision? @relation("DivisionEnrollments", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  class              Class?               @relation("ClassEnrollments", fields: [classId, divisionId, institutionId], references: [id, divisionId, institutionId], onDelete: Restrict)
+  division           InstitutionDivision? @relation("DivisionEnrollments", fields: [divisionId], references: [id], onDelete: Restrict)
+  class              Class?               @relation("ClassEnrollments", fields: [classId], references: [id], onDelete: Restrict)
   academicYear       AcademicYear         @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: Restrict)
   course             Course?              @relation(fields: [courseId, institutionId], references: [id, institutionId], onDelete: Restrict)
   attendanceRecords  AttendanceRecord[]
@@ -2822,11 +2822,11 @@ model Enrollment {
 // TIMETABLE
 // -------------------------------------------------------------
 model AttendanceRecord {
-  id            String           @id @default(uuid()) @db.Uuid
+  id            String           @id @default(uuid())
   institutionId String
   studentId     String
-  enrollmentId  String @db.Uuid
-  subjectId     String @db.Uuid
+  enrollmentId  String
+  subjectId     String
   date          DateTime
   status        String           @default("PRESENT") // PRESENT, ABSENT, LATE, EXCUSED
   remarks       String?
@@ -2846,7 +2846,7 @@ model AttendanceRecord {
 }
 
 model CampusInOutLog {
-  id            String    @id @default(uuid()) @db.Uuid
+  id            String    @id @default(uuid())
   institutionId String
   studentId     String
   logType       String    // ENTRY, EXIT
@@ -2901,11 +2901,11 @@ model VisitorPass {
 // INTERNAL ASSESSMENT
 // -------------------------------------------------------------
 model AssessmentRecord {
-  id             String   @id @default(uuid()) @db.Uuid
+  id             String   @id @default(uuid())
   institutionId  String
   studentId      String
-  enrollmentId   String @db.Uuid
-  subjectId      String @db.Uuid
+  enrollmentId   String
+  subjectId      String
   assessmentName String   // e.g. "IA Test 1", "IA Test 2", "Model Exam", "Assignment 1"
   maxMarks       Float
   marksObtained  Float
@@ -2929,9 +2929,9 @@ model AssessmentRecord {
 // EXAMINATIONS & RESULTS
 // -------------------------------------------------------------
 model ExamSchedule {
-  id             String    @id @default(uuid()) @db.Uuid
-  institutionId  String @db.Uuid
-  academicYearId String @db.Uuid
+  id             String    @id @default(uuid())
+  institutionId  String
+  academicYearId String
   semester       Int
   title          String    // e.g. "End Semester Examinations Nov-Dec 2025"
   examType       String    @default("FINAL") // MIDTERM, FINAL, INTERNAL, SUPPLEMENTARY
@@ -2951,8 +2951,8 @@ model ExamSchedule {
 }
 
 model ExamSlot {
-  id             String       @id @default(uuid()) @db.Uuid
-  examScheduleId String @db.Uuid
+  id             String       @id @default(uuid())
+  examScheduleId String
   subjectCode    String
   subjectName    String
   examDate       DateTime
@@ -2967,9 +2967,9 @@ model ExamSlot {
 }
 
 model ExamAdmitCard {
-  id             String   @id @default(uuid()) @db.Uuid
+  id             String   @id @default(uuid())
   institutionId  String
-  examScheduleId String @db.Uuid
+  examScheduleId String
   studentId      String
   hallTicketNo   String
   isEligible     Boolean  @default(true)
@@ -2986,11 +2986,11 @@ model ExamAdmitCard {
 }
 
 model ExamResult {
-  id              String       @id @default(uuid()) @db.Uuid
+  id              String       @id @default(uuid())
   institutionId   String
-  examScheduleId  String @db.Uuid
+  examScheduleId  String
   studentId       String
-  subjectId       String @db.Uuid
+  subjectId       String
   internalMarks   Float
   externalMarks   Float
   totalMarks      Float
@@ -3019,14 +3019,14 @@ model ExamResult {
 // Never trust only a frontend payment-success message.
 // -------------------------------------------------------------
 model FeeInvoice {
-  id                String               @id @default(uuid()) @db.Uuid
+  id                String               @id @default(uuid())
   institutionId     String
   divisionId        String?              @db.Uuid
   studentId         String
-  enrollmentId      String?              @db.Uuid
+  enrollmentId      String?
   // Note: academic_years.id is PostgreSQL TEXT (legacy IDs include non-UUID values like "ay_demo_2025_26").
   // Prisma uses @db.Uuid to match AcademicYear.id while migration SQL creates TEXT and a composite tenant FK.
-  academicYearId    String?              @db.Uuid
+  academicYearId    String?
   invoiceNumber     String               // e.g. "INV-2025-001"
   title             String               // e.g. "Semester 5 Tuition & Amenities Fee"
   totalAmount       Float
@@ -3042,7 +3042,7 @@ model FeeInvoice {
   updatedAt         DateTime             @updatedAt
 
   institution       Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  division          InstitutionDivision? @relation("DivisionFeeInvoices", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  division          InstitutionDivision? @relation("DivisionFeeInvoices", fields: [divisionId], references: [id], onDelete: Restrict)
   student           Student              @relation(fields: [studentId, institutionId], references: [id, institutionId], onDelete: Restrict)
   enrollment        Enrollment?          @relation(fields: [enrollmentId], references: [id], onDelete: SetNull)
   academicYear      AcademicYear?        @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: Restrict)
@@ -3059,8 +3059,8 @@ model FeeInvoice {
 }
 
 model FeeInvoiceItem {
-  id          String     @id @default(uuid()) @db.Uuid
-  invoiceId   String @db.Uuid
+  id          String     @id @default(uuid())
+  invoiceId   String
   description String     // "Tuition Fee", "Lab Fee", "Library Deposit"
   amount      Float
 
@@ -3071,9 +3071,9 @@ model FeeInvoiceItem {
 }
 
 model FeePayment {
-  id                String             @id @default(uuid()) @db.Uuid
+  id                String             @id @default(uuid())
   institutionId     String
-  invoiceId         String             @db.Uuid
+  invoiceId         String
   studentId         String
   amount            Float
   paymentMethod     String             // "NET_BANKING", "UPI", "CREDIT_CARD", "DEBIT_CARD", "CASH", "BANK_TRANSFER", "CHEQUE"
@@ -3116,10 +3116,10 @@ model FeePayment {
 }
 
 model FeeReceipt {
-  id               String             @id @default(uuid()) @db.Uuid
+  id               String             @id @default(uuid())
   // Note: existing FeeReceipt.institutionId is @db.Uuid in Prisma while PostgreSQL column is TEXT.
-  institutionId    String             @db.Uuid
-  feePaymentId     String             @db.Uuid @unique
+  institutionId    String
+  feePaymentId     String @unique
   receiptNumber    String             // e.g. "REC-2025-8831" or "CSA26-27/000022"
   issuedDate       DateTime           @default(now())
   amountPaid       Float
@@ -3293,7 +3293,7 @@ model CashierSettlementAdjustment {
   businessDate     String                 // YYYY-MM-DD
   adjustmentType   String                 // "POST_CLOSE_PAYMENT" | "POST_CLOSE_REFUND" | "CASH_VARIANCE_EXPLANATION" | "RECONCILIATION_CORRECTION"
   deltaAmountPaise BigInt
-  relatedPaymentId String?                @db.Uuid
+  relatedPaymentId String?
   reason           String
   recordedByUserId String?
   recordedByName   String
@@ -3313,8 +3313,8 @@ model NotificationDeliveryLog {
   id                String      @id @default(uuid())
   institutionId     String
   studentId         String?
-  feePaymentId      String?     @db.Uuid
-  feeReceiptId      String?     @db.Uuid
+  feePaymentId      String?
+  feeReceiptId      String?
   channel           String      // "WHATSAPP", "SMS", "EMAIL", "IN_APP"
   purpose           String      // "FEE_RECEIPT", "DEFAULTER_REMINDER"
   recipientMasked   String?
@@ -3342,9 +3342,9 @@ model NotificationDeliveryLog {
 // LMS (LEARNING MANAGEMENT SYSTEM)
 // -------------------------------------------------------------
 model LmsCourseMaterial {
-  id            String   @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  subjectId     String @db.Uuid
+  id            String   @id @default(uuid())
+  institutionId String
+  subjectId     String
   title         String
   description   String?
   fileUrl       String
@@ -3362,9 +3362,9 @@ model LmsCourseMaterial {
 }
 
 model Assignment {
-  id            String                 @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  subjectId     String @db.Uuid
+  id            String                 @id @default(uuid())
+  institutionId String
+  subjectId     String
   title         String
   description   String
   dueDate       DateTime
@@ -3383,9 +3383,9 @@ model Assignment {
 }
 
 model AssignmentSubmission {
-  id            String    @id @default(uuid()) @db.Uuid
+  id            String    @id @default(uuid())
   institutionId String
-  assignmentId  String @db.Uuid
+  assignmentId  String
   studentId     String
   fileUrl       String?
   textContent   String?
@@ -3405,9 +3405,9 @@ model AssignmentSubmission {
 }
 
 model Quiz {
-  id              String         @id @default(uuid()) @db.Uuid
-  institutionId   String @db.Uuid
-  subjectId       String @db.Uuid
+  id              String         @id @default(uuid())
+  institutionId   String
+  subjectId       String
   title           String
   durationMinutes Int            @default(30)
   totalPoints     Float          @default(50)
@@ -3424,8 +3424,8 @@ model Quiz {
 }
 
 model QuizQuestion {
-  id            String   @id @default(uuid()) @db.Uuid
-  quizId        String @db.Uuid
+  id            String   @id @default(uuid())
+  quizId        String
   questionText  String
   optionA       String
   optionB       String
@@ -3441,9 +3441,9 @@ model QuizQuestion {
 }
 
 model QuizAttempt {
-  id            String   @id @default(uuid()) @db.Uuid
+  id            String   @id @default(uuid())
   institutionId String
-  quizId        String @db.Uuid
+  quizId        String
   studentId     String
   score         Float
   answersJson   String   // Stored user answers as JSON
@@ -3462,11 +3462,11 @@ model QuizAttempt {
 // ELECTIVES
 // -------------------------------------------------------------
 model ElectiveCourse {
-  id            String              @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
-  courseId      String @db.Uuid
+  id            String              @id @default(uuid())
+  institutionId String
+  courseId      String
   semester      Int
-  subjectId     String @db.Uuid
+  subjectId     String
   capacity      Int                 @default(60)
   enrolledCount Int                 @default(0)
   description   String?
@@ -3482,10 +3482,10 @@ model ElectiveCourse {
 }
 
 model ElectiveSelection {
-  id               String         @id @default(uuid()) @db.Uuid
+  id               String         @id @default(uuid())
   institutionId    String
   studentId        String
-  electiveCourseId String @db.Uuid
+  electiveCourseId String
   status           String         @default("PENDING") // PENDING, APPROVED, REJECTED
   requestedAt      DateTime       @default(now())
 
@@ -3504,7 +3504,7 @@ model ElectiveSelection {
 
 // NEW: Hostel building/block
 model HostelBlock {
-  id            String   @id @default(uuid()) @db.Uuid
+  id            String   @id @default(uuid())
   institutionId String
   name          String   // e.g. "Kaveri Hostel Block A"
   type          String   // BOYS, GIRLS, COED
@@ -3526,7 +3526,7 @@ model HostelBlock {
 
 // NEW: Room within a block
 model HostelRoom {
-  id            String   @id @default(uuid()) @db.Uuid
+  id            String   @id @default(uuid())
   institutionId String
   blockId       String
   roomNumber    String   // e.g. "A-101"
@@ -3550,7 +3550,7 @@ model HostelRoom {
 
 // NEW: Individual bed (for bed-level assignment)
 model HostelBed {
-  id            String   @id @default(uuid()) @db.Uuid
+  id            String   @id @default(uuid())
   institutionId String
   roomId        String
   bedNumber     String   // e.g. "Bed 1", "Bed 2"
@@ -3571,7 +3571,7 @@ model HostelBed {
 
 // UPDATED: HostelAllocation — link to bed instead of strings
 model HostelAllocation {
-  id            String   @id @default(uuid()) @db.Uuid
+  id            String   @id @default(uuid())
   institutionId String
   studentId     String   @unique
   bedId         String   @unique // FK to HostelBed
@@ -3592,7 +3592,7 @@ model HostelAllocation {
 
 // NEW: Hostel leave/out-pass requests (uses existing ApprovalRequest engine)
 model HostelLeaveRequest {
-  id               String   @id @default(uuid()) @db.Uuid
+  id               String   @id @default(uuid())
   institutionId    String
   studentId        String
   approvalRequestId String @unique // Links to ApprovalRequest
@@ -3622,7 +3622,7 @@ model HostelLeaveRequest {
 
 // NEW: Hostel maintenance tickets (replaces platformSetting ops)
 model HostelMaintenanceTicket {
-  id            String   @id @default(uuid()) @db.Uuid
+  id            String   @id @default(uuid())
   institutionId String
   blockId       String?
   roomId        String?
@@ -3656,7 +3656,7 @@ model HostelMaintenanceTicket {
 
 // NEW: Hostel Attendance Records
 model HostelAttendance {
-  id            String   @id @default(uuid()) @db.Uuid
+  id            String   @id @default(uuid())
   institutionId String
   studentId     String
   date          DateTime @db.Date
@@ -3677,7 +3677,7 @@ model HostelAttendance {
 }
 
 model TransportAllocation {
-  id                   String    @id @default(uuid()) @db.Uuid
+  id                   String    @id @default(uuid())
   institutionId        String
   studentId            String    @unique
   routeId              String?   @db.Uuid
@@ -3961,15 +3961,15 @@ model TransportSchedule {
 // EVENTS & RESOURCE BOOKING
 // -------------------------------------------------------------
 model Event {
-  id            String   @id @default(uuid()) @db.Uuid
-  institutionId String @db.Uuid
+  id            String   @id @default(uuid())
+  institutionId String
   title         String
   description   String
   category      String   // ACADEMIC, CULTURAL, SPORTS, WORKSHOP
   eventDate     DateTime
   venue         String
   organizer     String
-  hostTeacherId String? @db.Uuid
+  hostTeacherId String?
   createdAt     DateTime @default(now())
 
   institution Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
@@ -3981,7 +3981,7 @@ model Event {
 }
 
 model ResourceBooking {
-  id            String        @id @default(uuid()) @db.Uuid
+  id            String        @id @default(uuid())
   institutionId String
   studentId     String
   resourceType  String        // LIBRARY_STUDY_ROOM, LAB_WORKSTATION, AUDITORIUM
@@ -4004,10 +4004,10 @@ model ResourceBooking {
 // Rule: Private mentoring notes must NOT be visible to parents.
 // -------------------------------------------------------------
 model MentoringRecord {
-  id                 String   @id @default(uuid()) @db.Uuid
+  id                 String   @id @default(uuid())
   institutionId      String
   studentId          String
-  mentorTeacherId    String @db.Uuid
+  mentorTeacherId    String
   sessionDate        DateTime
   topicsDiscussed    String
   studentActionItems String?
@@ -4026,7 +4026,7 @@ model MentoringRecord {
 }
 
 model LogBookEntry {
-  id            String        @id @default(uuid()) @db.Uuid
+  id            String        @id @default(uuid())
   institutionId String
   studentId     String
   activityType  String        // PRACTICAL, PROJECT, RESEARCH, SEMINAR
@@ -4049,7 +4049,7 @@ model LogBookEntry {
 // FEEDBACK
 // -------------------------------------------------------------
 model Feedback {
-  id            String   @id @default(uuid()) @db.Uuid
+  id            String   @id @default(uuid())
   institutionId String
   studentId     String
   category      String   // ACADEMIC, INFRASTRUCTURE, HOSTEL, GENERAL
@@ -4116,9 +4116,9 @@ model ParentTeacherMeeting {
   mode           String   @default("IN_PERSON") // IN_PERSON, ONLINE, PHONE
   locationOrLink String?
   // Note: teachers.id and guardian_accounts.id are PostgreSQL TEXT; Prisma uses @db.Uuid to match Teacher.id/GuardianAccount.id while migration SQL creates TEXT.
-  teacherId      String?  @db.Uuid
+  teacherId      String?
   studentId      String
-  guardianId     String?  @db.Uuid
+  guardianId     String?
   parentUserId   String?
   status         String   @default("SCHEDULED") // SCHEDULED, CONFIRMED, COMPLETED, CANCELLED
   agenda         String?
@@ -4143,15 +4143,15 @@ model ParentTeacherMeeting {
 // Handles Profile Corrections, Electives, Leave requests, etc.
 // -------------------------------------------------------------
 model ApprovalRequest {
-  id               String        @id @default(uuid()) @db.Uuid
-  institutionId    String @db.Uuid
-  userId           String @db.Uuid        // Submitting user (student or parent)
+  id               String        @id @default(uuid())
+  institutionId    String
+  userId           String        // Submitting user (student or parent)
   requestType      String        // PROFILE_CORRECTION, ELECTIVE_SELECTION, RESOURCE_BOOKING, LEAVE_APPLICATION
   title            String
   requestedDataJson String       // JSON payload containing proposed changes
   status           String        @default("PENDING") // PENDING, APPROVED, REJECTED
   adminRemarks     String?
-  reviewedByUserId String? @db.Uuid
+  reviewedByUserId String?
   createdAt        DateTime      @default(now())
   reviewedAt       DateTime?
 
@@ -4553,11 +4553,11 @@ model StudentImportRecord {
 
 model StudentImportFeeDetail {
   id                     String   @id @default(uuid()) @db.Uuid
-  institutionId          String   @db.Uuid
+  institutionId          String @db.Uuid
   studentImportRecordId  String   @db.Uuid
   sourceSheet            String
   sourceRow              Int
-  academicYearId         String   @db.Uuid
+  academicYearId         String
   classId                String?  @db.Uuid
   feeKey                 String
   totalAmount            Decimal  @db.Decimal(12, 2)
@@ -4580,17 +4580,17 @@ model StudentFeeAssignment {
   institutionId     String
   institutionUuid   String   @db.Uuid
   studentId         String
-  academicYearId    String   @db.Uuid
+  academicYearId    String
   classId           String?  @db.Uuid
-  invoiceId         String   @unique @db.Uuid
+  invoiceId         String   @unique
   sourceFeeDetailId String   @unique @db.Uuid
   feeKey            String
   createdAt         DateTime @default(now())
 
   student      Student                @relation(fields: [studentId, institutionId], references: [id, institutionId], onDelete: Restrict)
-  academicYear AcademicYear           @relation(fields: [academicYearId, institutionUuid], references: [id, institutionId], onDelete: Restrict)
+  academicYear AcademicYear           @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
   class        Class?                 @relation(fields: [classId, institutionUuid], references: [id, institutionId], onDelete: Restrict)
-  invoice      FeeInvoice             @relation(fields: [invoiceId, institutionId, studentId], references: [id, institutionId, studentId], onDelete: Restrict)
+  invoice      FeeInvoice             @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
   source       StudentImportFeeDetail @relation(fields: [sourceFeeDetailId, institutionUuid], references: [id, institutionId], onDelete: Restrict)
   openingBalance StudentFeeOpeningBalance?
 
@@ -5350,7 +5350,7 @@ model LibraryPolicy {
   updatedAt              DateTime @updatedAt
 
   institution Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  division    InstitutionDivision? @relation("DivisionLibraryPolicies", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  division    InstitutionDivision? @relation("DivisionLibraryPolicies", fields: [divisionId], references: [id], onDelete: Restrict)
 
   @@unique([institutionId, divisionId])
   @@unique([id, institutionId])
@@ -5382,7 +5382,7 @@ model LibraryBook {
   updatedAt       DateTime @updatedAt
 
   institution  Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  division     InstitutionDivision? @relation("DivisionLibraryBooks", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  division     InstitutionDivision? @relation("DivisionLibraryBooks", fields: [divisionId], references: [id], onDelete: Restrict)
   copies       LibraryBookCopy[]
   issues       LibraryIssue[]
   reservations LibraryReservation[]
@@ -5559,7 +5559,7 @@ model InventoryItem {
   updatedAt           DateTime @updatedAt
 
   institution       Institution              @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  division          InstitutionDivision?     @relation("DivisionInventoryItems", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  division          InstitutionDivision?     @relation("DivisionInventoryItems", fields: [divisionId], references: [id], onDelete: Restrict)
   category          InventoryCategory?       @relation(fields: [categoryId, institutionId], references: [id, institutionId], onDelete: Restrict)
   preferredSupplier InventorySupplier?       @relation(fields: [preferredSupplierId, institutionId], references: [id, institutionId], onDelete: Restrict)
   movements         InventoryStockMovement[]
@@ -5621,7 +5621,7 @@ model PurchaseRequest {
   updatedAt         DateTime  @updatedAt
 
   institution    Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  division       InstitutionDivision? @relation("DivisionPurchaseRequests", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  division       InstitutionDivision? @relation("DivisionPurchaseRequests", fields: [divisionId], references: [id], onDelete: Restrict)
   purchaseOrders PurchaseOrder[]
 
   @@unique([id, institutionId])
@@ -5647,7 +5647,7 @@ model PurchaseOrder {
   updatedAt         DateTime  @updatedAt
 
   institution     Institution              @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  division        InstitutionDivision?     @relation("DivisionPurchaseOrders", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  division        InstitutionDivision?     @relation("DivisionPurchaseOrders", fields: [divisionId], references: [id], onDelete: Restrict)
   supplier        InventorySupplier        @relation(fields: [supplierId, institutionId], references: [id, institutionId], onDelete: Restrict)
   purchaseRequest PurchaseRequest?         @relation(fields: [purchaseRequestId, institutionId], references: [id, institutionId], onDelete: Restrict)
   items           PurchaseOrderItem[]
@@ -5725,7 +5725,7 @@ model FixedAsset {
   updatedAt          DateTime  @updatedAt
 
   institution  Institution           @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  division     InstitutionDivision?  @relation("DivisionFixedAssets", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  division     InstitutionDivision?  @relation("DivisionFixedAssets", fields: [divisionId], references: [id], onDelete: Restrict)
   category     InventoryCategory?    @relation(fields: [categoryId, institutionId], references: [id, institutionId], onDelete: Restrict)
   supplier     InventorySupplier?    @relation(fields: [supplierId, institutionId], references: [id, institutionId], onDelete: Restrict)
   maintenances AssetMaintenanceLog[]
@@ -5785,7 +5785,7 @@ model StudentHealthIncident {
   updatedAt            DateTime  @updatedAt
 
   institution Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  division    InstitutionDivision? @relation("DivisionHealthIncidents", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  division    InstitutionDivision? @relation("DivisionHealthIncidents", fields: [divisionId], references: [id], onDelete: Restrict)
   student     Student              @relation(fields: [studentId, institutionId], references: [id, institutionId], onDelete: Cascade)
 
   @@unique([id, institutionId])
@@ -5824,7 +5824,7 @@ model StudentDisciplineRecord {
   updatedAt            DateTime  @updatedAt
 
   institution Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  division    InstitutionDivision? @relation("DivisionDisciplineRecords", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  division    InstitutionDivision? @relation("DivisionDisciplineRecords", fields: [divisionId], references: [id], onDelete: Restrict)
   student     Student              @relation(fields: [studentId, institutionId], references: [id, institutionId], onDelete: Cascade)
 
   @@unique([id, institutionId])

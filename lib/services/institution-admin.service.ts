@@ -6447,33 +6447,25 @@ export async function saveExamResults(
 // 16. PROMOTIONS & STUDENT PROGRESSION
 // ----------------------------------------------------------------------------
 export async function getPromotionBatches(institutionId: string) {
-  try {
-    return await db.promotionBatch.findMany({
-      where: { institutionId },
-      include: {
-        policy: true,
-        sourceAcademicYear: true,
-        targetAcademicYear: true,
-        sourceCourse: true,
-        studentRecords: true,
-      },
-      orderBy: { createdAt: "desc" },
-    });
-  } catch {
-    return [];
-  }
+  return await db.promotionBatch.findMany({
+    where: { institutionId },
+    include: {
+      policy: true,
+      sourceAcademicYear: true,
+      targetAcademicYear: true,
+      sourceCourse: true,
+      studentRecords: true,
+    },
+    orderBy: { createdAt: "desc" },
+  });
 }
 
 export async function getPromotionPolicies(institutionId: string) {
-  try {
-    return await db.promotionPolicy.findMany({
-      where: { institutionId },
-      include: { course: true },
-      orderBy: { name: "asc" },
-    });
-  } catch {
-    return [];
-  }
+  return await db.promotionPolicy.findMany({
+    where: { institutionId },
+    include: { course: true },
+    orderBy: { name: "asc" },
+  });
 }
 
 // ----------------------------------------------------------------------------
