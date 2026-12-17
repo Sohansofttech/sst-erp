@@ -8,6 +8,8 @@ import {
   renderPasswordResetEmail,
   renderFeeReceiptEmail,
   renderAttendanceAlertEmail,
+  renderPlatformAdminInvitationEmail,
+  renderPlatformAdminRoleAssignedEmail,
   AnnouncementTemplateOptions,
   PasswordSetupTemplateOptions,
   RoleCredentialInvitationTemplateOptions,
@@ -15,12 +17,13 @@ import {
   PasswordResetTemplateOptions,
   FeeReceiptTemplateOptions,
   AttendanceAlertTemplateOptions,
+  PlatformAdminInvitationTemplateOptions,
+  PlatformAdminRoleAssignedTemplateOptions,
   RenderedEmail,
 } from "../email/templates";
 import {
   getInstitutionEmailConfig,
   CENTRAL_SOHAN_SOFTECH_SENDER,
-  CENTRAL_SOHAN_SOFTECH_NAME,
   recordEmailDeliveryLog,
 } from "./email-config.service";
 import {
@@ -47,6 +50,7 @@ export interface SendEmailOptions {
   institutionId?: string;
   purpose?: EmailPurpose;
   allowFallback?: boolean;
+  idempotencyKey?: string;
 }
 
 export interface EmailSendResult {
@@ -77,6 +81,26 @@ export interface EmailServiceStatus {
 function emailErrorDetail(purpose: EmailPurpose | undefined, error: unknown, fallback: string): string {
   if (purpose === "INVITATION") return fallback;
   return error instanceof Error ? error.message : String(error || fallback);
+}
+
+function maskEmailAddress(email: string): string {
+  const [localPart, domain] = email.split("@");
+  if (!localPart || !domain) return "[invalid-email]";
+  return `${localPart.slice(0, 1)}***@${domain}`;
+}
+
+function classifyResendFailure(status: number, providerCode?: string, providerMessage?: string) {
+  const detail = `${providerCode ?? ""} ${providerMessage ?? ""}`.toLowerCase();
+  if (/domain|sender|verified/.test(detail)) {
+    return { code: "SENDER_DOMAIN_NOT_VERIFIED", message: "Resend rejected the sender. Verify the sender domain and sender address in Resend." };
+  }
+  if (status === 401) {
+    return { code: "PROVIDER_CREDENTIALS_REJECTED", message: "Resend rejected its API key. Check RESEND_API_KEY." };
+  }
+  if (status === 403) {
+    return { code: "PROVIDER_REQUEST_REJECTED", message: "Resend rejected the request. Check sender-domain verification and API permissions." };
+  }
+  return { code: providerCode || `HTTP_${status}`, message: `Resend rejected the email request (HTTP ${status}).` };
 }
 
 /**
@@ -308,18 +332,19 @@ async function sendViaResend(
   }
 
   if (!response.ok) {
-    const errorDetail = options.purpose === "INVITATION"
-      ? `HTTP ${response.status}`
-      : body?.message || body?.error || `HTTP ${response.status} ${response.statusText}`;
-    console.error(`[EmailService/Resend] Resend API Error (${response.status}):`, errorDetail);
+    const providerCode = typeof body?.name === "string" ? body.name : typeof body?.code === "string" ? body.code : undefined;
+    const providerMessage = typeof body?.message === "string" ? body.message : typeof body?.error === "string" ? body.error : undefined;
+    const classified = classifyResendFailure(response.status, providerCode, providerMessage);
+    const errorDetail = options.purpose === "INVITATION" ? classified.message : providerMessage || `HTTP ${response.status} ${response.statusText}`;
+    console.error(`[EmailService/Resend] Request rejected: status=${response.status}; code=${providerCode || "unavailable"}; reason=${classified.message}`);
     return {
       success: false,
       status: "DELIVERY_FAILED",
       provider: "resend",
-      code: options.purpose === "INVITATION" ? `HTTP_${response.status}` : body?.name || `HTTP_${response.status}`,
-      error: `Resend API Error: ${errorDetail}`,
+      code: options.purpose === "INVITATION" ? classified.code : providerCode || `HTTP_${response.status}`,
+      error: options.purpose === "INVITATION" ? errorDetail : `Resend API Error: ${errorDetail}`,
       recipientCount: toList.length,
-      details: body || undefined,
+      details: { httpStatus: response.status, providerCode: providerCode || null },
     };
   }
 
@@ -404,7 +429,15 @@ export async function getEmailServiceStatus(): Promise<EmailServiceStatus> {
  * Strictly prevents silent fallback to mock/Ethereal accounts when real delivery is expected.
  */
 export async function sendEmail(options: SendEmailOptions): Promise<EmailSendResult> {
-  const toList = Array.isArray(options.to) ? options.to : [options.to];
+  const toList = (Array.isArray(options.to) ? options.to : [options.to])
+    .map((recipient) => recipient.trim())
+    .filter(Boolean);
+  const ccList = options.cc === undefined
+    ? []
+    : (Array.isArray(options.cc) ? options.cc : [options.cc])
+        .map((recipient) => recipient.trim())
+        .filter(Boolean);
+  const normalizedOptions = { ...options, to: toList, cc: ccList };
   const primaryRecipient = toList[0] || "unknown@domain.com";
   const purpose: EmailPurpose = options.purpose || "SYSTEM";
 
@@ -415,6 +448,17 @@ export async function sendEmail(options: SendEmailOptions): Promise<EmailSendRes
       code: "NO_RECIPIENTS",
       error: "No recipients provided",
       recipientCount: 0,
+    };
+  }
+
+  const validEmail = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+  if ([...toList, ...ccList].some((recipient) => !validEmail.test(recipient))) {
+    return {
+      success: false,
+      status: "DELIVERY_FAILED",
+      code: "INVALID_RECIPIENT",
+      error: "One or more recipient email addresses are invalid.",
+      recipientCount: toList.length,
     };
   }
 
@@ -500,7 +544,8 @@ export async function sendEmail(options: SendEmailOptions): Promise<EmailSendRes
               creds.apiKey,
               instFrom,
               toList,
-              { ...options, replyTo: instReplyTo }
+              { ...normalizedOptions, replyTo: instReplyTo },
+              options.idempotencyKey ? `${options.idempotencyKey}:institution` : undefined,
             );
 
             if (resendResult.success) {
@@ -582,9 +627,9 @@ export async function sendEmail(options: SendEmailOptions): Promise<EmailSendRes
   const resendApiKey = process.env.RESEND_API_KEY;
   if (resendApiKey) {
     const res = await sendViaResend(resendApiKey, centralFrom, toList, {
-      ...options,
+      ...normalizedOptions,
       replyTo: centralReplyTo || options.replyTo,
-    });
+    }, options.idempotencyKey);
 
     if (res.success) {
       const centralFallbackUsed = Boolean(options.institutionId);
@@ -647,10 +692,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<EmailSendRes
         text: options.text,
         replyTo: centralReplyTo || options.replyTo,
       };
-      if (options.cc) {
-        const ccList = Array.isArray(options.cc) ? options.cc : [options.cc];
-        if (ccList.length > 0) mailOptions.cc = ccList.join(", ");
-      }
+      if (ccList.length > 0) mailOptions.cc = ccList.join(", ");
 
       let info;
       try {
@@ -727,10 +769,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<EmailSendRes
         text: options.text,
         replyTo: centralReplyTo || options.replyTo,
       };
-      if (options.cc) {
-        const ccList = Array.isArray(options.cc) ? options.cc : [options.cc];
-        if (ccList.length > 0) mailOptions.cc = ccList.join(", ");
-      }
+      if (ccList.length > 0) mailOptions.cc = ccList.join(", ");
 
       const info = await transporter.sendMail(mailOptions);
       let previewUrl: string | false = false;
@@ -795,7 +834,7 @@ export async function sendEmail(options: SendEmailOptions): Promise<EmailSendRes
  */
 export async function sendAnnouncementNotification(
   recipients: Array<{ email: string; name?: string }>,
-  options: AnnouncementTemplateOptions & { cc?: string | string[]; institutionId?: string }
+  options: AnnouncementTemplateOptions & { cc?: string | string[]; institutionId?: string; idempotencyKey?: string }
 ): Promise<EmailSendResult> {
   const validEmails = recipients
     .map((r) => r.email?.trim())
@@ -815,6 +854,7 @@ export async function sendAnnouncementNotification(
     text,
     institutionId: options.institutionId,
     purpose: "ANNOUNCEMENT",
+    idempotencyKey: options.idempotencyKey,
   });
 }
 
@@ -897,6 +937,60 @@ export async function sendRoleCredentialInvitation(
     institutionId: options.institutionId,
     purpose: "INVITATION",
   });
+}
+
+/** Sends the platform administrator invite through the configured central provider. */
+export async function sendPlatformAdminInvitation(
+  recipient: { email: string },
+  options: PlatformAdminInvitationTemplateOptions,
+  idempotencyKey: string,
+): Promise<EmailSendResult> {
+  if (!recipient.email || !recipient.email.includes("@")) {
+    return { success: false, status: "DELIVERY_FAILED", error: "Invalid recipient email address" };
+  }
+  const provider = process.env.RESEND_API_KEY ? "resend" : process.env.SMTP_HOST ? "smtp" : "unconfigured";
+  const sender = resolveDefaultSender();
+  const senderAddress = sender.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0] || "";
+  const senderDomain = senderAddress.split("@")[1] || "missing";
+  console.info(`[PlatformAdminInvitation] provider=${provider}; recipient=${maskEmailAddress(recipient.email)}; senderDomain=${senderDomain}; apiCredentialConfigured=${Boolean(process.env.RESEND_API_KEY)}; smtpHostConfigured=${Boolean(process.env.SMTP_HOST)}; senderConfigured=${Boolean(senderAddress)}`);
+  const { subject, html, text } = renderPlatformAdminInvitationEmail(options);
+  const result = await sendEmail({
+    to: recipient.email,
+    subject,
+    html,
+    text,
+    purpose: "INVITATION",
+    idempotencyKey,
+  });
+  console.info(`[PlatformAdminInvitation] result=${result.success ? "provider-accepted" : "rejected-or-failed"}; provider=${result.provider || provider}; status=${result.status}; code=${result.code || "none"}; messageId=${result.messageId || "none"}; recipient=${maskEmailAddress(recipient.email)}; reason=${result.success ? "provider accepted request; recipient delivery is not confirmed" : result.error || "delivery request failed"}`);
+  return result;
+}
+
+/** Sends a notification when an existing account is granted the Super Admin role. */
+export async function sendPlatformAdminRoleAssignmentNotification(
+  recipient: { email: string },
+  options: PlatformAdminRoleAssignedTemplateOptions,
+  idempotencyKey: string,
+): Promise<EmailSendResult> {
+  if (!recipient.email || !recipient.email.includes("@")) {
+    return { success: false, status: "DELIVERY_FAILED", error: "Invalid recipient email address" };
+  }
+  const provider = process.env.RESEND_API_KEY ? "resend" : process.env.SMTP_HOST ? "smtp" : "unconfigured";
+  const sender = resolveDefaultSender();
+  const senderAddress = sender.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0] || "";
+  const senderDomain = senderAddress.split("@")[1] || "missing";
+  console.info(`[PlatformAdminRoleAssigned] provider=${provider}; recipient=${maskEmailAddress(recipient.email)}; senderDomain=${senderDomain}; apiCredentialConfigured=${Boolean(process.env.RESEND_API_KEY)}; smtpHostConfigured=${Boolean(process.env.SMTP_HOST)}; senderConfigured=${Boolean(senderAddress)}`);
+  const { subject, html, text } = renderPlatformAdminRoleAssignedEmail(options);
+  const result = await sendEmail({
+    to: recipient.email,
+    subject,
+    html,
+    text,
+    purpose: "SYSTEM",
+    idempotencyKey,
+  });
+  console.info(`[PlatformAdminRoleAssigned] result=${result.success ? "provider-accepted" : "rejected-or-failed"}; provider=${result.provider || provider}; status=${result.status}; code=${result.code || "none"}; messageId=${result.messageId || "none"}; recipient=${maskEmailAddress(recipient.email)}; reason=${result.success ? "provider accepted request; recipient delivery is not confirmed" : result.error || "delivery request failed"}`);
+  return result;
 }
 
 /**

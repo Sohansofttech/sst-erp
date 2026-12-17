@@ -116,6 +116,7 @@ async function DashboardContent({
   return (
     <AdminDashboard
       summary={summary}
+      initialLoadedAt={summary ? new Date().toISOString() : null}
       unavailable={unavailable}
       initialError={initialError}
       filters={{

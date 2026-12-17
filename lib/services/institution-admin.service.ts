@@ -3,7 +3,7 @@ import type { GuardianRelationship, Prisma } from "@prisma/client";
 import db from "@/lib/db";
 import { measureInstitutionAdminDashboardOperation } from "./institution-admin-performance";
 import { sendAnnouncementNotification, sendPasswordSetupInvitation, sendRoleCredentialInvitation, getAppBaseUrl, getRolePortalLoginUrl } from "./email.service";
-import { sendNotification, notifyStudentAndParents, notifyAdmissionApplicant, sendAdmissionLifecycleEmail, type AdmissionCommunicationType, notifyTransportAssignment, notifySubjectAllocation } from "./notification.service";
+import { filterVisiblePlatformAnnouncements, sendNotification, notifyStudentAndParents, notifyAdmissionApplicant, sendAdmissionLifecycleEmail, type AdmissionCommunicationType, notifyTransportAssignment, notifySubjectAllocation } from "./notification.service";
 import { signPasswordSetupToken } from "@/lib/auth/jwt";
 import { isValidUuid } from "@/lib/utils/credential-helpers";
 import { setBoundedMap } from "@/lib/cache/bounded-cache";
@@ -35,6 +35,10 @@ import {
   addOrUpdatePersistedFeedback,
   updatePersistedFeedbackStatus,
 } from "./feedback-storage";
+import {
+  detectTransportSchemaCapabilities,
+  LEGACY_TRANSPORT_ALLOCATION_SELECT,
+} from "@/lib/services/transport.service";
 import {
   StudentProfileUpdateError,
   normalizeStudentEmail,
@@ -297,7 +301,7 @@ export async function getDashboardMetrics(
       measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.fee_payments", "database_client_call", () => scopedDivisionId ? db.$queryRaw`
         SELECT COALESCE(SUM(fp.amount), 0)::float as total
         FROM fee_payments fp
-        INNER JOIN fee_invoices fi ON fp."feeInvoiceId" = fi.id
+        INNER JOIN fee_invoices fi ON fp."invoiceId" = fi.id
         WHERE fp."institutionId" = ${institutionId} AND fp.status = 'SUCCESS'
           AND (fi."divisionId"::text = ${scopedDivisionId} OR fi."studentId" IN (SELECT id FROM students WHERE "institutionId" = ${institutionId} AND "currentDivisionId"::text = ${scopedDivisionId}))
       ` : db.$queryRaw`
@@ -3911,7 +3915,7 @@ export async function getSecurityStaff(institutionId: string): Promise<SecurityS
     fullName: u.fullName,
     role: u.role as SecurityRole,
     isActive: u.isActive,
-    status: u.status,
+    status: u.status ?? "UNKNOWN",
     lastLoginAt: u.lastLoginAt ? u.lastLoginAt.toISOString() : null,
     createdAt: u.createdAt.toISOString(),
   }));
@@ -3968,7 +3972,7 @@ export async function updateSecurityStaffRole(
     fullName: updatedUser.fullName,
     role: updatedUser.role as SecurityRole,
     isActive: updatedUser.isActive,
-    status: updatedUser.status,
+    status: updatedUser.status ?? "UNKNOWN",
     lastLoginAt: updatedUser.lastLoginAt ? updatedUser.lastLoginAt.toISOString() : null,
     createdAt: updatedUser.createdAt.toISOString(),
   };
@@ -8118,14 +8122,27 @@ export async function vacateHostelBed(institutionId: string, id: string, adminUs
 
 export async function getTransportAllocations(institutionId: string, divisionId?: string) {
   try {
-    const list = await db.transportAllocation.findMany({
-      where: {
-        institutionId,
-        ...(divisionId ? { student: { currentDivisionId: divisionId } } : {}),
-      },
-      include: { student: { select: ALLOCATION_STUDENT_SELECT } },
-      orderBy: { routeNumber: "asc" },
-    });
+    const caps = await detectTransportSchemaCapabilities();
+    const list = caps.transportAllocationExtended
+      ? await db.transportAllocation.findMany({
+          where: {
+            institutionId,
+            ...(divisionId ? { student: { currentDivisionId: divisionId } } : {}),
+          },
+          include: { student: { select: ALLOCATION_STUDENT_SELECT } },
+          orderBy: { routeNumber: "asc" },
+        })
+      : await db.transportAllocation.findMany({
+          where: {
+            institutionId,
+            ...(divisionId ? { student: { currentDivisionId: divisionId } } : {}),
+          },
+          select: {
+            ...LEGACY_TRANSPORT_ALLOCATION_SELECT,
+            student: { select: ALLOCATION_STUDENT_SELECT },
+          },
+          orderBy: { routeNumber: "asc" },
+        });
     return list || [];
   } catch (err: any) {
     console.error("Transport allocations database query error:", err.message);
@@ -8188,6 +8205,7 @@ export async function createTransportAllocation(
         // 2. Prevent duplicate allocation for the same student
         const existingStudentAlloc = await tx.transportAllocation.findFirst({
           where: { institutionId, studentId: data.studentId },
+          select: { id: true, routeNumber: true },
         });
         if (existingStudentAlloc) {
           throw new Error(
@@ -8195,23 +8213,34 @@ export async function createTransportAllocation(
           );
         }
 
+        const caps = await detectTransportSchemaCapabilities(tx);
+        const createData = {
+          institutionId,
+          studentId: data.studentId,
+          routeId: catalogMatch?.routeId || null,
+          vehicleId: catalogMatch?.vehicleId || null,
+          stopId: matchedStop?.id || null,
+          routeName: data.routeName,
+          routeNumber: data.routeNumber,
+          vehicleNumber: data.vehicleNumber,
+          driverName: data.driverName,
+          driverContact: data.driverContact,
+          pickupPoint: data.pickupPoint,
+          pickupTime: data.pickupTime,
+          dropTime: data.dropTime,
+        };
+        if (caps.transportAllocationExtended) {
+          return await tx.transportAllocation.create({
+            data: createData,
+            include: { student: { select: ALLOCATION_STUDENT_SELECT } },
+          });
+        }
         return await tx.transportAllocation.create({
-          data: {
-            institutionId,
-            studentId: data.studentId,
-            routeId: catalogMatch?.routeId || null,
-            vehicleId: catalogMatch?.vehicleId || null,
-            stopId: matchedStop?.id || null,
-            routeName: data.routeName,
-            routeNumber: data.routeNumber,
-            vehicleNumber: data.vehicleNumber,
-            driverName: data.driverName,
-            driverContact: data.driverContact,
-            pickupPoint: data.pickupPoint,
-            pickupTime: data.pickupTime,
-            dropTime: data.dropTime,
+          data: createData,
+          select: {
+            ...LEGACY_TRANSPORT_ALLOCATION_SELECT,
+            student: { select: ALLOCATION_STUDENT_SELECT },
           },
-          include: { student: { select: ALLOCATION_STUDENT_SELECT } },
         });
       },
       { maxWait: 10000, timeout: 15000 }
@@ -10705,8 +10734,9 @@ export async function getNotifications(institutionId: string) {
       orderBy: { createdAt: "desc" },
       take: 100,
     });
-    if (list && list.length > 0) {
-      const notificationIds = list.map((n) => n.id);
+    const visibleList = await filterVisiblePlatformAnnouncements(list, institutionId);
+    if (visibleList.length > 0) {
+      const notificationIds = visibleList.map((n) => n.id);
       const [counts, ackCounts] = await Promise.all([
         db.notificationRecipient.groupBy({
           by: ["notificationId", "isRead"],
@@ -10731,7 +10761,7 @@ export async function getNotifications(institutionId: string) {
         if (c.isRead) entry.read += n;
         statsMap.set(c.notificationId, entry);
       }
-      return list.map((n) => {
+      return visibleList.map((n) => {
         const s = statsMap.get(n.id) || { total: 0, read: 0 };
         return {
           id: n.id,
@@ -12478,6 +12508,7 @@ export async function restoreGuardian(
 }
 
 export async function getCampusServicesOverview(institutionId: string) {
+  const caps = await detectTransportSchemaCapabilities();
   const [
     hostelAllocations,
     totalHostelAllocations,
@@ -12494,12 +12525,22 @@ export async function getCampusServicesOverview(institutionId: string) {
       take: 100,
     }),
     db.hostelAllocation.count({ where: { institutionId } }),
-    db.transportAllocation.findMany({
-      where: { institutionId },
-      include: { student: { select: { fullName: true, rollNumber: true } } },
-      orderBy: { routeNumber: "asc" },
-      take: 100,
-    }),
+    caps.transportAllocationExtended
+      ? db.transportAllocation.findMany({
+          where: { institutionId },
+          include: { student: { select: { fullName: true, rollNumber: true } } },
+          orderBy: { routeNumber: "asc" },
+          take: 100,
+        })
+      : db.transportAllocation.findMany({
+          where: { institutionId },
+          select: {
+            ...LEGACY_TRANSPORT_ALLOCATION_SELECT,
+            student: { select: { fullName: true, rollNumber: true } },
+          },
+          orderBy: { routeNumber: "asc" },
+          take: 100,
+        }),
     db.transportAllocation.count({ where: { institutionId } }),
     db.resourceBooking.findMany({
       where: { institutionId },
@@ -12530,8 +12571,8 @@ export async function getCampusServicesOverview(institutionId: string) {
     },
     bookings: {
       totalBookings: totalResourceBookings,
-      totalAllocations: transportAllocations.length,
-      allocations: transportAllocations,
+      totalAllocations: resourceBookings.length,
+      allocations: resourceBookings,
     },
     resourceBookings: {
       totalBookings: resourceBookings.length,

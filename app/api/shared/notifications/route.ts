@@ -1,11 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, UnauthorizedError, ForbiddenError } from "@/lib/auth/session";
 import { getUserNotifications, markNotificationAsRead } from "@/lib/services/notification.service";
+import db from "@/lib/db";
 
 function resolveNotificationAction(
   role: string,
   category?: string | null,
-  title?: string | null
+  title?: string | null,
+  institutionSlug?: string,
 ): { actionUrl: string | null; actionLabel: string | null } {
   const normRole = (role || "").toUpperCase();
   const normCategory = (category || "").toUpperCase();
@@ -13,6 +15,13 @@ function resolveNotificationAction(
 
   if (normCategory === "SYSTEM" && title === "New Subscription Plan Assigned") {
     return { actionUrl: "/admin/subscriptions", actionLabel: "Review subscription details" };
+  }
+
+  if (normCategory === "ANNOUNCEMENT") {
+    if (normRole === "STUDENT") return { actionUrl: "/dashboard", actionLabel: "View Announcement" };
+    if (normRole === "PARENT" || normRole === "GUARDIAN") return { actionUrl: "/parent/dashboard", actionLabel: "View Announcement" };
+    if (normRole === "TEACHER" && institutionSlug) return { actionUrl: `/campus/${encodeURIComponent(institutionSlug)}/teacher/communication`, actionLabel: "View Announcement" };
+    return { actionUrl: "/admin/communication", actionLabel: "View Announcement" };
   }
 
   if (normRole === "STUDENT") {
@@ -103,6 +112,9 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: true, data: [] });
     }
     const notifications = await getUserNotifications(session.userId, session.institutionId);
+    const institutionSlug = session.role === "TEACHER" && notifications.some((notification) => notification.notification?.category === "ANNOUNCEMENT")
+      ? (await db.institution.findUnique({ where: { id: session.institutionId }, select: { slug: true } }))?.slug ?? undefined
+      : undefined;
 
     return NextResponse.json({
       success: true,
@@ -110,7 +122,8 @@ export async function GET(req: NextRequest) {
         const action = resolveNotificationAction(
           session.role,
           n.notification?.category,
-          n.notification?.title
+          n.notification?.title,
+          institutionSlug,
         );
         return {
           id: n.id,

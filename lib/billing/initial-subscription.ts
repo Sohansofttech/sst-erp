@@ -73,6 +73,7 @@ export async function createInitialInstitutionSubscription(
       endsAt,
       renewsAt: endsAt,
     },
+    select: { id: true },
   });
   await tx.subscriptionEvent.create({
     data: {

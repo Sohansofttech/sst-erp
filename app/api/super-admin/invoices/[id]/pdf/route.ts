@@ -3,6 +3,10 @@ import { prisma } from "@/lib/super-admin/prisma";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import { buildBillingPdf } from "@/lib/super-admin/billing-pdf";
 import { z } from "zod";
+import {
+  getHistoricalInstitutionName,
+  hasInvoiceSnapshotColumn,
+} from "@/lib/billing/institution-snapshot";
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -20,23 +24,42 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   }
   const { id } = await params;
   if (!z.uuid().safeParse(id).success) return NextResponse.json({ error: "Invoice not found." }, { status: 404 });
+  const includeSnapshot = await hasInvoiceSnapshotColumn(prisma);
   const invoice = await prisma.invoice.findUnique({
     where: { id },
-    include: {
-      institution: true,
-      subscription: { include: { plan: { select: { name: true } } } },
+    select: {
+      id: true,
+      invoiceNumber: true,
+      description: true,
+      currency: true,
+      subtotal: true,
+      tax: true,
+      total: true,
+      status: true,
+      issuedAt: true,
+      dueAt: true,
+      institutionId: true,
+      ...(includeSnapshot ? { institutionSnapshot: true } : {}),
+      institution: {
+        select: { name: true, email: true, address: true, city: true, state: true, postalCode: true, country: true },
+      },
+      subscription: { select: { plan: { select: { name: true } } } },
     },
   });
   if (!invoice) return NextResponse.json({ error: "Invoice not found." }, { status: 404 });
+  const institutionName = getHistoricalInstitutionName(
+    invoice.institution,
+    "institutionSnapshot" in invoice ? invoice.institutionSnapshot : null,
+  );
 
   const money = (amount: unknown) => new Intl.NumberFormat("en-IN", {
     style: "currency", currency: invoice.currency, maximumFractionDigits: 2,
   }).format(Number(amount));
   const bytes = await buildBillingPdf("Invoice", invoice.invoiceNumber, [
     { label: "Invoice number", value: invoice.invoiceNumber },
-    { label: "Institution", value: invoice.institution.name },
-    { label: "Billing email", value: invoice.institution.email ?? "No billing email on file" },
-    { label: "Institution address", value: [invoice.institution.address, invoice.institution.city, invoice.institution.state, invoice.institution.postalCode, invoice.institution.country].filter(Boolean).join(", ") || "No address on file" },
+    { label: "Institution", value: institutionName },
+    { label: "Billing email", value: invoice.institution?.email ?? "No billing email on file" },
+    { label: "Institution address", value: [invoice.institution?.address, invoice.institution?.city, invoice.institution?.state, invoice.institution?.postalCode, invoice.institution?.country].filter(Boolean).join(", ") || "No address on file" },
     { label: "Issue date", value: invoice.issuedAt?.toLocaleDateString("en-IN") ?? "Not issued" },
     { label: "Due date", value: invoice.dueAt?.toLocaleDateString("en-IN") ?? "Not specified" },
     { label: "Plan", value: invoice.subscription?.plan.name ?? "Not linked" },

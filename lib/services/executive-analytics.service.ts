@@ -132,7 +132,7 @@ export async function getExecutiveAnalytics(params: {
       SELECT COUNT(*)::int as count
       FROM transport_vehicles
       WHERE "institutionId" = ${institutionId}
-        AND status = 'ACTIVE'
+        AND UPPER(COALESCE("status", 'ACTIVE')) = 'ACTIVE'
         AND (
           ("insuranceExpiry" IS NOT NULL AND "insuranceExpiry" <= NOW() + INTERVAL '30 days')
           OR ("permitExpiry" IS NOT NULL AND "permitExpiry" <= NOW() + INTERVAL '30 days')

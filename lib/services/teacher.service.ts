@@ -95,7 +95,8 @@ import {
 import { getSession } from "@/lib/auth/session"
 import type { TeacherRole } from "@/lib/auth/roles"
 import { calculateAttendance, RawAttendanceRecord } from "@/lib/services/attendance-calculator"
-import { notifyStudentAndParents, sendNotification } from "@/lib/services/notification.service"
+import { loadInstitutionCalendarExclusions } from "@/lib/services/attendance-calendar-context"
+import { filterVisiblePlatformAnnouncements, notifyStudentAndParents, sendNotification } from "@/lib/services/notification.service"
 import { recordAudit } from "@/lib/services/audit.service"
 import {
   compileSectionResultData,
@@ -9661,6 +9662,7 @@ export async function getNotifications(): Promise<NotificationItem[]> {
         isRead: true,
         notification: {
           select: {
+            id: true,
             institutionId: true,
             title: true,
             message: true,
@@ -9678,7 +9680,15 @@ export async function getNotifications(): Promise<NotificationItem[]> {
     console.warn("[getNotifications] DB query error:", err)
   }
 
-  const liveNotifs: NotificationItem[] = dbRecipients.map((rec: any) => {
+  const visibleRecipients = await filterVisiblePlatformAnnouncements(
+    dbRecipients.map((rec: any) => rec.notification ?? rec.notifications).filter(Boolean),
+    activeTenantId,
+  )
+  const visibleIds = new Set(visibleRecipients.map((notification) => notification.id))
+  const liveNotifs: NotificationItem[] = dbRecipients.filter((rec: any) => {
+    const notif = rec.notification ?? rec.notifications
+    return notif && visibleIds.has(notif.id)
+  }).map((rec: any) => {
     const notif = rec.notification ?? rec.notifications
     return {
       id: rec.id,
@@ -9749,6 +9759,8 @@ export async function getAnnouncements(): Promise<Announcement[]> {
     console.warn("[getAnnouncements] DB query error:", err)
     throw new Error("Failed to load announcements from database.")
   }
+
+  dbAnnouncements = await filterVisiblePlatformAnnouncements(dbAnnouncements, activeTenantId)
 
   const liveAnn: Announcement[] = dbAnnouncements.map((n: any) => ({
     id: n.id,
@@ -10393,6 +10405,10 @@ export async function getTimetablePageData(slug?: string, selectedDay?: Timetabl
       isHod ? getDepartmentTimetableAndAttendance(selectedDay).catch(() => null) : Promise.resolve(null),
       getScopedCurrentAcademicYear(resolved.institutionId).catch(() => null),
     ])
+    const calendarConfig = await loadInstitutionCalendarExclusions(
+      resolved.institutionId,
+      currentAY?.id
+    ).catch(() => ({ holidayDates: [], weekendDays: [], workingDays: [], holidayTitlesByDate: {} }))
     let periods: Array<{ periodNumber: number; name: string; startTime: string; endTime: string; isBreak: boolean; type: string }> = []
     if (isUuid(resolved.institutionId) && currentAY?.id && isUuid(currentAY.id)) {
       try {
@@ -10405,7 +10421,7 @@ export async function getTimetablePageData(slug?: string, selectedDay?: Timetabl
         console.warn("[getTimetablePageData] Period configuration is unavailable; showing stored teacher slots only:", error)
       }
     }
-    return { slots, subjectAllocs, deptSchedules: deptRes?.schedules ?? [], periods }
+    return { slots, subjectAllocs, deptSchedules: deptRes?.schedules ?? [], periods, calendarConfig }
   })
 }
 

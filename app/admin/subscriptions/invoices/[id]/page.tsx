@@ -5,6 +5,10 @@ import { requireRole, UnauthorizedError, ForbiddenError } from "@/lib/auth/sessi
 import db from "@/lib/db";
 import { PrintInvoiceButton } from "@/components/admin/PrintInvoiceButton";
 import styles from "./invoice.module.css";
+import {
+  getHistoricalInstitutionName,
+  hasInvoiceSnapshotColumn,
+} from "@/lib/billing/institution-snapshot";
 
 export const instant = false;
 
@@ -22,16 +26,45 @@ export default async function InstitutionInvoicePage({
     throw error;
   }
   const { id } = await params;
+  const includeSnapshot = await hasInvoiceSnapshotColumn(db);
   const invoice = await db.invoice.findFirst({
     where: { id, institutionId: session.institutionId },
-    include: {
+    select: {
+      id: true,
+      invoiceNumber: true,
+      description: true,
+      currency: true,
+      subtotal: true,
+      tax: true,
+      total: true,
+      status: true,
+      issuedAt: true,
+      dueAt: true,
+      paidAt: true,
+      ...(includeSnapshot ? { institutionSnapshot: true } : {}),
       institution: {
         select: { name: true, email: true, address: true, city: true, state: true, postalCode: true, country: true },
       },
-      payments: { orderBy: { createdAt: "desc" } },
+      payments: {
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          status: true,
+          amount: true,
+          currency: true,
+          provider: true,
+          providerReference: true,
+          paidAt: true,
+          createdAt: true,
+        },
+      },
     },
   });
   if (!invoice) notFound();
+  const institutionName = getHistoricalInstitutionName(
+    invoice.institution,
+    "institutionSnapshot" in invoice ? invoice.institutionSnapshot : null,
+  );
 
   const money = (amount: unknown) =>
     new Intl.NumberFormat("en-IN", {
@@ -57,11 +90,11 @@ export default async function InstitutionInvoicePage({
 
         <section className="grid gap-5 py-6 sm:grid-cols-2">
           <div><p className="text-xs text-slate-500">Invoice number</p><p className="font-semibold text-slate-900">{invoice.invoiceNumber}</p></div>
-          <div><p className="text-xs text-slate-500">Institution</p><p className="font-semibold text-slate-900">{invoice.institution.name}</p></div>
+          <div><p className="text-xs text-slate-500">Institution</p><p className="font-semibold text-slate-900">{institutionName}</p></div>
           <div><p className="text-xs text-slate-500">Issued</p><p className="font-semibold text-slate-900">{invoice.issuedAt?.toLocaleDateString("en-IN") ?? "Not issued"}</p></div>
           <div><p className="text-xs text-slate-500">Paid</p><p className="font-semibold text-slate-900">{invoice.paidAt?.toLocaleDateString("en-IN") ?? "Unpaid"}</p></div>
-          <div><p className="text-xs text-slate-500">Bill to</p><p className="font-semibold text-slate-900">{invoice.institution.email ?? "No billing email on file"}</p></div>
-          <div><p className="text-xs text-slate-500">Address</p><p className="font-semibold text-slate-900">{[invoice.institution.address, invoice.institution.city, invoice.institution.state, invoice.institution.postalCode, invoice.institution.country].filter(Boolean).join(", ") || "No address on file"}</p></div>
+          <div><p className="text-xs text-slate-500">Bill to</p><p className="font-semibold text-slate-900">{invoice.institution?.email ?? "No billing email on file"}</p></div>
+          <div><p className="text-xs text-slate-500">Address</p><p className="font-semibold text-slate-900">{[invoice.institution?.address, invoice.institution?.city, invoice.institution?.state, invoice.institution?.postalCode, invoice.institution?.country].filter(Boolean).join(", ") || "No address on file"}</p></div>
         </section>
 
         <table className="w-full border-collapse text-left text-sm">

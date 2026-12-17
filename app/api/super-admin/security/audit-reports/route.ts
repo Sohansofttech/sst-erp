@@ -2,6 +2,7 @@ import { connection, NextRequest, NextResponse } from "next/server";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import {
   formatSecurityAuditCsv,
+  isMonitoredInstitutionId,
   listSecurityAuditLogs,
 } from "@/lib/security/security-centre.service";
 import { resolveDashboardDateRange } from "@/lib/super-admin/date-range";
@@ -14,6 +15,9 @@ export async function GET(req: NextRequest) {
 
     const { searchParams } = new URL(req.url);
     const institutionId = searchParams.get("institutionId")?.trim() || null;
+    if (institutionId && !(await isMonitoredInstitutionId(institutionId))) {
+      return NextResponse.json({ success: false, error: "Select an active institution from the registry." }, { status: 400, headers: PRIVATE_NO_STORE_HEADERS });
+    }
     const categoryRaw = (searchParams.get("category") ?? "SECURITY").toUpperCase();
     const category = categoryRaw === "ALL" ? "ALL" : "SECURITY";
     const search = (searchParams.get("search") ?? "").trim();

@@ -143,12 +143,26 @@ export async function getDivisionSubscriptionEntitlements(
         OR: [{ endsAt: null }, { endsAt: { gt: now } }],
       },
       orderBy: { startsAt: "desc" },
-      include: {
+      select: {
+        id: true,
+        status: true,
+        startsAt: true,
+        endsAt: true,
         plan: {
-          include: {
+          select: {
+            id: true,
+            code: true,
+            name: true,
+            isActive: true,
             features: {
-              include: {
-                feature: true,
+              select: {
+                enabled: true,
+                limitValue: true,
+                feature: {
+                  select: {
+                    code: true,
+                  },
+                },
               },
             },
           },

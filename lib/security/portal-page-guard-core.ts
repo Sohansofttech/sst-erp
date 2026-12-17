@@ -20,7 +20,7 @@ export interface PortalGuardUserRecord {
   role: string | null;
   institutionId: string | null;
   isActive: boolean;
-  status: string;
+  status: string | null;
   passwordHash: string | null;
   avatarUrl?: string | null;
 }

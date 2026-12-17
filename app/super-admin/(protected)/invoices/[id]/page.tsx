@@ -7,6 +7,10 @@ import { connection } from "next/server";
 import { randomUUID } from "node:crypto";
 import { scheduleSuperAdminPageTiming, startSuperAdminTimer } from "@/lib/super-admin/performance";
 import { z } from "zod";
+import {
+  getHistoricalInstitutionName,
+  hasInvoiceSnapshotColumn,
+} from "@/lib/billing/institution-snapshot";
 
 export const instant = false;
 
@@ -16,15 +20,46 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
   await requireSuperAdmin();
   const { id } = await params;
   if (!z.uuid().safeParse(id).success) notFound();
+  const includeSnapshot = await hasInvoiceSnapshotColumn(prisma);
   const invoice = await prisma.invoice.findUnique({
     where: { id },
-    include: {
-      institution: true,
-      subscription: { include: { plan: { select: { name: true } } } },
-      payments: { orderBy: { createdAt: "desc" } },
+    select: {
+      id: true,
+      invoiceNumber: true,
+      description: true,
+      currency: true,
+      subtotal: true,
+      tax: true,
+      total: true,
+      status: true,
+      issuedAt: true,
+      dueAt: true,
+      paidAt: true,
+      ...(includeSnapshot ? { institutionSnapshot: true } : {}),
+      institution: {
+        select: { name: true, email: true, address: true, city: true, state: true, postalCode: true, country: true },
+      },
+      subscription: { select: { plan: { select: { name: true } } } },
+      payments: {
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          status: true,
+          amount: true,
+          currency: true,
+          provider: true,
+          providerReference: true,
+          paidAt: true,
+          createdAt: true,
+        },
+      },
     },
   });
   if (!invoice) notFound();
+  const institutionName = getHistoricalInstitutionName(
+    invoice.institution,
+    "institutionSnapshot" in invoice ? invoice.institutionSnapshot : null,
+  );
   const money = (amount: unknown, currency = invoice.currency) => new Intl.NumberFormat("en-IN", {
     style: "currency", currency, maximumFractionDigits: 2,
   }).format(Number(amount));
@@ -41,12 +76,12 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
       <header><div><div className="sa-login-kicker">SST-ERP PLATFORM</div><h1>Invoice</h1></div><span className={`sa-status-badge sa-status-${invoice.status.toLowerCase()}`}>{invoice.status}</span></header>
       <section className="sa-invoice-grid">
         <div><span>Invoice number</span><strong>{invoice.invoiceNumber}</strong></div>
-        <div><span>Institution</span><strong>{invoice.institution.name}</strong></div>
+        <div><span>Institution</span><strong>{institutionName}</strong></div>
         <div><span>Billing date</span><strong>{invoice.issuedAt?.toLocaleDateString("en-IN") ?? "Not issued"}</strong></div>
         <div><span>Due date</span><strong>{invoice.dueAt?.toLocaleDateString("en-IN") ?? "Not specified"}</strong></div>
         <div><span>Plan</span><strong>{invoice.subscription?.plan.name ?? "Not linked"}</strong></div>
-        <div><span>Bill to</span><strong>{invoice.institution.email ?? "No billing email on file"}</strong></div>
-        <div className="sa-invoice-address"><span>Institution address</span><strong>{[invoice.institution.address, invoice.institution.city, invoice.institution.state, invoice.institution.postalCode, invoice.institution.country].filter(Boolean).join(", ") || "No address on file"}</strong></div>
+        <div><span>Bill to</span><strong>{invoice.institution?.email ?? "No billing email on file"}</strong></div>
+        <div className="sa-invoice-address"><span>Institution address</span><strong>{[invoice.institution?.address, invoice.institution?.city, invoice.institution?.state, invoice.institution?.postalCode, invoice.institution?.country].filter(Boolean).join(", ") || "No address on file"}</strong></div>
       </section>
       <table className="sa-table sa-invoice-table"><thead><tr><th>Description</th><th>Subtotal</th><th>Tax</th><th>Total</th></tr></thead><tbody><tr><td>{invoice.description || "Platform subscription charges"}</td><td>{money(invoice.subtotal)}</td><td>{money(invoice.tax)}</td><td><strong>{money(invoice.total)}</strong></td></tr></tbody></table>
       <h2>Payment history</h2>

@@ -8,6 +8,7 @@ import { scheduleSuperAdminPageTiming, startSuperAdminTimer } from "@/lib/super-
 import { PrintButton } from "@/components/super-admin/print-button";
 import { isSuccessfulPayment } from "@/lib/subscriptions/billing-documents";
 import { z } from "zod";
+import { getHistoricalInstitutionName } from "@/lib/billing/institution-snapshot";
 
 export const instant = false;
 
@@ -22,6 +23,7 @@ export default async function ReceiptPage({ params }: { params: Promise<{ id: st
     include: { invoice: { include: { institution: true } } },
   });
   if (!payment || !isSuccessfulPayment(payment.status)) notFound();
+  const institutionName = getHistoricalInstitutionName(payment.invoice.institution, payment.invoice.institutionSnapshot);
   const money = (amount: unknown) => new Intl.NumberFormat("en-IN", {
     style: "currency", currency: payment.currency, maximumFractionDigits: 2,
   }).format(Number(amount));
@@ -37,7 +39,7 @@ export default async function ReceiptPage({ params }: { params: Promise<{ id: st
     <article className="sa-invoice-document sa-billing-document">
       <header><div><div className="sa-login-kicker">SST-ERP PLATFORM</div><h1>Payment receipt</h1><p>Verified payment record</p></div><span className="sa-status-badge sa-status-succeeded">{payment.status}</span></header>
       <section className="sa-invoice-grid">
-        <div><span>Institution</span><strong>{payment.invoice.institution.name}</strong></div>
+        <div><span>Institution</span><strong>{institutionName}</strong></div>
         <div><span>Invoice reference</span><strong>{payment.invoice.invoiceNumber}</strong></div>
         <div><span>Amount paid</span><strong>{money(payment.amount)}</strong></div>
         <div><span>Payment date</span><strong>{payment.paidAt?.toLocaleString("en-IN") ?? "Not recorded"}</strong></div>

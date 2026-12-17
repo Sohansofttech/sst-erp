@@ -12,6 +12,7 @@ import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { isInternalDatabaseError } from "@/lib/api/response";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import { parseTimeToMinutes, timeRangesOverlap } from "@/lib/academics/timetable-conflicts";
+import { loadInstitutionCalendarExclusions } from "@/lib/services/attendance-calendar-context";
 
 const toMinutes = (time: unknown) => (typeof time === "string" ? parseTimeToMinutes(time) : null);
 
@@ -264,7 +265,7 @@ export async function GET(req: NextRequest) {
       where.dayOfWeek = dayOfWeek.toUpperCase() as any;
     }
 
-    const [slots, total] = await Promise.all([
+    const [slots, total, calendarConfig] = await Promise.all([
       db.timetableSlot.findMany({
         where,
         include: {
@@ -288,12 +289,14 @@ export async function GET(req: NextRequest) {
         take: limit,
       }),
       db.timetableSlot.count({ where }),
+      loadInstitutionCalendarExclusions(institutionId, academicYearId, divisionId),
     ]);
 
     return NextResponse.json({
       success: true,
       institutionId,
       data: slots,
+      calendarConfig,
       pagination: {
         page,
         limit,

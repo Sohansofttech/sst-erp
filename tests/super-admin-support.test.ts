@@ -1,7 +1,20 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { test } from "node:test";
 import { getSupportDashboard, supportKpiHref, ticketCategory } from "../lib/super-admin/support";
 import { serializeTicketDescription } from "../lib/services/support-ticket.service";
+
+test("Support Management KPIs use a responsive five-card grid and keep table scrolling", () => {
+  const css = readFileSync(resolve(process.cwd(), "app/super-admin/super-admin.css"), "utf8");
+  const page = readFileSync(resolve(process.cwd(), "app/super-admin/(protected)/support/page.tsx"), "utf8");
+  assert.match(page, /className="sa-stats sa-support-kpi-grid"/);
+  assert.match(css, /\.sa-support-kpi-grid \{ grid-template-columns:repeat\(5,minmax\(0,1fr\)\); gap:18px/);
+  assert.match(css, /@media\(max-width:1200px\) \{ \.sa-support-kpi-grid \{ grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
+  assert.match(css, /@media\(max-width:760px\) \{ \.sa-support-kpi-grid \{ grid-template-columns:repeat\(2,minmax\(0,1fr\)/);
+  assert.match(css, /@media\(max-width:420px\) \{ \.sa-support-kpi-grid \{ grid-template-columns:minmax\(0,1fr\)/);
+  assert.match(css, /\.sa-table-wrap \{ width:100%; overflow-x:auto; \}/);
+});
 
 test("support dashboard filters categories before pagination and keeps global counts", async () => {
   const previousClients = globalThis.rolePrismaClients;

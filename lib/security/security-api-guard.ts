@@ -19,7 +19,7 @@ export interface SecurityApiGuardDeps {
     id: string;
     email: string | null;
     isActive: boolean;
-    status: string;
+    status: string | null;
     passwordHash: string | null;
     institutionId: string | null;
     role: string | null;

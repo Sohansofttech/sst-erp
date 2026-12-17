@@ -407,17 +407,21 @@ export async function POST(req: NextRequest) {
     await recordSuccessfulLogin({ identifier: email });
 
     // Normalize and verify role from trusted database record
-    const userRole = (user.role || (user.platformRole === "SUPER_ADMIN" ? "SUPER_ADMIN" : "")).toUpperCase();
+    const requestedRole =
+      typeof requestedPortalRole === "string"
+        ? requestedPortalRole.trim().toUpperCase()
+        : verifiedOtpProof?.role || verifiedGoogleProof?.role;
+    const userRole = (
+      requestedRole === "SUPER_ADMIN" && user.platformRole === "SUPER_ADMIN"
+        ? "SUPER_ADMIN"
+        : user.role || (user.platformRole === "SUPER_ADMIN" ? "SUPER_ADMIN" : "")
+    ).toUpperCase();
     if (
       requestedPortalRole !== undefined &&
       !isKnownPortalRole(requestedPortalRole)
     ) {
       return NextResponse.json({ success: false, error: "Select a valid portal." }, { status: 400 });
     }
-    const requestedRole =
-      typeof requestedPortalRole === "string"
-        ? requestedPortalRole.trim().toUpperCase()
-        : verifiedOtpProof?.role || verifiedGoogleProof?.role;
     if (requestedRole && !portalRoleAllows(requestedRole, userRole)) {
       return NextResponse.json(
         { success: false, error: "This account does not have access to the selected portal." },

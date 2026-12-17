@@ -7,19 +7,15 @@ import { parseUserAgentDevice, listActiveSecuritySessions } from "@/lib/security
 import { getSecurityPasswordPolicy } from "@/lib/security/password-policy";
 import { buildTimelineBuckets, resolveDashboardDateRange } from "@/lib/super-admin/date-range";
 import { measureSecurityTiming } from "@/lib/security/security-timing";
+import { AUTH_LOGIN_ACTIONS } from "@/lib/security/auth-event-classification";
 
-export const AUTH_LOGIN_ACTIONS = [
-  "AUTH_LOGIN_SUCCESS",
-  "AUTH_LOGIN_FAILED",
-  "AUTH_LOGIN_LOCKED",
-  "SUPER_ADMIN_LOGIN",
-  "MFA_LOGIN_SUCCESS",
-  "MFA_LOGIN_FAILED",
-  "MFA_BACKUP_CODE_USED",
-] as const;
+export { AUTH_LOGIN_ACTIONS } from "@/lib/security/auth-event-classification";
 
 export const SECURITY_AUDIT_ACTIONS = [
   ...AUTH_LOGIN_ACTIONS,
+  // A rate-limit response is not a credential attempt and must not inflate
+  // failed-login metrics, but it remains available in the audit report.
+  "AUTH_LOGIN_LOCKED",
   "MFA_SETUP_INITIATED",
   "MFA_ENROLLED",
   "MFA_BACKUP_CODES_REGENERATED",
@@ -168,13 +164,50 @@ function buildInstitutionScopedAuditWhere(institutionId?: string | null): Prisma
   };
 }
 
+async function listActiveLoginLockouts(institutionId: string | null, now: Date) {
+  const lockouts = await measureSecurityTiming("security.activeLoginLockouts.findMany", () => superAdminDb.loginRateLimit.findMany({
+    where: {
+      lockedUntil: { gt: now },
+      OR: [{ key: { startsWith: "user:" } }, { key: { startsWith: "ip:" } }],
+    },
+    orderBy: { updatedAt: "desc" },
+    select: { key: true, lockedUntil: true, failureCount: true, updatedAt: true },
+  }));
+
+  // IP limits are platform-wide by design. Account lockouts can be scoped to
+  // an institution through the exact account email and its existing identity
+  // or active platform membership.
+  if (!institutionId) return lockouts;
+  const accountLocks = lockouts.filter((lock) => lock.key.startsWith("user:"));
+  const emails = Array.from(new Set(accountLocks.map((lock) => lock.key.slice("user:".length)).filter(Boolean)));
+  if (!emails.length) return [];
+
+  const [applicationUsers, platformUsers] = await Promise.all([
+    db.user.findMany({ where: { email: { in: emails, mode: "insensitive" }, institutionId }, select: { email: true } }),
+    superAdminDb.platformUser.findMany({
+      where: { email: { in: emails, mode: "insensitive" }, memberships: { some: { institutionId, status: "ACTIVE" } } },
+      select: { email: true },
+    }),
+  ]);
+  const institutionEmails = new Set([...applicationUsers, ...platformUsers].map((user) => user.email.toLowerCase()));
+  return accountLocks.filter((lock) => institutionEmails.has(lock.key.slice("user:".length).toLowerCase()));
+}
+
 export async function listMonitoredInstitutions(): Promise<Array<{ id: string; name: string; code: string | null; status: string }>> {
   return measureSecurityTiming("monitoredInstitutions.findMany", () => superAdminDb.platformInstitution.findMany({
-    where: { archivedAt: null },
+    where: { archivedAt: null, status: { not: "ARCHIVED" } },
     orderBy: { name: "asc" },
     select: { id: true, name: true, code: true, status: true },
-    take: 500,
   }));
+}
+
+export async function isMonitoredInstitutionId(institutionId: string): Promise<boolean> {
+  if (!isUuid(institutionId)) return false;
+  const record = await superAdminDb.platformInstitution.findFirst({
+    where: { id: institutionId, archivedAt: null, status: { not: "ARCHIVED" } },
+    select: { id: true },
+  });
+  return Boolean(record);
 }
 
 export async function listLoginHistory(params: {
@@ -290,7 +323,6 @@ export async function listSuspiciousAlerts(params: {
         ],
       },
       orderBy: { createdAt: "desc" },
-      take: 400,
       select: {
         action: true,
         createdAt: true,
@@ -303,14 +335,7 @@ export async function listSuspiciousAlerts(params: {
         institution: { select: { name: true } },
       },
     })),
-    measureSecurityTiming("alerts.lockouts.findMany", () => superAdminDb.loginRateLimit.findMany({
-      where: {
-        OR: [{ lockedUntil: { gt: now } }, { failureCount: { gte: 3 } }],
-      },
-      orderBy: { updatedAt: "desc" },
-      take: 100,
-      select: { key: true, lockedUntil: true, failureCount: true, updatedAt: true },
-    })),
+    listActiveLoginLockouts(institutionId, now),
     params.activeSessions ?? listActiveSecuritySessions({ institutionId, page: 1, pageSize: 100 }),
     measureSecurityTiming("alerts.acknowledgements.findUnique", () =>
       superAdminDb.platformSetting.findUnique({ where: { key: ACKNOWLEDGED_ALERTS_KEY }, select: { value: true } }).catch(() => null)
@@ -430,8 +455,8 @@ export async function listSuspiciousAlerts(params: {
         id,
         severity: "LOW",
         type: "NEW_DEVICE_LOGIN",
-        title: "New device sign-in observed",
-        description: `Account ${email} signed in from ${latest.device} (${devices.size} distinct devices in period).`,
+        title: "Different browser or OS sign-in observed",
+        description: `Account ${email} signed in from ${latest.device}. ${devices.size} browser or operating-system combinations were observed in the selected period; this is not a device fingerprint.`,
         account: email,
         institutionId: latest.instId,
         institutionName: latest.instName,
@@ -482,8 +507,9 @@ export async function listSuspiciousAlerts(params: {
     }
   }
 
-  // 4. Active rate-limit lockouts (when viewing platform-wide or matching user institution)
-  if (!institutionId) {
+  // 4. Active account lockouts for the selected institution, or account and
+  // IP lockouts for the platform-wide view.
+  {
     for (const lock of lockouts) {
       if (lock.lockedUntil && lock.lockedUntil > now) {
         const account = lock.key.replace(/^(?:[^:]+:)?(?:user:|ip:)/, "");
@@ -496,8 +522,8 @@ export async function listSuspiciousAlerts(params: {
           title: lock.key.includes("ip:") ? "IP address rate-limited" : "Account temporarily locked",
           description: `${account} reached ${lock.failureCount} failures and is locked until ${lock.lockedUntil.toLocaleString("en-IN")}.`,
           account,
-          institutionId: null,
-          institutionName: "Platform-wide",
+          institutionId,
+          institutionName: institutionId ? null : "Platform-wide",
           ipAddress: lock.key.includes("ip:") ? account : null,
           detectedAt: lock.updatedAt.toISOString(),
           eventCount: lock.failureCount,
@@ -685,6 +711,9 @@ export async function getSecurityOverview(params: {
   const instFilter = buildInstitutionScopedAuditWhere(institutionId);
   const now = new Date();
   const activeSessionsPromise = listActiveSecuritySessions({ institutionId, page: 1, pageSize: 100 });
+  const mfaUserWhere: Prisma.PlatformUserWhereInput = institutionId
+    ? { memberships: { some: { institutionId, status: "ACTIVE" } } }
+    : { platformRole: "SUPER_ADMIN", status: "ACTIVE" };
 
   const [
     institutions,
@@ -693,6 +722,8 @@ export async function getSecurityOverview(params: {
     alerts,
     activeLockoutsCount,
     mfaEnrolledCount,
+    mfaPendingCount,
+    mfaAdminCount,
     recentAuthForTrend,
   ] = await Promise.all([
     listMonitoredInstitutions(),
@@ -711,8 +742,14 @@ export async function getSecurityOverview(params: {
     activeSessionsPromise.then((activeSessions) =>
       listSuspiciousAlerts({ institutionId, from, until, activeSessions })
     ),
-    measureSecurityTiming("overview.activeLockouts.count", () => superAdminDb.loginRateLimit.count({ where: { lockedUntil: { gt: now } } })),
-    measureSecurityTiming("overview.enrolledMfa.count", () => superAdminDb.platformAdminMfa.count({ where: { isEnrolled: true } })),
+    listActiveLoginLockouts(institutionId, now).then((rows) => rows.length),
+    measureSecurityTiming("overview.enrolledMfa.count", () => superAdminDb.platformAdminMfa.count({
+      where: { isEnrolled: true, enrolledAt: { not: null }, user: mfaUserWhere },
+    })),
+    measureSecurityTiming("overview.pendingMfa.count", () => superAdminDb.platformAdminMfa.count({
+      where: { isEnrolled: false, user: mfaUserWhere },
+    })),
+    measureSecurityTiming("overview.mfaAdmins.count", () => superAdminDb.platformUser.count({ where: mfaUserWhere })),
     measureSecurityTiming("overview.trendAudit.findMany", () => superAdminDb.platformAuditLog.findMany({
       where: {
         AND: [
@@ -722,7 +759,6 @@ export async function getSecurityOverview(params: {
         ],
       },
       select: { createdAt: true, result: true },
-      take: 2000,
     })),
   ]);
 
@@ -756,6 +792,8 @@ export async function getSecurityOverview(params: {
       suspiciousAlerts: alerts.filter((a) => !a.acknowledged).length,
       activeLockouts: activeLockoutsCount,
       mfaEnrolledAdmins: mfaEnrolledCount,
+      mfaPendingAdmins: mfaPendingCount,
+      mfaNotEnrolledAdmins: Math.max(0, mfaAdminCount - mfaEnrolledCount - mfaPendingCount),
     },
     trend,
     alertsCountTotal: alerts.length,

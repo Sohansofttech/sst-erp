@@ -5,6 +5,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { supportPriorityLabel } from "@/lib/support-priority";
 import {
   Table,
   TableHeader,
@@ -371,13 +372,13 @@ export default function InstitutionSupportPage() {
   const getPriorityBadge = (priority: string) => {
     switch (priority) {
       case "URGENT":
-        return <Badge className="bg-red-600 text-white font-bold">URGENT</Badge>;
+        return <Badge className="bg-red-600 text-white font-bold">{supportPriorityLabel(priority)}</Badge>;
       case "HIGH":
-        return <Badge className="bg-amber-600 text-white font-semibold">HIGH</Badge>;
+        return <Badge className="bg-amber-600 text-white font-semibold">{supportPriorityLabel(priority)}</Badge>;
       case "NORMAL":
-        return <Badge className="bg-blue-600 text-white font-medium">NORMAL</Badge>;
+        return <Badge className="bg-blue-600 text-white font-medium">{supportPriorityLabel(priority)}</Badge>;
       default:
-        return <Badge className="bg-slate-500 text-white font-normal">LOW</Badge>;
+        return <Badge className="bg-slate-500 text-white font-normal">{supportPriorityLabel(priority)}</Badge>;
     }
   };
 
@@ -750,9 +751,9 @@ export default function InstitutionSupportPage() {
                 className="w-full text-xs border border-slate-200 rounded-md p-2 bg-white text-slate-800 font-semibold"
               >
                 <option value="LOW">Low (Informational / Query)</option>
-                <option value="NORMAL">Normal (Standard operational request)</option>
+                <option value="NORMAL">Medium (Standard operational request)</option>
                 <option value="HIGH">High (Impacting daily staff/student operations)</option>
-                <option value="URGENT">Critical / Urgent (Blocker / Data discrepancy)</option>
+                <option value="URGENT">Critical (Blocker / Data discrepancy)</option>
               </select>
             </div>
           </div>

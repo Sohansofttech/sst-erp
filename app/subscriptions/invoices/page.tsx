@@ -22,7 +22,7 @@ export default async function SubscriptionInvoicesPage({ searchParams }: { searc
       <div className="sc-table-wrap"><table className="sc-table sc-invoice-register">
         <thead><tr><th>Invoice</th><th>Institution</th><th>Plan</th><th>Amount</th><th>Issued</th><th>Due</th><th>Status</th><th>Payments</th><th>Documents</th></tr></thead>
         <tbody>{register.invoices.map((invoice) => <tr key={invoice.id}>
-          <td>{invoice.invoiceNumber}</td><td>{invoice.institution.name}</td><td>{invoice.subscription?.plan.name ?? "Not linked"}</td>
+          <td>{invoice.invoiceNumber}</td><td>{invoice.institutionName}</td><td>{invoice.subscription?.plan.name ?? "Not linked"}</td>
           <td>{invoice.currency} {invoice.total.toFixed(2)}</td><td>{invoice.issuedAt?.slice(0, 10) ?? "—"}</td><td>{invoice.dueAt?.slice(0, 10) ?? "—"}</td><td>{invoice.status}</td>
           <td>{invoice.payments.length ? <>
             {invoice.payments.map((payment) => <div className="sc-invoice-payment" key={payment.id}>

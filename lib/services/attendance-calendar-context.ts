@@ -10,28 +10,57 @@ const ALL_DAYS = [
   "SATURDAY",
 ] as const;
 
+export interface InstitutionCalendarExclusions {
+  holidayDates: string[];
+  weekendDays: string[];
+  workingDays: string[];
+  holidayTitlesByDate: Record<string, string>;
+}
+
 export async function loadInstitutionCalendarExclusions(
   institutionId: string,
-  academicYearId?: string
-): Promise<{ holidayDates: string[]; weekendDays: string[] }> {
+  academicYearId?: string,
+  divisionId?: string | null
+): Promise<InstitutionCalendarExclusions> {
   try {
-    const [holidays, policy] = await Promise.all([
-      db.academicHoliday.findMany({
-        where: {
-          institutionId,
-          ...(academicYearId ? { academicYearId } : {}),
-        },
-        select: { date: true, endDate: true },
-        take: 366,
-      }),
-      db.schoolPolicy.findFirst({
-        where: { institutionId },
-        orderBy: [{ divisionId: "asc" }],
-        select: { workingDaysJson: true },
-      }),
+    const isUuid =
+      typeof academicYearId === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(academicYearId);
+    const hasDivUuid =
+      typeof divisionId === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(divisionId);
+
+    const [holidays, policies] = await Promise.all([
+      typeof (db as any).academicHoliday?.findMany === "function"
+        ? db.academicHoliday
+            .findMany({
+              where: {
+                institutionId,
+                ...(isUuid ? { academicYearId } : {}),
+                ...(hasDivUuid ? { OR: [{ divisionId }, { divisionId: null }] } : {}),
+              },
+              select: { title: true, date: true, endDate: true },
+              take: 366,
+            })
+            .catch(() => [])
+        : Promise.resolve([]),
+      typeof (db as any).schoolPolicy?.findMany === "function"
+        ? db.schoolPolicy
+            .findMany({
+              where: {
+                institutionId,
+                ...(hasDivUuid ? { OR: [{ divisionId }, { divisionId: null }] } : {}),
+              },
+              orderBy: [{ divisionId: "asc" }],
+              select: { divisionId: true, workingDaysJson: true },
+              take: 5,
+            })
+            .catch(() => [])
+        : Promise.resolve([]),
     ]);
 
     const holidayDates: string[] = [];
+    const holidayTitlesByDate: Record<string, string> = {};
     for (const h of holidays) {
       const start = new Date(h.date);
       const end = h.endDate ? new Date(h.endDate) : start;
@@ -40,30 +69,45 @@ export async function loadInstitutionCalendarExclusions(
       const maxSpanDays = 60;
       let count = 0;
       for (let t = startMs; t <= endMs && count < maxSpanDays; t += 86400000) {
-        holidayDates.push(new Date(t).toISOString().slice(0, 10));
+        const key = new Date(t).toISOString().slice(0, 10);
+        holidayDates.push(key);
+        if (h.title && !holidayTitlesByDate[key]) {
+          holidayTitlesByDate[key] = h.title;
+        }
         count += 1;
       }
     }
 
+    const policy =
+      (hasDivUuid ? policies.find((p) => p.divisionId === divisionId) : null) ||
+      policies.find((p) => p.divisionId === null) ||
+      policies[0] ||
+      null;
+
     let weekendDays: string[] = [];
+    let workingDays: string[] = [];
     if (policy?.workingDaysJson) {
       try {
         const working = JSON.parse(policy.workingDaysJson);
         if (Array.isArray(working) && working.length > 0) {
-          const workingSet = new Set(working.map((w: unknown) => String(w).trim().toUpperCase()));
+          workingDays = working.map((w: unknown) => String(w).trim().toUpperCase()).filter(Boolean);
+          const workingSet = new Set(workingDays);
           weekendDays = ALL_DAYS.filter((d) => !workingSet.has(d));
         }
       } catch {
         weekendDays = [];
+        workingDays = [];
       }
     }
 
     return {
       holidayDates: Array.from(new Set(holidayDates)),
       weekendDays,
+      workingDays,
+      holidayTitlesByDate,
     };
   } catch (err) {
     console.warn("[loadInstitutionCalendarExclusions] Falling back cleanly:", err);
-    return { holidayDates: [], weekendDays: [] };
+    return { holidayDates: [], weekendDays: [], workingDays: [], holidayTitlesByDate: {} };
   }
 }

@@ -15,8 +15,10 @@ import {
   institutionPaymentWhere,
   institutionSubscriptionStatus,
   institutionSubscriptionWhere,
+  managedPlatformInstitutionWhere,
 } from "@/lib/subscriptions/portal-metrics";
 import { normalizePlanDisplayName } from "@/lib/billing/plan-catalog";
+import { getHistoricalInstitutionName } from "@/lib/billing/institution-snapshot";
 
 export type SubscriptionPortalScope =
   | { role: "SUPER_ADMIN"; institutionId?: never }
@@ -114,7 +116,8 @@ export type PortalRevenueReportData = {
 
 type SubscriptionRow = {
   id: string;
-  institutionId: string;
+  institutionId: string | null;
+  institutionSnapshot?: unknown;
   status: string;
   startsAt: Date;
   endsAt: Date | null;
@@ -129,7 +132,7 @@ type SubscriptionRow = {
     storageLimitMb?: bigint | null;
     studentLimit?: number | null;
   };
-  institution: { name: string };
+  institution: { name: string } | null;
 };
 
 type PaymentRow = {
@@ -145,20 +148,53 @@ type PaymentRow = {
   createdAt: Date;
   invoice: {
     invoiceNumber: string;
-    institutionId: string;
+    institutionId: string | null;
     subscriptionId: string | null;
-    institution: { name: string };
+    institutionSnapshot?: unknown;
+    institution: { name: string } | null;
     subscription: { plan: { name: string } } | null;
   };
 };
 
 type DataResult<T> = { value: T | null; error: string | null };
 
+function extractErrorDetails(error: unknown): { code: string; message: string; postgresCode?: string; details?: string; table?: string; column?: string } {
+  if (!error || typeof error !== "object") {
+    return { code: "unknown", message: typeof error === "string" ? error : "Unknown error" };
+  }
+  const errObj = error as {
+    code?: unknown;
+    message?: unknown;
+    cause?: { code?: unknown; message?: unknown; driverAdapterError?: { cause?: { code?: unknown; message?: unknown } } };
+    meta?: { code?: unknown; message?: unknown; details?: unknown; table?: unknown; column?: unknown; driverAdapterError?: { cause?: { code?: unknown; message?: unknown } } };
+  };
+  const codeValue =
+    errObj.code ??
+    errObj.cause?.code ??
+    errObj.cause?.driverAdapterError?.cause?.code ??
+    errObj.meta?.driverAdapterError?.cause?.code;
+  const rawMessage =
+    (typeof errObj.meta?.message === "string" && errObj.meta.message) ||
+    (typeof errObj.cause?.message === "string" && errObj.cause.message) ||
+    (typeof errObj.cause?.driverAdapterError?.cause?.message === "string" && errObj.cause.driverAdapterError.cause.message) ||
+    (typeof errObj.message === "string" && errObj.message) ||
+    "Unknown database error";
+  const singleLineMessage = rawMessage.replace(/\s+/g, " ").trim().slice(0, 400);
+  const postgresCode = errObj.meta?.code ?? errObj.cause?.code ?? errObj.cause?.driverAdapterError?.cause?.code ?? errObj.meta?.driverAdapterError?.cause?.code;
+  const details = typeof errObj.meta?.details === "string" ? errObj.meta.details : undefined;
+  return {
+    code: codeValue !== undefined && codeValue !== null ? String(codeValue) : "unknown",
+    message: singleLineMessage,
+    postgresCode: postgresCode !== undefined && postgresCode !== null ? String(postgresCode) : undefined,
+    details: details?.replace(/\s+/g, " ").trim().slice(0, 400),
+    table: typeof errObj.meta?.table === "string" ? errObj.meta.table : undefined,
+    column: typeof errObj.meta?.column === "string" ? errObj.meta.column : undefined,
+  };
+}
+
 function logQueryFailure(source: string, error: unknown) {
-  const code = error && typeof error === "object" && "code" in error
-    ? String(error.code)
-    : "unknown";
-  console.error(`[SubscriptionCenter] ${source} query failed (${code})`);
+  const detail = extractErrorDetails(error);
+  console.error(`[SubscriptionCenter] ${source} query failed`, detail);
 }
 
 async function capture<T>(source: string, query: Promise<T>): Promise<DataResult<T>> {
@@ -166,7 +202,8 @@ async function capture<T>(source: string, query: Promise<T>): Promise<DataResult
     return { value: await query, error: null };
   } catch (error) {
     logQueryFailure(source, error);
-    return { value: null, error: `${source} data could not be loaded.` };
+    const { code } = extractErrorDetails(error);
+    return { value: null, error: `${source} data could not be loaded (code: ${code}).` };
   }
 }
 
@@ -189,16 +226,25 @@ async function getSchemaCapabilities(prisma: ReturnType<typeof portalDb>) {
         AND (
           (table_name = 'SubscriptionPlan' AND column_name = 'studentLimit')
           OR (table_name = 'Payment' AND column_name = 'providerOrderId')
+          OR (table_name = 'InstitutionSubscription' AND column_name = 'institutionSnapshot')
+          OR (table_name = 'Invoice' AND column_name = 'institutionSnapshot')
         )
     `;
     const present = new Set(columns.map((column) => `${column.table_name}.${column.column_name}`));
     return {
       studentLimitAvailable: present.has("SubscriptionPlan.studentLimit"),
       orderIdAvailable: present.has("Payment.providerOrderId"),
+      subscriptionSnapshotAvailable: present.has("InstitutionSubscription.institutionSnapshot"),
+      invoiceSnapshotAvailable: present.has("Invoice.institutionSnapshot"),
     };
   } catch (error) {
     logQueryFailure("subscription schema capability", error);
-    return { studentLimitAvailable: false, orderIdAvailable: false };
+    return {
+      studentLimitAvailable: false,
+      orderIdAvailable: false,
+      subscriptionSnapshotAvailable: false,
+      invoiceSnapshotAvailable: false,
+    };
   }
 }
 
@@ -218,7 +264,7 @@ function transactionFromRow(row: PaymentRow, orderIdAvailable: boolean): PortalT
   return {
     id: row.id,
     reference: row.id,
-    institution: row.invoice.institution.name,
+    institution: getHistoricalInstitutionName(row.invoice.institution, row.invoice.institutionSnapshot ?? null),
     plan: row.invoice.subscription?.plan.name ?? "Not linked",
     amount: Number(row.amount),
     currency: row.currency,
@@ -250,6 +296,7 @@ async function queryPayments(scope: SubscriptionPortalScope, take?: number) {
         invoiceNumber: true,
         institutionId: true,
         subscriptionId: true,
+        ...(capabilities.invoiceSnapshotAvailable ? { institutionSnapshot: true } : {}),
         institution: { select: { name: true } },
         subscription: { select: { plan: { select: { name: true } } } },
       },
@@ -291,6 +338,7 @@ export async function getPortalInstitutionList(scope: SubscriptionPortalScope): 
     endsAt: true,
     renewsAt: true,
     createdAt: true,
+    ...(capabilities.subscriptionSnapshotAvailable ? { institutionSnapshot: true } : {}),
     plan: {
       select: capabilities.studentLimitAvailable
         ? { name: true, price: true, currency: true, billingCycle: true, customCycleDays: true, storageLimitMb: true, studentLimit: true }
@@ -425,6 +473,7 @@ export async function getPortalInstitutionList(scope: SubscriptionPortalScope): 
   }
   const subscriptionsByInstitution = new Map<string, SubscriptionRow[]>();
   for (const subscription of subscriptionsResult.value ?? []) {
+    if (!subscription.institutionId) continue;
     const entries = subscriptionsByInstitution.get(subscription.institutionId) ?? [];
     entries.push(subscription);
     subscriptionsByInstitution.set(subscription.institutionId, entries);
@@ -581,7 +630,12 @@ export async function getPortalOverview(scope: SubscriptionPortalScope): Promise
   const now = new Date();
   const renewalEnd = new Date(now);
   renewalEnd.setDate(renewalEnd.getDate() + 30);
+  const capabilities = await getSchemaCapabilities(prisma);
   const subscriptionScope = institutionSubscriptionWhere(scope);
+  const operationalSubscriptionScope: Prisma.InstitutionSubscriptionWhereInput | undefined =
+    scope.role === "SUPER_ADMIN"
+      ? { institution: managedPlatformInstitutionWhere }
+      : subscriptionScope;
   const current = { status: { in: ["ACTIVE", "TRIALING"] }, startsAt: { lte: now }, OR: [{ endsAt: null }, { endsAt: { gt: now } }] } satisfies Prisma.InstitutionSubscriptionWhereInput;
   const months = Array.from({ length: 6 }, (_, index) => {
     const start = new Date(now.getFullYear(), now.getMonth() - 5 + index, 1);
@@ -590,6 +644,7 @@ export async function getPortalOverview(scope: SubscriptionPortalScope): Promise
   });
   const select = {
     id: true, institutionId: true, status: true, startsAt: true, endsAt: true, renewsAt: true, createdAt: true,
+    ...(capabilities.subscriptionSnapshotAvailable ? { institutionSnapshot: true } : {}),
     institution: { select: { name: true } }, plan: { select: { name: true } },
   };
   const [institutionData, institutionCount, recentPayments, subscriptionStats] = await Promise.all([
@@ -601,20 +656,20 @@ export async function getPortalOverview(scope: SubscriptionPortalScope): Promise
       ? queryPayments(scope, 5)
       : Promise.resolve({ value: [] as PaymentRow[], error: null, orderIdAvailable: false }),
     capture("subscription overview", Promise.all([
-      prisma.institutionSubscription.count({ where: { ...subscriptionScope, ...current } }),
-      prisma.institutionSubscription.count({ where: { ...subscriptionScope, status: "PAST_DUE" } }),
-      prisma.institutionSubscription.count({ where: { ...subscriptionScope, ...expiredSubscriptionWhere(now) } }),
+      prisma.institutionSubscription.count({ where: { ...operationalSubscriptionScope, ...current } }),
+      prisma.institutionSubscription.count({ where: { ...operationalSubscriptionScope, status: "PAST_DUE" } }),
+      prisma.institutionSubscription.count({ where: { ...operationalSubscriptionScope, ...expiredSubscriptionWhere(now) } }),
       Promise.all(months.map(({ start, end }) => prisma.institutionSubscription.count({ where: { ...subscriptionScope, createdAt: { gte: start, lt: end } } }))),
-      prisma.institutionSubscription.findMany({ where: { ...subscriptionScope, ...current, OR: [
+      prisma.institutionSubscription.findMany({ where: { ...operationalSubscriptionScope, ...current, OR: [
         { renewsAt: { gte: now, lte: renewalEnd } },
         { renewsAt: null, endsAt: { gte: now, lte: renewalEnd, gt: now } },
       ], AND: [{ OR: current.OR }] }, select }),
-      prisma.institutionSubscription.findMany({ where: { ...subscriptionScope, ...current, endsAt: { gt: now, lte: renewalEnd } }, orderBy: { endsAt: "asc" }, select }),
+      prisma.institutionSubscription.findMany({ where: { ...operationalSubscriptionScope, ...current, endsAt: { gt: now, lte: renewalEnd } }, orderBy: { endsAt: "asc" }, select }),
       prisma.institutionSubscription.findMany({ where: subscriptionScope, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 5, select }),
     ])),
   ]);
   const stats = subscriptionStats.value;
-  const upcoming = (stats?.[4] ?? []).sort((a, b) => (a.renewsAt ?? a.endsAt)!.getTime() - (b.renewsAt ?? b.endsAt)!.getTime());
+  const upcoming = (stats?.[4] ?? []).sort((a, b) => ((a.renewsAt ?? a.endsAt)?.getTime() ?? 0) - ((b.renewsAt ?? b.endsAt)?.getTime() ?? 0));
   const transactionAvailable = !recentPayments.error;
   return {
     institutionCount: institutionCount.value,
@@ -622,9 +677,9 @@ export async function getPortalOverview(scope: SubscriptionPortalScope): Promise
     pendingSubscriptions: stats?.[1] ?? null,
     expiredSubscriptions: stats?.[2] ?? null,
     subscriptionGrowth: stats ? months.map(({ label }, index) => ({ label, value: stats[3][index] })) : [],
-    upcomingRenewals: upcoming.map((item) => ({ institution: item.institution.name, plan: item.plan.name, date: asDate(item.renewsAt ?? item.endsAt) ?? "Unavailable", status: item.status })),
-    expiringSubscriptions: (stats?.[5] ?? []).map((item) => ({ institution: item.institution.name, plan: item.plan.name, date: asDate(item.endsAt) ?? "Unavailable", status: item.status })),
-    recentActivity: (stats?.[6] ?? []).map((item) => ({ id: item.id, institution: item.institution.name, plan: item.plan.name, status: item.status, date: asDate(item.createdAt) ?? "Unavailable" })),
+    upcomingRenewals: upcoming.map((item) => ({ institution: getHistoricalInstitutionName(item.institution, "institutionSnapshot" in item ? item.institutionSnapshot : null), plan: item.plan.name, date: asDate(item.renewsAt ?? item.endsAt) ?? "Unavailable", status: item.status })),
+    expiringSubscriptions: (stats?.[5] ?? []).map((item) => ({ institution: getHistoricalInstitutionName(item.institution, "institutionSnapshot" in item ? item.institutionSnapshot : null), plan: item.plan.name, date: asDate(item.endsAt) ?? "Unavailable", status: item.status })),
+    recentActivity: (stats?.[6] ?? []).map((item) => ({ id: item.id, institution: getHistoricalInstitutionName(item.institution, "institutionSnapshot" in item ? item.institutionSnapshot : null), plan: item.plan.name, status: item.status, date: asDate(item.createdAt) ?? "Unavailable" })),
     recentTransactions: transactionAvailable ? (recentPayments.value ?? []).map((row) => transactionFromRow(row, recentPayments.orderIdAvailable)) : [],
     institution: institutionData?.records[0] ?? null,
     errors: [institutionCount.error, ...(institutionData?.warnings ?? []), subscriptionStats.error, recentPayments.error].filter((error): error is string => Boolean(error)),

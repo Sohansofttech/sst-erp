@@ -10,15 +10,20 @@ const visible = superAdminNavigation.filter((item) => !("showInSidebar" in item 
 
 test("Super Admin sidebar has the requested order and four distinct groups", () => {
   assert.deepEqual(visible.map((item) => item.label), [
-    "Dashboard", "Institution Onboarding", "Institution Management",
-    "Subscription Center", "Module & Feature Management", "Branding & Domains",
-    "Usage Monitoring", "Platform User Management", "Support Management", "Global Notifications",
-    "Security Control Centre", "Platform Audit Logs", "Safe Deletion", "Global Settings",
+    "Dashboard", "Institution Management & Onboarding", "Subscription Center",
+    "Branding & Domains", "Usage Monitoring", "Platform User Management",
+    "Support Management", "Global Notifications", "Security Control Centre", "Platform Audit Logs", "Safe Deletion",
   ]);
   assert.deepEqual([...new Set(visible.map((item) => "group" in item ? item.group : undefined))], [
     "Platform overview", "Subscriptions & configuration", "Platform operations", "Security & governance",
   ]);
-  assert.equal(new Set(visible.map((item) => item.href)).size, 14, "visible links must not duplicate");
+  assert.equal(new Set(visible.map((item) => item.href)).size, 11, "visible links must not duplicate");
+  for (const href of ["/super-admin/onboarding", "/super-admin/modules", "/super-admin/settings"]) {
+    assert.ok(superAdminNavigation.some((item) => item.href === href), `${href} remains implemented`);
+    assert.ok(!visible.some((item) => item.href === href), `${href} is removed from the sidebar`);
+  }
+  assert.ok(visible.some((item) => item.href === "/super-admin/notifications"), "Global Notifications is restored");
+  assert.equal(visible.find((item) => item.href === "/super-admin/audit-logs")?.group, "Security & governance");
 });
 
 test("visible sidebar links resolve to implemented routes", () => {
@@ -51,4 +56,11 @@ test("institution onboarding has one active destination and billing documents st
   assert.match(register, /className="sc-institution-open" onClick=\{\(\) => setSelected\(item\)\}/);
   const portalShell = readFileSync(resolve(root, "components/subscriptions/SubscriptionPortalShell.tsx"), "utf8");
   assert.match(portalShell, /pathname\.startsWith\(`\$\{href\}\/`\)/);
+});
+
+test("Subscription Center opens the implemented route in a protected new tab", () => {
+  const shell = readFileSync(resolve(root, "components/super-admin/super-admin-shell.tsx"), "utf8");
+  assert.match(shell, /const opensNewTab = href === "\/subscriptions"/);
+  assert.match(shell, /href=\{href\}[\s\S]*?target=\{opensNewTab \? "_blank" : undefined\}[\s\S]*?rel=\{opensNewTab \? "noopener noreferrer" : undefined\}/);
+  assert.ok(existsSync(resolve(root, "app/subscriptions/page.tsx")));
 });

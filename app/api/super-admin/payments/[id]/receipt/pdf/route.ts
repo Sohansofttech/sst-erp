@@ -4,6 +4,7 @@ import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import { buildBillingPdf } from "@/lib/super-admin/billing-pdf";
 import { isSuccessfulPayment } from "@/lib/subscriptions/billing-documents";
 import { z } from "zod";
+import { getHistoricalInstitutionName } from "@/lib/billing/institution-snapshot";
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   await requireSuperAdmin();
@@ -17,12 +18,13 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   if (!isSuccessfulPayment(payment.status)) {
     return NextResponse.json({ error: "A receipt is available only for a successful payment." }, { status: 409 });
   }
+  const institutionName = getHistoricalInstitutionName(payment.invoice.institution, payment.invoice.institutionSnapshot);
 
   const money = (amount: unknown) => new Intl.NumberFormat("en-IN", {
     style: "currency", currency: payment.currency, maximumFractionDigits: 2,
   }).format(Number(amount));
   const bytes = await buildBillingPdf("Payment Receipt", payment.invoice.invoiceNumber, [
-    { label: "Institution", value: payment.invoice.institution.name },
+    { label: "Institution", value: institutionName },
     { label: "Invoice reference", value: payment.invoice.invoiceNumber },
     { label: "Payment amount", value: money(payment.amount) },
     { label: "Payment status", value: payment.status },

@@ -21,6 +21,8 @@ export interface AnnouncementTemplateOptions {
   message: string;
   category?: string;
   institutionName?: string;
+  recipientName?: string;
+  senderName?: string;
   actionUrl?: string;
   date?: string;
 }
@@ -99,6 +101,22 @@ export interface AttendanceAlertTemplateOptions {
   contactEmail?: string;
 }
 
+export interface PlatformAdminInvitationTemplateOptions {
+  name: string;
+  role: "SUPER_ADMIN";
+  inviteUrl: string;
+  expiresIn: string;
+  supportEmail: string;
+}
+
+export interface PlatformAdminRoleAssignedTemplateOptions {
+  name: string;
+  email: string;
+  role: "SUPER_ADMIN";
+  loginUrl: string;
+  supportEmail: string;
+}
+
 export interface RenderedEmail {
   subject: string;
   html: string;
@@ -125,6 +143,8 @@ export function renderAnnouncementEmail(options: AnnouncementTemplateOptions): R
   const safeTitle = escapeHtml(options.title);
   const safeMessage = escapeHtml(options.message).replace(/\n/g, "<br />");
   const safeInstitution = escapeHtml(institution);
+  const safeRecipientName = escapeHtml(options.recipientName || "SST ERP member");
+  const safeSenderName = escapeHtml(options.senderName || "Sohan Soft Tech");
   const dateStr = options.date || new Date().toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
   const subject = `[${catStyle.label}] ${options.title} — ${institution}`;
 
@@ -172,9 +192,11 @@ export function renderAnnouncementEmail(options: AnnouncementTemplateOptions): R
               <h1 style="margin: 0 0 16px 0; color: #0F172A; font-size: 20px; font-weight: 700; line-height: 1.3;">
                 ${safeTitle}
               </h1>
+              <p style="margin:0 0 16px;color:#334155;font-size:14px;line-height:1.6">Hello ${safeRecipientName},</p>
               <div style="color: #334155; font-size: 14px; line-height: 1.6; margin-bottom: 24px;">
                 ${safeMessage}
               </div>
+              <p style="margin:0 0 16px;color:#475569;font-size:13px;line-height:1.6">Sent by <strong>${safeSenderName}</strong>.</p>
 
               ${options.actionUrl ? `
               <div style="margin: 28px 0 12px 0;">
@@ -208,6 +230,8 @@ export function renderAnnouncementEmail(options: AnnouncementTemplateOptions): R
   const text = `${institution.toUpperCase()} — ${catStyle.label.toUpperCase()}
 ==================================================
 Date: ${dateStr}
+To: ${options.recipientName || "SST ERP member"}
+Sent by: ${options.senderName || "Sohan Soft Tech"}
 Subject: ${options.title}
 
 ${options.message}
@@ -954,5 +978,79 @@ ${options.actionUrl ? `View Details: ${options.actionUrl}\n` : ""}${options.cont
 --
 Powered by SOHAN SOFT TECH ERP`;
 
+  return { subject, html, text };
+}
+
+export function renderPlatformAdminInvitationEmail(options: PlatformAdminInvitationTemplateOptions): RenderedEmail {
+  const safeName = escapeHtml(options.name);
+  const safeRole = "Platform Administrator (Super Admin)";
+  const safeInviteUrl = escapeHtml(options.inviteUrl);
+  const safeExpiry = escapeHtml(options.expiresIn);
+  const safeSupportEmail = escapeHtml(options.supportEmail);
+  const subject = "Invitation to SST ERP Platform Administrator Access";
+  const html = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${subject}</title></head>
+<body style="margin:0;background:#f1f5f9;color:#0f172a;font-family:Arial,Helvetica,sans-serif">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 12px;background:#f1f5f9">
+    <tr><td align="center">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#fff;border:1px solid #dbe3ec;border-radius:10px;overflow:hidden">
+        <tr><td style="background:#123b5a;border-bottom:4px solid #f5a000;padding:24px 30px;color:#fff">
+          <div style="font-size:12px;letter-spacing:1.4px;font-weight:700;color:#f5a000">SOHAN SOFT TECH</div>
+          <div style="font-size:20px;font-weight:700;margin-top:6px">SST ERP</div>
+        </td></tr>
+        <tr><td style="padding:30px">
+          <h1 style="font-size:22px;line-height:1.3;margin:0 0 16px">You are invited, ${safeName}</h1>
+          <p style="font-size:15px;line-height:1.65;color:#334155;margin:0 0 14px">A Super Admin has invited you to join SST ERP as a <strong>${safeRole}</strong>.</p>
+          <p style="font-size:14px;line-height:1.6;color:#475569;margin:0 0 22px">Accept the invitation to verify your email, choose your password, and activate your account. Your assigned role is <strong>Super Admin</strong>.</p>
+          <p style="margin:0 0 24px"><a href="${safeInviteUrl}" style="display:inline-block;background:#123b5a;color:#fff;text-decoration:none;font-weight:700;padding:13px 22px;border-radius:6px">Accept Invitation</a></p>
+          <p style="font-size:13px;line-height:1.6;color:#475569;margin:0 0 12px">This single-use invitation link expires after ${safeExpiry}. If it expires, ask a Super Admin to issue a new invitation.</p>
+          <div style="border-top:1px solid #e2e8f0;padding-top:16px;margin-top:18px">
+            <p style="font-size:12px;line-height:1.6;color:#64748b;margin:0">Security: this link is intended only for the invited recipient. Do not forward it. Sohan Soft Tech will never ask you to share your password. If you did not expect this invitation, do not use the link and contact <a href="mailto:${safeSupportEmail}" style="color:#123b5a">${safeSupportEmail}</a>.</p>
+          </div>
+        </td></tr>
+        <tr><td style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:18px 30px;color:#64748b;font-size:12px">Sohan Soft Tech · SST ERP<br><a href="mailto:${safeSupportEmail}" style="color:#123b5a">${safeSupportEmail}</a></td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+  const text = `SOHAN SOFT TECH — SST ERP\n\nHello ${options.name},\n\nYou are invited to join SST ERP as a ${safeRole}. Accept the invitation to verify your email, choose your password, and activate your account.\n\nAccept Invitation: ${options.inviteUrl}\n\nThis single-use invitation link expires after ${options.expiresIn}. If it expires, ask a Super Admin to issue a new invitation.\n\nSecurity: this link is intended only for you. Do not forward it. Sohan Soft Tech will never ask you to share your password. If you did not expect this invitation, do not use the link and contact ${options.supportEmail}.\n\nSohan Soft Tech · SST ERP`;
+  return { subject, html, text };
+}
+
+export function renderPlatformAdminRoleAssignedEmail(options: PlatformAdminRoleAssignedTemplateOptions): RenderedEmail {
+  const safeName = escapeHtml(options.name);
+  const safeEmail = escapeHtml(options.email);
+  const safeLoginUrl = escapeHtml(options.loginUrl);
+  const safeSupportEmail = escapeHtml(options.supportEmail);
+  const subject = "SST ERP Platform Administrator (Super Admin) Role Assigned";
+  const html = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${subject}</title></head>
+<body style="margin:0;background:#f1f5f9;color:#0f172a;font-family:Arial,Helvetica,sans-serif">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="padding:32px 12px;background:#f1f5f9">
+    <tr><td align="center">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background:#fff;border:1px solid #dbe3ec;border-radius:10px;overflow:hidden">
+        <tr><td style="background:#123b5a;border-bottom:4px solid #f5a000;padding:24px 30px;color:#fff">
+          <div style="font-size:12px;letter-spacing:1.4px;font-weight:700;color:#f5a000">SOHAN SOFT TECH</div>
+          <div style="font-size:20px;font-weight:700;margin-top:6px">SST ERP</div>
+        </td></tr>
+        <tr><td style="padding:30px">
+          <h1 style="font-size:22px;line-height:1.3;margin:0 0 16px">Super Admin Privileges Granted, ${safeName}</h1>
+          <p style="font-size:15px;line-height:1.65;color:#334155;margin:0 0 14px">Your existing SST ERP account (<strong>${safeEmail}</strong>) has been assigned the <strong>Platform Administrator (Super Admin)</strong> role.</p>
+          <p style="font-size:14px;line-height:1.6;color:#475569;margin:0 0 22px">Your existing account identity, password, institution memberships, and institution permissions have been preserved without change.</p>
+          <p style="margin:0 0 24px"><a href="${safeLoginUrl}" style="display:inline-block;background:#123b5a;color:#fff;text-decoration:none;font-weight:700;padding:13px 22px;border-radius:6px">Sign In to Super Admin Portal</a></p>
+          <div style="border-top:1px solid #e2e8f0;padding-top:16px;margin-top:18px">
+            <p style="font-size:12px;line-height:1.6;color:#64748b;margin:0">Security: sign in using your existing password. Sohan Soft Tech will never ask you to share your password. If you did not expect this privilege update, contact <a href="mailto:${safeSupportEmail}" style="color:#123b5a">${safeSupportEmail}</a> immediately.</p>
+          </div>
+        </td></tr>
+        <tr><td style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:18px 30px;color:#64748b;font-size:12px">Sohan Soft Tech · SST ERP<br><a href="mailto:${safeSupportEmail}" style="color:#123b5a">${safeSupportEmail}</a></td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+  const text = `SOHAN SOFT TECH — SST ERP\n\nHello ${options.name},\n\nYour existing SST ERP account (${options.email}) has been assigned the Platform Administrator (Super Admin) role.\n\nYour existing account identity, password, institution memberships, and institution permissions have been preserved without change.\n\nSign in to Super Admin Portal: ${options.loginUrl}\n\nSecurity: sign in using your existing password. Sohan Soft Tech will never ask you to share your password. If you did not expect this privilege update, contact ${options.supportEmail} immediately.\n\nSohan Soft Tech · SST ERP`;
   return { subject, html, text };
 }
