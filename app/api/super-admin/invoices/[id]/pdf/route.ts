@@ -3,7 +3,10 @@ import { prisma } from "@/lib/super-admin/prisma";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import { buildBillingPdf } from "@/lib/super-admin/billing-pdf";
 import { z } from "zod";
-import { getHistoricalInstitutionName } from "@/lib/billing/institution-snapshot";
+import {
+  getHistoricalInstitutionName,
+  hasInvoiceSnapshotColumn,
+} from "@/lib/billing/institution-snapshot";
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -21,15 +24,33 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   }
   const { id } = await params;
   if (!z.uuid().safeParse(id).success) return NextResponse.json({ error: "Invoice not found." }, { status: 404 });
+  const includeSnapshot = await hasInvoiceSnapshotColumn(prisma);
   const invoice = await prisma.invoice.findUnique({
     where: { id },
-    include: {
-      institution: true,
-      subscription: { include: { plan: { select: { name: true } } } },
+    select: {
+      id: true,
+      invoiceNumber: true,
+      description: true,
+      currency: true,
+      subtotal: true,
+      tax: true,
+      total: true,
+      status: true,
+      issuedAt: true,
+      dueAt: true,
+      institutionId: true,
+      ...(includeSnapshot ? { institutionSnapshot: true } : {}),
+      institution: {
+        select: { name: true, email: true, address: true, city: true, state: true, postalCode: true, country: true },
+      },
+      subscription: { select: { plan: { select: { name: true } } } },
     },
   });
   if (!invoice) return NextResponse.json({ error: "Invoice not found." }, { status: 404 });
-  const institutionName = getHistoricalInstitutionName(invoice.institution, invoice.institutionSnapshot);
+  const institutionName = getHistoricalInstitutionName(
+    invoice.institution,
+    "institutionSnapshot" in invoice ? invoice.institutionSnapshot : null,
+  );
 
   const money = (amount: unknown) => new Intl.NumberFormat("en-IN", {
     style: "currency", currency: invoice.currency, maximumFractionDigits: 2,

@@ -374,16 +374,35 @@ export function handleAdminApiError(error: any) {
     }
   }
 
-  const isServerError = status >= 500 || isInternalDatabaseError(error);
-  const clientErrorMsg = isServerError
-    ? "An unexpected error occurred in Institution Admin portal."
-    : (msg || "An unexpected error occurred in Institution Admin portal.");
+  const isDbError = isInternalDatabaseError(error);
+  const responseStatus = isDbError
+    ? status === 503
+      ? 503
+      : 500
+    : status === 503
+      ? 503
+      : status >= 500
+        ? 500
+        : status;
+  const clientErrorMsg =
+    responseStatus >= 500 && responseStatus !== 503
+      ? "An unexpected error occurred in Institution Admin portal."
+      : responseStatus === 503
+        ? isDbError
+          ? "This feature is temporarily unavailable while database setup completes."
+          : msg || "Service temporarily unavailable."
+        : msg || "An unexpected error occurred in Institution Admin portal.";
+  const errorCode =
+    typeof error?.code === "string" && (responseStatus < 500 || responseStatus === 503)
+      ? error.code
+      : undefined;
 
   return NextResponse.json(
     {
       success: false,
       error: clientErrorMsg,
+      ...(errorCode ? { code: errorCode } : {}),
     },
-    { status: isServerError ? 500 : status }
+    { status: responseStatus }
   );
 }

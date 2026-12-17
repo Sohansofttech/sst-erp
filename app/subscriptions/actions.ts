@@ -373,7 +373,12 @@ export async function manageInstitutionSubscription(input: unknown): Promise<Act
         const current = command.subscriptionId
           ? await tx.institutionSubscription.findFirst({
               where: { id: command.subscriptionId, institutionId: command.institutionId },
-              include: {
+              select: {
+                id: true,
+                status: true,
+                planId: true,
+                startsAt: true,
+                endsAt: true,
                 plan: {
                   select: {
                     id: true,
@@ -528,6 +533,7 @@ export async function manageInstitutionSubscription(input: unknown): Promise<Act
               await tx.institutionSubscription.update({
                 where: { id: open[0].id },
                 data: { status: "CANCELED", cancelledAt: now },
+                select: { id: true },
               });
               await tx.subscriptionEvent.create({
                 data: {

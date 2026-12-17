@@ -7,7 +7,10 @@ import { connection } from "next/server";
 import { randomUUID } from "node:crypto";
 import { scheduleSuperAdminPageTiming, startSuperAdminTimer } from "@/lib/super-admin/performance";
 import { z } from "zod";
-import { getHistoricalInstitutionName } from "@/lib/billing/institution-snapshot";
+import {
+  getHistoricalInstitutionName,
+  hasInvoiceSnapshotColumn,
+} from "@/lib/billing/institution-snapshot";
 
 export const instant = false;
 
@@ -17,16 +20,46 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
   await requireSuperAdmin();
   const { id } = await params;
   if (!z.uuid().safeParse(id).success) notFound();
+  const includeSnapshot = await hasInvoiceSnapshotColumn(prisma);
   const invoice = await prisma.invoice.findUnique({
     where: { id },
-    include: {
-      institution: true,
-      subscription: { include: { plan: { select: { name: true } } } },
-      payments: { orderBy: { createdAt: "desc" } },
+    select: {
+      id: true,
+      invoiceNumber: true,
+      description: true,
+      currency: true,
+      subtotal: true,
+      tax: true,
+      total: true,
+      status: true,
+      issuedAt: true,
+      dueAt: true,
+      paidAt: true,
+      ...(includeSnapshot ? { institutionSnapshot: true } : {}),
+      institution: {
+        select: { name: true, email: true, address: true, city: true, state: true, postalCode: true, country: true },
+      },
+      subscription: { select: { plan: { select: { name: true } } } },
+      payments: {
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          status: true,
+          amount: true,
+          currency: true,
+          provider: true,
+          providerReference: true,
+          paidAt: true,
+          createdAt: true,
+        },
+      },
     },
   });
   if (!invoice) notFound();
-  const institutionName = getHistoricalInstitutionName(invoice.institution, invoice.institutionSnapshot);
+  const institutionName = getHistoricalInstitutionName(
+    invoice.institution,
+    "institutionSnapshot" in invoice ? invoice.institutionSnapshot : null,
+  );
   const money = (amount: unknown, currency = invoice.currency) => new Intl.NumberFormat("en-IN", {
     style: "currency", currency, maximumFractionDigits: 2,
   }).format(Number(amount));

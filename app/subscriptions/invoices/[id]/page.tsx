@@ -5,7 +5,10 @@ import { getSubscriptionPortalScope } from "@/lib/subscriptions/portal-data";
 import { prisma } from "@/lib/super-admin/prisma";
 import { PrintDocumentButton } from "./print-document-button";
 import { z } from "zod";
-import { getHistoricalInstitutionName } from "@/lib/billing/institution-snapshot";
+import {
+  getHistoricalInstitutionName,
+  hasInvoiceSnapshotColumn,
+} from "@/lib/billing/institution-snapshot";
 
 export const instant = false;
 
@@ -14,16 +17,37 @@ export default async function SubscriptionInvoicePage({ params }: { params: Prom
   const scope = await getSubscriptionPortalScope();
   const { id } = await params;
   if (!z.uuid().safeParse(id).success) notFound();
+  const includeSnapshot = await hasInvoiceSnapshotColumn(prisma);
   const invoice = await prisma.invoice.findFirst({
     where: { id, ...(scope.role === "INSTITUTION_ADMIN" ? { institutionId: scope.institutionId } : {}) },
-    include: {
-      institution: true,
-      subscription: { include: { plan: { select: { name: true } } } },
-      payments: { orderBy: { createdAt: "desc" } },
+    select: {
+      id: true,
+      invoiceNumber: true,
+      description: true,
+      currency: true,
+      subtotal: true,
+      tax: true,
+      total: true,
+      status: true,
+      issuedAt: true,
+      dueAt: true,
+      paidAt: true,
+      ...(includeSnapshot ? { institutionSnapshot: true } : {}),
+      institution: {
+        select: { name: true, email: true, address: true, city: true, state: true, postalCode: true, country: true },
+      },
+      subscription: { select: { plan: { select: { name: true } } } },
+      payments: {
+        orderBy: { createdAt: "desc" },
+        select: { id: true, status: true, amount: true, currency: true, providerReference: true, paidAt: true },
+      },
     },
   });
   if (!invoice) notFound();
-  const institutionName = getHistoricalInstitutionName(invoice.institution, invoice.institutionSnapshot);
+  const institutionName = getHistoricalInstitutionName(
+    invoice.institution,
+    "institutionSnapshot" in invoice ? invoice.institutionSnapshot : null,
+  );
   const money = (amount: unknown, currency = invoice.currency) => new Intl.NumberFormat("en-IN", {
     style: "currency", currency, maximumFractionDigits: 2,
   }).format(Number(amount));

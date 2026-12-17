@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireActiveSubscription } from "@/lib/security/admin-auth";
+import { handleAdminApiError, requireActiveSubscription } from "@/lib/security/admin-auth";
+import { isInternalDatabaseError } from "@/lib/api/response";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import { requireWriteReq } from "@/lib/security/support-access";
 import { loadWorkbook, detectColumnMapping, applyColumnMapping, parseSheet } from "@/lib/services/fee-import/parse";
@@ -224,11 +225,25 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch (error) {
-    const info = error as { message?: unknown; code?: unknown; status?: unknown; statusCode?: unknown };
-    const reason = typeof info?.message === "string" ? info.message : String(error || "Unknown error");
+    const info = error as { message?: unknown; code?: unknown; status?: unknown; statusCode?: unknown; name?: unknown };
     console.error(`Receipt import execute failed during ${phase}:`, error);
     const requestedStatus = Number(info?.statusCode ?? info?.status ?? 500);
-    const status = Number.isInteger(requestedStatus) && requestedStatus >= 400 && requestedStatus <= 599 ? requestedStatus : 500;
-    return NextResponse.json({ success: false, error: `Receipt import failed during ${phase}${info?.code ? ` (${String(info.code)})` : ""}: ${reason}` }, { status });
+    if (
+      isInternalDatabaseError(error) ||
+      requestedStatus >= 500 ||
+      requestedStatus === 401 ||
+      requestedStatus === 402 ||
+      requestedStatus === 403 ||
+      info?.name === "SubscriptionExpiredError" ||
+      info?.name === "UnauthorizedError" ||
+      info?.name === "ForbiddenError"
+    ) {
+      return handleAdminApiError(error);
+    }
+    const reason = typeof info?.message === "string" && info.message.trim() ? info.message.trim() : "Invalid fee import payload.";
+    return NextResponse.json(
+      { success: false, error: `Receipt import failed during ${phase}: ${reason}` },
+      { status: requestedStatus >= 400 && requestedStatus < 500 ? requestedStatus : 400 }
+    );
   }
 }

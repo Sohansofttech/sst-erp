@@ -178,7 +178,10 @@ export async function createInstitutionSubscription(formData: FormData) {
       });
       if (overlap) throw new Error("The selected period overlaps an existing subscription.");
     }
-    const subscription = await tx.institutionSubscription.create({ data: { institutionId: input.data.institutionId, planId: input.data.planId, createdById: actor.id, startsAt, endsAt: subscriptionEnd, status } });
+    const subscription = await tx.institutionSubscription.create({
+      data: { institutionId: input.data.institutionId, planId: input.data.planId, createdById: actor.id, startsAt, endsAt: subscriptionEnd, status },
+      select: { id: true },
+    });
     await tx.subscriptionEvent.create({ data: { subscriptionId: subscription.id, actorId: actor.id, action: status === "ACTIVE" ? "ASSIGNED" : "ASSIGNED_PENDING_PAYMENT", details: { planId: input.data.planId, status } } });
     await tx.platformAuditLog.create({ data: { userId: actor.id, institutionId: input.data.institutionId, action: "SUBSCRIPTION_ASSIGNED", entity: "InstitutionSubscription", entityId: subscription.id, result: "SUCCESS", metadata: { status } } });
   });
@@ -198,7 +201,10 @@ export async function createDraftInvoice(formData: FormData) {
   }
   const invoiceNumber = `DRAFT-${new Date().toISOString().slice(0, 10).replaceAll("-", "")}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
   await prisma.$transaction(async (tx) => {
-    const invoice = await tx.invoice.create({ data: { invoiceNumber, institutionId: input.data.institutionId, subscriptionId: input.data.subscriptionId || null, currency: input.data.currency, subtotal: input.data.amount, tax: 0, total: input.data.amount, status: "DRAFT" } });
+    const invoice = await tx.invoice.create({
+      data: { invoiceNumber, institutionId: input.data.institutionId, subscriptionId: input.data.subscriptionId || null, currency: input.data.currency, subtotal: input.data.amount, tax: 0, total: input.data.amount, status: "DRAFT" },
+      select: { id: true, institutionId: true },
+    });
     await tx.platformAuditLog.create({ data: { userId: actor.id, institutionId: invoice.institutionId, action: "DRAFT_INVOICE_CREATED", entity: "Invoice", entityId: invoice.id, result: "SUCCESS" } });
   });
   revalidatePath("/super-admin/billing");
@@ -411,9 +417,16 @@ export async function setSubscriptionStatus(formData: FormData) {
     const lookup = await tx.institutionSubscription.findUnique({ where: { id: input.data.id }, select: { institutionId: true } });
     if (!lookup) throw new Error("Subscription not found.");
     await tx.$queryRaw`SELECT id FROM "Institution" WHERE id = ${lookup.institutionId}::uuid FOR UPDATE`;
-    const existing = await tx.institutionSubscription.findUnique({ where: { id: input.data.id } });
+    const existing = await tx.institutionSubscription.findUnique({
+      where: { id: input.data.id },
+      select: { id: true, institutionId: true, status: true },
+    });
     if (!existing) throw new Error("Subscription not found.");
-    await tx.institutionSubscription.update({ where: { id: input.data.id }, data: { status: input.data.status, cancelledAt: null } });
+    await tx.institutionSubscription.update({
+      where: { id: input.data.id },
+      data: { status: input.data.status, cancelledAt: null },
+      select: { id: true },
+    });
     await tx.subscriptionEvent.create({ data: { subscriptionId: input.data.id, actorId: actor.id, action: `STATUS_${input.data.status}`, details: { status: input.data.status } } });
     await tx.platformAuditLog.create({ data: { userId: actor.id, institutionId: existing.institutionId, action: "SUBSCRIPTION_STATUS_CHANGED", entity: "InstitutionSubscription", entityId: input.data.id, result: "SUCCESS", metadata: { previousStatus: existing.status, status: input.data.status } } });
   });
@@ -717,7 +730,11 @@ export async function issueInvoice(formData: FormData) {
   const id = z.uuid().safeParse(formData.get("id"));
   if (!id.success) throw new Error("Invalid invoice.");
   await prisma.$transaction(async (tx) => {
-    const invoice = await tx.invoice.update({ where: { id: id.data, status: "DRAFT" }, data: { status: "ISSUED", issuedAt: new Date(), dueAt: new Date(Date.now() + 30 * 86400000) } });
+    const invoice = await tx.invoice.update({
+      where: { id: id.data, status: "DRAFT" },
+      data: { status: "ISSUED", issuedAt: new Date(), dueAt: new Date(Date.now() + 30 * 86400000) },
+      select: { id: true, institutionId: true },
+    });
     await tx.platformAuditLog.create({ data: { userId: actor.id, institutionId: invoice.institutionId, action: "INVOICE_ISSUED", entity: "Invoice", entityId: invoice.id, result: "SUCCESS" } });
   });
   revalidatePath("/super-admin/billing");
