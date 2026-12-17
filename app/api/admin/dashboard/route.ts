@@ -7,6 +7,7 @@ import {
   startInstitutionAdminDashboardTimer,
 } from "@/lib/services/institution-admin-performance";
 import { requireReadReq } from "@/lib/security/support-access";
+import { FULL_ADMIN_ROLES } from "@/lib/security/rbac";
 import { randomUUID } from "node:crypto";
 
 export async function GET(req: NextRequest) {
@@ -15,7 +16,11 @@ export async function GET(req: NextRequest) {
   let responseStatus = 500;
 
   try {
-    const context = await resolveDivisionContext(req, undefined, { allowUnscoped: true });
+    const context = await resolveDivisionContext(req, undefined, {
+      allowUnscoped: true,
+      allowInstitutionWideDepartmental: true,
+      allowedRoles: [...FULL_ADMIN_ROLES, "PRINCIPAL", "VICE_PRINCIPAL"],
+    });
     const { institutionId } = context;
     await requireReadReq(req, institutionId);
     const requestedDiv = req.nextUrl.searchParams.get("divisionId");

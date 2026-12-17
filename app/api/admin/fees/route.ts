@@ -103,6 +103,11 @@ export async function POST(req: NextRequest) {
         academicYearId: body.academicYearId,
         studentIds: body.studentIds,
         items: body.items,
+        instalments: Array.isArray(body.instalments) ? body.instalments : undefined,
+        includeTransportFee: Boolean(body.includeTransportFee),
+        transportFeeAmount: body.transportFeeAmount !== undefined ? Number(body.transportFeeAmount) : undefined,
+        includeHostelFee: Boolean(body.includeHostelFee),
+        hostelFeeAmount: body.hostelFeeAmount !== undefined ? Number(body.hostelFeeAmount) : undefined,
         adminUserId: userId,
       });
 
@@ -149,6 +154,14 @@ export async function POST(req: NextRequest) {
         semester: body.semester !== undefined ? Number(body.semester) : undefined,
         amount: parseFloat(body.amount),
         items: body.items,
+        instalments: Array.isArray(body.instalments) ? body.instalments : undefined,
+        lateFeeGraceDays: body.lateFeeGraceDays !== undefined ? Number(body.lateFeeGraceDays) : undefined,
+        lateFeePerDay: body.lateFeePerDay !== undefined ? Number(body.lateFeePerDay) : undefined,
+        lateFeeMaxAmount: body.lateFeeMaxAmount !== undefined && body.lateFeeMaxAmount !== "" ? Number(body.lateFeeMaxAmount) : undefined,
+        includeTransportFee: Boolean(body.includeTransportFee),
+        transportFeeAmount: body.transportFeeAmount !== undefined ? Number(body.transportFeeAmount) : undefined,
+        includeHostelFee: Boolean(body.includeHostelFee),
+        hostelFeeAmount: body.hostelFeeAmount !== undefined ? Number(body.hostelFeeAmount) : undefined,
         actorUserId: userId,
       });
       return NextResponse.json({

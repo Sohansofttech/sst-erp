@@ -96,6 +96,8 @@ export interface AttendanceCalculationOptions {
   precision?: number;    // Decimal precision for rounding (defaults to 1)
   academicYearId?: string;
   semester?: number;
+  holidayDates?: Array<string | Date>;
+  weekendDays?: string[];
 }
 
 /**
@@ -227,6 +229,55 @@ export function deduplicateRecords<T extends RawAttendanceRecord>(records: T[]):
   return Array.from(map.values());
 }
 
+const WEEKDAY_NAMES = [
+  "SUNDAY",
+  "MONDAY",
+  "TUESDAY",
+  "WEDNESDAY",
+  "THURSDAY",
+  "FRIDAY",
+  "SATURDAY",
+] as const;
+
+function toUtcDateKey(value: string | Date): string | null {
+  if (typeof value === "string") {
+    const match = value.trim().match(/^(\d{4}-\d{2}-\d{2})/);
+    if (match) return match[1];
+  }
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString().slice(0, 10);
+}
+
+export function filterRecordsByAcademicCalendar<T extends RawAttendanceRecord>(
+  records: T[],
+  holidayDates?: Array<string | Date>,
+  weekendDays?: string[]
+): T[] {
+  if (!records || records.length === 0) return records || [];
+  const holidaySet = new Set(
+    (holidayDates || []).map((d) => toUtcDateKey(d)).filter((k): k is string => Boolean(k))
+  );
+  const weekendSet = new Set(
+    (weekendDays || []).map((w) => w.trim().toUpperCase()).filter(Boolean)
+  );
+  if (holidaySet.size === 0 && weekendSet.size === 0) {
+    return records;
+  }
+
+  return records.filter((rec) => {
+    const dateKey = toUtcDateKey(rec.date);
+    if (!dateKey) return true;
+    if (holidaySet.has(dateKey)) return false;
+    if (weekendSet.size > 0) {
+      const [y, m, d] = dateKey.split("-").map(Number);
+      const dayName = WEEKDAY_NAMES[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+      if (weekendSet.has(dayName)) return false;
+    }
+    return true;
+  });
+}
+
 /**
  * Centralized Calculation Engine:
  * Computes exact attendance percentages, attended credits, countable credits,
@@ -240,7 +291,14 @@ export function calculateAttendance(
   const shouldDeduplicate = options.deduplicate ?? true;
   const precision = options.precision ?? 1;
 
-  const effectiveRecords = shouldDeduplicate ? deduplicateRecords(records) : (records || []);
+  const calendarFiltered = filterRecordsByAcademicCalendar(
+    records || [],
+    options.holidayDates,
+    options.weekendDays
+  );
+  const effectiveRecords = shouldDeduplicate
+    ? deduplicateRecords(calendarFiltered)
+    : calendarFiltered;
   const totalRecords = effectiveRecords.length;
 
   const statusCounts: StatusCounts = {

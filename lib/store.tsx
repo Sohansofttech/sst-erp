@@ -1439,7 +1439,6 @@ export function InstitutionProvider({
       }
       const mapped = json.data.map(mapDbClassToItem);
       setClasses(mapped);
-
       const extractedSections: SectionItem[] = [];
       const seenSectionIds = new Set<string>();
       for (const cl of json.data) {
@@ -1515,7 +1514,7 @@ export function InstitutionProvider({
       const collected: any[] = [];
       while (collected.length < total) {
         const res = await fetch(
-          `/api/admin/students?status=ALL&page=${page}&take=${pageSize}`,
+          `/api/admin/students?page=${page}&pageSize=${pageSize}&status=ALL&sort=createdAt&order=desc`,
           { credentials: "include" }
         );
         const json = await res.json();

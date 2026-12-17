@@ -11,6 +11,7 @@ const MOCKED_MODULES = [
   "@/lib/security/support-access",
   "@/lib/super-admin/feature-access",
   "@/lib/services/institution-admin.service",
+  "@/lib/services/transport.service",
 ];
 
 const ROUTE_MODULE = "../app/api/admin/transport/route.ts";
@@ -71,6 +72,14 @@ async function withIsolatedMocks(featureAllowed: boolean, body: (loadRoute: () =
       deleteTransportAllocation: async () => ({ id: "a1" }),
       saveTransportCatalogItem: async () => ({ routeNumber: "R1" }),
       createTransportMaintenanceRecord: async () => ({ id: "m1" }),
+    });
+    installModuleMock("@/lib/services/transport.service", {
+      getTransportVehicles: async () => [],
+      saveTransportVehicle: async () => ({ vehicleNumber: "V1" }),
+      getTransportRoutes: async () => [],
+      computeVehicleExpiryAlerts: () => [],
+      updateTransportMaintenanceStatus: async () => ({ id: "m1", status: "COMPLETED" }),
+      getRouteStudentRosters: async () => [],
     });
 
     const loadRoute = () => require(ROUTE_MODULE);

@@ -97,8 +97,9 @@ function makeMockDb() {
     transportAttendant: makeCrud("transport_attendants"),
     transportRoute: makeCrud("transport_routes", {
       onCreate: (data, rec) => {
-        if (data.data.stops && data.data.stops.create) {
-          rec.stops = data.data.stops.create.map((s: any, i: number) => ({
+        const stopCreates = data.data.portalStops?.create || data.data.stops?.create;
+        if (stopCreates) {
+          const createdStops = stopCreates.map((s: any) => ({
             id: genId(),
             routeId: rec.id,
             stopNumber: s.stopNumber,
@@ -106,7 +107,10 @@ function makeMockDb() {
             pickupTime: s.pickupTime,
             dropTime: s.dropTime,
           }));
+          rec.portalStops = createdStops;
+          rec.stops = createdStops;
         } else {
+          rec.portalStops = [];
           rec.stops = [];
         }
       },

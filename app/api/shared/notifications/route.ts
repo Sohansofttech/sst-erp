@@ -117,9 +117,13 @@ export async function GET(req: NextRequest) {
           title: n.notification?.title || "",
           message: n.notification?.message || "",
           category: n.notification?.category || "SYSTEM",
+          isEmergency: Boolean((n.notification as any)?.isEmergency),
+          requiresAcknowledgement: Boolean((n.notification as any)?.requiresAcknowledgement),
           actionUrl: action.actionUrl,
           actionLabel: action.actionLabel,
           isRead: n.isRead,
+          acknowledgedAt: (n as any).acknowledgedAt || null,
+          acknowledgementNote: (n as any).acknowledgementNote || null,
           createdAt: n.notification?.createdAt,
         };
       }),
@@ -140,7 +144,7 @@ export async function POST(req: NextRequest) {
   try {
     const session = await requireAuth(req);
     const body = await req.json();
-    const { notificationRecipientId, markAll } = body;
+    const { notificationRecipientId, markAll, action, acknowledgementNote } = body;
 
     if (markAll) {
       const db = (await import("@/lib/db")).default;
@@ -163,6 +167,35 @@ export async function POST(req: NextRequest) {
 
     if (!notificationRecipientId) {
       return NextResponse.json({ success: false, error: "Recipient ID required" }, { status: 400 });
+    }
+
+    if (String(action || "").toUpperCase() === "ACKNOWLEDGE") {
+      const db = (await import("@/lib/db")).default;
+      const now = new Date();
+      const res = await db.notificationRecipient.updateMany({
+        where: {
+          id: notificationRecipientId,
+          userId: session.userId,
+          notification: { institutionId: session.institutionId },
+        },
+        data: {
+          isRead: true,
+          readAt: now,
+          acknowledgedAt: now,
+          acknowledgementNote:
+            typeof acknowledgementNote === "string" ? acknowledgementNote.trim() : null,
+        },
+      });
+      if (res.count === 0) {
+        return NextResponse.json(
+          { success: false, error: "Notification recipient not found." },
+          { status: 404 }
+        );
+      }
+      return NextResponse.json({
+        success: true,
+        message: "Emergency notice acknowledged.",
+      });
     }
 
     await markNotificationAsRead(notificationRecipientId, session.userId);

@@ -123,17 +123,21 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       data: {
-        materials: visibleMaterials.map((m) => ({
-          id: m.id,
-          title: m.title,
-          description: m.description,
-          fileUrl: m.fileUrl,
-          fileType: m.fileType,
-          unitNumber: m.unitNumber,
-          subjectCode: m.subject.code,
-          subjectName: m.subject.name,
-          uploadedAt: m.uploadedAt,
-        })),
+        materials: visibleMaterials.map((m) => {
+          const allowDownload = Boolean(m.allowDownload ?? lmsMeta.get(m.id)?.allowDownload ?? true);
+          return {
+            id: m.id,
+            title: m.title,
+            description: m.description,
+            fileUrl: allowDownload ? m.fileUrl : null,
+            fileType: m.fileType,
+            unitNumber: m.unitNumber,
+            allowDownload,
+            subjectCode: m.subject.code,
+            subjectName: m.subject.name,
+            uploadedAt: m.uploadedAt,
+          };
+        }),
         assignments: visibleAssignments.map((a) => ({
           id: a.id,
           title: a.title,
@@ -141,6 +145,7 @@ export async function GET(req: NextRequest) {
           dueDate: a.dueDate,
           totalPoints: a.totalPoints,
           attachmentUrl: a.attachmentUrl,
+          allowResubmission: Boolean(a.allowResubmission ?? asgMeta.get(a.id)?.allowResubmission ?? false),
           subjectCode: a.subject.code,
           subjectName: a.subject.name,
           submission: a.submissions[0] || null,
@@ -223,6 +228,23 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const existingSub = await db.assignmentSubmission.findUnique({
+        where: {
+          assignmentId_studentId: {
+            assignmentId,
+            studentId: session.studentId,
+          },
+        },
+        select: { status: true },
+      });
+
+      if (existingSub && existingSub.status !== "PENDING" && !assignment.allowResubmission) {
+        return NextResponse.json(
+          { success: false, error: "Resubmission is disabled for this assignment." },
+          { status: 403 }
+        );
+      }
+
       const isLate = new Date() > new Date(assignment.dueDate);
       const submissionStatus = isLate ? "LATE" : "SUBMITTED";
       const submission = await db.assignmentSubmission.upsert({
@@ -237,6 +259,8 @@ export async function POST(req: NextRequest) {
           fileUrl: fileUrl || undefined,
           submittedAt: new Date(),
           status: submissionStatus,
+          score: null,
+          feedback: null,
         },
         create: {
           institutionId: session.institutionId,

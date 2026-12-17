@@ -8,7 +8,17 @@ export class StudentProfileUpdateError extends Error {
 }
 
 export type StudentGenderValue = "MALE" | "FEMALE" | "OTHER";
-export type StudentStatusValue = "ACTIVE" | "INACTIVE" | "SUSPENDED" | "ALUMNI" | "ARCHIVED" | "WITHDRAWN";
+export type StudentStatusValue =
+  | "ACTIVE"
+  | "INACTIVE"
+  | "SUSPENDED"
+  | "ALUMNI"
+  | "ARCHIVED"
+  | "WITHDRAWN"
+  | "TRANSFERRED"
+  | "GRADUATED"
+  | "ON_LEAVE"
+  | "ENQUIRY";
 
 export function normalizeStudentEmail(value: unknown): string {
   if (typeof value !== "string") throw new StudentProfileUpdateError("Student email must be text.");
@@ -30,7 +40,20 @@ export function normalizeStudentStatus(value: unknown): StudentStatusValue | und
   if (value === undefined) return undefined;
   if (typeof value !== "string") throw new StudentProfileUpdateError("Select a valid student status.");
   const normalized = value.trim().toUpperCase();
-  if (["ACTIVE", "INACTIVE", "SUSPENDED", "ALUMNI", "ARCHIVED", "WITHDRAWN"].includes(normalized)) {
+  if (
+    [
+      "ACTIVE",
+      "INACTIVE",
+      "SUSPENDED",
+      "ALUMNI",
+      "ARCHIVED",
+      "WITHDRAWN",
+      "TRANSFERRED",
+      "GRADUATED",
+      "ON_LEAVE",
+      "ENQUIRY",
+    ].includes(normalized)
+  ) {
     return normalized as StudentStatusValue;
   }
   throw new StudentProfileUpdateError("Select a valid student status.");

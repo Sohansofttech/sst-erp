@@ -27,7 +27,15 @@ import {
   RefreshCw,
   ChevronLeft,
   ChevronRight,
+  Printer,
+  History,
+  UserCheck,
 } from "lucide-react";
+import {
+  TimetableSubstitutionsPanel,
+  TimetableRevisionsPanel,
+  openPrintableTimetableWindow,
+} from "@/components/admin/TimetableOperationsPanels";
 import {
   TimetableSlot,
   TimetableDayOfWeek,
@@ -175,8 +183,10 @@ export default function TimetablePage() {
     return availableTerms.find((t) => t.isCurrent)?.id || availableTerms[0]?.id || "";
   }, [hasHydrated, availableTerms, selectedTermId]);
 
-  // View Mode: "class" | "teacher" | "day"
-  const [viewMode, setViewMode] = useState<"class" | "teacher" | "day">("class");
+  // View Mode: "class" | "teacher" | "day" | "substitutions" | "revisions"
+  const [viewMode, setViewMode] = useState<
+    "class" | "teacher" | "day" | "substitutions" | "revisions"
+  >("class");
   const [selectedKpiCard, setSelectedKpiCard] = useState<"periods" | "hours" | "faculty" | "venues" | null>(null);
 
   // Division-scoped Courses
@@ -1258,6 +1268,24 @@ export default function TimetablePage() {
           </Button>
 
           <Button
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              openPrintableTimetableWindow({
+                title: `Timetable — ${activeClass?.name || "Class"} ${activeSection?.name || ""}`.trim(),
+                subtitle: `Academic Year: ${currentAY?.name || ""} • Generated ${new Date().toLocaleDateString()}`,
+                slots: effectiveTimetableSlots.filter(
+                  (s) => !effectiveSectionId || s.sectionId === effectiveSectionId
+                ),
+              })
+            }
+            className="h-9 px-3 rounded-[6px] border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5"
+          >
+            <Printer className="h-3.5 w-3.5 text-[#64748B]" />
+            <span>Print / PDF</span>
+          </Button>
+
+          <Button
             size="sm"
             onClick={() => handleOpenAddSlot()}
             disabled={!canScheduleSlot}
@@ -1463,6 +1491,34 @@ export default function TimetablePage() {
                 >
                   <Calendar className="h-3.5 w-3.5 shrink-0" />
                   <span>Day-wise Master View</span>
+                </button>
+                <button
+                  type="button"
+                  data-button-style="preserve"
+                  onClick={() => setViewMode("substitutions")}
+                  aria-current={viewMode === "substitutions" ? "page" : undefined}
+                  className={`h-7 shrink-0 whitespace-nowrap px-2.5 xl:px-3 rounded-[4px] text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+                    viewMode === "substitutions"
+                      ? "bg-[#123B5A] text-white shadow-xs"
+                      : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
+                  }`}
+                >
+                  <UserCheck className="h-3.5 w-3.5 shrink-0" />
+                  <span>Daily Substitutions</span>
+                </button>
+                <button
+                  type="button"
+                  data-button-style="preserve"
+                  onClick={() => setViewMode("revisions")}
+                  aria-current={viewMode === "revisions" ? "page" : undefined}
+                  className={`h-7 shrink-0 whitespace-nowrap px-2.5 xl:px-3 rounded-[4px] text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+                    viewMode === "revisions"
+                      ? "bg-[#123B5A] text-white shadow-xs"
+                      : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
+                  }`}
+                >
+                  <History className="h-3.5 w-3.5 shrink-0" />
+                  <span>Publish &amp; Revisions</span>
                 </button>
               </nav>
             </div>
@@ -2400,6 +2456,24 @@ export default function TimetablePage() {
             </div>
           </Card>
         </div>
+      )}
+
+      {viewMode === "substitutions" && (
+        <TimetableSubstitutionsPanel onNotice={showToast} />
+      )}
+
+      {viewMode === "revisions" && (
+        <TimetableRevisionsPanel
+          sectionId={effectiveSectionId || undefined}
+          academicYearId={effectiveAYId || undefined}
+          academicTermId={effectiveTermId || undefined}
+          slots={effectiveTimetableSlots.filter(
+            (s) => !effectiveSectionId || s.sectionId === effectiveSectionId
+          )}
+          title={`Timetable — ${activeClass?.name || "Class"} ${activeSection?.name || ""}`.trim()}
+          subtitle={`Academic Year: ${currentAY?.name || ""}`}
+          onNotice={showToast}
+        />
       )}
 
       {/* =========================================================================

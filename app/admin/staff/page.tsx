@@ -94,7 +94,16 @@ export default function StaffPage() {
 
   const getStaffPortalBadge = (st: StaffItem) => {
     const roleUpper = ((st as any).role || st.assignedRoleName || "").toUpperCase();
-    const isDepartmentalStaff = ["ADMISSIONS_OFFICER", "ACCOUNTANT", "HOSTEL_WARDEN", "TRANSPORT_OFFICER"].includes(roleUpper);
+    const isDepartmentalStaff = [
+      "PRINCIPAL",
+      "VICE_PRINCIPAL",
+      "ADMISSIONS_OFFICER",
+      "ACCOUNTANT",
+      "HOSTEL_WARDEN",
+      "TRANSPORT_OFFICER",
+      "LIBRARIAN",
+      "INVENTORY_STAFF",
+    ].includes(roleUpper);
     const isEligible =
       isDepartmentalStaff ||
       (st.isTeachingFaculty !== undefined ? st.isTeachingFaculty : isTeachingFacultyTitle(st.designation, st.assignedRoleName));
@@ -371,10 +380,14 @@ export default function StaffPage() {
 
     const deptName = deptObj ? deptObj.name : "General Department";
     const DEPT_ROLE_OPTIONS: Record<string, string> = {
+      PRINCIPAL: "Principal",
+      VICE_PRINCIPAL: "Vice Principal",
       ADMISSIONS_OFFICER: "Admissions Officer",
       ACCOUNTANT: "Accountant",
       HOSTEL_WARDEN: "Hostel Warden",
       TRANSPORT_OFFICER: "Transport Officer",
+      LIBRARIAN: "Librarian",
+      INVENTORY_STAFF: "Inventory Staff",
     };
     const isDirectDeptCode = Boolean(DEPT_ROLE_OPTIONS[formData.assignedRoleId]);
     const roleName = isDirectDeptCode
@@ -385,7 +398,20 @@ export default function StaffPage() {
     const resolvedServerRole = isDirectDeptCode
       ? formData.assignedRoleId
       : roleObj?.code &&
-        ["TEACHER", "ADMIN", "STAFF", "HOD", "ADMISSIONS_OFFICER", "ACCOUNTANT", "HOSTEL_WARDEN", "TRANSPORT_OFFICER"].includes(
+        [
+          "TEACHER",
+          "ADMIN",
+          "STAFF",
+          "HOD",
+          "PRINCIPAL",
+          "VICE_PRINCIPAL",
+          "ADMISSIONS_OFFICER",
+          "ACCOUNTANT",
+          "HOSTEL_WARDEN",
+          "TRANSPORT_OFFICER",
+          "LIBRARIAN",
+          "INVENTORY_STAFF",
+        ].includes(
           roleObj.code.toUpperCase()
         )
       ? roleObj.code.toUpperCase()
@@ -687,10 +713,14 @@ export default function StaffPage() {
                     {r.name}
                   </option>
                 ))}
+                <option value="PRINCIPAL">Principal (School Leadership)</option>
+                <option value="VICE_PRINCIPAL">Vice Principal (School Leadership)</option>
                 <option value="ADMISSIONS_OFFICER">Admissions Officer (Departmental)</option>
                 <option value="ACCOUNTANT">Accountant (Departmental)</option>
                 <option value="HOSTEL_WARDEN">Hostel Warden (Departmental)</option>
                 <option value="TRANSPORT_OFFICER">Transport Officer (Departmental)</option>
+                <option value="LIBRARIAN">Librarian (Departmental)</option>
+                <option value="INVENTORY_STAFF">Inventory Staff (Departmental)</option>
               </select>
 
               {/* Status */}
@@ -1192,10 +1222,14 @@ export default function StaffPage() {
                     {r.name}
                   </option>
                 ))}
+                <option value="PRINCIPAL">Principal (School Leadership)</option>
+                <option value="VICE_PRINCIPAL">Vice Principal (School Leadership)</option>
                 <option value="ADMISSIONS_OFFICER">Admissions Officer (Departmental)</option>
                 <option value="ACCOUNTANT">Accountant (Departmental)</option>
                 <option value="HOSTEL_WARDEN">Hostel Warden (Departmental)</option>
                 <option value="TRANSPORT_OFFICER">Transport Officer (Departmental)</option>
+                <option value="LIBRARIAN">Librarian (Departmental)</option>
+                <option value="INVENTORY_STAFF">Inventory Staff (Departmental)</option>
               </select>
             </div>
 

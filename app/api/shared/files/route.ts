@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { getSession, requireAuth } from "@/lib/auth/session"
 import { getTeacherSessionToken, verifyTeacherSession } from "@/lib/auth/teacher-session"
 import { assertStudentPasswordChanged } from "@/lib/security/authorize"
+import db from "@/lib/db"
 import {
   ALLOWED_PORTAL_FILE_EXTENSIONS,
   getContentTypeForFilename,
@@ -18,6 +19,8 @@ async function resolveCallerContext(req: NextRequest): Promise<{
   institutionId: string
   role: string
   userId: string
+  studentId?: string | null
+  guardianId?: string | null
   isStudent: boolean
 } | null> {
   const teacherToken = await getTeacherSessionToken(req)
@@ -42,6 +45,8 @@ async function resolveCallerContext(req: NextRequest): Promise<{
     institutionId: session.institutionId || "",
     role: session.role || "",
     userId: session.userId,
+    studentId: session.studentId || null,
+    guardianId: session.guardianId || null,
     isStudent: (session.role || "").toUpperCase() === "STUDENT",
   }
 }
@@ -66,14 +71,16 @@ export async function POST(req: NextRequest) {
     }
 
     const requestedFolder = String(formData.get("folder") || "materials")
-    const folder: "materials" | "assignments" | "submissions" =
+    const folder: "materials" | "assignments" | "submissions" | "documents" =
       caller.isStudent
         ? "submissions"
         : requestedFolder === "assignments"
           ? "assignments"
           : requestedFolder === "submissions"
             ? "submissions"
-            : "materials"
+            : requestedFolder === "documents"
+              ? "documents"
+              : "materials"
 
     const filename = file.name || "upload"
     const ext = filename.split(".").pop()?.toLowerCase() || ""
@@ -134,6 +141,8 @@ export async function GET(req: NextRequest) {
           institutionId: session.institutionId,
           role: session.role || "",
           userId: session.userId,
+          studentId: session.studentId || null,
+          guardianId: session.guardianId || null,
           isStudent: (session.role || "").toUpperCase() === "STUDENT",
         }
       }
@@ -147,6 +156,85 @@ export async function GET(req: NextRequest) {
     const sanitizedInst = sanitizeStorageSegment(caller.institutionId, "inst")
     if (!key || (!key.startsWith(`${sanitizedInst}/`) && !key.startsWith(`${caller.institutionId}/`))) {
       return NextResponse.json({ success: false, error: "Forbidden file access." }, { status: 403 })
+    }
+
+    const callerRole = caller.role.toUpperCase()
+    const encodedKey = encodeURIComponent(key)
+    if (callerRole === "STUDENT" || callerRole === "PARENT" || callerRole === "GUARDIAN") {
+      if (key.includes("/materials/")) {
+        const material = await db.lmsCourseMaterial.findFirst({
+          where: {
+            institutionId: caller.institutionId,
+            OR: [
+              { fileUrl: { contains: key } },
+              { fileUrl: { contains: encodedKey } },
+            ],
+          },
+          select: { id: true, allowDownload: true },
+        })
+        if (material && material.allowDownload === false) {
+          return NextResponse.json(
+            { success: false, error: "Downloads are disabled for this study material." },
+            { status: 403 }
+          )
+        }
+      }
+
+      if (key.includes("/submissions/") || key.includes("/documents/")) {
+        let allowedStudentIds: string[] = []
+        if (callerRole === "STUDENT") {
+          const st = caller.studentId
+            ? { id: caller.studentId }
+            : await db.student.findFirst({
+                where: { institutionId: caller.institutionId, userId: caller.userId },
+                select: { id: true },
+              })
+          if (st?.id) allowedStudentIds = [st.id]
+        } else {
+          const links = await db.guardianLink.findMany({
+            where: {
+              institutionId: caller.institutionId,
+              isVerified: true,
+              canAccessPortal: true,
+              guardianAccount: { userId: caller.userId },
+            },
+            select: { studentId: true },
+          })
+          allowedStudentIds = links.map((l) => l.studentId)
+        }
+
+        if (allowedStudentIds.length === 0) {
+          return NextResponse.json({ success: false, error: "Forbidden file access." }, { status: 403 })
+        }
+
+        const [ownedSubmission, ownedDocument] = await Promise.all([
+          db.assignmentSubmission.findFirst({
+            where: {
+              institutionId: caller.institutionId,
+              studentId: { in: allowedStudentIds },
+              OR: [
+                { fileUrl: { contains: key } },
+                { fileUrl: { contains: encodedKey } },
+              ],
+            },
+            select: { id: true },
+          }),
+          db.studentDocument.findFirst({
+            where: {
+              institutionId: caller.institutionId,
+              studentId: { in: allowedStudentIds },
+              OR: [
+                { fileUrl: { contains: key } },
+                { fileUrl: { contains: encodedKey } },
+              ],
+            },
+            select: { id: true },
+          }),
+        ])
+        if (!ownedSubmission && !ownedDocument) {
+          return NextResponse.json({ success: false, error: "Forbidden file access." }, { status: 403 })
+        }
+      }
     }
 
     const resolvedPath = path.resolve(LOCAL_UPLOAD_ROOT, key)

@@ -25,6 +25,11 @@ import { toast } from "sonner"
 import { cn } from "@/lib/utils"
 import { formatTime12h, formatTimeRange12h } from "@/lib/time-utils"
 import {
+  formatShortClassSection,
+  formatShortRoom,
+  formatShortSubject,
+} from "@/lib/teacher/timetable-format"
+import {
   EmptyState,
   ErrorState,
   LoadingState,
@@ -411,7 +416,7 @@ export function TeacherDashboardClient({
           tone="brand"
           description={
             dashboard.todayTimetable[0]
-              ? `Next: ${formatTime12h(dashboard.todayTimetable[0].startTime)} · Room ${dashboard.todayTimetable[0].room}`
+              ? `Next: ${formatTime12h(dashboard.todayTimetable[0].startTime)} · ${formatShortRoom(dashboard.todayTimetable[0].room)}`
               : "All scheduled lectures completed"
           }
         />
@@ -510,14 +515,14 @@ export function TeacherDashboardClient({
                       >
                         <div className="space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[14.5px] font-bold text-[#202936]">
-                              {slot.subject}
+                            <span className="text-[14.5px] font-bold text-[#202936]" title={slot.subject}>
+                              {formatShortSubject(slot.subject, slot.subjectCode)}
                             </span>
                             <Badge
                               variant="secondary"
                               className="rounded-full bg-[#EEF1F5] text-[#202936] text-xs font-semibold"
                             >
-                              {slot.className} - {slot.section}
+                              {formatShortClassSection(slot.className, slot.section)}
                             </Badge>
                             {slot.isLab && (
                               <Badge
@@ -539,9 +544,9 @@ export function TeacherDashboardClient({
                               <Clock className="size-3.5" />
                               {formatTimeRange12h(slot.startTime, slot.endTime)}
                             </span>
-                            <span className="inline-flex items-center gap-1">
+                            <span className="inline-flex items-center gap-1" title={slot.room || "Room not assigned"}>
                               <MapPin className="size-3.5" />
-                              Room {slot.room}
+                              {formatShortRoom(slot.room)}
                             </span>
                           </div>
                           {slot.substitutedFor && (

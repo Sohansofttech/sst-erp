@@ -83,6 +83,7 @@ const addMaterialSchema = z
     type: z.enum(["pdf", "video", "link", "note"]),
     description: z.string().optional(),
     resourceUrl: z.string().optional(),
+    allowDownload: z.boolean(),
   })
   .superRefine((val, ctx) => {
     if (val.type === "video" || val.type === "link") {
@@ -175,11 +176,13 @@ export function TeacherLMSClient({
       type: "pdf",
       description: "",
       resourceUrl: "",
+      allowDownload: true,
     },
   })
 
   const selectedAllocId = useWatch({ control, name: "subjectAllocationId" })
   const materialType = useWatch({ control, name: "type" })
+  const allowDownload = useWatch({ control, name: "allowDownload" })
 
   const fetchInitial = React.useCallback(async () => {
     const {
@@ -274,6 +277,7 @@ export function TeacherLMSClient({
       type: "pdf",
       description: "",
       resourceUrl: "",
+      allowDownload: true,
     })
     setDialogOpen(true)
   }
@@ -296,6 +300,7 @@ export function TeacherLMSClient({
       description: item.description ?? "",
       resourceUrl:
         item.type === "video" || item.type === "link" ? item.fileUrl : "",
+      allowDownload: item.allowDownload !== false,
     })
     setDialogOpen(true)
   }
@@ -350,6 +355,7 @@ export function TeacherLMSClient({
           fileUrl: resolvedFileUrl,
           fileSizeLabel: resolvedSizeLabel,
           isPublished: targetPublished,
+          allowDownload: values.allowDownload,
         })
         setMaterials((prev) =>
           prev.map((m) => (m.id === updated.id ? updated : m))
@@ -380,6 +386,7 @@ export function TeacherLMSClient({
         fileUrl: resolvedFileUrl,
         fileSizeLabel: resolvedSizeLabel,
         isPublished: targetPublished,
+        allowDownload: values.allowDownload,
       })
 
       setMaterials((prev) => [created, ...prev])
@@ -394,6 +401,7 @@ export function TeacherLMSClient({
         type: "pdf",
         description: "",
         resourceUrl: "",
+        allowDownload: true,
       })
       toast.success(
         targetPublished
@@ -887,6 +895,15 @@ export function TeacherLMSClient({
                   )}
                 </div>
               )}
+              <label className="flex items-center gap-2.5 rounded-lg border p-3 text-xs font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowDownload}
+                  onChange={(e) => setValue("allowDownload", e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                <span>Allow students to download / open offline file copy</span>
+              </label>
             </div>
 
             <DialogFooter className="flex-col-reverse sm:flex-row sm:justify-end gap-2">

@@ -6,6 +6,7 @@ export interface PortalBrandingSnapshot {
   email: string;
   role: "STUDENT" | "PARENT" | "SECURITY_GUARD" | "SECURITY_SUPERVISOR";
   institutionName: string;
+  institutionType?: string | null;
   institutionCode: string | null;
   institutionLogo: string | null;
   avatarUrl?: string | null;
@@ -23,6 +24,7 @@ export function getPortalBrandingProviderKey(
     branding?.email ?? null,
     branding?.role ?? null,
     branding?.institutionName ?? null,
+    branding?.institutionType ?? null,
     branding?.institutionCode ?? null,
     branding?.institutionLogo ?? null,
     branding?.avatarUrl ?? null,

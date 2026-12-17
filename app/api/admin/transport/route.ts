@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveAdminContext, requireActiveSubscription, handleAdminApiError } from "@/lib/security/admin-auth";
+import {
+  resolveAdminContext,
+  requireActiveSubscription,
+  handleAdminApiError,
+} from "@/lib/security/admin-auth";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import {
   getTransportAllocations,
@@ -10,9 +14,16 @@ import {
   getTransportMaintenance,
   createTransportMaintenanceRecord,
 } from "@/lib/services/institution-admin.service";
+import {
+  getTransportVehicles,
+  saveTransportVehicle,
+  getTransportRoutes,
+  computeVehicleExpiryAlerts,
+  updateTransportMaintenanceStatus,
+  getRouteStudentRosters,
+} from "@/lib/services/transport.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { requireInstitutionFeatureAccess } from "@/lib/super-admin/feature-access";
-
 
 export async function GET(req: NextRequest) {
   try {
@@ -22,17 +33,28 @@ export async function GET(req: NextRequest) {
     await requireReadReq(req, institutionId);
     // SAF-007: billable module entitlement (institution derived from server context).
     await requireInstitutionFeatureAccess(institutionId, "TRANSPORT");
-    const [allocations, catalog, maintenance] = await Promise.all([
+
+    const withinDays = Number(req.nextUrl.searchParams.get("expiryDays") || 30);
+    const [allocations, catalog, maintenance, vehicles, routes, rosters] = await Promise.all([
       getTransportAllocations(institutionId),
       getTransportCatalog(institutionId),
       getTransportMaintenance(institutionId),
+      getTransportVehicles(institutionId),
+      getTransportRoutes(institutionId),
+      getRouteStudentRosters(institutionId),
     ]);
+
+    const expiryAlerts = computeVehicleExpiryAlerts(vehicles, Number.isFinite(withinDays) ? withinDays : 30);
 
     return NextResponse.json({
       success: true,
       data: allocations,
       catalog,
       maintenance,
+      vehicles,
+      routes,
+      expiryAlerts,
+      rosters,
     });
   } catch (error) {
     return handleAdminApiError(error);
@@ -49,6 +71,18 @@ export async function POST(req: NextRequest) {
     await requireInstitutionFeatureAccess(institutionId, "TRANSPORT");
     const body = await req.json();
 
+    if (body.type === "SAVE_VEHICLE") {
+      const vehicle = await saveTransportVehicle(institutionId, {
+        ...body,
+        actorUserId: userId,
+      });
+      return NextResponse.json({
+        success: true,
+        message: `Vehicle ${vehicle.vehicleNumber} saved.`,
+        data: vehicle,
+      });
+    }
+
     if (body.type === "SAVE_ROUTE") {
       const saved = await saveTransportCatalogItem(institutionId, {
         id: body.id,
@@ -58,6 +92,8 @@ export async function POST(req: NextRequest) {
         capacity: Number(body.capacity || 40),
         driverName: body.driverName,
         driverContact: body.driverContact,
+        attendantName: body.attendantName,
+        attendantContact: body.attendantContact,
         stops: body.stops,
         status: body.status,
         actorUserId: userId,
@@ -71,9 +107,14 @@ export async function POST(req: NextRequest) {
 
     if (body.type === "MAINTENANCE") {
       const record = await createTransportMaintenanceRecord(institutionId, {
+        vehicleId: body.vehicleId,
         vehicleNumber: body.vehicleNumber,
+        maintenanceType: body.maintenanceType,
         summary: body.summary,
         cost: body.cost,
+        serviceDate: body.serviceDate,
+        nextServiceDate: body.nextServiceDate,
+        vendorName: body.vendorName,
         status: body.status,
         actorUserId: userId,
       });
@@ -84,9 +125,32 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    if (body.type === "UPDATE_MAINTENANCE") {
+      if (!body.id || !["SCHEDULED", "IN_PROGRESS", "COMPLETED"].includes(String(body.status || "").toUpperCase())) {
+        return NextResponse.json(
+          { success: false, error: "Maintenance ID and valid status required." },
+          { status: 400 }
+        );
+      }
+      const updated = await updateTransportMaintenanceStatus(
+        institutionId,
+        body.id,
+        String(body.status).toUpperCase() as "SCHEDULED" | "IN_PROGRESS" | "COMPLETED",
+        userId
+      );
+      return NextResponse.json({
+        success: true,
+        message: `Maintenance status updated to ${updated.status}.`,
+        data: updated,
+      });
+    }
+
     if (!body.studentId || !body.routeName || !body.routeNumber || !body.vehicleNumber) {
       return NextResponse.json(
-        { success: false, error: "Student ID, route name, route number, and vehicle number are required." },
+        {
+          success: false,
+          error: "Student ID, route name, route number, and vehicle number are required.",
+        },
         { status: 400 }
       );
     }

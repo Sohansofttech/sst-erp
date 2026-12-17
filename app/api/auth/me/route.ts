@@ -101,6 +101,7 @@ export async function GET(req: NextRequest) {
                 select: {
                   id: true,
                   name: true,
+                  type: true,
                   code: true,
                   slug: true,
                   address: true,
@@ -174,6 +175,7 @@ export async function GET(req: NextRequest) {
                 select: {
                   id: true,
                   name: true,
+                  type: true,
                   code: true,
                   slug: true,
                   address: true,
@@ -224,6 +226,7 @@ export async function GET(req: NextRequest) {
           institutionDetails = {
             id: inst.id,
             name: inst.name,
+            type: inst.type || null,
             code: inst.code || null,
             slug: inst.slug || null,
             logo: logoUrl,

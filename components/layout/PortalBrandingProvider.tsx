@@ -102,6 +102,7 @@ export function getPortalBrandingSnapshot(
     role,
     institutionName:
       branding?.displayName || institution?.name || session.institutionName || "Campus Portal",
+    institutionType: institution?.type || null,
     institutionCode: branding?.code || institution?.code || null,
     institutionLogo:
       branding?.logoUrl !== undefined
@@ -129,6 +130,7 @@ function sameBranding(
     left.email === right.email &&
     left.role === right.role &&
     left.institutionName === right.institutionName &&
+    (left.institutionType ?? null) === (right.institutionType ?? null) &&
     left.institutionCode === right.institutionCode &&
     left.institutionLogo === right.institutionLogo &&
     (left.avatarUrl ?? null) === (right.avatarUrl ?? null) &&

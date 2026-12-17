@@ -1,3 +1,4 @@
+import crypto from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { isSupabaseConfigured } from "@/lib/supabase/config"
@@ -77,7 +78,7 @@ export async function storePortalFile(params: {
   filename: string
   contentType?: string
   institutionId: string
-  folder: "materials" | "assignments" | "submissions"
+  folder: "materials" | "assignments" | "submissions" | "documents"
 }): Promise<{ publicUrl: string; filePath: string; fileSizeLabel: string }> {
   const fileSizeLabel = formatBytesLabel(params.buffer.byteLength)
 
@@ -98,7 +99,8 @@ export async function storePortalFile(params: {
 
   const sanitizedInst = sanitizeStorageSegment(params.institutionId, "inst")
   const sanitizedName = sanitizeStorageSegment(params.filename, "upload.bin")
-  const relativeKey = `${sanitizedInst}/${params.folder}/${Date.now()}_${sanitizedName}`
+  const entropy = crypto.randomUUID().replace(/-/g, "").slice(0, 12)
+  const relativeKey = `${sanitizedInst}/${params.folder}/${Date.now()}_${entropy}_${sanitizedName}`
   const targetPath = path.resolve(LOCAL_UPLOAD_ROOT, relativeKey)
 
   if (!targetPath.startsWith(LOCAL_UPLOAD_ROOT + path.sep)) {

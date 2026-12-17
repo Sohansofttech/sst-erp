@@ -105,13 +105,17 @@ export function getRolePortalLoginUrl(
       return `${appUrl}/login?role=teacher`;
     case "ADMIN":
     case "INSTITUTION_ADMIN":
+    case "PRINCIPAL":
+    case "VICE_PRINCIPAL":
     case "ADMISSIONS_OFFICER":
     case "ACCOUNTANT":
     case "HOSTEL_WARDEN":
     case "TRANSPORT_OFFICER":
+    case "LIBRARIAN":
+    case "INVENTORY_STAFF":
       return `${appUrl}/admin/login`;
     case "STAFF":
-      return `${appUrl}/admin`;
+      return `${appUrl}/admin/login`;
     case "SUPER_ADMIN":
       return `${appUrl}/super-admin/login`;
     default:

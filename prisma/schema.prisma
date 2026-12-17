@@ -87,6 +87,7 @@ model Institution {
 
   academicYears AcademicYear[]
   academicTerms AcademicTerm[]
+  schoolPolicies SchoolPolicy[]
   divisions     InstitutionDivision[]
   departments   Department[]
   courses       Course[]
@@ -95,6 +96,7 @@ model Institution {
   subjects      Subject[]
 
   admissionApplications      AdmissionApplication[]
+  admissionEnquiries         AdmissionEnquiry[]
   staff                      Staff[]
   staffDivisionAssignments   StaffDivisionAssignment[]
   divisionMemberships        DivisionMembership[]
@@ -105,6 +107,7 @@ model Institution {
   facultySubjectAssignments  FacultySubjectAssignment[]
 
   periodConfigs              PeriodConfig[]
+  holidays                   AcademicHoliday[]
   timetableSlots             TimetableSlot[]
   attendanceThresholdConfigs AttendanceThresholdConfig[]
   studentAttendances         StudentAttendance[]
@@ -206,6 +209,27 @@ model Institution {
   hostelLeaveRequests   HostelLeaveRequest[]
   hostelMaintenanceTickets HostelMaintenanceTicket[]
   hostelAttendance      HostelAttendance[]
+  timetableSubstitutions TimetableSubstitution[]
+  timetableRevisions    TimetableRevision[]
+  parentTeacherMeetings ParentTeacherMeeting[]
+  libraryPolicies       LibraryPolicy[]
+  libraryBooks          LibraryBook[]
+  libraryBookCopies     LibraryBookCopy[]
+  libraryIssues         LibraryIssue[]
+  libraryReservations   LibraryReservation[]
+  inventoryCategories   InventoryCategory[]
+  inventorySuppliers    InventorySupplier[]
+  inventoryItems        InventoryItem[]
+  inventoryStockMovements InventoryStockMovement[]
+  purchaseRequests      PurchaseRequest[]
+  purchaseOrders        PurchaseOrder[]
+  goodsReceiptNotes     GoodsReceiptNote[]
+  fixedAssets           FixedAsset[]
+  assetMaintenanceLogs  AssetMaintenanceLog[]
+  transportRouteStops   TransportRouteStop[]
+  transportMaintenanceLogs TransportMaintenanceLog[]
+  studentHealthIncidents StudentHealthIncident[]
+  studentDisciplineRecords StudentDisciplineRecord[]
 
   @@index([status])
   @@index([type])
@@ -237,6 +261,18 @@ model InstitutionDivision {
   enrollmentHistories StudentEnrollmentHistory[] @relation("DivisionEnrollmentHistories")
   staffAssignments    StaffDivisionAssignment[]  @relation("DivisionStaffAssignments")
   memberships         DivisionMembership[]       @relation("DivisionMemberships")
+  academicHolidays    AcademicHoliday[]          @relation("DivisionHolidays")
+  schoolPolicies      SchoolPolicy[]             @relation("DivisionSchoolPolicies")
+  admissionEnquiries  AdmissionEnquiry[]         @relation("DivisionEnquiries")
+  libraryPolicies     LibraryPolicy[]            @relation("DivisionLibraryPolicies")
+  libraryBooks        LibraryBook[]              @relation("DivisionLibraryBooks")
+  inventoryItems      InventoryItem[]            @relation("DivisionInventoryItems")
+  purchaseRequests    PurchaseRequest[]          @relation("DivisionPurchaseRequests")
+  purchaseOrders      PurchaseOrder[]            @relation("DivisionPurchaseOrders")
+  fixedAssets         FixedAsset[]               @relation("DivisionFixedAssets")
+  transportRoutes     TransportRoute[]           @relation("DivisionTransportRoutes")
+  studentHealthIncidents StudentHealthIncident[] @relation("DivisionHealthIncidents")
+  studentDisciplineRecords StudentDisciplineRecord[] @relation("DivisionDisciplineRecords")
 
   @@unique([institutionId, code])
   @@unique([institutionId, slug])
@@ -458,12 +494,14 @@ model AcademicYear {
   classes     Class[]
 
   admissionApplications      AdmissionApplication[]
+  admissionEnquiries         AdmissionEnquiry[]
   students                   Student[]
   studentFeeAssignments      StudentFeeAssignment[]
   studentEnrollmentHistories StudentEnrollmentHistory[]
   facultySubjectAssignments  FacultySubjectAssignment[]
 
   periodConfigs              PeriodConfig[]
+  holidays                   AcademicHoliday[]
   timetableSlots             TimetableSlot[]
   attendanceThresholdConfigs AttendanceThresholdConfig[]
   studentAttendances         StudentAttendance[]
@@ -481,6 +519,7 @@ model AcademicYear {
   enrollments     Enrollment[]
   examSchedules   ExamSchedule[]
   feeInvoices     FeeInvoice[]
+  timetableRevisions TimetableRevision[]
 
   @@unique([institutionId, code])
   @@unique([institutionId, name])
@@ -515,12 +554,76 @@ model AcademicTerm {
   marksSheets                MarksSheet[]
   resultBatches              ResultBatch[]
   studentSemesterResults     StudentSemesterResult[]
+  timetableRevisions         TimetableRevision[]
 
   @@unique([academicYearId, name])
   @@unique([id, institutionId])
   @@index([institutionId, isCurrent])
   @@index([academicYearId, institutionId])
   @@map("academic_terms")
+}
+
+model AcademicHoliday {
+  id                String   @id @default(uuid()) @db.Uuid
+  institutionId     String
+  // Note: academic_years.id is PostgreSQL TEXT; Prisma uses @db.Uuid to match AcademicYear.id while migration SQL creates TEXT.
+  academicYearId    String   @db.Uuid
+  divisionId        String?  @db.Uuid
+  title             String
+  date              DateTime @db.Date
+  endDate           DateTime? @db.Date
+  holidayType       String   @default("PUBLIC_HOLIDAY")
+  description       String?
+  isRecurringAnnual Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  institution  Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  academicYear AcademicYear         @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: Cascade)
+  division     InstitutionDivision? @relation("DivisionHolidays", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+
+  @@unique([id, institutionId])
+  @@index([institutionId, academicYearId, date])
+  @@index([institutionId, divisionId])
+  @@map("academic_holidays")
+}
+
+model SchoolPolicy {
+  id                          String   @id @default(uuid()) @db.Uuid
+  institutionId               String
+  divisionId                  String?  @db.Uuid
+  attendanceMode              String   @default("DAILY")
+  workingDaysJson             String   @default("[\"MONDAY\",\"TUESDAY\",\"WEDNESDAY\",\"THURSDAY\",\"FRIDAY\",\"SATURDAY\"]")
+  lateArrivalGraceMinutes     Int      @default(10)
+  halfDayCutoffTime           String?  @default("11:30")
+  autoNotifyLowAttendance     Boolean  @default(true)
+  gradingPattern              String   @default("PERCENTAGE_GRADE")
+  showRankOnReportCard        Boolean  @default(false)
+  minPassPercentage           Decimal  @default(33.00) @db.Decimal(5, 2)
+  iaWeightage                 Int      @default(20)
+  examWeightage               Int      @default(80)
+  feeGraceDays                Int      @default(7)
+  lateFeePerDay               Decimal  @default(0.00) @db.Decimal(10, 2)
+  allowPartialFeePayment      Boolean  @default(true)
+  promotionMinAttendance      Decimal  @default(75.00) @db.Decimal(5, 2)
+  promotionMinPassPct         Decimal  @default(33.00) @db.Decimal(5, 2)
+  autoPromoteWithGrace        Boolean  @default(false)
+  notifyOnAbsence             Boolean  @default(true)
+  notifyOnFeeDue              Boolean  @default(true)
+  notifyOnResultPublish       Boolean  @default(true)
+  enableSmsNotifications      Boolean  @default(false)
+  enableWhatsappNotifications Boolean  @default(false)
+  enableEmailNotifications    Boolean  @default(true)
+  createdAt                   DateTime @default(now())
+  updatedAt                   DateTime @updatedAt
+
+  institution Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  division    InstitutionDivision? @relation("DivisionSchoolPolicies", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+
+  @@unique([institutionId, divisionId])
+  @@unique([id, institutionId])
+  @@index([institutionId])
+  @@map("school_policies")
 }
 
 model Department {
@@ -675,6 +778,7 @@ model Section {
   studentEnrollmentHistories StudentEnrollmentHistory[]
   facultySubjectAssignments  FacultySubjectAssignment[]
   timetableSlots             TimetableSlot[]
+  timetableRevisions         TimetableRevision[]
   studentAttendances         StudentAttendance[]
 
   examSubjectSlots           ExamSubjectSlot[]
@@ -825,6 +929,12 @@ model AdmissionApplication {
   status               String                     @default("SUBMITTED")
   documentStatus       String                     @default("PENDING")
   convertedStudentId   String?                    @unique @db.Uuid
+  assessmentDate       DateTime?
+  assessmentScore      Decimal?                   @db.Decimal(5, 2)
+  assessmentStatus     String?
+  assessmentRemarks    String?
+  interviewerName      String?
+  preferredSectionId   String?                    @db.Uuid
   createdAt            DateTime                   @default(now())
   updatedAt            DateTime                   @updatedAt
 
@@ -839,6 +949,40 @@ model AdmissionApplication {
   @@index([academicYearId, institutionId])
   @@index([courseId, institutionId])
   @@map("admission_applications")
+}
+
+model AdmissionEnquiry {
+  id                     String   @id @default(uuid()) @db.Uuid
+  institutionId          String
+  // Note: academic_years.id is PostgreSQL TEXT; Prisma uses @db.Uuid to match AcademicYear.id while migration SQL creates TEXT.
+  academicYearId         String?  @db.Uuid
+  divisionId             String?  @db.Uuid
+  enquiryNumber          String
+  studentName            String
+  parentName             String
+  phone                  String
+  email                  String?
+  classAppliedFor        String
+  courseId               String?
+  source                 String   @default("WALK_IN")
+  followUpDate           DateTime?
+  assignedStaffUserId    String?
+  assignedStaffName      String?
+  status                 String   @default("NEW")
+  notes                  String?
+  convertedApplicationId String?
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  institution  Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  academicYear AcademicYear?        @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: SetNull)
+  division     InstitutionDivision? @relation("DivisionEnquiries", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+
+  @@unique([institutionId, enquiryNumber])
+  @@unique([id, institutionId])
+  @@index([institutionId, status])
+  @@index([institutionId, followUpDate])
+  @@map("admission_enquiries")
 }
 
 model Staff {
@@ -1010,6 +1154,11 @@ model Student {
   institutionalEmail    String?
   bloodGroup            String?
   category              String?
+  medicalConditions     String?
+  allergies             String?
+  doctorName            String?
+  doctorPhone           String?
+  authorisedPickupJson  String?
   emergencyPhone        String?
   emergencyContact      String?
   addressLine           String?
@@ -1081,6 +1230,9 @@ model Student {
   notificationDeliveryLogs NotificationDeliveryLog[]
   hostelLeaveRequests   HostelLeaveRequest[]
   hostelAttendance      HostelAttendance[]
+  parentTeacherMeetings ParentTeacherMeeting[]
+  healthIncidents       StudentHealthIncident[]
+  disciplineRecords     StudentDisciplineRecord[]
 
   @@unique([institutionId, studentUniqueId])
   @@unique([institutionId, rollNumber])
@@ -1316,6 +1468,7 @@ model TimetableSlot {
   teacher      Teacher?      @relation(fields: [teacherId], references: [id], onDelete: SetNull)
 
   studentAttendances StudentAttendance[]
+  substitutions      TimetableSubstitution[]
 
   @@unique([academicYearId, staffId, dayOfWeek, periodConfigId])
   @@unique([academicYearId, sectionId, dayOfWeek, periodConfigId])
@@ -1326,10 +1479,63 @@ model TimetableSlot {
   @@index([subjectId, institutionId])
   @@index([periodConfigId, institutionId])
   @@index([academicYearId, roomNumber, dayOfWeek, periodConfigId])
-  @@index([institutionId, courseId, semester, section])
   @@index([institutionId, teacherId])
   @@index([institutionId, teacherId, dayOfWeek, startTime])
   @@map("timetable_slots")
+}
+
+model TimetableSubstitution {
+  id                  String   @id @default(uuid()) @db.Uuid
+  institutionId       String
+  date                DateTime @db.Date
+  // Note: timetable_slots.id and teachers.id are PostgreSQL TEXT; Prisma uses @db.Uuid to match TimetableSlot.id/Teacher.id while migration SQL creates TEXT.
+  timetableSlotId     String   @db.Uuid
+  originalTeacherId   String?  @db.Uuid
+  substituteTeacherId String   @db.Uuid
+  status              String   @default("ASSIGNED") // ASSIGNED, NOTIFIED, COMPLETED, CANCELLED
+  reason              String?
+  notes               String?
+  notifiedAt          DateTime?
+  createdByUserId     String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  institution       Institution   @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  timetableSlot     TimetableSlot @relation(fields: [timetableSlotId], references: [id], onDelete: Cascade)
+  originalTeacher   Teacher?      @relation("SubstituteOriginalTeacher", fields: [originalTeacherId], references: [id], onDelete: SetNull)
+  substituteTeacher Teacher       @relation("SubstituteAssignedTeacher", fields: [substituteTeacherId], references: [id], onDelete: Cascade)
+
+  @@unique([institutionId, date, timetableSlotId])
+  @@index([institutionId, date])
+  @@index([institutionId, substituteTeacherId, date])
+  @@map("timetable_substitutions")
+}
+
+model TimetableRevision {
+  id                String   @id @default(uuid()) @db.Uuid
+  institutionId     String
+  // Note: academic_years.id is PostgreSQL TEXT; Prisma uses @db.Uuid to match AcademicYear.id while migration SQL creates TEXT.
+  academicYearId    String?  @db.Uuid
+  academicTermId    String?  @db.Uuid
+  sectionId         String?  @db.Uuid
+  versionNumber     Int      @default(1)
+  status            String   @default("DRAFT") // DRAFT, PUBLISHED, ARCHIVED
+  changeSummary     String?
+  snapshotJson      String   @db.Text
+  publishedByUserId String?
+  publishedAt       DateTime?
+  createdByUserId   String?
+  createdAt         DateTime @default(now())
+
+  institution  Institution   @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  academicYear AcademicYear? @relation(fields: [academicYearId], references: [id], onDelete: SetNull)
+  academicTerm AcademicTerm? @relation(fields: [academicTermId], references: [id], onDelete: SetNull)
+  sectionRel   Section?      @relation(fields: [sectionId], references: [id], onDelete: SetNull)
+
+  @@index([institutionId, status])
+  @@index([institutionId, createdAt(sort: Desc)])
+  @@index([institutionId, sectionId])
+  @@map("timetable_revisions")
 }
 
 model AttendanceThresholdConfig {
@@ -2484,17 +2690,25 @@ model CertificateAuditLog {
 // ======================================================================// STUDENT & PARENT PORTAL DOMAIN EXTENSIONS
 // ======================================================================
 model StudentDocument {
-  id            String   @id @default(uuid()) @db.Uuid
-  studentId     String
-  documentType  String   // AADHAAR, BIRTH_CERTIFICATE, TRANSCRIPT, PASSPORT
-  title         String
-  fileUrl       String
-  fileSize      Int?
-  uploadedAt    DateTime @default(now())
+  id                 String    @id @default(uuid()) @db.Uuid
+  institutionId      String?
+  studentId          String
+  documentType       String    // AADHAAR, BIRTH_CERTIFICATE, TRANSCRIPT, PASSPORT, TRANSFER_CERTIFICATE, ADDRESS_PROOF
+  title              String
+  fileUrl            String
+  fileSize           Int?
+  verificationStatus String    @default("PENDING")
+  expiryDate         DateTime? @db.Date
+  reminderDate       DateTime? @db.Date
+  verifiedByUserId   String?
+  verifiedAt         DateTime?
+  remarks            String?
+  uploadedAt         DateTime  @default(now())
 
   student       Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
 
   @@index([studentId])
+  @@index([institutionId, verificationStatus])
   @@map("student_documents")
 }
 
@@ -2512,6 +2726,7 @@ model GuardianAccount {
   institution   Institution    @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   guardianLinks GuardianLink[]
+  parentTeacherMeetings ParentTeacherMeeting[]
 
   @@index([institutionId])
   @@map("guardian_accounts")
@@ -2553,6 +2768,9 @@ model Teacher {
   timetableSlots   TimetableSlot[]
   mentoringRecords MentoringRecord[]
   hostedEvents     Event[]           @relation("hostTeacher")
+  originalSubstitutions TimetableSubstitution[] @relation("SubstituteOriginalTeacher")
+  substituteDuties      TimetableSubstitution[] @relation("SubstituteAssignedTeacher")
+  parentTeacherMeetings ParentTeacherMeeting[]
 
   @@unique([institutionId, employeeId])
   @@index([institutionId, department])
@@ -2813,9 +3031,13 @@ model FeeInvoice {
   totalAmount       Float
   paidAmount        Float                @default(0)
   outstandingAmount Float
-  dueDate           DateTime
-  status            String               @default("UNPAID") // UNPAID, PARTIAL, PAID, OVERDUE
-  createdAt         DateTime             @default(now())
+  dueDate             DateTime
+  status              String               @default("UNPAID") // UNPAID, PARTIAL, PAID, OVERDUE
+  instalmentNumber    Int?
+  instalmentLabel     String?
+  lateFeeApplied      Float                @default(0)
+  lateFeeCalculatedAt DateTime?
+  createdAt           DateTime             @default(now())
   updatedAt         DateTime             @updatedAt
 
   institution       Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
@@ -2904,8 +3126,15 @@ model FeeReceipt {
   pdfUrl           String?
   copyMode         String?            // "SINGLE", "DUAL"
   generatedByName  String?
-  amountInWords    String?
-  signatureAssetId String?
+  amountInWords         String?
+  signatureAssetId      String?
+  status                String             @default("ISSUED") // ISSUED, CANCELLED
+  cancelledAt           DateTime?
+  cancelledByUserId     String?
+  cancellationReason    String?
+  reprintCount          Int                @default(0)
+  lastReprintedAt       DateTime?
+  lastReprintedByUserId String?
 
   institution      Institution        @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   feePayment       FeePayment         @relation(fields: [feePaymentId], references: [id], onDelete: Cascade)
@@ -3121,6 +3350,7 @@ model LmsCourseMaterial {
   fileType      String   // PDF, SLIDES, VIDEO_LINK, NOTES
   fileSizeBytes Int?
   unitNumber    Int?
+  allowDownload Boolean  @default(true)
   uploadedAt    DateTime @default(now())
 
   institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
@@ -3137,9 +3367,10 @@ model Assignment {
   title         String
   description   String
   dueDate       DateTime
-  totalPoints   Float                  @default(100)
-  attachmentUrl String?
-  createdAt     DateTime               @default(now())
+  totalPoints       Float                  @default(100)
+  attachmentUrl     String?
+  allowResubmission Boolean                @default(false)
+  createdAt         DateTime               @default(now())
 
   institution   Institution            @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   subject       Subject                @relation(fields: [subjectId], references: [id], onDelete: Cascade)
@@ -3445,63 +3676,87 @@ model HostelAttendance {
 }
 
 model TransportAllocation {
-  id                   String   @id @default(uuid()) @db.Uuid
+  id                   String    @id @default(uuid()) @db.Uuid
   institutionId        String
-  studentId            String   @unique
-  routeName            String   // e.g. "Route 12 - Airport Road via Indiranagar"
-  routeNumber          String   // e.g. "R-12"
-  vehicleNumber        String   // e.g. "KA-01-F-4921"
+  studentId            String    @unique
+  routeId              String?   @db.Uuid
+  vehicleId            String?   @db.Uuid
+  stopId               String?   @db.Uuid
+  routeName            String    // e.g. "Route 12 - Airport Road via Indiranagar"
+  routeNumber          String    // e.g. "R-12"
+  vehicleNumber        String    // e.g. "KA-01-F-4921"
   driverName           String
   driverContact        String
-  pickupPoint          String   // e.g. "Sony Signal Koramangala"
-  pickupTime           String   // e.g. "07:30 AM"
-  dropTime             String   // e.g. "05:15 PM"
+  pickupPoint          String    // e.g. "Sony Signal Koramangala"
+  pickupTime           String    // e.g. "07:30 AM"
+  dropTime             String    // e.g. "05:15 PM"
   startDate            DateTime?
   endDate              DateTime?
-  status               String   @default("ACTIVE") // ACTIVE, INACTIVE, WITHDRAWN, PENDING_CHANGE
+  status               String    @default("ACTIVE") // ACTIVE, INACTIVE, WITHDRAWN, PENDING_CHANGE
   changeRequestReason  String?
   changeRequestedAt    DateTime?
   changeApprovedBy     String?
   changeApprovedAt     DateTime?
 
-  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  student       Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  institution   Institution         @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  student       Student             @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  route         TransportRoute?     @relation(fields: [routeId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  vehicle       TransportVehicle?   @relation(fields: [vehicleId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  stop          TransportRouteStop? @relation(fields: [stopId, institutionId], references: [id, institutionId], onDelete: Restrict)
 
   @@index([institutionId])
   @@index([institutionId, status])
+  @@index([institutionId, routeId])
+  @@index([institutionId, vehicleId])
   @@map("transport_allocations")
 }
 
 // ====================================================================
-// TRANSPORT MANAGER ENHANCEMENTS (Phase 1)
-// Relational models replacing platformSetting JSON-blob storage for
-// vehicles, drivers, attendants, routes, stops and schedules.
-// Existing platformSetting catalog entries are preserved and remain
-// the source of truth for the legacy admin/transport page.
+// TRANSPORT MANAGEMENT (Normalized Phase 7B + Transport Manager Portal)
+// Canonical storage preserves Phase 7 tables/columns (seatingCapacity,
+// TransportRouteStop) alongside Transport Manager enhancements
+// (drivers, attendants, documents, schedules, TransportStop).
 // ====================================================================
 
 model TransportVehicle {
-  id             String   @id @default(uuid()) @db.Uuid
-  institutionId  String
-  vehicleNumber  String   // e.g. "KA-01-F-4921"
-  routeNumber    String?  // Assigned route number (nullable: vehicle may be unassigned)
-  routeName      String?  // Assigned route name
-  capacity       Int      @default(40)
-  driverId       String?  // References TransportDriver.id
-  attendantId    String?  // References TransportAttendant.id
-  status         String   @default("ACTIVE") // ACTIVE, MAINTENANCE, INACTIVE
-  insuranceExpiry DateTime?
-  fitnessExpiry   DateTime?
-  registrationExpiry DateTime?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id                  String    @id @default(uuid()) @db.Uuid
+  institutionId       String
+  vehicleNumber       String    // e.g. "KA-01-F-4921"
+  vehicleType         String    @default("BUS") // BUS, VAN, MINI_BUS, CAB
+  makeModel           String?
+  seatingCapacity     Int       @default(40)
+  routeNumber         String?   // Assigned route number (nullable: vehicle may be unassigned)
+  routeName           String?   // Assigned route name
+  driverId            String?   @db.Uuid // References TransportDriver.id
+  attendantId         String?   @db.Uuid // References TransportAttendant.id
+  driverName          String?   @default("")
+  driverContact       String?
+  driverLicenseNumber String?
+  attendantName       String?
+  attendantContact    String?
+  insuranceNumber     String?
+  insuranceExpiry     DateTime? @db.Date
+  permitNumber        String?
+  permitExpiry        DateTime? @db.Date
+  fitnessExpiry       DateTime? @db.Date
+  pucExpiry           DateTime? @db.Date
+  registrationExpiry  DateTime?
+  gpsDeviceId         String?
+  status              String    @default("ACTIVE") // ACTIVE, MAINTENANCE, INACTIVE
+  notes               String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 
-  institution   Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  driver        TransportDriver? @relation("VehicleDriver", fields: [driverId], references: [id], onDelete: SetNull)
-  attendant     TransportAttendant? @relation("VehicleAttendant", fields: [attendantId], references: [id], onDelete: SetNull)
+  institution   Institution               @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  driver        TransportDriver?          @relation("VehicleDriver", fields: [driverId], references: [id], onDelete: SetNull)
+  attendant     TransportAttendant?       @relation("VehicleAttendant", fields: [attendantId], references: [id], onDelete: SetNull)
   documents     TransportVehicleDocument[]
   schedules     TransportSchedule[]
+  routes        TransportRoute[]
+  allocations   TransportAllocation[]
+  maintenance   TransportMaintenanceLog[]
 
+  @@unique([id, institutionId])
   @@unique([institutionId, vehicleNumber])
   @@index([institutionId])
   @@index([institutionId, status])
@@ -3545,7 +3800,7 @@ model TransportDriver {
   updatedAt      DateTime @updatedAt
 
   institution Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  staff         Staff?     @relation("TransportDriverStaff", fields: [staffId, institutionId], references: [id, institutionId], onDelete: SetNull)
+  staff         Staff?     @relation("TransportDriverStaff", fields: [staffId, institutionId], references: [id, institutionId], onDelete: Restrict)
   vehicles      TransportVehicle[] @relation("VehicleDriver")
   schedules     TransportSchedule[] @relation("ScheduleDriver")
 
@@ -3570,7 +3825,7 @@ model TransportAttendant {
   updatedAt      DateTime @updatedAt
 
   institution Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  staff         Staff?     @relation("TransportAttendantStaff", fields: [staffId, institutionId], references: [id, institutionId], onDelete: SetNull)
+  staff         Staff?     @relation("TransportAttendantStaff", fields: [staffId, institutionId], references: [id, institutionId], onDelete: Restrict)
   vehicles      TransportVehicle[] @relation("VehicleAttendant")
   schedules     TransportSchedule[] @relation("ScheduleAttendant")
 
@@ -3581,18 +3836,31 @@ model TransportAttendant {
 }
 
 model TransportRoute {
-  id          String   @id @default(uuid()) @db.Uuid
-  institutionId String
-  routeNumber String   // e.g. "R-12"
-  routeName   String   // e.g. "Route 12 - Airport Road via Indiranagar"
-  status      String   @default("ACTIVE") // ACTIVE, INACTIVE
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id               String   @id @default(uuid()) @db.Uuid
+  institutionId    String
+  divisionId       String?  @db.Uuid
+  routeNumber      String   // e.g. "R-12"
+  routeName        String   // e.g. "Route 12 - Airport Road via Indiranagar"
+  vehicleId        String?  @db.Uuid
+  startPoint       String?
+  endPoint         String?
+  morningStartTime String?
+  eveningStartTime String?
+  monthlyFee       Decimal? @db.Decimal(10, 2)
+  status           String   @default("ACTIVE") // ACTIVE, INACTIVE, MAINTENANCE
+  notes            String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
-  institution Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  stops       TransportStop[]
-  schedules   TransportSchedule[]
+  institution  Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  division     InstitutionDivision? @relation("DivisionTransportRoutes", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  vehicle      TransportVehicle?    @relation(fields: [vehicleId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  stops        TransportRouteStop[]
+  portalStops  TransportStop[]
+  allocations  TransportAllocation[]
+  schedules    TransportSchedule[]
 
+  @@unique([id, institutionId])
   @@unique([institutionId, routeNumber])
   @@index([institutionId])
   @@index([institutionId, status])
@@ -3613,6 +3881,52 @@ model TransportStop {
   @@index([routeId])
   @@index([routeId, stopNumber])
   @@map("transport_stops")
+}
+
+model TransportRouteStop {
+  id            String   @id @default(uuid()) @db.Uuid
+  institutionId String
+  routeId       String   @db.Uuid
+  stopOrder     Int
+  stopName      String
+  pickupTime    String?
+  dropTime      String?
+  landmark      String?
+  createdAt     DateTime @default(now())
+
+  institution Institution           @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  route       TransportRoute        @relation(fields: [routeId, institutionId], references: [id, institutionId], onDelete: Cascade)
+  allocations TransportAllocation[]
+
+  @@unique([id, institutionId])
+  @@unique([routeId, stopOrder])
+  @@index([institutionId, routeId])
+  @@map("transport_route_stops")
+}
+
+model TransportMaintenanceLog {
+  id               String    @id @default(uuid()) @db.Uuid
+  institutionId    String
+  vehicleId        String?   @db.Uuid
+  vehicleNumber    String
+  maintenanceType  String    @default("ROUTINE") // ROUTINE, REPAIR, INSPECTION, TYRE_BRAKE
+  summary          String
+  cost             Decimal   @default(0.00) @db.Decimal(10, 2)
+  serviceDate      DateTime  @default(now()) @db.Date
+  nextServiceDate  DateTime? @db.Date
+  vendorName       String?
+  status           String    @default("SCHEDULED") // SCHEDULED, IN_PROGRESS, COMPLETED
+  recordedByUserId String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  institution Institution       @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  vehicle     TransportVehicle? @relation(fields: [vehicleId, institutionId], references: [id, institutionId], onDelete: Restrict)
+
+  @@unique([id, institutionId])
+  @@index([institutionId, vehicleNumber])
+  @@index([institutionId, status])
+  @@map("transport_maintenance_logs")
 }
 
 model TransportSchedule {
@@ -3760,9 +4074,11 @@ model Notification {
   institutionId String @db.Uuid
   title         String
   message       String
-  category      String               @default("ANNOUNCEMENT") // ACADEMIC, EXAMINATION, FEE, ANNOUNCEMENT, SYSTEM
-  audienceRole  String               @default("ALL") // ALL, STUDENT, PARENT, TEACHER
-  createdAt     DateTime             @default(now())
+  category              String               @default("ANNOUNCEMENT") // ACADEMIC, EXAMINATION, FEE, ANNOUNCEMENT, SYSTEM
+  audienceRole          String               @default("ALL") // ALL, STUDENT, PARENT, TEACHER
+  isEmergency           Boolean              @default(false)
+  requiresAcknowledgement Boolean            @default(false)
+  createdAt             DateTime             @default(now())
 
   institution   Institution             @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   recipients    NotificationRecipient[]
@@ -3775,8 +4091,10 @@ model NotificationRecipient {
   id             String       @id @default(uuid()) @db.Uuid
   notificationId String @db.Uuid
   userId         String @db.Uuid
-  isRead         Boolean      @default(false)
-  readAt         DateTime?
+  isRead              Boolean      @default(false)
+  readAt              DateTime?
+  acknowledgedAt      DateTime?
+  acknowledgementNote String?
 
   notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -3785,6 +4103,38 @@ model NotificationRecipient {
   @@index([userId, isRead])
   @@index([userId, id(sort: Desc)])
   @@map("notification_recipients")
+}
+
+model ParentTeacherMeeting {
+  id             String   @id @default(uuid()) @db.Uuid
+  institutionId  String
+  title          String
+  meetingDate    DateTime @db.Date
+  startTime      String
+  endTime        String
+  mode           String   @default("IN_PERSON") // IN_PERSON, ONLINE, PHONE
+  locationOrLink String?
+  // Note: teachers.id and guardian_accounts.id are PostgreSQL TEXT; Prisma uses @db.Uuid to match Teacher.id/GuardianAccount.id while migration SQL creates TEXT.
+  teacherId      String?  @db.Uuid
+  studentId      String
+  guardianId     String?  @db.Uuid
+  parentUserId   String?
+  status         String   @default("SCHEDULED") // SCHEDULED, CONFIRMED, COMPLETED, CANCELLED
+  agenda         String?
+  notes          String?
+  createdByUserId String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  institution Institution      @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  teacher     Teacher?         @relation(fields: [teacherId], references: [id], onDelete: SetNull)
+  student     Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  guardian    GuardianAccount? @relation(fields: [guardianId], references: [id], onDelete: SetNull)
+
+  @@index([institutionId, meetingDate])
+  @@index([institutionId, teacherId, meetingDate])
+  @@index([institutionId, studentId])
+  @@map("parent_teacher_meetings")
 }
 
 // -------------------------------------------------------------
@@ -4971,5 +5321,515 @@ model Expense {
   @@index([institutionId, paymentStatus])
   @@index([institutionId, isArchived])
   @@map("expenses")
+}
+
+// -------------------------------------------------------------
+// PHASE 6: LIBRARY MANAGEMENT (RELATIONAL SCHEMA)
+// -------------------------------------------------------------
+
+model LibraryPolicy {
+  id                     String   @id @default(uuid()) @db.Uuid
+  institutionId          String
+  divisionId             String?  @db.Uuid
+  studentMaxBooks        Int      @default(3)
+  studentLoanDays        Int      @default(14)
+  staffMaxBooks          Int      @default(5)
+  staffLoanDays          Int      @default(30)
+  maxRenewals            Int      @default(2)
+  renewalDays            Int      @default(7)
+  dailyOverdueFine       Decimal  @default(5.00) @db.Decimal(10, 2)
+  graceDays              Int      @default(0)
+  lostBookFineMultiplier Decimal  @default(1.00) @db.Decimal(5, 2)
+  lostBookProcessingFee  Decimal  @default(100.00) @db.Decimal(10, 2)
+  reservationExpiryHours Int      @default(48)
+  allowSelfReservation   Boolean  @default(true)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  institution Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  division    InstitutionDivision? @relation("DivisionLibraryPolicies", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+
+  @@unique([institutionId, divisionId])
+  @@unique([id, institutionId])
+  @@index([institutionId])
+  @@map("library_policies")
+}
+
+model LibraryBook {
+  id              String   @id @default(uuid()) @db.Uuid
+  institutionId   String
+  divisionId      String?  @db.Uuid
+  title           String
+  isbn            String
+  author          String
+  category        String   @default("General")
+  publisher       String?
+  edition         String?
+  publicationYear Int?
+  language        String?  @default("English")
+  callNumber      String?
+  shelfLocation   String?
+  price           Decimal? @db.Decimal(10, 2)
+  description     String?
+  totalCopies     Int      @default(1)
+  availableCopies Int      @default(1)
+  status          String   @default("ACTIVE") // ACTIVE, ARCHIVED
+  createdByUserId String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  institution  Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  division     InstitutionDivision? @relation("DivisionLibraryBooks", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  copies       LibraryBookCopy[]
+  issues       LibraryIssue[]
+  reservations LibraryReservation[]
+
+  @@unique([id, institutionId])
+  @@unique([institutionId, isbn])
+  @@index([institutionId, status])
+  @@index([institutionId, category])
+  @@index([institutionId, divisionId])
+  @@map("library_books")
+}
+
+model LibraryBookCopy {
+  id              String    @id @default(uuid()) @db.Uuid
+  institutionId   String
+  bookId          String    @db.Uuid
+  accessionNumber String
+  barcode         String?
+  qrCode          String?
+  condition       String    @default("GOOD") // NEW, GOOD, FAIR, DAMAGED, LOST
+  status          String    @default("AVAILABLE") // AVAILABLE, ISSUED, RESERVED, DAMAGED, LOST, RETIRED
+  rackLocation    String?
+  acquiredAt      DateTime? @db.Date
+  notes           String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  institution  Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  book         LibraryBook          @relation(fields: [bookId, institutionId], references: [id, institutionId], onDelete: Cascade)
+  issues       LibraryIssue[]
+  reservations LibraryReservation[]
+
+  @@unique([id, institutionId])
+  @@unique([institutionId, accessionNumber])
+  @@index([institutionId, bookId, status])
+  @@index([institutionId, barcode])
+  @@index([institutionId, qrCode])
+  @@map("library_book_copies")
+}
+
+model LibraryIssue {
+  id                  String    @id @default(uuid()) @db.Uuid
+  institutionId       String
+  bookId              String    @db.Uuid
+  copyId              String?   @db.Uuid
+  borrowerUserId      String
+  borrowerRole        String    // STUDENT, TEACHER, STAFF
+  borrowerName        String
+  borrowerIdentifier  String?
+  issueDate           DateTime  @default(now())
+  dueDate             DateTime
+  returnDate          DateTime?
+  renewalCount        Int       @default(0)
+  lastRenewedAt       DateTime?
+  status              String    @default("ISSUED") // ISSUED, RETURNED, OVERDUE, LOST, DAMAGED
+  fineAmount          Decimal   @default(0.00) @db.Decimal(10, 2)
+  finePaid            Boolean   @default(false)
+  fineWaived          Boolean   @default(false)
+  conditionOnReturn   String?
+  lostOrDamagedReason String?
+  issuedByUserId      String?
+  returnedByUserId    String?
+  remarks             String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  institution Institution      @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  book        LibraryBook      @relation(fields: [bookId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  copy        LibraryBookCopy? @relation(fields: [copyId, institutionId], references: [id, institutionId], onDelete: Restrict)
+
+  @@unique([id, institutionId])
+  @@index([institutionId, status, dueDate])
+  @@index([institutionId, borrowerUserId, status])
+  @@index([institutionId, bookId, status])
+  @@index([institutionId, copyId, status])
+  @@map("library_issues")
+}
+
+model LibraryReservation {
+  id                  String    @id @default(uuid()) @db.Uuid
+  institutionId       String
+  bookId              String    @db.Uuid
+  copyId              String?   @db.Uuid
+  requesterUserId     String
+  requesterRole       String    // STUDENT, TEACHER
+  requesterName       String
+  requesterIdentifier String?
+  status              String    @default("PENDING") // PENDING, READY, FULFILLED, CANCELLED, EXPIRED
+  queuePosition       Int       @default(1)
+  reservedAt          DateTime  @default(now())
+  expiresAt           DateTime?
+  fulfilledAt         DateTime?
+  cancelledAt         DateTime?
+  notes               String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  institution Institution      @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  book        LibraryBook      @relation(fields: [bookId, institutionId], references: [id, institutionId], onDelete: Cascade)
+  copy        LibraryBookCopy? @relation(fields: [copyId, institutionId], references: [id, institutionId], onDelete: Restrict)
+
+  @@unique([id, institutionId])
+  @@index([institutionId, bookId, status])
+  @@index([institutionId, requesterUserId, status])
+  @@map("library_reservations")
+}
+
+// -------------------------------------------------------------
+// PHASE 7A: INVENTORY, ASSETS & PROCUREMENT (MODULE 14)
+// -------------------------------------------------------------
+
+model InventoryCategory {
+  id            String   @id @default(uuid()) @db.Uuid
+  institutionId String
+  name          String
+  code          String
+  description   String?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  institution Institution     @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  items       InventoryItem[]
+  assets      FixedAsset[]
+
+  @@unique([id, institutionId])
+  @@unique([institutionId, code])
+  @@index([institutionId, isActive])
+  @@map("inventory_categories")
+}
+
+model InventorySupplier {
+  id            String   @id @default(uuid()) @db.Uuid
+  institutionId String
+  name          String
+  code          String?
+  contactPerson String?
+  phone         String?
+  email         String?
+  gstNumber     String?
+  address       String?
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  institution    Institution     @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  items          InventoryItem[]
+  purchaseOrders PurchaseOrder[]
+  assets         FixedAsset[]
+
+  @@unique([id, institutionId])
+  @@unique([institutionId, name])
+  @@index([institutionId, isActive])
+  @@map("inventory_suppliers")
+}
+
+model InventoryItem {
+  id                  String   @id @default(uuid()) @db.Uuid
+  institutionId       String
+  divisionId          String?  @db.Uuid
+  categoryId          String?  @db.Uuid
+  preferredSupplierId String?  @db.Uuid
+  sku                 String
+  name                String
+  unit                String   @default("PCS")
+  currentStock        Decimal  @default(0.00) @db.Decimal(12, 2)
+  minStockLevel       Decimal  @default(5.00) @db.Decimal(12, 2)
+  reorderQuantity     Decimal  @default(10.00) @db.Decimal(12, 2)
+  unitCost            Decimal  @default(0.00) @db.Decimal(12, 2)
+  location            String?
+  description         String?
+  isActive            Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  institution       Institution              @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  division          InstitutionDivision?     @relation("DivisionInventoryItems", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  category          InventoryCategory?       @relation(fields: [categoryId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  preferredSupplier InventorySupplier?       @relation(fields: [preferredSupplierId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  movements         InventoryStockMovement[]
+  poItems           PurchaseOrderItem[]
+
+  @@unique([id, institutionId])
+  @@unique([institutionId, sku])
+  @@index([institutionId, isActive])
+  @@index([institutionId, categoryId])
+  @@index([institutionId, divisionId])
+  @@map("inventory_items")
+}
+
+model InventoryStockMovement {
+  id                 String   @id @default(uuid()) @db.Uuid
+  institutionId      String
+  itemId             String   @db.Uuid
+  movementType       String   // INWARD, ISSUE, RETURN, ADJUSTMENT, TRANSFER
+  quantity           Decimal  @db.Decimal(12, 2)
+  balanceAfter       Decimal  @db.Decimal(12, 2)
+  unitCost           Decimal? @db.Decimal(12, 2)
+  fromLocation       String?
+  toLocation         String?
+  issuedToName       String?
+  issuedToDepartment String?
+  referenceNumber    String?
+  purchaseOrderId    String?  @db.Uuid
+  notes              String?
+  recordedByUserId   String?
+  createdAt          DateTime @default(now())
+
+  institution   Institution    @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  item          InventoryItem  @relation(fields: [itemId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  purchaseOrder PurchaseOrder? @relation(fields: [purchaseOrderId, institutionId], references: [id, institutionId], onDelete: Restrict)
+
+  @@unique([id, institutionId])
+  @@index([institutionId, itemId, createdAt(sort: Desc)])
+  @@index([institutionId, movementType])
+  @@map("inventory_stock_movements")
+}
+
+model PurchaseRequest {
+  id                String    @id @default(uuid()) @db.Uuid
+  institutionId     String
+  divisionId        String?   @db.Uuid
+  requestNumber     String
+  title             String
+  department        String?
+  requestedByUserId String?
+  requestedByName   String
+  neededByDate      DateTime? @db.Date
+  status            String    @default("PENDING") // PENDING, APPROVED, REJECTED, CONVERTED_TO_PO
+  itemsJson         String    @db.Text
+  estimatedTotal    Decimal   @default(0.00) @db.Decimal(12, 2)
+  notes             String?
+  reviewedByUserId  String?
+  reviewedAt        DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  institution    Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  division       InstitutionDivision? @relation("DivisionPurchaseRequests", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  purchaseOrders PurchaseOrder[]
+
+  @@unique([id, institutionId])
+  @@unique([institutionId, requestNumber])
+  @@index([institutionId, status])
+  @@map("purchase_requests")
+}
+
+model PurchaseOrder {
+  id                String    @id @default(uuid()) @db.Uuid
+  institutionId     String
+  divisionId        String?   @db.Uuid
+  poNumber          String
+  supplierId        String    @db.Uuid
+  purchaseRequestId String?   @db.Uuid
+  orderDate         DateTime  @default(now()) @db.Date
+  expectedDate      DateTime? @db.Date
+  status            String    @default("ORDERED") // DRAFT, ORDERED, PARTIAL, RECEIVED, CANCELLED
+  totalAmount       Decimal   @default(0.00) @db.Decimal(12, 2)
+  notes             String?
+  createdByUserId   String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  institution     Institution              @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  division        InstitutionDivision?     @relation("DivisionPurchaseOrders", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  supplier        InventorySupplier        @relation(fields: [supplierId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  purchaseRequest PurchaseRequest?         @relation(fields: [purchaseRequestId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  items           PurchaseOrderItem[]
+  grns            GoodsReceiptNote[]
+  movements       InventoryStockMovement[]
+
+  @@unique([id, institutionId])
+  @@unique([institutionId, poNumber])
+  @@index([institutionId, status])
+  @@index([institutionId, supplierId])
+  @@map("purchase_orders")
+}
+
+model PurchaseOrderItem {
+  id               String  @id @default(uuid()) @db.Uuid
+  institutionId    String
+  purchaseOrderId  String  @db.Uuid
+  itemId           String? @db.Uuid
+  itemName         String
+  quantityOrdered  Decimal @db.Decimal(12, 2)
+  quantityReceived Decimal @default(0.00) @db.Decimal(12, 2)
+  unitCost         Decimal @db.Decimal(12, 2)
+  lineTotal        Decimal @db.Decimal(12, 2)
+
+  purchaseOrder PurchaseOrder  @relation(fields: [purchaseOrderId, institutionId], references: [id, institutionId], onDelete: Cascade)
+  item          InventoryItem? @relation(fields: [itemId, institutionId], references: [id, institutionId], onDelete: Restrict)
+
+  @@unique([id, institutionId])
+  @@index([institutionId, purchaseOrderId])
+  @@map("purchase_order_items")
+}
+
+model GoodsReceiptNote {
+  id                String   @id @default(uuid()) @db.Uuid
+  institutionId     String
+  grnNumber         String
+  purchaseOrderId   String   @db.Uuid
+  receivedDate      DateTime @default(now())
+  receivedByUserId  String?
+  receivedByName    String
+  invoiceNumber     String?
+  itemsReceivedJson String   @db.Text
+  notes             String?
+  createdAt         DateTime @default(now())
+
+  institution   Institution   @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId, institutionId], references: [id, institutionId], onDelete: Restrict)
+
+  @@unique([id, institutionId])
+  @@unique([institutionId, grnNumber])
+  @@index([institutionId, purchaseOrderId])
+  @@map("goods_receipt_notes")
+}
+
+model FixedAsset {
+  id                 String    @id @default(uuid()) @db.Uuid
+  institutionId      String
+  divisionId         String?   @db.Uuid
+  categoryId         String?   @db.Uuid
+  supplierId         String?   @db.Uuid
+  assetTag           String
+  name               String
+  serialNumber       String?
+  modelNumber        String?
+  location           String?
+  assignedToName     String?
+  assignedDepartment String?
+  purchaseDate       DateTime? @db.Date
+  purchaseCost       Decimal?  @db.Decimal(12, 2)
+  warrantyExpiry     DateTime? @db.Date
+  condition          String    @default("GOOD") // NEW, GOOD, FAIR, NEEDS_REPAIR, RETIRED
+  status             String    @default("ACTIVE") // ACTIVE, IN_MAINTENANCE, DISPOSED
+  notes              String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  institution  Institution           @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  division     InstitutionDivision?  @relation("DivisionFixedAssets", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  category     InventoryCategory?    @relation(fields: [categoryId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  supplier     InventorySupplier?    @relation(fields: [supplierId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  maintenances AssetMaintenanceLog[]
+
+  @@unique([id, institutionId])
+  @@unique([institutionId, assetTag])
+  @@index([institutionId, status])
+  @@index([institutionId, divisionId])
+  @@map("fixed_assets")
+}
+
+model AssetMaintenanceLog {
+  id               String    @id @default(uuid()) @db.Uuid
+  institutionId    String
+  assetId          String    @db.Uuid
+  maintenanceDate  DateTime  @db.Date
+  maintenanceType  String    @default("REPAIR") // PREVENTIVE, REPAIR, CALIBRATION, INSPECTION
+  vendorName       String?
+  cost             Decimal   @default(0.00) @db.Decimal(12, 2)
+  summary          String
+  nextDueDate      DateTime? @db.Date
+  status           String    @default("SCHEDULED") // SCHEDULED, IN_PROGRESS, COMPLETED
+  recordedByUserId String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  institution Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  asset       FixedAsset  @relation(fields: [assetId, institutionId], references: [id, institutionId], onDelete: Cascade)
+
+  @@unique([id, institutionId])
+  @@index([institutionId, assetId, status])
+  @@map("asset_maintenance_logs")
+}
+
+model StudentHealthIncident {
+  id                   String    @id @default(uuid()) @db.Uuid
+  institutionId        String
+  divisionId           String?   @db.Uuid
+  studentId            String
+  incidentDate         DateTime  @default(now())
+  category             String    @default("INFIRMARY_VISIT") // INFIRMARY_VISIT, INJURY, ALLERGY_ALERT, CHRONIC_CARE, MEDICATION, MENTAL_WELLBEING, OTHER
+  severity             String    @default("LOW") // LOW, MEDIUM, HIGH, CRITICAL
+  summary              String
+  actionTaken          String?
+  confidentialNotes    String?
+  isConfidential       Boolean   @default(true)
+  sharedWithParent     Boolean   @default(false)
+  parentVisibleSummary String?
+  parentNotifiedAt     DateTime?
+  followUpRequired     Boolean   @default(false)
+  followUpDate         DateTime? @db.Date
+  status               String    @default("OPEN") // OPEN, MONITORING, RESOLVED
+  recordedByUserId     String?
+  recordedByRole       String?
+  recordedByName       String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  institution Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  division    InstitutionDivision? @relation("DivisionHealthIncidents", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  student     Student              @relation(fields: [studentId, institutionId], references: [id, institutionId], onDelete: Cascade)
+
+  @@unique([id, institutionId])
+  @@index([institutionId, studentId])
+  @@index([institutionId, status])
+  @@index([institutionId, severity])
+  @@index([institutionId, incidentDate])
+  @@map("student_health_incidents")
+}
+
+model StudentDisciplineRecord {
+  id                   String    @id @default(uuid()) @db.Uuid
+  institutionId        String
+  divisionId           String?   @db.Uuid
+  studentId            String
+  incidentDate         DateTime  @default(now())
+  recordType           String    @default("COUNSELLING") // COUNSELLING, DISCIPLINARY, BEHAVIOURAL_SUPPORT, SAFEGUARDING, POSITIVE_RECOGNITION
+  severity             String    @default("LOW") // LOW, MEDIUM, HIGH, CRITICAL
+  title                String
+  summary              String
+  actionTaken          String?
+  counsellingNotes     String?
+  confidentialNotes    String?
+  isConfidential       Boolean   @default(true)
+  sharedWithParent     Boolean   @default(false)
+  parentVisibleSummary String?
+  parentNotifiedAt     DateTime?
+  followUpRequired     Boolean   @default(false)
+  followUpDate         DateTime? @db.Date
+  status               String    @default("OPEN") // OPEN, COUNSELLING_ACTIVE, RESOLVED, ESCALATED
+  reportedByUserId     String?
+  reportedByRole       String?
+  reportedByName       String?
+  counselledByUserId   String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  institution Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  division    InstitutionDivision? @relation("DivisionDisciplineRecords", fields: [divisionId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  student     Student              @relation(fields: [studentId, institutionId], references: [id, institutionId], onDelete: Cascade)
+
+  @@unique([id, institutionId])
+  @@index([institutionId, studentId])
+  @@index([institutionId, recordType])
+  @@index([institutionId, status])
+  @@index([institutionId, severity])
+  @@index([institutionId, incidentDate])
+  @@map("student_discipline_records")
 }
 

@@ -19,7 +19,7 @@ export async function GET(
     });
     await requireReadReq(req, institutionId);
     await requireInstitutionFeatureAccess(institutionId, "TRANSPORT");
-    const stops = await getTransportStops(id);
+    const stops = await getTransportStops(id, institutionId);
     return NextResponse.json({ success: true, data: stops });
   } catch (error) {
     return handleAdminApiError(error);
@@ -38,12 +38,16 @@ export async function POST(
     await requireWriteReq(req, institutionId);
     await requireInstitutionFeatureAccess(institutionId, "TRANSPORT");
     const body = await req.json();
-    const stop = await createTransportStop(id, {
-      stopNumber: body.stopNumber,
-      stopName: body.stopName,
-      pickupTime: body.pickupTime,
-      dropTime: body.dropTime,
-    });
+    const stop = await createTransportStop(
+      id,
+      {
+        stopNumber: body.stopNumber,
+        stopName: body.stopName,
+        pickupTime: body.pickupTime,
+        dropTime: body.dropTime,
+      },
+      institutionId
+    );
     return NextResponse.json({ success: true, data: stop, message: "Stop added." });
   } catch (error) {
     return handleAdminApiError(error);

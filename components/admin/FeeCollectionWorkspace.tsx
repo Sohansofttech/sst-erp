@@ -456,6 +456,11 @@ export function FeeCollectionWorkspace({
 
   async function downloadReceipt(receiptNumber: string) {
     try {
+      await fetch("/api/admin/fees/operations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "LOG_RECEIPT_REPRINT", receiptNumber }),
+      }).catch(() => {});
       const response = await fetch(`/api/admin/fees/receipts?download=1&receiptNumber=${encodeURIComponent(receiptNumber)}`);
       if (!response.ok) throw new Error("Unable to download receipt.");
       const blob = await response.blob();
@@ -467,6 +472,11 @@ export function FeeCollectionWorkspace({
   }
 
   function printReceipt(receiptNumber: string) {
+    void fetch("/api/admin/fees/operations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "LOG_RECEIPT_REPRINT", receiptNumber }),
+    }).catch(() => {});
     const frameWin = receiptPreviewRef.current?.contentWindow;
     if (receiptOpen && frameWin) {
       frameWin.focus();

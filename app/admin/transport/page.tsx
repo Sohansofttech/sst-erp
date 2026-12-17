@@ -9,12 +9,15 @@ import { Modal } from "@/components/ui/modal";
 import { Badge } from "@/components/ui/badge";
 import {
   AlertCircle,
+  AlertTriangle,
   Bus,
   Clock,
+  Download,
   LayoutDashboard,
   MapPin,
   Navigation,
   Plus,
+  Printer,
   Radio,
   RefreshCw,
   Route,
@@ -64,11 +67,15 @@ export default function TransportPage() {
   const availableStudents = directoryStudents.length > 0 ? directoryStudents : students;
   const [allocations, setAllocations] = useState<any[]>([]);
   const [catalog, setCatalog] = useState<any[]>([]);
+  const [vehicles, setVehicles] = useState<any[]>([]);
   const [maintenance, setMaintenance] = useState<any[]>([]);
+  const [expiryAlerts, setExpiryAlerts] = useState<any[]>([]);
+  const [rosters, setRosters] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<{ type: "error" | "success"; text: string } | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [printableRoster, setPrintableRoster] = useState<any | null>(null);
 
   const searchKey = searchParams.toString();
   const urlTab = searchParams.get("tab");
@@ -94,12 +101,19 @@ export default function TransportPage() {
 
   // Catalog form
   const [editingCatalogId, setEditingCatalogId] = useState<string | null>(null);
+  const [editingVehicleId, setEditingVehicleId] = useState<string | null>(null);
   const [catRouteNo, setCatRouteNo] = useState("");
   const [catRouteName, setCatRouteName] = useState("");
   const [catVehicleNo, setCatVehicleNo] = useState("");
   const [catCapacity, setCatCapacity] = useState("40");
   const [catDriverName, setCatDriverName] = useState("");
   const [catDriverContact, setCatDriverContact] = useState("");
+  const [catAttendantName, setCatAttendantName] = useState("");
+  const [catAttendantContact, setCatAttendantContact] = useState("");
+  const [catInsuranceExpiry, setCatInsuranceExpiry] = useState("");
+  const [catPermitExpiry, setCatPermitExpiry] = useState("");
+  const [catFitnessExpiry, setCatFitnessExpiry] = useState("");
+  const [catPucExpiry, setCatPucExpiry] = useState("");
   const [catStops, setCatStops] = useState("");
   const [catStatus, setCatStatus] = useState<"ACTIVE" | "INACTIVE" | "MAINTENANCE">("ACTIVE");
 
@@ -129,7 +143,10 @@ export default function TransportPage() {
       }
       setAllocations(json.data);
       setCatalog(Array.isArray(json.catalog) ? json.catalog : []);
+      setVehicles(Array.isArray(json.vehicles) ? json.vehicles : []);
       setMaintenance(Array.isArray(json.maintenance) ? json.maintenance : []);
+      setExpiryAlerts(Array.isArray(json.expiryAlerts) ? json.expiryAlerts : []);
+      setRosters(Array.isArray(json.rosters) ? json.rosters : []);
       setLoadError(null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Unable to load transport records.";
@@ -277,6 +294,76 @@ export default function TransportPage() {
     return catalog.filter((v) => (v.status || "ACTIVE") === fleetStatusFilter);
   }, [catalog, fleetStatusFilter]);
 
+  const openPrintableRosterWindow = (roster: any) => {
+    if (!roster || typeof window === "undefined") return;
+    const esc = (s: unknown) =>
+      String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    const rows = (roster.students || [])
+      .map(
+        (st: any, i: number) =>
+          `<tr><td>${i + 1}</td><td><strong>${esc(st.studentName)}</strong><br/><small>${esc(st.rollNumber)}</small></td><td>${esc(st.classSection)}</td><td>${esc(st.pickupPoint)}</td><td>${esc(st.pickupTime)} / ${esc(st.dropTime)}</td><td>${esc(st.contactPhone)}</td></tr>`
+      )
+      .join("");
+    const html = `<!doctype html><html><head><title>Route ${esc(roster.routeNumber)} Roster</title><style>body{font-family:system-ui,sans-serif;padding:24px;color:#1e293b}h1{font-size:18px;margin:0 0 4px}p{font-size:12px;color:#475569;margin:0 0 16px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}th{background:#f1f5f9}</style></head><body><h1>Route ${esc(roster.routeNumber)} — ${esc(roster.routeName)}</h1><p>Vehicle: ${esc(roster.vehicleNumber)} | Driver: ${esc(roster.driverName)} (${esc(roster.driverContact)})</p><table><thead><tr><th>#</th><th>Student</th><th>Class</th><th>Pickup Stop</th><th>Timings</th><th>Phone</th></tr></thead><tbody>${rows || '<tr><td colspan="6">No students assigned.</td></tr>'}</tbody></table></body></html>`;
+    const win = window.open("", "_blank", "width=900,height=700");
+    if (!win) {
+      window.print();
+      return;
+    }
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    win.focus();
+    win.print();
+  };
+
+  const exportRosterCsv = (roster: any) => {
+    const headers = [
+      "Route #",
+      "Route Name",
+      "Vehicle #",
+      "Driver",
+      "Attendant",
+      "Student Name",
+      "Roll #",
+      "Class / Section",
+      "Pickup Stop",
+      "Pickup Time",
+      "Drop Time",
+      "Contact Phone",
+    ];
+    const rows = (roster.students || []).map((st: any) => [
+      roster.routeNumber,
+      roster.routeName,
+      roster.vehicleNumber,
+      `${roster.driverName} (${roster.driverContact})`,
+      `${roster.attendantName} (${roster.attendantContact})`,
+      st.studentName,
+      st.rollNumber,
+      st.classSection,
+      st.pickupPoint,
+      st.pickupTime,
+      st.dropTime,
+      st.contactPhone,
+    ]);
+    const csv = [headers, ...rows]
+      .map((row: unknown[]) => row.map((cell: unknown) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(","))
+      .join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `route-${roster.routeNumber}-roster.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
@@ -356,6 +443,26 @@ export default function TransportPage() {
           >
             Dismiss
           </button>
+        </div>
+      )}
+
+      {/* Compliance Alerts Banner */}
+      {expiryAlerts.length > 0 && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs space-y-1.5">
+          <div className="font-bold text-rose-800 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            Compliance Alerts: Vehicle Insurance / Permit / Fitness / PUC Expiry Reminders ({expiryAlerts.length})
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {expiryAlerts.map((a, idx) => (
+              <Badge key={idx} variant={a.severity === "EXPIRED" ? "destructive" : "warning"}>
+                {a.vehicleNumber} • {a.documentType}:{" "}
+                {a.daysRemaining < 0
+                  ? `EXPIRED ${Math.abs(a.daysRemaining)}d ago (${a.expiryDate})`
+                  : `Due in ${a.daysRemaining}d (${a.expiryDate})`}
+              </Badge>
+            ))}
+          </div>
         </div>
       )}
 
@@ -741,6 +848,25 @@ export default function TransportPage() {
                     .split(",")
                     .map((s) => s.trim())
                     .filter(Boolean);
+                  await fetch("/api/admin/transport", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      type: "SAVE_VEHICLE",
+                      id: editingVehicleId || undefined,
+                      vehicleNumber: catVehicleNo.trim(),
+                      seatingCapacity: cap,
+                      driverName: catDriverName.trim(),
+                      driverContact: catDriverContact.trim(),
+                      attendantName: catAttendantName.trim() || undefined,
+                      attendantContact: catAttendantContact.trim() || undefined,
+                      insuranceExpiry: catInsuranceExpiry || null,
+                      permitExpiry: catPermitExpiry || null,
+                      fitnessExpiry: catFitnessExpiry || null,
+                      pucExpiry: catPucExpiry || null,
+                      status: catStatus,
+                    }),
+                  });
                   const res = await fetch("/api/admin/transport", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -753,6 +879,8 @@ export default function TransportPage() {
                       capacity: cap,
                       driverName: catDriverName.trim(),
                       driverContact: catDriverContact.trim(),
+                      attendantName: catAttendantName.trim() || undefined,
+                      attendantContact: catAttendantContact.trim() || undefined,
                       stops: stopsArr,
                       status: catStatus,
                     }),
@@ -760,11 +888,18 @@ export default function TransportPage() {
                   const j = await res.json().catch(() => null);
                   if (res.ok && j?.success) {
                     setEditingCatalogId(null);
+                    setEditingVehicleId(null);
                     setCatRouteNo("");
                     setCatRouteName("");
                     setCatVehicleNo("");
                     setCatDriverName("");
                     setCatDriverContact("");
+                    setCatAttendantName("");
+                    setCatAttendantContact("");
+                    setCatInsuranceExpiry("");
+                    setCatPermitExpiry("");
+                    setCatFitnessExpiry("");
+                    setCatPucExpiry("");
                     setCatStops("");
                     setActionFeedback({ type: "success", text: j.message || "Vehicle and route saved." });
                     void fetchAllocations();
@@ -796,6 +931,30 @@ export default function TransportPage() {
                 <div>
                   <label className="block text-[11px] font-bold text-[#64748B] mb-1">Driver Contact</label>
                   <Input value={catDriverContact} onChange={(e) => setCatDriverContact(e.target.value)} placeholder="+91 98450 77889" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#64748B] mb-1">Attendant Name</label>
+                  <Input value={catAttendantName} onChange={(e) => setCatAttendantName(e.target.value)} placeholder="Bus Attendant" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#64748B] mb-1">Attendant Contact</label>
+                  <Input value={catAttendantContact} onChange={(e) => setCatAttendantContact(e.target.value)} placeholder="+91 98..." />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#64748B] mb-1">Insurance Expiry</label>
+                  <Input type="date" value={catInsuranceExpiry} onChange={(e) => setCatInsuranceExpiry(e.target.value)} />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#64748B] mb-1">Permit Expiry</label>
+                  <Input type="date" value={catPermitExpiry} onChange={(e) => setCatPermitExpiry(e.target.value)} />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#64748B] mb-1">Fitness Expiry</label>
+                  <Input type="date" value={catFitnessExpiry} onChange={(e) => setCatFitnessExpiry(e.target.value)} />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#64748B] mb-1">PUC Expiry</label>
+                  <Input type="date" value={catPucExpiry} onChange={(e) => setCatPucExpiry(e.target.value)} />
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold text-[#64748B] mb-1">Stops (comma-separated)</label>
@@ -857,7 +1016,77 @@ export default function TransportPage() {
                 const usedSeats = allocations.filter(
                   (a) => a.vehicleNumber === bus.vehicleNumber && a.routeNumber === bus.routeNumber,
                 ).length;
-                return (
+                const openPrintableRosterWindow = (roster: any) => {
+    if (!roster || typeof window === "undefined") return;
+    const esc = (s: unknown) =>
+      String(s ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    const rows = (roster.students || [])
+      .map(
+        (st: any, i: number) =>
+          `<tr><td>${i + 1}</td><td><strong>${esc(st.studentName)}</strong><br/><small>${esc(st.rollNumber)}</small></td><td>${esc(st.classSection)}</td><td>${esc(st.pickupPoint)}</td><td>${esc(st.pickupTime)} / ${esc(st.dropTime)}</td><td>${esc(st.contactPhone)}</td></tr>`
+      )
+      .join("");
+    const html = `<!doctype html><html><head><title>Route ${esc(roster.routeNumber)} Roster</title><style>body{font-family:system-ui,sans-serif;padding:24px;color:#1e293b}h1{font-size:18px;margin:0 0 4px}p{font-size:12px;color:#475569;margin:0 0 16px}table{width:100%;border-collapse:collapse;font-size:12px}th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}th{background:#f1f5f9}</style></head><body><h1>Route ${esc(roster.routeNumber)} — ${esc(roster.routeName)}</h1><p>Vehicle: ${esc(roster.vehicleNumber)} | Driver: ${esc(roster.driverName)} (${esc(roster.driverContact)})</p><table><thead><tr><th>#</th><th>Student</th><th>Class</th><th>Pickup Stop</th><th>Timings</th><th>Phone</th></tr></thead><tbody>${rows || '<tr><td colspan="6">No students assigned.</td></tr>'}</tbody></table></body></html>`;
+    const win = window.open("", "_blank", "width=900,height=700");
+    if (!win) {
+      window.print();
+      return;
+    }
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    win.focus();
+    win.print();
+  };
+
+  const exportRosterCsv = (roster: any) => {
+    const headers = [
+      "Route #",
+      "Route Name",
+      "Vehicle #",
+      "Driver",
+      "Attendant",
+      "Student Name",
+      "Roll #",
+      "Class / Section",
+      "Pickup Stop",
+      "Pickup Time",
+      "Drop Time",
+      "Contact Phone",
+    ];
+    const rows = (roster.students || []).map((st: any) => [
+      roster.routeNumber,
+      roster.routeName,
+      roster.vehicleNumber,
+      `${roster.driverName} (${roster.driverContact})`,
+      `${roster.attendantName} (${roster.attendantContact})`,
+      st.studentName,
+      st.rollNumber,
+      st.classSection,
+      st.pickupPoint,
+      st.pickupTime,
+      st.dropTime,
+      st.contactPhone,
+    ]);
+    const csv = [headers, ...rows]
+      .map((row: unknown[]) => row.map((cell: unknown) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(","))
+      .join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `route-${roster.routeNumber}-roster.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  return (
                   <Card key={bus.id} className="border-[#E2E8F0] shadow-xs rounded-xl bg-white overflow-hidden">
                     <CardHeader className="p-3.5 border-b border-[#E2E8F0] bg-[#F8FAFC]">
                       <div className="flex items-center justify-between">
@@ -888,13 +1117,23 @@ export default function TransportPage() {
                           size="sm"
                           variant="outline"
                           onClick={() => {
+                            const matchedVeh = vehicles.find(
+                              (v) => String(v.vehicleNumber || "").toUpperCase() === String(bus.vehicleNumber || "").toUpperCase()
+                            );
                             setEditingCatalogId(bus.id);
+                            setEditingVehicleId(matchedVeh?.id || null);
                             setCatRouteNo(bus.routeNumber || "");
                             setCatRouteName(bus.routeName || "");
                             setCatVehicleNo(bus.vehicleNumber || "");
                             setCatCapacity(String(bus.capacity || 40));
                             setCatDriverName(bus.driverName || "");
                             setCatDriverContact(bus.driverContact || "");
+                            setCatAttendantName(bus.attendantName || "");
+                            setCatAttendantContact(bus.attendantContact || "");
+                            setCatInsuranceExpiry(bus.insuranceExpiry || "");
+                            setCatPermitExpiry(bus.permitExpiry || "");
+                            setCatFitnessExpiry(bus.fitnessExpiry || "");
+                            setCatPucExpiry(bus.pucExpiry || "");
                             setCatStops(Array.isArray(bus.stops) ? bus.stops.join(", ") : "");
                             setCatStatus(bus.status || "ACTIVE");
                           }}
@@ -949,7 +1188,14 @@ export default function TransportPage() {
               </CardContent>
             </Card>
           ) : (
-            filteredRoutes.map((r: any) => (
+            filteredRoutes.map((r: any) => {
+              const matchedRoster =
+                rosters.find((rs) => rs.routeNumber === r.routeNumber || rs.id === r.id) || {
+                  ...r,
+                  students: [],
+                };
+              const rosterCount = matchedRoster.students?.length || 0;
+              return (
               <Card key={r.id} className="border-[#E2E8F0] shadow-xs rounded-xl bg-white overflow-hidden">
                 <CardHeader className="p-4 border-b border-[#E2E8F0] bg-[#F8FAFC]">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -964,9 +1210,27 @@ export default function TransportPage() {
                       </div>
                       <h4 className="text-sm font-bold text-[#1E293B] mt-1">{r.routeName}</h4>
                     </div>
-                    <span className="font-mono text-xs text-[#64748B] bg-white border border-[#E2E8F0] px-2.5 py-1 rounded">
-                      {r.vehicleNumber} • {r.driverName}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs text-[#64748B] bg-white border border-[#E2E8F0] px-2.5 py-1 rounded">
+                        {r.vehicleNumber} • {r.driverName}
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setPrintableRoster(matchedRoster)}
+                      >
+                        <Printer className="w-3.5 h-3.5 mr-1.5" />
+                        Route Roster ({rosterCount})
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => exportRosterCsv(matchedRoster)}
+                      >
+                        <Download className="w-3.5 h-3.5 mr-1.5" />
+                        CSV
+                      </Button>
+                    </div>
                   </div>
                 </CardHeader>
                 <CardContent className="p-4">
@@ -988,7 +1252,8 @@ export default function TransportPage() {
                   )}
                 </CardContent>
               </Card>
-            ))
+            );
+            })
           )}
         </div>
       )}
@@ -1092,6 +1357,73 @@ export default function TransportPage() {
             </Button>
           </div>
         </form>
+      </Modal>
+      {/* Printable Route Roster Modal */}
+      <Modal
+        isOpen={Boolean(printableRoster)}
+        onClose={() => setPrintableRoster(null)}
+        title={
+          printableRoster
+            ? `Route ${printableRoster.routeNumber} — Student Roster (${printableRoster.students?.length || 0})`
+            : "Route Roster"
+        }
+      >
+        {printableRoster && (
+          <div className="space-y-4 text-xs">
+            <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <p className="font-bold text-[#123B5A]">{printableRoster.routeName}</p>
+                <p className="text-slate-600 mt-0.5">
+                  Vehicle: <span className="font-mono">{printableRoster.vehicleNumber}</span> • Driver:{" "}
+                  {printableRoster.driverName} ({printableRoster.driverContact})
+                </p>
+              </div>
+              <div className="flex gap-2 print:hidden">
+                <Button size="sm" variant="outline" onClick={() => exportRosterCsv(printableRoster)}>
+                  <Download className="w-3.5 h-3.5 mr-1" />
+                  CSV
+                </Button>
+                <Button size="sm" onClick={() => openPrintableRosterWindow(printableRoster)}>
+                  <Printer className="w-3.5 h-3.5 mr-1" />
+                  Print
+                </Button>
+              </div>
+            </div>
+            <div className="max-h-80 print:max-h-none overflow-auto border rounded-lg">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>#</TableHead>
+                    <TableHead>Student</TableHead>
+                    <TableHead>Class / Section</TableHead>
+                    <TableHead>Pickup Stop</TableHead>
+                    <TableHead>Timings</TableHead>
+                    <TableHead>Phone</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {!printableRoster.students || printableRoster.students.length === 0 ? (
+                    <TableEmpty colSpan={6} message="No students assigned to this route." />
+                  ) : (
+                    printableRoster.students.map((st: any, i: number) => (
+                      <TableRow key={st.allocationId || st.studentId}>
+                        <TableCell>{i + 1}</TableCell>
+                        <TableCell>
+                          <p className="font-semibold">{st.studentName}</p>
+                          <p className="text-[10px] text-slate-500">{st.rollNumber}</p>
+                        </TableCell>
+                        <TableCell>{st.classSection}</TableCell>
+                        <TableCell>{st.pickupPoint}</TableCell>
+                        <TableCell>{st.pickupTime} / {st.dropTime}</TableCell>
+                        <TableCell>{st.contactPhone}</TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );
