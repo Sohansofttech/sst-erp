@@ -4,6 +4,7 @@ import {
   type PeriodRowMeta,
   type TimetableCalendarConfig,
   getDateForWeekday,
+  getPrimarySubjectLabel,
   getSlotLocationInfo,
   isoDateString,
   resolveDayHolidayInfo,
@@ -149,18 +150,16 @@ export function buildWeeklyTimetablePdfBytes(options: ExportTimetableOptions): U
         }
 
         const entry = cellEntries[0]
-        const suffix = cellEntries.length > 1 ? ` (+${cellEntries.length - 1})` : ""
-        const titleLine = entry.subjectCode
-          ? `${entry.subjectName} (${entry.subjectCode})${suffix}`
-          : `${entry.subjectName}${suffix}`
-        const { roomLabel, isLab } = getSlotLocationInfo({
+        const suffix = cellEntries.length > 1 ? ` (Conflict +${cellEntries.length - 1})` : ""
+        const primarySubject = getPrimarySubjectLabel(entry.subjectCode, entry.subjectName)
+        const titleLine = `${primarySubject}${suffix}`
+        const { roomLabel } = getSlotLocationInfo({
           room: entry.room,
           isLab: entry.isLab,
           subject: entry.subjectName,
         })
         const locationParts = [
           roomLabel || null,
-          isLab && !(roomLabel && /\blab\b/i.test(roomLabel)) ? "Lab" : null,
           entry.status === "cancelled"
             ? "CANCELLED"
             : entry.status === "rescheduled"
@@ -265,20 +264,30 @@ export function buildWeeklyTimetablePrintHtml(options: ExportTimetableOptions): 
               if (cellEntries.length === 0) {
                 return `<td class="free-cell">Free</td>`
               }
-              const inner = cellEntries
-                .map((entry) => {
-                  const { roomLabel, isLab } = getSlotLocationInfo({
-                    room: entry.room,
-                    isLab: entry.isLab,
-                    subject: entry.subjectName,
-                  })
-                  return `<div class="slot-card">
-                    <div class="subj">${escapeHtml(entry.subjectName)}${entry.subjectCode ? ` <span class="code">${escapeHtml(entry.subjectCode)}</span>` : ""}</div>
+              const conflictHeader =
+                cellEntries.length > 1
+                  ? `<div class="conflict-note">Conflict (${cellEntries.length})</div>`
+                  : ""
+              const inner =
+                conflictHeader +
+                cellEntries
+                  .map((entry) => {
+                    const { roomLabel } = getSlotLocationInfo({
+                      room: entry.room,
+                      isLab: entry.isLab,
+                      subject: entry.subjectName,
+                    })
+                    const primarySubject = getPrimarySubjectLabel(
+                      entry.subjectCode,
+                      entry.subjectName
+                    )
+                    return `<div class="slot-card">
+                    <div class="subj">${escapeHtml(primarySubject)}</div>
                     ${entry.secondaryLine ? `<div class="meta">${escapeHtml(entry.secondaryLine)}</div>` : ""}
-                    ${roomLabel ? `<div class="room">${escapeHtml(roomLabel)}${isLab && !/\blab\b/i.test(roomLabel) ? " • Lab" : ""}</div>` : isLab ? `<div class="room">Lab</div>` : ""}
+                    ${roomLabel ? `<div class="room">${escapeHtml(roomLabel)}</div>` : ""}
                   </div>`
-                })
-                .join("")
+                  })
+                  .join("")
               return `<td>${inner}</td>`
             }).join("")
 
@@ -309,6 +318,7 @@ export function buildWeeklyTimetablePrintHtml(options: ExportTimetableOptions): 
     .sub-hol { font-size: 8px; color: #64748b; font-weight: 700; margin-top: 2px; }
     .slot-card { margin-bottom: 4px; }
     .slot-card:last-child { margin-bottom: 0; }
+    .conflict-note { font-size: 8.5px; font-weight: 700; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; border-radius: 4px; padding: 1px 4px; margin-bottom: 3px; display: inline-block; }
     .subj { font-weight: 700; color: #1e293b; }
     .code { font-weight: 600; color: #475569; font-size: 9px; }
     .meta { color: #123B5A; margin-top: 2px; font-weight: 600; }

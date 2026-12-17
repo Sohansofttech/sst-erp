@@ -2,12 +2,12 @@
 
 import React, { useMemo, useRef } from "react";
 import {
+  AlertTriangle,
   Calendar,
   ChevronLeft,
   ChevronRight,
   Clock,
   Download,
-  FlaskConical,
   MapPin,
   Plus,
   Printer,
@@ -29,16 +29,17 @@ import {
 import { formatCompactTimeRange, formatShortPeriodName } from "@/lib/teacher/timetable-format";
 import {
   DAYS_OF_WEEK,
-  type PeriodRowMeta,
   type TimetableCalendarConfig,
+  buildAdminTeachingPeriodRows,
   formatShortMonthDay,
   formatWeekRangeLabel,
   getDateForWeekday,
   getDefaultDay,
+  getPrimarySubjectLabel,
   getSlotLocationInfo,
   getWeekStartMonday,
-  isBreakTimetableEntry,
   isoDateString,
+  resolveAdminSlotPeriodNumber,
   resolveDayHolidayInfo,
 } from "@/lib/teacher/timetable-view";
 import {
@@ -46,7 +47,7 @@ import {
   downloadWeeklyTimetablePdf,
   openWeeklyTimetablePrintWindow,
 } from "@/lib/timetable/pdf-export";
-import { formatTimeRange12h, parseTimeToMinutes } from "@/lib/time-utils";
+import { formatTimeRange12h } from "@/lib/time-utils";
 import type { PeriodConfig, TimetableDayOfWeek, TimetableSlot } from "@/types/institution";
 import type { TimetableDay } from "@/types/teacher";
 
@@ -60,6 +61,8 @@ interface AdminWeeklyTimetableViewProps {
   isLoading: boolean;
   hasError: boolean;
   periodConfigs: PeriodConfig[];
+  hasDbPeriodConfig?: boolean;
+  institutionSlots?: TimetableSlot[];
   slots: TimetableSlot[];
   calendarConfig?: TimetableCalendarConfig | null;
   weekStart: Date;
@@ -79,55 +82,6 @@ interface AdminWeeklyTimetableViewProps {
   onDeleteSlot: (slotId: string, subjectCode: string, day: TimetableDayOfWeek) => void;
 }
 
-function toTeachingPeriodRows(
-  periodConfigs: PeriodConfig[],
-  slots: TimetableSlot[]
-): Array<PeriodRowMeta & { sourceConfig?: PeriodConfig }> {
-  const byNumber = new Map<number, PeriodConfig>();
-  for (const pc of periodConfigs) {
-    if (!byNumber.has(pc.periodNumber)) byNumber.set(pc.periodNumber, pc);
-  }
-
-  const slotSampleByPeriod = new Map<number, TimetableSlot>();
-  for (const s of slots) {
-    if (!slotSampleByPeriod.has(s.periodNumber)) slotSampleByPeriod.set(s.periodNumber, s);
-  }
-
-  const allNumbers = Array.from(
-    new Set([
-      ...periodConfigs.map((p) => p.periodNumber),
-      ...slots.map((s) => s.periodNumber),
-    ])
-  );
-
-  return allNumbers
-    .map((periodNumber) => {
-      const cfg = byNumber.get(periodNumber);
-      const sample = slotSampleByPeriod.get(periodNumber);
-      const name = cfg?.label || `Period ${periodNumber}`;
-      const isBreak = isBreakTimetableEntry({
-        isBreak: cfg?.isBreak,
-        type: cfg?.type,
-        name,
-      });
-      return {
-        periodNumber,
-        name,
-        startTime: cfg?.startTime || sample?.startTime || "",
-        endTime: cfg?.endTime || sample?.endTime || "",
-        isBreak,
-        sourceConfig: cfg,
-      };
-    })
-    .filter((row) => !row.isBreak)
-    .sort((a, b) => {
-      const aMin = parseTimeToMinutes(a.startTime);
-      const bMin = parseTimeToMinutes(b.startTime);
-      if (aMin !== null && bMin !== null && aMin !== bMin) return aMin - bMin;
-      return a.periodNumber - b.periodNumber;
-    });
-}
-
 export function AdminWeeklyTimetableView({
   className,
   classLabel,
@@ -138,6 +92,8 @@ export function AdminWeeklyTimetableView({
   isLoading,
   hasError,
   periodConfigs,
+  hasDbPeriodConfig = false,
+  institutionSlots,
   slots,
   calendarConfig,
   weekStart,
@@ -160,26 +116,18 @@ export function AdminWeeklyTimetableView({
   const dayPickerRef = useRef<HTMLInputElement>(null);
 
   const periodRows = useMemo(
-    () => toTeachingPeriodRows(periodConfigs, slots),
-    [periodConfigs, slots]
+    () =>
+      buildAdminTeachingPeriodRows(periodConfigs, slots, {
+        hasDbPeriodConfig,
+        institutionSlots,
+      }),
+    [periodConfigs, slots, hasDbPeriodConfig, institutionSlots]
   );
 
   const slotLookup = useMemo(() => {
     const map = new Map<string, TimetableSlot[]>();
-    const resolvePeriodNumberForSlot = (s: TimetableSlot): number => {
-      const byConfig = periodRows.find(
-        (r) => r.sourceConfig?.id && s.periodConfigId === r.sourceConfig.id
-      );
-      if (byConfig) return byConfig.periodNumber;
-      const byTime = periodRows.find(
-        (r) => r.startTime === s.startTime && r.endTime === s.endTime
-      );
-      if (byTime) return byTime.periodNumber;
-      return s.periodNumber;
-    };
-
     for (const s of slots) {
-      const resolvedPeriod = resolvePeriodNumberForSlot(s);
+      const resolvedPeriod = resolveAdminSlotPeriodNumber(s, periodRows);
       const key = `${s.dayOfWeek}-${resolvedPeriod}`;
       const existing = map.get(key) ?? [];
       existing.push(s);
@@ -189,21 +137,10 @@ export function AdminWeeklyTimetableView({
   }, [slots, periodRows]);
 
   const exportEntries = useMemo<ExportableTimetableCellEntry[]>(() => {
-    const resolvePeriodNumberForSlot = (s: TimetableSlot): number => {
-      const byConfig = periodRows.find(
-        (r) => r.sourceConfig?.id && s.periodConfigId === r.sourceConfig.id
-      );
-      if (byConfig) return byConfig.periodNumber;
-      const byTime = periodRows.find(
-        (r) => r.startTime === s.startTime && r.endTime === s.endTime
-      );
-      if (byTime) return byTime.periodNumber;
-      return s.periodNumber;
-    };
     return slots.map((s) => ({
       id: s.id,
       day: s.dayOfWeek as TimetableDay,
-      periodNumber: resolvePeriodNumberForSlot(s),
+      periodNumber: resolveAdminSlotPeriodNumber(s, periodRows),
       subjectName: s.subjectName,
       subjectCode: s.subjectCode,
       secondaryLine: s.teacherName,
@@ -578,15 +515,26 @@ export function AdminWeeklyTimetableView({
                             );
                           }
 
+                          const hasMultipleInCell = cellSlots.length > 1;
                           return (
                             <TableCell
                               key={day}
                               className="border-r border-[#E5E9EF] last:border-r-0 p-1.5 align-top"
                             >
                               <div className="space-y-1.5">
+                                {hasMultipleInCell && (
+                                  <div className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                    <AlertTriangle className="size-2.5 shrink-0" aria-hidden="true" />
+                                    <span>Conflict ({cellSlots.length})</span>
+                                  </div>
+                                )}
                                 {cellSlots.map((slot) => {
-                                  const isConflict = conflictingSlotIds.has(slot.id);
-                                  const { roomLabel, isLab } = getSlotLocationInfo({
+                                  const isConflict = hasMultipleInCell || conflictingSlotIds.has(slot.id);
+                                  const primarySubjectLabel = getPrimarySubjectLabel(
+                                    slot.subjectCode,
+                                    slot.subjectName
+                                  );
+                                  const { roomLabel } = getSlotLocationInfo({
                                     room: slot.roomNumber,
                                     isLab: Boolean(slot.subjectType?.includes("Lab")),
                                     subject: slot.subjectName,
@@ -598,47 +546,34 @@ export function AdminWeeklyTimetableView({
                                         type="button"
                                         data-button-style="preserve"
                                         onClick={() => onEditSlot(slot)}
-                                        title={`Edit ${slot.subjectName} (${slot.subjectCode}) · ${slot.teacherName}${roomLabel ? ` · ${roomLabel}` : ""}`}
+                                        title={`Edit ${slot.subjectName}${slot.subjectCode ? ` (${slot.subjectCode})` : ""} · ${slot.teacherName}${roomLabel ? ` · ${roomLabel}` : ""}`}
                                         className={cn(
-                                          "flex w-full flex-col items-start gap-1 rounded-xl border p-2 text-left transition-all cursor-pointer",
+                                          "flex w-full flex-col items-start gap-1 rounded-xl border px-2.5 py-2 text-left transition-all cursor-pointer",
                                           isConflict
                                             ? "border-rose-300 bg-rose-50/70 hover:border-rose-500"
                                             : "border-[#DCE4EE] bg-[#FAFBFD] hover:border-[#123B5A]/45 hover:bg-white hover:shadow-2xs"
                                         )}
                                       >
-                                        <div className="flex w-full items-start justify-between gap-1 pr-4">
-                                          <span className="line-clamp-2 text-[12px] font-bold leading-snug text-[#1E293B]">
-                                            {slot.subjectName}
+                                        <div className="flex w-full items-center justify-between gap-1 pr-4">
+                                          <span className="line-clamp-1 text-[12.5px] font-bold leading-snug text-[#123B5A]">
+                                            {primarySubjectLabel}
                                           </span>
-                                        </div>
-                                        <div className="flex flex-wrap items-center gap-1">
-                                          {slot.subjectCode && (
-                                            <span className="rounded bg-[#E8F0F8] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#123B5A]">
-                                              {slot.subjectCode}
-                                            </span>
-                                          )}
-                                          {isLab && (
-                                            <Badge className="h-4 gap-0.5 rounded-full border border-teal-200 bg-teal-50 px-1.5 text-[9.5px] font-semibold text-teal-800">
-                                              <FlaskConical className="size-2.5" aria-hidden="true" />
-                                              Lab
-                                            </Badge>
-                                          )}
                                           {isConflict && (
-                                            <Badge className="h-4 rounded-full bg-rose-100 px-1.5 text-[9.5px] font-bold text-rose-800">
+                                            <Badge className="h-4 shrink-0 rounded-full bg-rose-100 px-1.5 text-[9.5px] font-bold text-rose-800">
                                               Conflict
                                             </Badge>
                                           )}
                                         </div>
-                                        {roomLabel && (
-                                          <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[#475569]">
-                                            <MapPin className="size-3 shrink-0 text-[#64748B]" aria-hidden="true" />
-                                            <span className="line-clamp-1">{roomLabel}</span>
-                                          </span>
-                                        )}
                                         {slot.teacherName && (
-                                          <span className="inline-flex items-center gap-1 text-[10.5px] text-[#64748B]">
+                                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#475569]">
                                             <User className="size-2.5 shrink-0 text-[#94A3B8]" aria-hidden="true" />
                                             <span className="line-clamp-1">{slot.teacherName}</span>
+                                          </span>
+                                        )}
+                                        {roomLabel && (
+                                          <span className="inline-flex items-center gap-1 text-[10.5px] text-[#64748B]">
+                                            <MapPin className="size-2.5 shrink-0 text-[#94A3B8]" aria-hidden="true" />
+                                            <span className="line-clamp-1">{roomLabel}</span>
                                           </span>
                                         )}
                                       </button>
@@ -646,11 +581,15 @@ export function AdminWeeklyTimetableView({
                                         data-icon-only="true"
                                         type="button"
                                         onClick={() =>
-                                          onDeleteSlot(slot.id, slot.subjectCode, day as TimetableDayOfWeek)
+                                          onDeleteSlot(
+                                            slot.id,
+                                            primarySubjectLabel,
+                                            day as TimetableDayOfWeek
+                                          )
                                         }
                                         className="absolute right-1.5 top-1.5 rounded p-1 text-slate-400 opacity-75 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100 cursor-pointer"
                                         title="Delete Session"
-                                        aria-label={`Delete ${slot.subjectName} on ${day}`}
+                                        aria-label={`Delete ${primarySubjectLabel} on ${day}`}
                                       >
                                         <Trash2 className="size-3" />
                                       </button>
@@ -847,12 +786,17 @@ export function AdminWeeklyTimetableView({
                   }
 
                   return dayPeriodSlots.map((slot) => {
-                    const { roomLabel, isLab } = getSlotLocationInfo({
+                    const { roomLabel } = getSlotLocationInfo({
                       room: slot.roomNumber,
                       isLab: Boolean(slot.subjectType?.includes("Lab")),
                       subject: slot.subjectName,
                     });
-                    const isConflict = conflictingSlotIds.has(slot.id);
+                    const primarySubjectLabel = getPrimarySubjectLabel(
+                      slot.subjectCode,
+                      slot.subjectName
+                    );
+                    const isConflict =
+                      dayPeriodSlots.length > 1 || conflictingSlotIds.has(slot.id);
 
                     return (
                       <Card
@@ -867,28 +811,17 @@ export function AdminWeeklyTimetableView({
                             <div className="flex size-11 shrink-0 flex-col items-center justify-center rounded-xl border border-[#E5E9EF] bg-[#EEF4FA] text-center font-bold text-[#123B5A]">
                               <span className="text-[10px] font-bold uppercase">Period</span>
                               <span className="text-[15px] leading-none font-extrabold">
-                                {slot.periodNumber}
+                                {row.periodNumber}
                               </span>
                             </div>
                             <div className="space-y-1">
                               <div className="flex flex-wrap items-center gap-2">
-                                <span className="text-[15px] font-bold text-[#202936]">
-                                  {slot.subjectName}
+                                <span
+                                  className="text-[15px] font-bold text-[#202936]"
+                                  title={`${slot.subjectName}${slot.subjectCode ? ` (${slot.subjectCode})` : ""}`}
+                                >
+                                  {primarySubjectLabel}
                                 </span>
-                                {slot.subjectCode && (
-                                  <Badge
-                                    variant="secondary"
-                                    className="rounded-md bg-[#E8F0F8] font-mono text-[11px] font-bold text-[#123B5A]"
-                                  >
-                                    {slot.subjectCode}
-                                  </Badge>
-                                )}
-                                {isLab && (
-                                  <Badge className="gap-1 rounded-full border border-teal-200 bg-teal-50 text-teal-800">
-                                    <FlaskConical className="size-3" />
-                                    Lab
-                                  </Badge>
-                                )}
                                 {isConflict && (
                                   <Badge className="rounded-full bg-rose-100 text-rose-800 font-bold">
                                     Conflict
@@ -900,16 +833,16 @@ export function AdminWeeklyTimetableView({
                                   <Clock className="size-3.5" />
                                   {compactTime}
                                 </span>
-                                {roomLabel && (
-                                  <span className="inline-flex items-center gap-1">
-                                    <MapPin className="size-3.5" />
-                                    {roomLabel}
-                                  </span>
-                                )}
                                 {slot.teacherName && (
                                   <span className="inline-flex items-center gap-1">
                                     <User className="size-3.5" />
                                     {slot.teacherName}
+                                  </span>
+                                )}
+                                {roomLabel && (
+                                  <span className="inline-flex items-center gap-1">
+                                    <MapPin className="size-3.5" />
+                                    {roomLabel}
                                   </span>
                                 )}
                               </div>

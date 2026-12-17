@@ -38,9 +38,11 @@ import {
 } from "@/components/admin/TimetableOperationsPanels";
 import { AdminWeeklyTimetableView } from "@/components/admin/AdminWeeklyTimetableView";
 import {
+  buildAdminTeachingPeriodRows,
   getDefaultDay,
   getWeekStartMonday,
   isoDateString,
+  resolveAdminSlotPeriodNumber,
   shiftDaySelection,
   shiftWeekDate,
   type TimetableCalendarConfig,
@@ -335,6 +337,7 @@ export default function TimetablePage() {
   const [isSavingPeriodSchedule, setIsSavingPeriodSchedule] = useState(false);
   const [isPeriodScheduleReady, setIsPeriodScheduleReady] = useState(false);
   const [periodScheduleError, setPeriodScheduleError] = useState<string | null>(null);
+  const [hasDbPeriodConfig, setHasDbPeriodConfig] = useState(false);
 
   // Clear Day / Copy Schedule Modals
   const [isClearingDay, setIsClearingDay] = useState(false);
@@ -520,11 +523,17 @@ export default function TimetablePage() {
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
-        if (active && json?.success && Array.isArray(json.data) && json.data.length > 0) {
+        if (!active) return;
+        if (json?.success && Array.isArray(json.data) && json.data.length > 0) {
           updatePeriodConfigs(json.data.map((period: PeriodScheduleEntry) => toPeriodConfig(period)));
+          setHasDbPeriodConfig(true);
+        } else {
+          setHasDbPeriodConfig(false);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (active) setHasDbPeriodConfig(false);
+      });
     return () => {
       active = false;
     };
@@ -551,15 +560,21 @@ export default function TimetablePage() {
           ? teacherUser.fullName || teacherUser.name
           : s.teacher?.employeeId || "Faculty Member";
 
+        const rawClassIdFromRel = s.sectionRel?.classId || "";
         const matchedSection = hydratedSections.find(
           (sec) =>
             (s.sectionId && sec.id === s.sectionId) ||
-            (s.section && (sec.name === s.section || sec.name === `Section ${s.section}`)),
+            (!s.sectionId &&
+              s.section &&
+              (!rawClassIdFromRel || sec.classId === rawClassIdFromRel) &&
+              (sec.name === s.section || sec.name === `Section ${s.section}`)),
         );
-        const rawCourseId = s.courseId || s.course?.id || matchedSection?.classId || "";
-        const rawClassId = s.sectionRel?.classId || matchedSection?.classId || "";
+        const rawCourseId = s.courseId || s.course?.id || "";
+        const rawClassId = rawClassIdFromRel || matchedSection?.classId || "";
         const matchedClass = hydratedClasses.find(
-          (c) => c.id === rawClassId || c.id === rawCourseId || c.courseId === rawCourseId,
+          (c) =>
+            c.id === rawClassId ||
+            (!rawClassId && (c.id === rawCourseId || c.courseId === rawCourseId)),
         );
         const slotTermId = s.academicTermId || s.termId || effectiveTermId;
 
@@ -576,18 +591,18 @@ export default function TimetablePage() {
           sectionId: matchedSection?.id || s.sectionId || "",
           sectionName: s.sectionRel?.name || matchedSection?.name || (s.section ? `Section ${s.section}` : "Section A"),
           dayOfWeek: mappedDay,
-          periodNumber: s.periodNumber || 1,
-          periodConfigId: s.periodConfigId || "p-1",
+          periodNumber: typeof s.periodNumber === "number" && s.periodNumber > 0 ? s.periodNumber : 0,
+          periodConfigId: s.periodConfigId || "",
           startTime: s.startTime || "09:00",
           endTime: s.endTime || "09:50",
           subjectId: s.subjectId,
-          subjectCode: s.subject?.code || "SUB",
+          subjectCode: (s.subject?.code || "").trim(),
           subjectName: s.subject?.name || "Subject",
           subjectType: (s.subject?.type === "PRACTICAL_LAB" ? "Practical Lab" : "Core Theory") as SubjectType,
           teacherId: s.teacherId || s.staffId || "",
           teacherName,
           teacherEmployeeId: s.teacher?.employeeId,
-          roomNumber: s.roomNumber || "Main Hall",
+          roomNumber: (s.roomNumber || "").trim(),
           remarks: s.remarks || undefined,
           createdAt: s.createdAt || "",
         };
@@ -665,17 +680,19 @@ export default function TimetablePage() {
     return conflicts;
   }, [termSlots]);
 
-  // Filtered Slots for the current Class & Section
+  // Filtered Slots strictly isolated to the selected Class & Section
   const classSectionSlots = useMemo(() => {
     return termSlots.filter((slot) => {
-      const matchClass =
-        !effectiveClassId ||
-        slot.classId === effectiveClassId ||
-        (activeClass?.courseId && slot.courseId === activeClass.courseId);
-      const matchSection = !effectiveSectionId || !slot.sectionId || slot.sectionId === effectiveSectionId;
+      const matchClass = !effectiveClassId || slot.classId === effectiveClassId;
+      const matchSection =
+        !effectiveSectionId ||
+        slot.sectionId === effectiveSectionId ||
+        (!slot.sectionId &&
+          Boolean(activeSection?.name) &&
+          (slot.sectionName || "").toLowerCase() === activeSection?.name.toLowerCase());
       return matchClass && matchSection;
     });
-  }, [termSlots, effectiveClassId, activeClass, effectiveSectionId]);
+  }, [termSlots, effectiveClassId, effectiveSectionId, activeSection]);
 
   // Filtered Slots for selected Teacher
   const teacherSlots = useMemo(() => {
@@ -1080,6 +1097,7 @@ export default function TimetablePage() {
       const savedPeriods = result.data.map((period: PeriodScheduleEntry) => toPeriodConfig(period));
       setPeriodDraft(savedPeriods);
       updatePeriodConfigs(savedPeriods);
+      setHasDbPeriodConfig(savedPeriods.length > 0);
       setIsPeriodScheduleReady(true);
       showToast("success", "Bell schedule saved. Existing timetable sessions were not changed.");
     } catch (error: unknown) {
@@ -1333,15 +1351,10 @@ export default function TimetablePage() {
             size="sm"
             onClick={() => {
               if (viewMode === "class") {
-                const exportRows = periodConfigs
-                  .filter((p) => !p.isBreak && !/\b(?:short\s+)?break\b|\blunch\b/i.test(p.label))
-                  .map((p) => ({
-                    periodNumber: p.periodNumber,
-                    name: p.label,
-                    startTime: p.startTime,
-                    endTime: p.endTime,
-                    isBreak: false,
-                  }));
+                const exportRows = buildAdminTeachingPeriodRows(periodConfigs, classSectionSlots, {
+                  hasDbPeriodConfig,
+                  institutionSlots: termSlots,
+                });
                 openWeeklyTimetablePrintWindow({
                   heading: "Weekly Class Timetable",
                   subtitle: `Class & Section: ${activeClass?.name || "Class"} — ${activeSection?.name || ""} · Academic Year: ${currentAY?.name || ""}`,
@@ -1350,7 +1363,7 @@ export default function TimetablePage() {
                   entries: classSectionSlots.map((s) => ({
                     id: s.id,
                     day: s.dayOfWeek as TimetableDay,
-                    periodNumber: s.periodNumber,
+                    periodNumber: resolveAdminSlotPeriodNumber(s, exportRows),
                     subjectName: s.subjectName,
                     subjectCode: s.subjectCode,
                     secondaryLine: s.teacherName,
@@ -1942,6 +1955,8 @@ export default function TimetablePage() {
             isLoading={loadingLive}
             hasError={Boolean(activeLiveError)}
             periodConfigs={periodConfigs}
+            hasDbPeriodConfig={hasDbPeriodConfig}
+            institutionSlots={termSlots}
             slots={classSectionSlots}
             calendarConfig={calendarConfig}
             weekStart={weekStart ?? new Date(2026, 0, 5)}

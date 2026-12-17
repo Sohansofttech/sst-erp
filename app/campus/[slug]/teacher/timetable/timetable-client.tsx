@@ -7,7 +7,6 @@ import {
   ChevronRight,
   Clock,
   Download,
-  FlaskConical,
   Layers,
   MapPin,
   Printer,
@@ -73,6 +72,7 @@ import {
   formatWeekRangeLabel,
   getDateForWeekday,
   getDefaultDay,
+  getPrimarySubjectLabel,
   getSlotLocationInfo,
   getWeekStartMonday,
   isoDateString,
@@ -425,7 +425,7 @@ export function TeacherTimetableClient({
                     return (
                       <td key={day}>
                         {entries.map((entry, idx) => {
-                          const { roomLabel, isLab } = getSlotLocationInfo(entry)
+                          const { roomLabel } = getSlotLocationInfo(entry)
                           return (
                             <div
                               key={entry.id}
@@ -439,19 +439,13 @@ export function TeacherTimetableClient({
                                   : undefined
                               }
                             >
-                              <strong>{entry.subject || entry.subjectCode || "Class"}</strong>
+                              <strong>{getPrimarySubjectLabel(entry.subjectCode, entry.subject, "Class")}</strong>
                               <br />
                               {formatShortClassSection(entry.className, entry.section)}
                               {roomLabel && (
                                 <>
                                   <br />
                                   {roomLabel}
-                                </>
-                              )}
-                              {isLab && !(roomLabel && /\blab\b/i.test(roomLabel)) && (
-                                <>
-                                  <br />
-                                  <em>Lab</em>
                                 </>
                               )}
                               {entry.status && entry.status !== "active" && (
@@ -787,20 +781,23 @@ export function TeacherTimetableClient({
                                   <div className="space-y-1.5">
                                     {cellSlots.map((slot) => {
                                       const isActiveSlot = slot.id === activeSlotId
-                                      const subjectTitle =
-                                        (slot.subject || slot.subjectCode || "Scheduled Class").trim()
+                                      const subjectTitle = getPrimarySubjectLabel(
+                                        slot.subjectCode,
+                                        slot.subject,
+                                        "Scheduled Class"
+                                      )
                                       const shortClassSec = formatShortClassSection(
                                         slot.className,
                                         slot.section
                                       )
-                                      const { roomLabel, isLab } = getSlotLocationInfo(slot)
+                                      const { roomLabel } = getSlotLocationInfo(slot)
 
                                       return (
                                         <button
                                           key={slot.id}
                                           type="button"
                                           data-button-style="preserve"
-                                          title={`${subjectTitle} · ${slot.className}-${slot.section}${roomLabel ? ` · ${roomLabel}` : ""}`}
+                                          title={`${slot.subject || subjectTitle}${slot.subjectCode ? ` (${slot.subjectCode})` : ""} · ${slot.className}-${slot.section}${roomLabel ? ` · ${roomLabel}` : ""}`}
                                           onClick={() => setActiveSlotId(slot.id)}
                                           className={cn(
                                             "flex w-full flex-col items-start gap-1 rounded-xl border p-2.5 text-left transition-all",
@@ -821,20 +818,12 @@ export function TeacherTimetableClient({
                                           <span className="text-[11px] font-semibold text-[#123B5A]">
                                             {shortClassSec}
                                           </span>
-                                          {(roomLabel || isLab) && (
+                                          {roomLabel && (
                                             <div className="flex flex-wrap items-center gap-1 pt-0.5 text-[10.5px] text-[#64748B]">
-                                              {roomLabel && (
-                                                <span className="inline-flex items-center gap-1 font-medium text-[#475569]">
-                                                  <MapPin className="size-3 shrink-0 text-[#64748B]" aria-hidden="true" />
-                                                  <span className="line-clamp-1">{roomLabel}</span>
-                                                </span>
-                                              )}
-                                              {isLab && (
-                                                <Badge className="h-4 gap-0.5 rounded-full border border-teal-200 bg-teal-50 px-1.5 text-[9.5px] font-semibold text-teal-800">
-                                                  <FlaskConical className="size-2.5" aria-hidden="true" />
-                                                  Lab
-                                                </Badge>
-                                              )}
+                                              <span className="inline-flex items-center gap-1 font-medium text-[#475569]">
+                                                <MapPin className="size-3 shrink-0 text-[#64748B]" aria-hidden="true" />
+                                                <span className="line-clamp-1">{roomLabel}</span>
+                                              </span>
                                             </div>
                                           )}
                                           {(slot.status === "cancelled" ||
@@ -976,9 +965,12 @@ export function TeacherTimetableClient({
                 <div className="space-y-3">
                   {daySlots.map((slot) => {
                     const isActiveSlot = slot.id === activeSlotId
-                    const subjectTitle =
-                      (slot.subject || slot.subjectCode || "Scheduled Class").trim()
-                    const { roomLabel, isLab } = getSlotLocationInfo(slot)
+                    const subjectTitle = getPrimarySubjectLabel(
+                      slot.subjectCode,
+                      slot.subject,
+                      "Scheduled Class"
+                    )
+                    const { roomLabel } = getSlotLocationInfo(slot)
                     return (
                       <Card
                         key={slot.id}
@@ -1022,12 +1014,6 @@ export function TeacherTimetableClient({
                                 >
                                   {formatShortClassSection(slot.className, slot.section)}
                                 </Badge>
-                                {isLab && (
-                                  <Badge className="gap-1 rounded-full border border-teal-200 bg-teal-50 text-teal-800">
-                                    <FlaskConical className="size-3" />
-                                    Lab
-                                  </Badge>
-                                )}
                                 {slot.status === "cancelled" && (
                                   <Badge className="border border-rose-200 bg-rose-50 text-rose-800">
                                     Cancelled

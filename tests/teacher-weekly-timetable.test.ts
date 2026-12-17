@@ -6,14 +6,17 @@ import test from "node:test"
 import { NextRequest } from "next/server"
 import {
   DAYS_OF_WEEK,
+  buildAdminTeachingPeriodRows,
   buildClassSectionSummary,
   buildWeeklyPeriodRows,
   filterTeachingSlots,
   formatWeekRangeLabel,
   getDateForWeekday,
+  getPrimarySubjectLabel,
   getSlotLocationInfo,
   getWeekStartMonday,
   isoDateString,
+  resolveAdminSlotPeriodNumber,
   resolveDayHolidayInfo,
   shiftDaySelection,
   shiftWeekDate,
@@ -22,6 +25,7 @@ import {
   buildWeeklyTimetablePdfBytes,
   buildWeeklyTimetablePrintHtml,
 } from "../lib/timetable/pdf-export"
+import { initialPeriodConfigs } from "../lib/defaults/institution-defaults"
 import type {
   SubjectAllocation,
   TeacherTimetablePeriod,
@@ -269,18 +273,20 @@ test("Shared Print HTML and PDF export omit Short Break, include real classes, a
   }
   const htmlA = buildWeeklyTimetablePrintHtml(instAOptions)
   assert.match(htmlA, /Weekly Class Timetable/)
-  assert.match(htmlA, /Mathematics/)
+  assert.match(htmlA, /MATH10/)
+  assert.equal(/Mathematics/.test(htmlA), false)
   assert.match(htmlA, /HOLIDAY/)
   assert.equal(/Short Break/i.test(htmlA), false)
-  assert.equal(/Special Coding Workshop/.test(htmlA), false)
+  assert.equal(/CSW10/.test(htmlA), false)
 
   const pdfTextA = Buffer.from(buildWeeklyTimetablePdfBytes(instAOptions)).toString("latin1")
   assert.ok(pdfTextA.startsWith("%PDF-1.4"))
   assert.match(pdfTextA, /Weekly Class Timetable/)
+  assert.match(pdfTextA, /MATH10/)
   assert.match(pdfTextA, /HOLIDAY/)
   assert.equal(/Short Break/i.test(pdfTextA), false)
 
-  // Institution B (Saturday working, Sunday holiday): Saturday class appears cleanly
+  // Institution B (Saturday working, Sunday holiday): Saturday class appears cleanly without duplicating name + code
   const htmlB = buildWeeklyTimetablePrintHtml({
     ...instAOptions,
     calendarConfig: {
@@ -289,8 +295,10 @@ test("Shared Print HTML and PDF export omit Short Break, include real classes, a
       holidayDates: [],
     },
   })
-  assert.match(htmlB, /Special Coding Workshop/)
+  assert.match(htmlB, /CSW10/)
+  assert.equal(/Special Coding Workshop/.test(htmlB), false)
   assert.match(htmlB, /Computer Lab 2/)
+  assert.equal(/Lab\b/.test(htmlB.replace("Computer Lab 2", "")), false)
 })
 
 test("Admin & Teacher Weekly Class Timetable views remove Short Break & preserve Faculty Workload and PeriodConfig", () => {
@@ -416,4 +424,125 @@ test("GET /api/admin/timetable scopes calendarConfig strictly to authenticated i
     delete require.cache[require.resolve("../app/api/admin/timetable/route")]
     delete require.cache[require.resolve("../lib/services/attendance-calendar-context")]
   }
+})
+
+test("getPrimarySubjectLabel prefers DB subjectCode, falls back to subjectName, and surfaces same-cell conflicts", () => {
+  assert.equal(getPrimarySubjectLabel("PHY-1PUC", "Physics"), "PHY-1PUC")
+  assert.equal(getPrimarySubjectLabel("MAT-1PUC", "Mathematics"), "MAT-1PUC")
+  assert.equal(getPrimarySubjectLabel("", "Physics"), "Physics")
+  assert.equal(getPrimarySubjectLabel(null, "Chemistry"), "Chemistry")
+
+  const html = buildWeeklyTimetablePrintHtml({
+    heading: "Weekly Class Timetable",
+    subtitle: "1st PUC — Section A",
+    weekStart: new Date(2026, 11, 14),
+    periodRows: [
+      { periodNumber: 1, name: "Period 1", startTime: "09:00", endTime: "09:45", isBreak: false },
+    ],
+    entries: [
+      {
+        id: "dup-1",
+        day: "Monday",
+        periodNumber: 1,
+        subjectName: "Physics",
+        subjectCode: "PHY-1PUC",
+        secondaryLine: "Dr. Rao",
+        room: "",
+      },
+      {
+        id: "dup-2",
+        day: "Monday",
+        periodNumber: 1,
+        subjectName: "Mathematics",
+        subjectCode: "",
+        secondaryLine: "Prof. Nair",
+        room: "101",
+      },
+    ],
+  })
+
+  assert.match(html, /Conflict \(2\)/)
+  assert.match(html, /PHY-1PUC/)
+  assert.equal(/Physics/.test(html), false)
+  assert.match(html, /Mathematics/)
+})
+
+test("buildAdminTeachingPeriodRows and resolveAdminSlotPeriodNumber map slots by actual time without stacking into Period 1", () => {
+  const makeSlot = (id: string, dayOfWeek: "Monday" | "Saturday", startTime: string, endTime: string, subjectCode: string) => ({
+    id,
+    academicYearId: "ay-1",
+    academicYearName: "2026-27",
+    termId: "term-1",
+    termName: "Term 1",
+    courseId: "course-1",
+    courseName: "Science",
+    classId: "class-1",
+    className: "1st PUC",
+    sectionId: "sec-1",
+    sectionName: "Section A",
+    dayOfWeek,
+    periodNumber: 0,
+    periodConfigId: "",
+    startTime,
+    endTime,
+    subjectId: `sub-${id}`,
+    subjectCode,
+    subjectName: subjectCode,
+    subjectType: "Core Theory" as const,
+    teacherId: "t-1",
+    teacherName: "Faculty",
+    roomNumber: "",
+    createdAt: "",
+  })
+
+  const institutionSlots = [
+    makeSlot("1", "Monday", "09:00", "09:45", "PHY-1PUC"),
+    makeSlot("2", "Saturday", "10:00", "10:45", "CHM-1PUC"),
+    makeSlot("3", "Monday", "11:00", "11:45", "CHM-1PUC"),
+    makeSlot("4", "Monday", "12:00", "12:45", "MAT-1PUC"),
+  ]
+
+  // Without DB period_configs, period rows come from distinct real slot time windows
+  const derivedRows = buildAdminTeachingPeriodRows(initialPeriodConfigs, institutionSlots, {
+    hasDbPeriodConfig: false,
+    institutionSlots,
+  })
+  assert.deepEqual(
+    derivedRows.map((r) => ({ p: r.periodNumber, start: r.startTime, end: r.endTime })),
+    [
+      { p: 1, start: "09:00", end: "09:45" },
+      { p: 2, start: "10:00", end: "10:45" },
+      { p: 3, start: "11:00", end: "11:45" },
+      { p: 4, start: "12:00", end: "12:45" },
+    ]
+  )
+  assert.deepEqual(
+    institutionSlots.map((s) => resolveAdminSlotPeriodNumber(s, derivedRows)),
+    [1, 2, 3, 4]
+  )
+
+  // Even when DB period_configs has 50m intervals, 45m slots map by time overlap rather than collapsing to Period 1
+  const dbRows = buildAdminTeachingPeriodRows(initialPeriodConfigs, institutionSlots, {
+    hasDbPeriodConfig: true,
+    institutionSlots,
+  })
+  assert.deepEqual(
+    institutionSlots.map((s) => resolveAdminSlotPeriodNumber(s, dbRows)),
+    [1, 2, 3, 4]
+  )
+})
+
+test("Admin timetable page enforces strict classId/sectionId isolation without courseId bleed", () => {
+  const adminPageSource = fs.readFileSync(
+    path.join(ROOT, "app/admin/timetable/page.tsx"),
+    "utf8"
+  )
+  const adminViewSource = fs.readFileSync(
+    path.join(ROOT, "components/admin/AdminWeeklyTimetableView.tsx"),
+    "utf8"
+  )
+
+  assert.equal(/activeClass\?\.courseId && slot\.courseId === activeClass\.courseId/.test(adminPageSource), false)
+  assert.match(adminPageSource, /slot\.classId === effectiveClassId/)
+  assert.match(adminViewSource, /Conflict \(\{cellSlots\.length\}\)/)
 })
