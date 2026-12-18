@@ -20,6 +20,7 @@ import {
   type PlanExtendedConfig,
 } from "@/lib/billing/plan-catalog";
 import * as managementData from "@/lib/subscriptions/management-data";
+import { requireLegacyEnumValue } from "@/lib/subscriptions/legacy-institution-values";
 import {
   PLAN_EXTENDED_CONFIG_SETTING_KEY,
   hasBillingDocumentColumns,
@@ -813,14 +814,17 @@ export async function reconcileLegacyInstitution(input: unknown): Promise<Action
       if (conflicts) {
         throw new ManagementError("A different platform institution already uses this institution's code or slug. Reconcile the records manually before linking.");
       }
+      const normalizedType = requireLegacyEnumValue("type", legacy.type, ["COLLEGE", "SCHOOL", "ACADEMY"], (message) => new ManagementError(message));
+      const normalizedStatus = requireLegacyEnumValue("status", legacy.status, ["PENDING", "ACTIVE", "SUSPENDED", "ARCHIVED"], (message) => new ManagementError(message));
+
       await tx.platformInstitution.create({
         data: {
           id: legacy.id,
           name: legacy.name,
           code: legacy.code,
           slug: legacy.slug,
-          type: legacy.type,
-          status: legacy.status,
+          type: normalizedType,
+          status: normalizedStatus,
           email: legacy.email,
           phone: legacy.phone,
           address: legacy.address,

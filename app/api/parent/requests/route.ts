@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/session";
 import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
 import { submitQuery, getQueries } from "@/lib/services/query-management.service";
+import { apiErrorResponse } from "@/lib/api/response";
 import db from "@/lib/db";
 import { recordAudit } from "@/lib/services/audit.service";
 
@@ -76,10 +77,7 @@ export async function GET(req: NextRequest) {
       data: combined,
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { success: false, error: err.message },
-      { status: err.name === "ForbiddenError" || /unauthorized|forbidden|not linked/i.test(err.message) ? 403 : 500 }
-    );
+    return apiErrorResponse(err, "Failed to process parent request.");
   }
 }
 
@@ -220,9 +218,6 @@ export async function POST(req: NextRequest) {
       data: query,
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { success: false, error: err.message },
-      { status: err.name === "ForbiddenError" || /unauthorized|forbidden|not linked/i.test(err.message) ? 403 : 500 }
-    );
+    return apiErrorResponse(err, "Failed to process parent request.");
   }
 }

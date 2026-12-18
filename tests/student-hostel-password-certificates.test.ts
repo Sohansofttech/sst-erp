@@ -130,6 +130,28 @@ test("POST /api/auth/change-password skips currentPassword only when mustChangeP
       hashPassword: async (pwd: string) => `hashed:${pwd}`,
       verifyPassword: async (pwd: string, hash: string) => pwd === "TempPass@123" && hash === "stored-hash",
     },
+    "@/lib/security/password-policy": {
+      getSecurityPasswordPolicy: async () => ({
+        minLength: 8,
+        requireUppercase: true,
+        requireLowercase: true,
+        requireNumbers: true,
+        requireSpecialChars: true,
+        preventPasswordReuseCount: 0,
+        passwordExpiryDays: 0,
+        maxFailedLoginAttempts: 5,
+        lockoutDurationMinutes: 15,
+        ipRateLimitMaxAttempts: 20,
+      }),
+      validatePasswordWithPolicy: () => ({ valid: true, errors: [] }),
+      isPasswordReused: async () => false,
+      recordPasswordHistoryHash: async () => {},
+    },
+    "@/lib/security/session-registry": {
+      registerSecuritySession: async () => {},
+      revokeAllAccountSessions: async () => {},
+    },
+    "@/lib/security/client-ip": { getClientIp: () => "127.0.0.1" },
   });
 
   try {

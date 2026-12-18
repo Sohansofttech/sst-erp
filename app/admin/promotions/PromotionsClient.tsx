@@ -122,7 +122,7 @@ function PromotionsContent() {
             destinationSemester: null,
             policyId: b.policyId,
             policyName: b.policy?.name || "—",
-            status: ({ DRAFT: "Draft", UNDER_REVIEW: "Under Review", APPROVED: "Approved", EXECUTED: "Executed", COMPLETED: "Executed" } as Record<string, string>)[b.status] || b.status,
+            status: ({ DRAFT: "Draft", IN_REVIEW: "Under Review", UNDER_REVIEW: "Under Review", ELIGIBILITY_CHECKED: "Eligibility Checked", EXECUTING: "Executing", APPROVED: "Approved", EXECUTED: "Executed", COMPLETED: "Executed", REJECTED: "Rejected", CANCELLED: "Cancelled" } as Record<string, string>)[b.status] || b.status,
             totalStudentsEvaluated: b.totalStudents ?? 0,
             promotedCount: b.promotedCount ?? 0,
             promotedWithBacklogsCount: b.conditionallyPromotedCount ?? 0,

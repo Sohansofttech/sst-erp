@@ -290,7 +290,7 @@ test("Admissions Dashboard queries, AuditLogs UNION, and Educational Division li
     // Seed an ENROLLED admission application linked to a converted student to exercise getAdmissions
     const convStudentId = crypto.randomUUID();
     await pg.query(
-      `INSERT INTO "Student" ("id", "institutionId", "rollNumber", "admissionNumber", "firstName", "lastName", "fullName", "currentAcademicYearId", "currentCourseId", "status", "updatedAt")
+      `INSERT INTO "students" ("id", "institutionId", "rollNumber", "admissionNumber", "firstName", "lastName", "fullName", "currentAcademicYearId", "currentCourseId", "status", "updatedAt")
        VALUES ($1::uuid, $2::uuid, 'REG-01', 'ADM-REG-01', 'Asha', 'Rao', 'Asha Rao', $3::uuid, $4::uuid, 'ACTIVE', NOW())`,
       [convStudentId, instA, ayA, course.id]
     );

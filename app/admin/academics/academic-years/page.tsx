@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { AcademicYear, Term } from "@/types/institution";
 import { formatDate } from "@/lib/utils";
+import { useInstitution } from "@/lib/store";
 import { AcademicHolidaysPanel } from "@/components/admin/AcademicHolidaysPanel";
 
 function normalizeDateToYMD(val: any): string {
@@ -65,11 +66,18 @@ function mapApiToAY(item: any): AcademicYear {
 }
 
 export default function AcademicYearsPage() {
+  const { refreshAcademicYears } = useInstitution();
+
   // Data fetching state
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
   const [showActiveYearOnly, setShowActiveYearOnly] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [pageFeedback, setPageFeedback] = useState<{
+    type: "success" | "error";
+    title: string;
+    message: string;
+  } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Modal & Form State
@@ -89,7 +97,10 @@ export default function AcademicYearsPage() {
     try {
       setIsLoading(true);
       setFetchError(null);
-      const res = await fetch("/api/admin/academics/academic-years");
+      const res = await fetch("/api/admin/academics/academic-years", {
+        credentials: "include",
+        cache: "no-store",
+      });
       const json = await res.json();
       if (!res.ok || !json.success) {
         throw new Error(json.error || "Failed to load academic years.");
@@ -173,10 +184,11 @@ export default function AcademicYearsPage() {
   };
 
   const handleRemoveTerm = (index: number) => {
-    if (terms.length <= 1) {
-      alert("At least one term must be configured.");
+    if (terms.length <= 1 && (!editingAY || editingAY.terms.length > 0)) {
+      setFormError("At least one term must be configured.");
       return;
     }
+    setFormError("");
     setTerms((prev) => prev.filter((_, i) => i !== index));
   };
 
@@ -187,6 +199,14 @@ export default function AcademicYearsPage() {
     const trimmedName = name.trim();
     if (!trimmedName) {
       setFormError("Academic year label is required.");
+      return;
+    }
+
+    const duplicateYear = academicYears.find(
+      (ay) => ay.id !== editingAY?.id && ay.name.trim().toLowerCase() === trimmedName.toLowerCase()
+    );
+    if (duplicateYear) {
+      setFormError(`Academic year "${trimmedName}" already exists for this institution.`);
       return;
     }
 
@@ -204,8 +224,10 @@ export default function AcademicYearsPage() {
       return;
     }
 
-    // Terms validation
-    if (!terms || terms.length === 0) {
+    // Require at least one term on create or when editing a cycle that already has terms;
+    // legacy cycles with zero terms may still update label/dates/active status without adding terms.
+    const mustRequireTerms = !editingAY || editingAY.terms.length > 0;
+    if (mustRequireTerms && (!terms || terms.length === 0)) {
       setFormError("At least one term must be configured for this academic cycle.");
       return;
     }
@@ -282,6 +304,7 @@ export default function AcademicYearsPage() {
 
       const res = await fetch("/api/admin/academics/academic-years", {
         method: editingAY ? "PUT" : "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
@@ -290,7 +313,16 @@ export default function AcademicYearsPage() {
         throw new Error(json.error || (editingAY ? "Failed to update academic year." : "Failed to create academic year."));
       }
 
-      await loadAcademicYears();
+      await Promise.all([loadAcademicYears(), refreshAcademicYears().catch(() => [])]);
+      setPageFeedback({
+        type: "success",
+        title: editingAY ? "Academic Year Updated" : "Academic Year Created",
+        message:
+          json.message ||
+          (editingAY
+            ? `Academic year "${trimmedName}" updated successfully.`
+            : `Academic year "${trimmedName}" created successfully.`),
+      });
       setIsModalOpen(false);
     } catch (err: any) {
       setFormError(err.message || "An error occurred while saving.");
@@ -301,9 +333,11 @@ export default function AcademicYearsPage() {
 
   const handleSetActive = async (id: string) => {
     setIsSubmitting(true);
+    setPageFeedback(null);
     try {
       const res = await fetch("/api/admin/academics/academic-years", {
         method: "PUT",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, isCurrent: true }),
       });
@@ -311,9 +345,18 @@ export default function AcademicYearsPage() {
       if (!res.ok || !json.success) {
         throw new Error(json.error || "Failed to set active academic year.");
       }
-      await loadAcademicYears();
+      await Promise.all([loadAcademicYears(), refreshAcademicYears().catch(() => [])]);
+      setPageFeedback({
+        type: "success",
+        title: "Active Academic Year Updated",
+        message: json.message || "Active academic year updated successfully.",
+      });
     } catch (err: any) {
-      alert(err.message || "Failed to set active academic year.");
+      setPageFeedback({
+        type: "error",
+        title: "Unable to Activate Academic Year",
+        message: err.message || "Failed to set active academic year.",
+      });
     } finally {
       setIsSubmitting(false);
     }
@@ -323,17 +366,28 @@ export default function AcademicYearsPage() {
     if (!confirm(`Are you sure you want to delete Academic Year "${ayName}"?`)) return;
 
     setIsSubmitting(true);
+    setPageFeedback(null);
     try {
-      const res = await fetch(`/api/admin/academics/academic-years?id=${id}`, {
+      const res = await fetch(`/api/admin/academics/academic-years?id=${encodeURIComponent(id)}`, {
         method: "DELETE",
+        credentials: "include",
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
         throw new Error(json.error || "Failed to delete academic year.");
       }
-      await loadAcademicYears();
+      await Promise.all([loadAcademicYears(), refreshAcademicYears().catch(() => [])]);
+      setPageFeedback({
+        type: "success",
+        title: "Academic Year Deleted",
+        message: json.message || `Academic year "${ayName}" deleted successfully.`,
+      });
     } catch (err: any) {
-      alert(err.message || "Failed to delete academic year.");
+      setPageFeedback({
+        type: "error",
+        title: "Unable to Delete Academic Year",
+        message: err.message || "Failed to delete academic year.",
+      });
     } finally {
       setIsSubmitting(false);
     }
@@ -391,6 +445,21 @@ export default function AcademicYearsPage() {
         </Alert>
       )}
 
+      {pageFeedback && (
+        <Alert variant={pageFeedback.type} title={pageFeedback.title}>
+          <div className="flex items-center justify-between gap-3 mt-0.5">
+            <span className="text-sm">{pageFeedback.message}</span>
+            <button
+              type="button"
+              onClick={() => setPageFeedback(null)}
+              className="text-xs font-semibold underline-offset-2 hover:underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        </Alert>
+      )}
+
       {/* Current Active Indicator Card */}
       <InteractiveSummaryCard
         label="Current System Active Year"
@@ -398,10 +467,12 @@ export default function AcademicYearsPage() {
         icon={<CheckCircle className="h-5 w-5" />}
         accent="green"
         selected={showActiveYearOnly}
-        onClick={() => setShowActiveYearOnly(true)}
+        onClick={() => setShowActiveYearOnly((prev) => !prev)}
         ariaLabel={activeAcademicYear
-          ? `Show the active academic year, ${activeAcademicYear.name}`
-          : "Show active academic year; none configured"}
+          ? showActiveYearOnly
+            ? `Show all configured academic years (currently filtered to ${activeAcademicYear.name})`
+            : `Filter to the active academic year, ${activeAcademicYear.name}`
+          : "Filter to active academic year; none configured"}
         description={
           <>
             Valid: {activeAcademicYear?.startDate ? formatDate(activeAcademicYear.startDate) : "N/A"} to{" "}
@@ -414,7 +485,7 @@ export default function AcademicYearsPage() {
       {/* Academic Years Table */}
       <Card>
         <CardHeader>
-          <div className="flex items-center justify-between w-full">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between w-full">
             <div className="flex items-center gap-2">
               <CalendarDays className="w-5 h-5 text-[#F5A000]" />
               <CardTitle>Configured Academic Years</CardTitle>
@@ -426,13 +497,15 @@ export default function AcademicYearsPage() {
                   : `Total: ${academicYears.length} Cycles`}
               </span>
               {showActiveYearOnly && (
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
                   onClick={() => setShowActiveYearOnly(false)}
-                  className="rounded-sm font-semibold text-[#123B5A] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A]"
+                  className="rounded-md border-slate-300 bg-white px-3 font-medium text-[#123B5A] hover:border-slate-400 hover:bg-slate-50 hover:text-[#0D2B42] active:bg-slate-100 focus-visible:ring-2 focus-visible:ring-[#123B5A] focus-visible:ring-offset-2"
                 >
                   Show all
-                </button>
+                </Button>
               )}
             </div>
           </div>

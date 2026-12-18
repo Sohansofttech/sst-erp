@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/session";
 import { assertStudentPasswordChanged, authorizeStudentOrParentAccess } from "@/lib/security/authorize";
+import { apiErrorResponse } from "@/lib/api/response";
 import db from "@/lib/db";
 import {
   getStudentFeedbacks,
@@ -117,12 +118,7 @@ export async function GET(req: NextRequest) {
     res.headers.set("Cache-Control", "private, no-cache, no-store, must-revalidate");
     return res;
   } catch (err: any) {
-    const isForbidden = err.name === "ForbiddenError" || err.status === 403;
-    const isUnauthorized = err.name === "UnauthorizedError" || err.status === 401;
-    return NextResponse.json(
-      { success: false, error: err.message },
-      { status: isForbidden ? 403 : isUnauthorized ? 401 : 500 }
-    );
+    return apiErrorResponse(err, "Failed to load student feedback.");
   }
 }
 
@@ -219,10 +215,7 @@ export async function POST(req: NextRequest) {
         return createdFeedback;
       });
     } catch (err: any) {
-      return NextResponse.json(
-        { success: false, error: err?.message || "Failed to persist student feedback." },
-        { status: 500 }
-      );
+      return apiErrorResponse(err, "Failed to persist student feedback.");
     }
 
     // ALWAYS write to persistent file storage so submitted feedbacks survive all server restarts
@@ -242,6 +235,6 @@ export async function POST(req: NextRequest) {
       data: feedback,
     });
   } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+    return apiErrorResponse(err, "Failed to submit student feedback.");
   }
 }

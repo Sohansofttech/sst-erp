@@ -75,7 +75,7 @@ test("createDivision does not emit a composite _count join (uuid=text regression
   process.env.JWT_SECRET = "regression_jwt_secret_must_be_at_least_32_characters_long";
 
   const db = (await import("../lib/db")).default;
-  const { createDivision, listDivisions, getDivisionById } = await import("../lib/services/division.service");
+  const { createDivision, listDivisions, getDivisionById, updateDivision } = await import("../lib/services/division.service");
 
   const instId = crypto.randomUUID();
   try {
@@ -113,6 +113,10 @@ test("createDivision does not emit a composite _count join (uuid=text regression
     assert.equal(got.id, created.id, "get returns division");
     assert.equal(typeof got._count.students, "number", "get _count.students present");
     assert.equal(typeof got._count.courses, "number", "get _count.courses present");
+
+    const updated: any = await updateDivision(instId, created.id, { description: "Updated safely" });
+    assert.equal(updated.description, "Updated safely", "division update succeeds without mixed-key relation count joins");
+    assert.equal(typeof updated._count.enrollmentHistories, "number", "update response keeps historical enrollment count");
   } finally {
     await db.$disconnect().catch(() => {});
     await pgServer.stop().catch(() => {});

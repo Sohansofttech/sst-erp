@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { getSession, requireAuth } from "@/lib/auth/session"
 import { getTeacherSessionToken, verifyTeacherSession } from "@/lib/auth/teacher-session"
 import { assertStudentPasswordChanged } from "@/lib/security/authorize"
+import { apiErrorResponse } from "@/lib/api/response"
 import db from "@/lib/db"
 import {
   ALLOWED_PORTAL_FILE_EXTENSIONS,
@@ -123,11 +124,7 @@ export async function POST(req: NextRequest) {
       },
     })
   } catch (err: any) {
-    const status = err?.name === "ForbiddenError" ? 403 : err?.statusCode || 500
-    return NextResponse.json(
-      { success: false, error: err?.message || "File upload failed." },
-      { status }
-    )
+    return apiErrorResponse(err, "File upload failed.")
   }
 }
 
@@ -257,9 +254,6 @@ export async function GET(req: NextRequest) {
       },
     })
   } catch (err: any) {
-    return NextResponse.json(
-      { success: false, error: err?.message || "Could not retrieve file." },
-      { status: err?.name === "ForbiddenError" ? 403 : 500 }
-    )
+    return apiErrorResponse(err, "Could not retrieve file.")
   }
 }

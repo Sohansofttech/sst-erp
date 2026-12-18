@@ -148,7 +148,7 @@ export function validateAcademicSettings(settings: any): DivisionBrandingSetting
  * that join while preserving the `_count` response shape.
  */
 async function getDivisionCounts(institutionId: string, divisionId: string) {
-  const [classes, departments, courses, students, enrollments, feeInvoices, staffAssignments, memberships] =
+  const [classes, departments, courses, students, enrollments, feeInvoices, staffAssignments, memberships, enrollmentHistories] =
     await Promise.all([
       db.class.count({ where: { institutionId, divisionId } }),
       db.department.count({ where: { institutionId, divisionId } }),
@@ -158,8 +158,9 @@ async function getDivisionCounts(institutionId: string, divisionId: string) {
       db.feeInvoice.count({ where: { institutionId, divisionId } }),
       db.staffDivisionAssignment.count({ where: { institutionId, divisionId } }),
       db.divisionMembership.count({ where: { institutionId, divisionId } }),
+      db.studentEnrollmentHistory.count({ where: { institutionId, divisionId } }),
     ]);
-  return { classes, departments, courses, students, enrollments, feeInvoices, staffAssignments, memberships };
+  return { classes, departments, courses, students, enrollments, feeInvoices, staffAssignments, memberships, enrollmentHistories };
 }
 
 /**
@@ -419,7 +420,7 @@ export async function updateDivision(
 
   const isDefault = input.isDefault;
 
-  return await db.$transaction(async (tx) => {
+  const updated = await db.$transaction(async (tx) => {
     if (isDefault === true && !existing.isDefault) {
       // Unset other defaults
       await tx.institutionDivision.updateMany({
@@ -434,20 +435,11 @@ export async function updateDivision(
     const updated = await tx.institutionDivision.update({
       where: { id: divisionId },
       data: updateData,
-      include: {
-        _count: {
-          select: {
-            classes: true,
-            students: true,
-            enrollments: true,
-            feeInvoices: true,
-          },
-        },
-      },
     });
 
     return updated;
   });
+  return { ...updated, _count: await getDivisionCounts(institutionId, divisionId) };
 }
 
 /**
@@ -462,30 +454,13 @@ export async function deleteDivision(
   divisionId: string,
   options: { forceArchive?: boolean } = {}
 ) {
-  const existing = await db.institutionDivision.findFirst({
-    where: { id: divisionId, institutionId },
-    include: {
-      _count: {
-        select: {
-          students: true,
-          enrollments: true,
-          feeInvoices: true,
-          classes: true,
-          departments: true,
-          courses: true,
-          staffAssignments: true,
-          memberships: true,
-          enrollmentHistories: true,
-        },
-      },
-    },
-  });
+  const existing = await db.institutionDivision.findFirst({ where: { id: divisionId, institutionId } });
 
   if (!existing) {
     throw new ForbiddenError("Division not found in this institution.");
   }
 
-  const counts = existing._count;
+  const counts = await getDivisionCounts(institutionId, divisionId);
   const totalRecords =
     counts.students +
     counts.enrollments +
