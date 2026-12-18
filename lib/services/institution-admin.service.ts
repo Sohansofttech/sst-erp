@@ -4960,20 +4960,54 @@ export async function createCourse(
     status?: any;
   }
 ) {
+  const cleanName = typeof data.name === "string" ? data.name.trim() : "";
+  const cleanCode = typeof data.code === "string" ? data.code.trim().toUpperCase() : "";
+  if (!cleanName || !cleanCode) {
+    const err: any = new Error("Course name and course code are required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!Number.isInteger(data.durationYears) || data.durationYears <= 0 || data.durationYears > 20) {
+    const err: any = new Error("Duration (years) must be a positive whole number between 1 and 20.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!Number.isInteger(data.totalSemesters) || data.totalSemesters <= 0 || data.totalSemesters > 40) {
+    const err: any = new Error("Total semesters must be a positive whole number between 1 and 40.");
+    err.statusCode = 400;
+    throw err;
+  }
+  const credits = data.totalCredits ?? 160;
+  if (!Number.isInteger(credits) || credits < 0 || credits > 1000) {
+    const err: any = new Error("Total credits must be a whole number between 0 and 1000.");
+    err.statusCode = 400;
+    throw err;
+  }
+
   adminCoursesCache.delete(institutionId);
   adminDepartmentsCache.delete(institutionId);
 
   const existing = await db.course.findFirst({
-    where: { institutionId, code: data.code.toUpperCase() },
+    where: { institutionId, code: cleanCode },
   });
   if (existing) {
-    const err: any = new Error(`Course with code "${data.code}" already exists.`);
+    const err: any = new Error(`Course with code "${cleanCode}" already exists.`);
     err.statusCode = 409;
     throw err;
   }
 
   let divisionId: string | null = null;
-  if (data.divisionId && isUuid(data.divisionId)) {
+  if (data.divisionId !== undefined && data.divisionId !== null && data.divisionId !== "") {
+    if (!isUuid(data.divisionId)) {
+      const err: any = new Error("Invalid educational division ID.");
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!isUuid(institutionId)) {
+      const err: any = new Error("Requested educational division does not exist or has been archived.");
+      err.statusCode = 403;
+      throw err;
+    }
     const div = await db.institutionDivision.findFirst({
       where: { id: data.divisionId, institutionId },
       select: { id: true, status: true },
@@ -4987,15 +5021,31 @@ export async function createCourse(
   }
 
   const deptId = isUuid(data.departmentId) ? data.departmentId : null;
-  let deptName = data.department || (data.departmentId && !isUuid(data.departmentId) ? data.departmentId : null);
+  let deptName =
+    typeof data.department === "string" && data.department.trim()
+      ? data.department.trim()
+      : data.departmentId && !isUuid(data.departmentId) && !String(data.departmentId).startsWith("dept")
+        ? String(data.departmentId).trim()
+        : null;
+
   if (deptId) {
+    if (!isUuid(institutionId)) {
+      const err: any = new Error("Department not found in this institution.");
+      err.statusCode = 404;
+      throw err;
+    }
     const dept = await db.department.findFirst({
       where: { id: deptId, institutionId },
-      select: { id: true, name: true, divisionId: true },
+      select: { id: true, name: true, divisionId: true, status: true },
     });
     if (!dept) {
       const err: any = new Error("Department not found in this institution.");
       err.statusCode = 404;
+      throw err;
+    }
+    if (String(dept.status || "").toUpperCase() === "ARCHIVED") {
+      const err: any = new Error("Archived departments cannot be assigned to a new course.");
+      err.statusCode = 409;
       throw err;
     }
     if (divisionId && dept.divisionId && divisionId !== dept.divisionId) {
@@ -5015,25 +5065,33 @@ export async function createCourse(
     ? rawDegree
     : "UNDERGRADUATE";
   const statusStr = data.status || "ACTIVE";
-  const credits = data.totalCredits ?? 160;
 
-  return await db.course.create({
-    data: {
-      id,
-      institutionId,
-      divisionId,
-      name: data.name,
-      code: data.code.toUpperCase(),
-      departmentId: deptId,
-      department: deptName,
-      degreeType: degreeTypeStr as any,
-      durationYears: data.durationYears,
-      totalSemesters: data.totalSemesters,
-      totalCredits: credits,
-      description: data.description || null,
-      status: statusStr as any,
-    },
-  });
+  try {
+    return await db.course.create({
+      data: {
+        id,
+        institutionId,
+        divisionId,
+        name: cleanName,
+        code: cleanCode,
+        departmentId: deptId,
+        department: deptName,
+        degreeType: degreeTypeStr as any,
+        durationYears: data.durationYears,
+        totalSemesters: data.totalSemesters,
+        totalCredits: credits,
+        description: data.description?.trim() || null,
+        status: statusStr as any,
+      },
+    });
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      const conflict: any = new Error(`Course with code "${cleanCode}" already exists.`);
+      conflict.statusCode = 409;
+      throw conflict;
+    }
+    throw err;
+  }
 }
 
 export async function updateCourse(
@@ -5053,11 +5111,57 @@ export async function updateCourse(
     status: any;
   }>
 ) {
+  const cleanCourseId = typeof courseId === "string" ? courseId.trim() : "";
+  if (!cleanCourseId) {
+    const err: any = new Error("Course ID required.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanName = data.name !== undefined ? String(data.name).trim() : undefined;
+  if (cleanName !== undefined && !cleanName) {
+    const err: any = new Error("Course name cannot be empty.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanCode = data.code !== undefined ? String(data.code).trim().toUpperCase() : undefined;
+  if (cleanCode !== undefined && !cleanCode) {
+    const err: any = new Error("Course code cannot be empty.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (
+    data.durationYears !== undefined &&
+    (!Number.isInteger(data.durationYears) || data.durationYears <= 0 || data.durationYears > 20)
+  ) {
+    const err: any = new Error("Duration (years) must be a positive whole number between 1 and 20.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (
+    data.totalSemesters !== undefined &&
+    (!Number.isInteger(data.totalSemesters) || data.totalSemesters <= 0 || data.totalSemesters > 40)
+  ) {
+    const err: any = new Error("Total semesters must be a positive whole number between 1 and 40.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (
+    data.totalCredits !== undefined &&
+    (!Number.isInteger(data.totalCredits) || data.totalCredits < 0 || data.totalCredits > 1000)
+  ) {
+    const err: any = new Error("Total credits must be a whole number between 0 and 1000.");
+    err.statusCode = 400;
+    throw err;
+  }
+
   adminCoursesCache.delete(institutionId);
   adminDepartmentsCache.delete(institutionId);
 
   const currentCourse = await db.course.findFirst({
-    where: { id: courseId, institutionId },
+    where: { id: cleanCourseId, institutionId },
     select: { id: true, divisionId: true, departmentId: true },
   });
   if (!currentCourse) {
@@ -5066,16 +5170,16 @@ export async function updateCourse(
     throw err;
   }
 
-  if (data.code) {
+  if (cleanCode) {
     const existing = await db.course.findFirst({
       where: {
         institutionId,
-        code: data.code.toUpperCase(),
-        id: { not: courseId },
+        code: cleanCode,
+        id: { not: cleanCourseId },
       },
     });
     if (existing) {
-      const err: any = new Error(`Course with code "${data.code}" already exists.`);
+      const err: any = new Error(`Course with code "${cleanCode}" already exists.`);
       err.statusCode = 409;
       throw err;
     }
@@ -5085,7 +5189,16 @@ export async function updateCourse(
   if (data.divisionId !== undefined) {
     if (data.divisionId === null || data.divisionId === "") {
       validatedDivisionId = null;
-    } else if (isUuid(data.divisionId)) {
+    } else if (!isUuid(data.divisionId)) {
+      const err: any = new Error("Invalid educational division ID.");
+      err.statusCode = 400;
+      throw err;
+    } else {
+      if (!isUuid(institutionId)) {
+        const err: any = new Error("Requested educational division does not exist or has been archived.");
+        err.statusCode = 403;
+        throw err;
+      }
       const div = await db.institutionDivision.findFirst({
         where: { id: data.divisionId, institutionId },
         select: { id: true, status: true },
@@ -5102,19 +5215,34 @@ export async function updateCourse(
   const deptId = data.departmentId !== undefined
     ? (isUuid(data.departmentId) ? data.departmentId : null)
     : undefined;
-  let deptName = data.department !== undefined
-    ? data.department
-    : (data.departmentId && !isUuid(data.departmentId) ? data.departmentId : undefined);
+  let deptName =
+    data.department !== undefined
+      ? data.department?.trim() || "General"
+      : data.departmentId === null || data.departmentId === ""
+        ? "General"
+        : data.departmentId && !isUuid(data.departmentId) && !String(data.departmentId).startsWith("dept")
+          ? String(data.departmentId).trim()
+          : undefined;
 
   const effectiveDepartmentId = deptId !== undefined ? deptId : currentCourse.departmentId;
   if (effectiveDepartmentId) {
+    if (!isUuid(institutionId)) {
+      const err: any = new Error("Department not found in this institution.");
+      err.statusCode = 404;
+      throw err;
+    }
     const dept = await db.department.findFirst({
       where: { id: effectiveDepartmentId, institutionId },
-      select: { id: true, name: true, divisionId: true },
+      select: { id: true, name: true, divisionId: true, status: true },
     });
     if (!dept) {
       const err: any = new Error("Department not found in this institution.");
       err.statusCode = 404;
+      throw err;
+    }
+    if (deptId && deptId !== currentCourse.departmentId && String(dept.status || "").toUpperCase() === "ARCHIVED") {
+      const err: any = new Error("Archived departments cannot be assigned to a course.");
+      err.statusCode = 409;
       throw err;
     }
     const effectiveDivisionId = validatedDivisionId !== undefined
@@ -5136,22 +5264,38 @@ export async function updateCourse(
     if (deptId !== undefined && deptName === undefined) deptName = dept.name;
   }
 
-  const result = await db.course.updateMany({
-    where: { id: courseId, institutionId },
-    data: {
-      ...(data.name ? { name: data.name } : {}),
-      ...(data.code ? { code: data.code.toUpperCase() } : {}),
-      ...(validatedDivisionId !== undefined ? { divisionId: validatedDivisionId } : {}),
-      ...(deptId !== undefined ? { departmentId: deptId } : {}),
-      ...(deptName !== undefined ? { department: deptName } : {}),
-      ...(data.degreeType ? { degreeType: data.degreeType } : {}),
-      ...(typeof data.durationYears === "number" ? { durationYears: data.durationYears } : {}),
-      ...(typeof data.totalSemesters === "number" ? { totalSemesters: data.totalSemesters } : {}),
-      ...(typeof data.totalCredits === "number" ? { totalCredits: data.totalCredits } : {}),
-      ...(data.description !== undefined ? { description: data.description } : {}),
-      ...(data.status ? { status: data.status } : {}),
-    },
-  });
+  let result;
+  try {
+    result = await db.course.updateMany({
+      where: { id: cleanCourseId, institutionId },
+      data: {
+        ...(cleanName ? { name: cleanName } : {}),
+        ...(cleanCode ? { code: cleanCode } : {}),
+        ...(validatedDivisionId !== undefined ? { divisionId: validatedDivisionId } : {}),
+        ...(deptId !== undefined ? { departmentId: deptId } : {}),
+        ...(deptName !== undefined ? { department: deptName } : {}),
+        ...(data.degreeType ? { degreeType: data.degreeType } : {}),
+        ...(typeof data.durationYears === "number" && Number.isFinite(data.durationYears)
+          ? { durationYears: data.durationYears }
+          : {}),
+        ...(typeof data.totalSemesters === "number" && Number.isFinite(data.totalSemesters)
+          ? { totalSemesters: data.totalSemesters }
+          : {}),
+        ...(typeof data.totalCredits === "number" && Number.isFinite(data.totalCredits)
+          ? { totalCredits: data.totalCredits }
+          : {}),
+        ...(data.description !== undefined ? { description: data.description?.trim() || null } : {}),
+        ...(data.status ? { status: data.status } : {}),
+      },
+    });
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      const conflict: any = new Error(`Course with code "${cleanCode}" already exists.`);
+      conflict.statusCode = 409;
+      throw conflict;
+    }
+    throw err;
+  }
 
   if (result.count === 0) {
     const err: any = new Error("Course not found or access denied.");
@@ -5160,7 +5304,7 @@ export async function updateCourse(
   }
 
   return await db.course.findFirst({
-    where: { id: courseId, institutionId },
+    where: { id: cleanCourseId, institutionId },
     include: { subjects: true },
   });
 }
@@ -8218,7 +8362,7 @@ export async function getHostelAllocations(
 ) {
   try {
     const caps = await detectHostelSchemaCapabilities();
-    
+
     if (caps.hostelAllocationExtended) {
       // New schema: bedId, roomId, status, vacatedDate exist
       const list = await db.hostelAllocation.findMany({
@@ -8283,7 +8427,7 @@ export async function getHostelAllocations(
             WHERE ha."institutionId" = ${institutionId}
             ORDER BY ha."allocatedDate" DESC
           `;
-      
+
       // Transform to match expected structure
       return rows.map(row => ({
         id: row.id,
@@ -8341,7 +8485,7 @@ export async function createHostelAllocation(
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
-  
+
   if (caps.hostelAllocationExtended) {
     // New schema: requires bedId, not hostelName/roomNumber/bedNumber
     throw new Error(
@@ -8349,7 +8493,7 @@ export async function createHostelAllocation(
       "Please use createHostelAllocationV2 with a bedId, or apply the hostel migration."
     );
   }
-  
+
   // Legacy schema: hostelName, roomNumber, bedNumber, wardenName, wardenContact
   if (!data.studentId || !data.hostelName || !data.roomNumber || !data.bedNumber) {
     throw new Error("Student ID, hostel name, room number, and bed number are required.");
@@ -8408,7 +8552,7 @@ export async function createHostelAllocation(
           INSERT INTO "hostel_allocations" ("id", "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate")
           VALUES (${crypto.randomUUID()}, ${institutionId}, ${data.studentId}, ${data.hostelName}, ${data.roomNumber}, ${data.bedNumber}, ${data.wardenName}, ${data.wardenContact}, NOW())
         `;
-        
+
         // Fetch the created allocation
         const created = await tx.$queryRaw<any[]>`
           SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
@@ -8417,9 +8561,9 @@ export async function createHostelAllocation(
           ORDER BY "allocatedDate" DESC
           LIMIT 1
         `;
-        
+
         const alloc = created[0];
-        
+
         // Get student info
         const studentResult = await tx.$queryRaw<any[]>`
           SELECT id, "fullName", "rollNumber", "admissionNumber", "currentSemester", "currentSection"
@@ -8428,7 +8572,7 @@ export async function createHostelAllocation(
           LIMIT 1
         `;
         const student = studentResult[0];
-        
+
         return {
           ...alloc,
           student: student ? {
@@ -8468,7 +8612,7 @@ export async function createHostelAllocation(
 
 export async function deleteHostelAllocation(institutionId: string, id: string) {
   const caps = await detectHostelSchemaCapabilities();
-  
+
   if (caps.hostelAllocationExtended) {
     // New schema: use the Prisma model
     const target = await db.hostelAllocation.findFirst({
@@ -8495,7 +8639,7 @@ export async function deleteHostelAllocation(institutionId: string, id: string) 
     } catch {}
     return { success: true };
   }
-  
+
   // Legacy schema
   const target = await db.$queryRaw<any[]>`
     SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
@@ -8507,7 +8651,7 @@ export async function deleteHostelAllocation(institutionId: string, id: string) 
     throw new Error("Hostel allocation not found or access denied.");
   }
   const allocation = target[0];
-  
+
   const result = await db.$executeRaw`DELETE FROM "hostel_allocations" WHERE id = ${id} AND "institutionId" = ${institutionId}`;
   if (result === 0) {
     throw new Error("Hostel allocation not found or access denied.");
@@ -8526,12 +8670,12 @@ export async function deleteHostelAllocation(institutionId: string, id: string) 
 
 export async function vacateHostelBed(institutionId: string, id: string, adminUserId?: string) {
   const caps = await detectHostelSchemaCapabilities();
-  
+
   if (caps.hostelAllocationExtended) {
     // New schema: use vacateHostelBedV2
     return vacateHostelBedV2(institutionId, id, adminUserId);
   }
-  
+
   // Legacy schema: hostelName, roomNumber, bedNumber, wardenName, wardenContact
   const target = await db.$queryRaw<any[]>`
     SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
@@ -8539,16 +8683,16 @@ export async function vacateHostelBed(institutionId: string, id: string, adminUs
     WHERE id = ${id} AND "institutionId" = ${institutionId}
     LIMIT 1
   `;
-  
+
   if (!target || target.length === 0) {
     throw new Error("Hostel allocation not found or access denied.");
   }
-  
+
   const allocation = target[0];
-  
+
   // Delete the allocation
   await db.$executeRaw`DELETE FROM "hostel_allocations" WHERE id = ${id} AND "institutionId" = ${institutionId}`;
-  
+
   try {
     await db.$executeRaw`
       INSERT INTO audit_logs ("id", "institutionId", "actorUserId", "action", "entityType", "entityId", "newValuesJson", "createdAt")
@@ -9012,7 +9156,7 @@ export async function transferHostelAllocation(
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
-  
+
   if (caps.hostelAllocationExtended) {
     // New schema: use transferHostelAllocationV2
     // Need to convert hostelName/roomNumber/bedNumber to bedId
@@ -9022,7 +9166,7 @@ export async function transferHostelAllocation(
       "Please use the new bed-based allocation system or apply the hostel migration."
     );
   }
-  
+
   // Legacy schema: hostelName, roomNumber, bedNumber, wardenName, wardenContact
   if (!data.hostelName || !data.roomNumber || !data.bedNumber) {
     throw new Error("Target hostel, room, and bed number are required for transfer.");
@@ -9128,7 +9272,7 @@ export async function transferHostelAllocation(
                 "wardenContact" = ${data.wardenContact || null}
             WHERE id = ${allocationId} AND "institutionId" = ${institutionId}
           `;
-          
+
           // Fetch updated allocation
           const updatedResult = await tx.$queryRaw<any[]>`
             SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
@@ -9137,7 +9281,7 @@ export async function transferHostelAllocation(
             LIMIT 1
           `;
           const updatedAlloc = updatedResult[0];
-          
+
           // Get student info
           const studentResult = await tx.$queryRaw<any[]>`
             SELECT id, "fullName", "rollNumber", "admissionNumber", "currentSemester", "currentSection"
@@ -9146,7 +9290,7 @@ export async function transferHostelAllocation(
             LIMIT 1
           `;
           const student = studentResult[0];
-          
+
           await recordAuditLog(tx, {
             institutionId,
             userId: data.actorUserId || "admin",
@@ -9164,7 +9308,7 @@ export async function transferHostelAllocation(
               bedNumber: data.bedNumber,
             }),
           });
-          
+
           // Add student info to updated allocation
           updatedAlloc.student = student ? {
             id: student.id,
@@ -9174,7 +9318,7 @@ export async function transferHostelAllocation(
             currentSemester: student.currentSemester,
             currentSection: student.currentSection,
           } : undefined;
-          
+
           return updatedAlloc;
         },
         { maxWait: 10000, timeout: 15000 }
@@ -9215,12 +9359,12 @@ export async function transferHostelAllocation(
 export async function getHostelBlocks(institutionId: string, wardenUserId?: string) {
   try {
     const caps = await detectHostelSchemaCapabilities();
-    
+
     if (!caps.hostelInfrastructureTables) {
       console.warn("Hostel infrastructure tables not found in database. Migration required. Returning empty result.");
       return [];
     }
-    
+
     const blocks = await db.hostelBlock.findMany({
       where: {
         institutionId,
@@ -9287,7 +9431,7 @@ export async function createHostelBlock(
       "Please apply the migration before using this feature."
     );
   }
-  
+
   if (!data.name?.trim() || !data.type) {
     throw new Error("Block name and type are required.");
   }
@@ -9330,7 +9474,7 @@ export async function updateHostelBlock(
       "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
     );
   }
-  
+
   const block = await db.hostelBlock.update({
     where: { id: blockId, institutionId },
     data: {
@@ -9359,7 +9503,7 @@ export async function deleteHostelBlock(institutionId: string, blockId: string, 
       "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
     );
   }
-  
+
   const block = await db.hostelBlock.findFirst({ where: { id: blockId, institutionId } });
   if (!block) {
     throw new Error("Hostel block not found or access denied.");
@@ -9404,7 +9548,7 @@ export async function createHostelRoom(
       "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
     );
   }
-  
+
   if (!data.blockId || !data.roomNumber?.trim() || !data.capacity || data.capacity <= 0) {
     throw new Error("Block ID, room number, and positive capacity are required.");
   }
@@ -9473,7 +9617,7 @@ export async function updateHostelRoom(
       "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
     );
   }
-  
+
   const room = await db.hostelRoom.findFirst({
     where: { id: roomId, institutionId },
     include: data.wardenUserId ? { block: { select: { wardenUserId: true } } } : undefined,
@@ -9554,7 +9698,7 @@ export async function deleteHostelRoom(
       "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
     );
   }
-  
+
   const room = await db.hostelRoom.findFirst({
     where: { id: roomId, institutionId },
     include: wardenUserId ? { block: { select: { wardenUserId: true } } } : undefined,
@@ -9594,7 +9738,7 @@ export async function getHostelBeds(
     console.warn("Hostel infrastructure tables not found. Migration required. Returning empty result.");
     return [];
   }
-  
+
   const where: any = { institutionId };
   if (roomId) where.roomId = roomId;
   if (blockId || wardenUserId) {
@@ -9640,7 +9784,7 @@ export async function updateBedStatus(
       throw createWardenScopeForbiddenError("Forbidden: You can only update bed status in your assigned hostel blocks.");
     }
   }
-  
+
   const bed = await db.hostelBed.update({
     where: { id: bedId, institutionId },
     data: { status },
@@ -9676,7 +9820,7 @@ export async function createHostelAllocationV2(
       "The hostel migration has not been applied to this database."
     );
   }
-  
+
   if (!data.studentId || !data.bedId) {
     throw new Error("Student ID and bed ID are required.");
   }
@@ -9754,7 +9898,7 @@ export async function vacateHostelBedV2(
       "The hostel migration has not been applied to this database."
     );
   }
-  
+
   const allocation = await db.hostelAllocation.findFirst({
     where: { id: allocationId, institutionId },
     include: { bed: { include: { room: { include: { block: true } } } }, student: { select: ALLOCATION_STUDENT_SELECT } },
@@ -9821,7 +9965,7 @@ export async function transferHostelAllocationV2(
       "The hostel migration has not been applied to this database."
     );
   }
-  
+
   if (!data.newBedId) {
     throw new Error("Target bed ID is required for transfer.");
   }
@@ -10172,7 +10316,7 @@ export async function getHostelAttendanceLogs(
     console.warn("Hostel attendance table not found. Migration required. Returning empty result.");
     return { logs: [], total: 0 };
   }
-  
+
   const where: any = { institutionId };
   if (filters?.studentId) where.studentId = filters.studentId;
   if (filters?.status) where.status = filters.status;
@@ -10256,7 +10400,7 @@ export async function submitHostelLeaveRequest(
       "The hostel migration has not been applied to this database."
     );
   }
-  
+
   if (!data.studentId || !data.leaveType || !data.departureDate || !data.returnDate || !data.purpose) {
     throw new Error("Student ID, leave type, departure date, return date, and purpose are required.");
   }
@@ -10344,7 +10488,7 @@ export async function reviewHostelLeaveRequest(
       "The hostel migration has not been applied to this database."
     );
   }
-  
+
   const leaveRequest = await db.hostelLeaveRequest.findFirst({
     where: { id: leaveRequestId, institutionId },
     include: {
@@ -10429,7 +10573,7 @@ export async function getHostelLeaveRequests(
     console.warn("Hostel leave requests table not found. Migration required. Returning empty result.");
     return { requests: [], total: 0 };
   }
-  
+
   const where: any = { institutionId };
   if (filters?.studentId) where.studentId = filters.studentId;
   if (filters?.status) where.status = filters.status;
@@ -10495,7 +10639,7 @@ export async function createMaintenanceTicket(
       "The hostel migration has not been applied to this database."
     );
   }
-  
+
   if (!data.reportedById || !data.title?.trim() || !data.description?.trim() || !data.category) {
     throw new Error("Reported by, title, description, and category are required.");
   }
@@ -10578,7 +10722,7 @@ export async function updateMaintenanceTicket(
       "The hostel migration has not been applied to this database."
     );
   }
-  
+
   const ticket = await db.hostelMaintenanceTicket.findFirst({
     where: { id: ticketId, institutionId },
     include: data.wardenUserId
@@ -10656,7 +10800,7 @@ export async function getMaintenanceTickets(
     console.warn("Hostel maintenance tickets table not found. Migration required. Returning empty result.");
     return { tickets: [], total: 0 };
   }
-  
+
   const where: any = { institutionId };
   if (filters?.blockId) where.blockId = filters.blockId;
   if (filters?.roomId) where.roomId = filters.roomId;
@@ -10718,7 +10862,7 @@ export async function getHostelAssignableStaff(institutionId: string) {
 
 export async function getHostelDashboardStats(institutionId: string, wardenUserId?: string) {
   const caps = await detectHostelSchemaCapabilities();
-  
+
   // Legacy schema fallback values
   const legacyStats = {
     totalResidents: 0,
@@ -10731,7 +10875,7 @@ export async function getHostelDashboardStats(institutionId: string, wardenUserI
     pendingMaintenance: 0,
     todayAttendance: { present: 0, absent: 0, onLeave: 0, outPass: 0, total: 0 },
   };
-  
+
   if (!caps.hostelAllocationExtended && !caps.hostelInfrastructureTables) {
     // Use legacy hostel_allocations table; Wardens with no block assignments see zero stats.
     if (!wardenUserId) {
@@ -10764,7 +10908,7 @@ export async function getHostelDashboardStats(institutionId: string, wardenUserI
   const wardenAttendanceFilter = wardenUserId
     ? { student: { hostelAllocation: { status: "ACTIVE", bed: { room: { block: { wardenUserId } } } } } }
     : {};
-  
+
   const [
     totalAllocations,
     totalBlocks,
@@ -10796,10 +10940,10 @@ export async function getHostelDashboardStats(institutionId: string, wardenUserI
       return { present, absent, onLeave, outPass, total: present + absent + onLeave + outPass };
     })() : Promise.resolve(legacyStats.todayAttendance),
   ]);
-  
+
   const totalBedsFinal = totalBeds > 0 ? totalBeds : occupiedBeds + vacantBeds;
   const occupancyRate = totalBedsFinal > 0 ? Math.round((occupiedBeds / totalBedsFinal) * 100) : 0;
-  
+
   return {
     totalResidents: totalAllocations,
     totalBlocks,
@@ -10819,7 +10963,7 @@ export async function getHostelBlockOccupancy(institutionId: string, wardenUserI
     console.warn("Hostel infrastructure tables not found. Migration required. Returning empty result.");
     return [];
   }
-  
+
   const blocks = await db.hostelBlock.findMany({
     where: {
       institutionId,
@@ -10856,7 +11000,7 @@ export async function getHostelBlockOccupancy(institutionId: string, wardenUserI
 
 export async function getRecentHostelActivity(institutionId: string, limit = 10, wardenUserId?: string) {
   const caps = await detectHostelSchemaCapabilities();
-  
+
   const [
     recentAllocations,
     recentLeaveRequests,
