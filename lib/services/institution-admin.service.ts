@@ -5378,8 +5378,54 @@ export async function createClass(
     divisionId?: string | null;
   }
 ) {
+  const cleanName = typeof data.name === "string" ? data.name.trim() : "";
+  if (!cleanName) {
+    const err: any = new Error("Class name is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!isUuid(institutionId)) {
+    const err: any = new Error("Institution identifier is invalid for class management.");
+    err.statusCode = 400;
+    throw err;
+  }
+  const cleanAyId = typeof data.academicYearId === "string" ? data.academicYearId.trim() : "";
+  if (!cleanAyId || !isUuid(cleanAyId)) {
+    const err: any = new Error("A valid academic year must be selected.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanCourseId =
+    data.courseId && String(data.courseId).trim() !== "" ? String(data.courseId).trim() : null;
+  if (cleanCourseId && !isUuid(cleanCourseId)) {
+    const err: any = new Error("Selected course identifier is invalid.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (
+    data.semester !== undefined &&
+    data.semester !== null &&
+    (!Number.isInteger(data.semester) || data.semester < 1 || data.semester > 16)
+  ) {
+    const err: any = new Error("Semester number must be a whole number between 1 and 16.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const rawDivId =
+    data.divisionId && String(data.divisionId).trim() !== "" && String(data.divisionId).trim() !== "__ALL__"
+      ? String(data.divisionId).trim()
+      : null;
+  if (rawDivId && !isUuid(rawDivId)) {
+    const err: any = new Error("Invalid educational division identifier.");
+    err.statusCode = 400;
+    throw err;
+  }
+
   const ay = await db.academicYear.findFirst({
-    where: { id: data.academicYearId, institutionId },
+    where: { id: cleanAyId, institutionId },
     select: { id: true },
   });
   if (!ay) {
@@ -5389,9 +5435,9 @@ export async function createClass(
   }
 
   let courseDivisionId: string | null = null;
-  if (data.courseId) {
+  if (cleanCourseId) {
     const course = await db.course.findFirst({
-      where: { id: data.courseId, institutionId },
+      where: { id: cleanCourseId, institutionId },
       select: { id: true, divisionId: true },
     });
     if (!course) {
@@ -5402,7 +5448,13 @@ export async function createClass(
     courseDivisionId = course.divisionId;
   }
 
-  let validatedDivisionId = data.divisionId || courseDivisionId || null;
+  if (rawDivId && courseDivisionId && rawDivId !== courseDivisionId) {
+    const err: any = new Error("Selected course belongs to a different educational division.");
+    err.statusCode = 409;
+    throw err;
+  }
+
+  let validatedDivisionId = rawDivId || courseDivisionId || null;
   if (validatedDivisionId) {
     const div = await db.institutionDivision.findFirst({
       where: { id: validatedDivisionId, institutionId },
@@ -5416,29 +5468,268 @@ export async function createClass(
     validatedDivisionId = div.id;
   }
 
-  const code = data.code || `CLS-${data.gradeLevel || data.semester || "GEN"}-${Date.now().toString().slice(-4)}`;
-  const created = await db.class.create({
-    data: {
+  const cleanCodeRaw = typeof data.code === "string" ? data.code.trim().toUpperCase() : "";
+  const code =
+    cleanCodeRaw ||
+    `CLS-${(data.gradeLevel || data.semester || "GEN").toString().replace(/\s+/g, "").toUpperCase()}-${Date.now().toString().slice(-4)}`;
+
+  const existingDuplicate = await db.class.findFirst({
+    where: {
       institutionId,
-      name: data.name,
+      academicYearId: cleanAyId,
+      courseId: cleanCourseId,
       code,
-      courseId: data.courseId || null,
-      academicYearId: data.academicYearId,
-      semester: data.semester !== undefined && data.semester !== null ? data.semester : null,
-      gradeLevel: data.gradeLevel || null,
-      stream: data.stream || null,
-      divisionId: validatedDivisionId,
-      sections: {
-        create: [{ name: "Section A" }],
-      },
     },
+    select: { id: true },
+  });
+  if (existingDuplicate) {
+    const err: any = new Error(`Class with code "${code}" already exists for this academic year.`);
+    err.statusCode = 409;
+    throw err;
+  }
+
+  try {
+    const created = await db.class.create({
+      data: {
+        institutionId,
+        name: cleanName,
+        code,
+        courseId: cleanCourseId,
+        academicYearId: cleanAyId,
+        semester: data.semester !== undefined && data.semester !== null ? data.semester : null,
+        gradeLevel: typeof data.gradeLevel === "string" ? data.gradeLevel.trim() || null : null,
+        stream: typeof data.stream === "string" ? data.stream.trim() || null : null,
+        divisionId: validatedDivisionId,
+        sections: {
+          create: [{ name: "Section A" }],
+        },
+      },
+      include: {
+        sections: true,
+        course: true,
+        division: true,
+        academicYear: { select: { id: true, name: true } },
+      },
+    });
+    return created;
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      const conflict: any = new Error(`Class with code "${code}" already exists for this academic year.`);
+      conflict.statusCode = 409;
+      throw conflict;
+    }
+    throw err;
+  }
+}
+
+export async function updateClass(
+  institutionId: string,
+  classId: string,
+  data: Partial<{
+    name: string;
+    code: string;
+    courseId: string | null;
+    academicYearId: string;
+    semester: number | null;
+    gradeLevel: string | null;
+    stream: string | null;
+    divisionId: string | null;
+  }>
+) {
+  const cleanClassId = typeof classId === "string" ? classId.trim() : "";
+  if (!cleanClassId || !isUuid(cleanClassId) || !isUuid(institutionId)) {
+    const err: any = new Error("Valid class ID is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanName = data.name !== undefined ? String(data.name).trim() : undefined;
+  if (cleanName !== undefined && !cleanName) {
+    const err: any = new Error("Class name cannot be empty.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanCode = data.code !== undefined ? String(data.code).trim().toUpperCase() : undefined;
+  if (cleanCode !== undefined && !cleanCode) {
+    const err: any = new Error("Class code cannot be empty.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (
+    data.semester !== undefined &&
+    data.semester !== null &&
+    (!Number.isInteger(data.semester) || data.semester < 1 || data.semester > 16)
+  ) {
+    const err: any = new Error("Semester number must be a whole number between 1 and 16.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const currentClass = await db.class.findFirst({
+    where: { id: cleanClassId, institutionId },
+    select: { id: true, academicYearId: true, courseId: true, divisionId: true, code: true },
+  });
+  if (!currentClass) {
+    const err: any = new Error("Class not found or access denied.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  let validatedAyId: string | undefined;
+  if (data.academicYearId !== undefined) {
+    const trimmedAy = String(data.academicYearId || "").trim();
+    if (!trimmedAy || !isUuid(trimmedAy)) {
+      const err: any = new Error("A valid academic year must be selected.");
+      err.statusCode = 400;
+      throw err;
+    }
+    const ay = await db.academicYear.findFirst({
+      where: { id: trimmedAy, institutionId },
+      select: { id: true },
+    });
+    if (!ay) {
+      const err: any = new Error("Academic year does not belong to this institution.");
+      err.statusCode = 403;
+      throw err;
+    }
+    validatedAyId = ay.id;
+  }
+
+  let validatedCourseId: string | null | undefined;
+  let courseDivisionId: string | null | undefined;
+  if (data.courseId !== undefined) {
+    if (data.courseId === null || String(data.courseId).trim() === "") {
+      validatedCourseId = null;
+      courseDivisionId = undefined;
+    } else {
+      const trimmedCourse = String(data.courseId).trim();
+      if (!isUuid(trimmedCourse)) {
+        const err: any = new Error("Selected course identifier is invalid.");
+        err.statusCode = 400;
+        throw err;
+      }
+      const course = await db.course.findFirst({
+        where: { id: trimmedCourse, institutionId },
+        select: { id: true, divisionId: true },
+      });
+      if (!course) {
+        const err: any = new Error("Course does not belong to this institution.");
+        err.statusCode = 403;
+        throw err;
+      }
+      validatedCourseId = course.id;
+      courseDivisionId = course.divisionId;
+    }
+  }
+
+  let validatedDivisionId: string | null | undefined;
+  if (data.divisionId !== undefined) {
+    const rawDiv = data.divisionId ? String(data.divisionId).trim() : "";
+    if (!rawDiv || rawDiv === "__ALL__") {
+      validatedDivisionId = null;
+    } else if (!isUuid(rawDiv)) {
+      const err: any = new Error("Invalid educational division identifier.");
+      err.statusCode = 400;
+      throw err;
+    } else {
+      const div = await db.institutionDivision.findFirst({
+        where: { id: rawDiv, institutionId },
+        select: { id: true, status: true },
+      });
+      if (!div || div.status === "ARCHIVED") {
+        const err: any = new Error("Requested educational division does not exist or has been archived.");
+        err.statusCode = 403;
+        throw err;
+      }
+      validatedDivisionId = div.id;
+    }
+  }
+
+  const effectiveDivId =
+    validatedDivisionId !== undefined ? validatedDivisionId : currentClass.divisionId;
+  if (courseDivisionId && effectiveDivId && courseDivisionId !== effectiveDivId) {
+    const err: any = new Error("Selected course belongs to a different educational division.");
+    err.statusCode = 409;
+    throw err;
+  }
+  if (courseDivisionId && validatedDivisionId === undefined && !currentClass.divisionId) {
+    validatedDivisionId = courseDivisionId;
+  }
+
+  const effectiveAyId = validatedAyId ?? currentClass.academicYearId;
+  const effectiveCourseId =
+    validatedCourseId !== undefined ? validatedCourseId : currentClass.courseId;
+  const effectiveCode = cleanCode ?? currentClass.code;
+
+  if (
+    cleanCode !== undefined ||
+    validatedAyId !== undefined ||
+    validatedCourseId !== undefined
+  ) {
+    const duplicate = await db.class.findFirst({
+      where: {
+        institutionId,
+        academicYearId: effectiveAyId,
+        courseId: effectiveCourseId,
+        code: effectiveCode,
+        id: { not: cleanClassId },
+      },
+      select: { id: true },
+    });
+    if (duplicate) {
+      const err: any = new Error(
+        `Class with code "${effectiveCode}" already exists for this academic year.`
+      );
+      err.statusCode = 409;
+      throw err;
+    }
+  }
+
+  let result;
+  try {
+    result = await db.class.updateMany({
+      where: { id: cleanClassId, institutionId },
+      data: {
+        ...(cleanName ? { name: cleanName } : {}),
+        ...(cleanCode ? { code: cleanCode } : {}),
+        ...(validatedCourseId !== undefined ? { courseId: validatedCourseId } : {}),
+        ...(validatedAyId ? { academicYearId: validatedAyId } : {}),
+        ...(data.semester !== undefined ? { semester: data.semester } : {}),
+        ...(data.gradeLevel !== undefined
+          ? { gradeLevel: data.gradeLevel?.trim() || null }
+          : {}),
+        ...(data.stream !== undefined ? { stream: data.stream?.trim() || null } : {}),
+        ...(validatedDivisionId !== undefined ? { divisionId: validatedDivisionId } : {}),
+      },
+    });
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      const conflict: any = new Error(
+        `Class with code "${effectiveCode}" already exists for this academic year.`
+      );
+      conflict.statusCode = 409;
+      throw conflict;
+    }
+    throw err;
+  }
+
+  if (result.count === 0) {
+    const err: any = new Error("Class not found or access denied.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  return await db.class.findFirst({
+    where: { id: cleanClassId, institutionId },
     include: {
       sections: true,
       course: true,
       division: true,
+      academicYear: { select: { id: true, name: true } },
     },
   });
-  return created;
 }
 
 export async function getSubjects(institutionId: string, courseId?: string) {

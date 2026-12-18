@@ -16,9 +16,10 @@ import {
   Trash2,
   Users,
   UserCheck,
+  Loader2,
 } from "lucide-react";
 import { ClassItem, SectionItem } from "@/types/institution";
-import { useDivision } from "@/lib/division-store";
+import { useDivision, ALL_DIVISIONS_ID } from "@/lib/division-store";
 
 const SCHOOL_GRADES = [
   { value: "Grade 1", label: "Grade 1 (Primary)" },
@@ -63,29 +64,42 @@ export default function ClassesSectionsPage() {
   const [courses, setCourses] = useState<any[]>([]);
   const [academicYears, setAcademicYears] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [pageFeedback, setPageFeedback] = useState<{ variant: "success" | "error"; title: string; message: string } | null>(null);
+  const [isSubmittingClass, setIsSubmittingClass] = useState(false);
 
   const loadData = useCallback(async () => {
     try {
       setIsLoading(true);
-      const [clsRes, crsRes, ayRes] = await Promise.all([
-        fetch("/api/admin/academics/classes").then((r) => r.json()).catch(() => ({})),
-        fetch("/api/admin/academics/courses").then((r) => r.json()).catch(() => ({})),
-        fetch("/api/admin/academics/academic-years").then((r) => r.json()).catch(() => ({})),
+      setFetchError(null);
+      const [clsHttp, crsHttp, ayHttp] = await Promise.all([
+        fetch("/api/admin/academics/classes", { cache: "no-store", credentials: "include" }),
+        fetch("/api/admin/academics/courses", { cache: "no-store", credentials: "include" }).catch(() => null),
+        fetch("/api/admin/academics/academic-years", { cache: "no-store", credentials: "include" }).catch(() => null),
       ]);
-      if (clsRes.success) {
-        setClasses((clsRes.data || []).map((classRecord: ClassItem & { academicYear?: { name: string } | null }) => ({
-          ...classRecord,
-          academicYearName: classRecord.academicYear?.name || classRecord.academicYearName || undefined,
-        })));
+      const clsRes = await clsHttp.json().catch(() => ({}));
+      if (!clsHttp.ok || !clsRes.success) {
+        throw new Error(clsRes.error || "Failed to load classes.");
       }
-      if (crsRes.success) {
-        setCourses(crsRes.data || []);
+      setClasses((clsRes.data || []).map((classRecord: ClassItem & { academicYear?: { name: string } | null }) => ({
+        ...classRecord,
+        academicYearName: classRecord.academicYear?.name || classRecord.academicYearName || undefined,
+      })));
+
+      if (crsHttp && crsHttp.ok) {
+        const crsRes = await crsHttp.json().catch(() => ({}));
+        if (crsRes.success) {
+          setCourses(crsRes.data || []);
+        }
       }
-      if (ayRes.success) {
-        setAcademicYears(ayRes.data || []);
+      if (ayHttp && ayHttp.ok) {
+        const ayRes = await ayHttp.json().catch(() => ({}));
+        if (ayRes.success) {
+          setAcademicYears(ayRes.data || []);
+        }
       }
-    } catch (err) {
-      console.error("Error loading academics data:", err);
+    } catch (err: any) {
+      setFetchError(err?.message || "Failed to load classes data.");
     } finally {
       setIsLoading(false);
     }
@@ -167,7 +181,11 @@ export default function ClassesSectionsPage() {
     e.preventDefault();
     setClassError("");
 
-    if (!className.trim() || !classCode.trim()) {
+    const cleanName = className.trim();
+    const cleanCode = classCode.trim().toUpperCase();
+    const targetAyId = (academicYearId || activeAcademicYear?.id || "").trim();
+
+    if (!cleanName || !cleanCode) {
       setClassError("Class title and code are required.");
       return;
     }
@@ -175,34 +193,56 @@ export default function ClassesSectionsPage() {
       setClassError("Please link an approved course.");
       return;
     }
+    if (!targetAyId) {
+      setClassError("Please select an academic year before saving the class.");
+      return;
+    }
+    if (isCollege && (!Number.isInteger(semester) || semester < 1 || semester > 16)) {
+      setClassError("Semester number must be a whole number between 1 and 16.");
+      return;
+    }
 
+    setIsSubmittingClass(true);
+    setPageFeedback(null);
     try {
-      const targetAyId = academicYearId || activeAcademicYear?.id || "";
+      const normalizedDivId =
+        activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID ? activeDivisionId : null;
       const payload = {
         id: editingClass?.id,
-        name: className,
-        code: classCode,
+        name: cleanName,
+        code: cleanCode,
         courseId: isCollege ? courseId : null,
         academicYearId: targetAyId,
         semester: isCollege ? Number(semester) : null,
         gradeLevel: !isCollege ? gradeLevel : null,
-        stream: isHigherSec ? stream : (isCollege ? stream : null),
+        stream: isHigherSec ? stream : (isCollege ? stream.trim() || null : null),
         divisionType: divType,
-        divisionId: activeDivisionId,
+        divisionId: normalizedDivId,
       };
 
       const res = await fetch("/api/admin/academics/classes", {
         method: editingClass ? "PUT" : "POST",
+        credentials: "include",
+        cache: "no-store",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error || "Failed to save class.");
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || `Failed to save class (HTTP ${res.status}).`);
+      }
 
       await loadData();
       setIsClassModalOpen(false);
+      setPageFeedback({
+        variant: "success",
+        title: editingClass ? "Class Updated" : "Class Created",
+        message: `${editingClass ? "Updated" : "Created"} class "${cleanName}" (${cleanCode}).`,
+      });
     } catch (err: any) {
       setClassError(err.message || "Failed to save class.");
+    } finally {
+      setIsSubmittingClass(false);
     }
   };
 
@@ -278,16 +318,38 @@ export default function ClassesSectionsPage() {
   };
 
   const handleDeleteClass = async (id: string, name: string) => {
+    if (id.startsWith("cls_")) {
+      setPageFeedback({
+        variant: "error",
+        title: "Cannot Delete Generated Preview",
+        message: "This entry is an auto-generated preview from a course. Create a persisted class to manage or remove it.",
+      });
+      return;
+    }
     if (!confirm(`Delete class "${name}"?`)) return;
+    setPageFeedback(null);
     try {
       const res = await fetch(`/api/admin/academics/classes?id=${encodeURIComponent(id)}`, {
         method: "DELETE",
+        credentials: "include",
+        cache: "no-store",
       });
-      const data = await res.json();
-      if (!data.success) alert(data.error || "Failed to delete class.");
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Failed to delete class.");
+      }
+      setPageFeedback({
+        variant: "success",
+        title: "Class Removed",
+        message: `Removed class "${name}".`,
+      });
       await loadData();
     } catch (err: any) {
-      alert(err.message || "Network error deleting class.");
+      setPageFeedback({
+        variant: "error",
+        title: "Failed to Delete Class",
+        message: err.message || "Network error deleting class.",
+      });
     }
   };
 
@@ -344,6 +406,32 @@ export default function ClassesSectionsPage() {
           </Button>
         </div>
       </div>
+
+      {/* Status & Error Alerts */}
+      {pageFeedback && (
+        <Alert variant={pageFeedback.variant} title={pageFeedback.title}>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-sm">{pageFeedback.message}</span>
+            <button
+              type="button"
+              onClick={() => setPageFeedback(null)}
+              className="text-xs font-semibold underline-offset-2 hover:underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        </Alert>
+      )}
+      {fetchError && (
+        <Alert variant="error" title="Failed to Load Classes">
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-sm">{fetchError}</span>
+            <Button type="button" variant="outline" size="sm" onClick={loadData}>
+              Retry
+            </Button>
+          </div>
+        </Alert>
+      )}
 
       {/* Tab Switcher */}
       <div className="flex gap-1 overflow-x-auto border-b border-[#E2E8F0]" role="tablist" aria-label="Classes and sections views">
@@ -407,8 +495,20 @@ export default function ClassesSectionsPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {classes.map((cls) => {
+                {isLoading ? (
+                  <TableRow>
+                    <TableCell colSpan={7} className="py-8 text-center text-sm text-[#64748B]">
+                      <div className="flex items-center justify-center gap-2">
+                        <Loader2 className="w-4 h-4 animate-spin text-[#F5A000]" />
+                        <span>Loading classes...</span>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  <>
+                    {classes.map((cls) => {
                   const classSections = sections.filter((s) => s.classId === cls.id);
+                  const isSynthetic = String(cls.id).startsWith("cls_");
                   return (
                     <TableRow key={cls.id}>
                       <TableCell className="align-middle">
@@ -457,16 +557,18 @@ export default function ClassesSectionsPage() {
                           <Button
                             variant="ghost"
                             size="sm"
+                            disabled={isSynthetic}
                             onClick={() => handleOpenEditClass(cls)}
-                            title="Edit Class"
+                            title={isSynthetic ? "Save a persisted class before editing" : "Edit Class"}
                           >
                             <Edit2 className="w-3.5 h-3.5 text-[#F5A000]" />
                           </Button>
                           <Button
                             variant="ghost"
                             size="sm"
+                            disabled={isSynthetic}
                             onClick={() => handleDeleteClass(cls.id, cls.name)}
-                            title="Delete Class"
+                            title={isSynthetic ? "Auto-generated preview cannot be deleted" : "Delete Class"}
                           >
                             <Trash2 className="w-3.5 h-3.5 text-[#DC2626]" />
                           </Button>
@@ -477,6 +579,8 @@ export default function ClassesSectionsPage() {
                 })}
                 {classes.length === 0 && (
                   <TableEmpty colSpan={7} message="No classes created yet." />
+                )}
+                  </>
                 )}
               </TableBody>
             </Table>
@@ -575,7 +679,7 @@ export default function ClassesSectionsPage() {
       {/* Modal: Create / Edit Class */}
       <Modal
         isOpen={isClassModalOpen}
-        onClose={() => setIsClassModalOpen(false)}
+        onClose={() => !isSubmittingClass && setIsClassModalOpen(false)}
         title={
           editingClass
             ? `Edit Class (${editingClass.code})`
@@ -603,12 +707,26 @@ export default function ClassesSectionsPage() {
               type="button"
               variant="outline"
               size="sm"
+              disabled={isSubmittingClass}
               onClick={() => setIsClassModalOpen(false)}
             >
               Cancel
             </Button>
-            <Button type="button" variant="primary" size="sm" onClick={handleClassSubmit}>
-              {editingClass ? "Update Class" : "Save Class"}
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              disabled={isSubmittingClass}
+              onClick={handleClassSubmit}
+              leftIcon={isSubmittingClass ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : undefined}
+            >
+              {isSubmittingClass
+                ? editingClass
+                  ? "Updating..."
+                  : "Saving..."
+                : editingClass
+                  ? "Update Class"
+                  : "Save Class"}
             </Button>
           </>
         }
