@@ -8,6 +8,7 @@ import { Badge } from "../shared/Badge";
 import { ChangePasswordModal } from "../shared/ChangePasswordModal";
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
 import { clearClientSessionCache } from "@/lib/auth/client-session";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
 import { StudentDivisionSwitcher } from "@/components/student/StudentDivisionSwitcher";
 import { ParentChildDivisionSwitcher } from "@/components/parent/ParentChildDivisionSwitcher";
 
@@ -18,6 +19,7 @@ interface HeaderProps {
   userEmail?: string;
   userAvatarUrl?: string | null;
   institutionName?: string;
+  institutionType?: string | null;
   institutionCode?: string | null;
   institutionLogo?: string | null;
   academicYearName?: string;
@@ -37,6 +39,7 @@ export const Header: React.FC<HeaderProps> = ({
   userEmail,
   userAvatarUrl,
   institutionName = "Campus Portal",
+  institutionType,
   institutionCode,
   institutionLogo,
   academicYearName,
@@ -158,7 +161,7 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         ) : null}
 
-        <NotificationDropdown />
+        <NotificationDropdown showSchoolAlerts={isSchoolInstitution(institutionType)} />
 
         <div className="h-6 w-px bg-[#E2E8F0] hidden sm:block" />
 

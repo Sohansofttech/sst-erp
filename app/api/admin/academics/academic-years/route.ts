@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
-import { ADMIN_PORTAL_ROLES, PERMISSIONS } from "@/lib/security/rbac";
+import { ADMIN_PORTAL_ROLES, hasPermission, PERMISSIONS } from "@/lib/security/rbac";
+import { ForbiddenError } from "@/lib/auth/session";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
 import {
   getAcademicYears,
   createAcademicYear,
@@ -40,10 +43,15 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, {
-      requiredPermission: PERMISSIONS.ACADEMICS_WRITE,
-    });
+    const { institutionId, permissions, userRole, institutionType } = await resolveAdminContext(req);
     await requireWriteReq(req, institutionId);
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
+    if (isSchool && !hasPermission(permissions, PERMISSIONS.ACADEMICS_WRITE, userRole)) {
+      throw new ForbiddenError("Forbidden: Missing academics:write permission.");
+    }
     const body = await req.json();
 
     if (!body.name || !body.startDate || !body.endDate) {
@@ -113,10 +121,15 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, {
-      requiredPermission: PERMISSIONS.ACADEMICS_WRITE,
-    });
+    const { institutionId, permissions, userRole, institutionType } = await resolveAdminContext(req);
     await requireWriteReq(req, institutionId);
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
+    if (isSchool && !hasPermission(permissions, PERMISSIONS.ACADEMICS_WRITE, userRole)) {
+      throw new ForbiddenError("Forbidden: Missing academics:write permission.");
+    }
     const body = await req.json();
     const { id, isCurrent, isActive, name, startDate, endDate, terms } = body;
 
@@ -338,10 +351,15 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, {
-      requiredPermission: PERMISSIONS.ACADEMICS_WRITE,
-    });
+    const { institutionId, permissions, userRole, institutionType } = await resolveAdminContext(req);
     await requireWriteReq(req, institutionId);
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
+    if (isSchool && !hasPermission(permissions, PERMISSIONS.ACADEMICS_WRITE, userRole)) {
+      throw new ForbiddenError("Forbidden: Missing academics:write permission.");
+    }
     const id = req.nextUrl.searchParams.get("id");
 
     if (!id) {

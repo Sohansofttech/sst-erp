@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { getSession } from "@/lib/auth/session";
+import { ForbiddenError, getSession } from "@/lib/auth/session";
 import { TEACHER_AUTH_COOKIE, verifyTeacherSession } from "@/lib/auth/teacher-session";
 import { isSchoolExecutiveRole, PERMISSIONS } from "@/lib/security/rbac";
+import { requireSchoolInstitution } from "@/lib/security/school-gate";
 import db from "@/lib/db";
 import {
   listWelfareOverview,
@@ -123,6 +124,7 @@ export async function GET(req: NextRequest) {
     if ("forbidden" in auth) {
       return NextResponse.json({ success: false, error: "Only faculty or authorized welfare staff may access this view." }, { status: 403 });
     }
+    await requireSchoolInstitution(auth.institutionId, "Student Welfare");
 
     const homeroomOnly = req.nextUrl.searchParams.get("scope") === "homeroom";
     const sectionIds = homeroomOnly
@@ -153,6 +155,12 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (error: any) {
+    if (error instanceof ForbiddenError || error?.name === "ForbiddenError") {
+      return NextResponse.json(
+        { success: false, error: error.message },
+        { status: 403 }
+      );
+    }
     return NextResponse.json(
       { success: false, error: error?.message || "Failed to load teacher welfare records." },
       { status: error?.statusCode || 500 }
@@ -169,6 +177,7 @@ export async function POST(req: NextRequest) {
     if ("forbidden" in auth) {
       return NextResponse.json({ success: false, error: "Only faculty may submit welfare referrals." }, { status: 403 });
     }
+    await requireSchoolInstitution(auth.institutionId, "Student Welfare");
 
     const body = await req.json().catch(() => ({}));
     const parsed = teacherCreateSchema.parse(body);
@@ -218,6 +227,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { success: false, error: error.issues[0]?.message || "Invalid input payload." },
         { status: 400 }
+      );
+    }
+    if (error instanceof ForbiddenError || error?.name === "ForbiddenError") {
+      return NextResponse.json(
+        { success: false, error: error.message },
+        { status: 403 }
       );
     }
     return NextResponse.json(

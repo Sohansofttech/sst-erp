@@ -1,3 +1,8 @@
+import {
+  isRoleAllowedForInstitutionType,
+} from "@/lib/security/rbac";
+import type { InstitutionTypeKey } from "@/lib/institution-type-config";
+
 const PORTAL_ROLE_ACCESS: Record<string, readonly string[]> = {
   STUDENT: ["STUDENT"],
   TEACHER: ["TEACHER"],
@@ -38,10 +43,21 @@ export function isKnownPortalRole(value: unknown): value is string {
   );
 }
 
-export function portalRoleAllows(portalRole: string, accountRole: string): boolean {
+export function portalRoleAllows(
+  portalRole: string,
+  accountRole: string,
+  institutionType?: string | InstitutionTypeKey | null
+): boolean {
   const normalizedPortalRole = portalRole.trim().toUpperCase();
   if (!Object.prototype.hasOwnProperty.call(PORTAL_ROLE_ACCESS, normalizedPortalRole)) {
     return false;
   }
-  return PORTAL_ROLE_ACCESS[normalizedPortalRole].includes(accountRole.trim().toUpperCase());
+  const normalizedAccountRole = accountRole.trim().toUpperCase();
+  if (!PORTAL_ROLE_ACCESS[normalizedPortalRole].includes(normalizedAccountRole)) {
+    return false;
+  }
+  if (institutionType !== undefined) {
+    return isRoleAllowedForInstitutionType(normalizedAccountRole, institutionType);
+  }
+  return true;
 }

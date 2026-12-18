@@ -273,7 +273,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
         <DivisionSwitcher />
 
         {/* Live Notification Dropdown */}
-        <NotificationDropdown />
+        <NotificationDropdown showSchoolAlerts={institutionKind === "SCHOOL"} />
 
         {/* User Profile */}
         <div className="relative" ref={profileMenuRef}>

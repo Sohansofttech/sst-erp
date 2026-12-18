@@ -6,6 +6,7 @@ import {
 } from "@/lib/security/admin-auth";
 import { requireWriteReq } from "@/lib/security/support-access";
 import { PERMISSIONS } from "@/lib/security/rbac";
+import { requireSchoolInstitution } from "@/lib/security/school-gate";
 import { recordAuditLog } from "@/lib/services/institution-admin.service";
 import { calculateAttendance, RawAttendanceRecord } from "@/lib/services/attendance-calculator";
 import { loadInstitutionCalendarExclusions } from "@/lib/services/attendance-calendar-context";
@@ -169,6 +170,7 @@ export async function POST(req: NextRequest) {
     const { institutionId, userId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.ATTENDANCE_WRITE,
     });
+    await requireSchoolInstitution(institutionId, "Low Attendance Alerts");
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 

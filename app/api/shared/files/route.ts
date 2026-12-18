@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { getSession, requireAuth } from "@/lib/auth/session"
 import { getTeacherSessionToken, verifyTeacherSession } from "@/lib/auth/teacher-session"
 import { assertStudentPasswordChanged } from "@/lib/security/authorize"
+import { isSchoolInstitutionId } from "@/lib/security/school-gate"
 import db from "@/lib/db"
 import {
   ALLOWED_PORTAL_FILE_EXTENSIONS,
@@ -70,6 +71,7 @@ export async function POST(req: NextRequest) {
       )
     }
 
+    const isSchool = await isSchoolInstitutionId(caller.institutionId)
     const requestedFolder = String(formData.get("folder") || "materials")
     const folder: "materials" | "assignments" | "submissions" | "documents" =
       caller.isStudent
@@ -78,7 +80,7 @@ export async function POST(req: NextRequest) {
           ? "assignments"
           : requestedFolder === "submissions"
             ? "submissions"
-            : requestedFolder === "documents"
+            : isSchool && requestedFolder === "documents"
               ? "documents"
               : "materials"
 
@@ -158,10 +160,11 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Forbidden file access." }, { status: 403 })
     }
 
+    const isSchool = await isSchoolInstitutionId(caller.institutionId)
     const callerRole = caller.role.toUpperCase()
     const encodedKey = encodeURIComponent(key)
     if (callerRole === "STUDENT" || callerRole === "PARENT" || callerRole === "GUARDIAN") {
-      if (key.includes("/materials/")) {
+      if (isSchool && key.includes("/materials/")) {
         const material = await db.lmsCourseMaterial.findFirst({
           where: {
             institutionId: caller.institutionId,
@@ -180,7 +183,7 @@ export async function GET(req: NextRequest) {
         }
       }
 
-      if (key.includes("/submissions/") || key.includes("/documents/")) {
+      if (key.includes("/submissions/") || (isSchool && key.includes("/documents/"))) {
         let allowedStudentIds: string[] = []
         if (callerRole === "STUDENT") {
           const st = caller.studentId
@@ -219,17 +222,19 @@ export async function GET(req: NextRequest) {
             },
             select: { id: true },
           }),
-          db.studentDocument.findFirst({
-            where: {
-              institutionId: caller.institutionId,
-              studentId: { in: allowedStudentIds },
-              OR: [
-                { fileUrl: { contains: key } },
-                { fileUrl: { contains: encodedKey } },
-              ],
-            },
-            select: { id: true },
-          }),
+          isSchool
+            ? db.studentDocument.findFirst({
+                where: {
+                  institutionId: caller.institutionId,
+                  studentId: { in: allowedStudentIds },
+                  OR: [
+                    { fileUrl: { contains: key } },
+                    { fileUrl: { contains: encodedKey } },
+                  ],
+                },
+                select: { id: true },
+              })
+            : Promise.resolve(null),
         ])
         if (!ownedSubmission && !ownedDocument) {
           return NextResponse.json({ success: false, error: "Forbidden file access." }, { status: 403 })

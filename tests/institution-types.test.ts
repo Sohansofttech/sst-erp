@@ -8,6 +8,9 @@ import {
   isFeatureEnabled,
   isGatedAdminPath,
   isPlanCompatible,
+  isPortalPathAllowedForInstitution,
+  isSchoolInstitution,
+  isSchoolOnlyPortalPath,
   normalizeInstitutionType,
   planCompatibilityWhere,
 } from "../lib/institution-type-config";
@@ -100,4 +103,41 @@ test("a stale cached or browser-supplied profile can never override the database
   assert.equal(merged.affiliation, "VTU");
   // Without a cache the database profile is returned unchanged.
   assert.deepEqual(applyDatabaseAuthority(databaseProfile, undefined, ["type"]), databaseProfile);
+});
+
+test("isSchoolInstitution and School-only features/portal paths restrict School ERP to SCHOOL only", () => {
+  for (const label of ["SCHOOL", "School / Montessori", "K-12 School", "Montessori"]) {
+    assert.equal(isSchoolInstitution(label), true, `expected true for ${label}`);
+  }
+  for (const label of ["COLLEGE", "ACADEMY", "OTHER", null, undefined]) {
+    assert.equal(isSchoolInstitution(label), false, `expected false for ${String(label)}`);
+  }
+
+  for (const feature of ["library", "inventory", "welfare"] as const) {
+    assert.equal(isFeatureEnabled("SCHOOL", feature), true);
+    assert.equal(isFeatureEnabled("COLLEGE", feature), false);
+    assert.equal(isFeatureEnabled("ACADEMY", feature), false);
+  }
+
+  for (const p of ["/admin/library", "/admin/inventory", "/admin/welfare"]) {
+    assert.equal(isAdminPathAllowed("SCHOOL", p), true);
+    assert.equal(isAdminPathAllowed("COLLEGE", p), false);
+    assert.equal(isAdminPathAllowed("ACADEMY", p), false);
+  }
+
+  for (const p of [
+    "/student/library",
+    "/student/certificates",
+    "/parent/homework",
+    "/parent/study-materials",
+    "/parent/examinations",
+    "/parent/notices",
+    "/campus/sca/teacher/library",
+    "/campus/sca/teacher/welfare",
+  ]) {
+    assert.equal(isSchoolOnlyPortalPath(p), true, `school-only portal path ${p}`);
+    assert.equal(isPortalPathAllowedForInstitution("SCHOOL", p), true);
+    assert.equal(isPortalPathAllowedForInstitution("COLLEGE", p), false);
+    assert.equal(isPortalPathAllowedForInstitution("ACADEMY", p), false);
+  }
 });

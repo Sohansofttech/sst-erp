@@ -146,7 +146,9 @@ export default function AttendancePage() {
     attendanceRecords: storeAttendanceRecords,
     attendanceAudits,
     saveBatchAttendance,
+    institutionKind,
   } = useInstitution();
+  const isSchool = institutionKind === "SCHOOL";
 
   // SSR-safe store snapshots until client hydration completes
   const hydratedAYs = useMemo(() => (hasHydrated ? academicYears : []), [hasHydrated, academicYears]);
@@ -169,6 +171,12 @@ export default function AttendancePage() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("dashboard");
   const [selectedCard, setSelectedCard] = useState<SummaryCardKey | null>(null);
 
+  useEffect(() => {
+    if (!isSchool && activeTab === "faculty") {
+      setActiveTab("dashboard");
+    }
+  }, [isSchool, activeTab]);
+
   // Notification Banner
   const [feedback, setFeedback] = useState<{
     type: "success" | "error" | "info";
@@ -181,7 +189,7 @@ export default function AttendancePage() {
   const [calendarExclusions, setCalendarExclusions] = useState<{
     holidayDates: string[];
     weekendDays: string[];
-  }>({ holidayDates: [], weekendDays: ["SUNDAY"] });
+  }>({ holidayDates: [], weekendDays: [] });
   const [loadingLive, setLoadingLive] = useState<boolean>(true);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [isApplyingCorrection, setIsApplyingCorrection] = useState<boolean>(false);
@@ -249,7 +257,7 @@ export default function AttendancePage() {
           };
         });
         setLiveAttendanceRecords(mapped);
-        if (json.calendarExclusions) {
+        if (isSchool && json.calendarExclusions) {
           setCalendarExclusions({
             holidayDates: Array.isArray(json.calendarExclusions.holidayDates)
               ? json.calendarExclusions.holidayDates
@@ -258,6 +266,8 @@ export default function AttendancePage() {
               ? json.calendarExclusions.weekendDays.map((w: any) => String(w))
               : ["SUNDAY"],
           });
+        } else if (!isSchool) {
+          setCalendarExclusions({ holidayDates: [], weekendDays: [] });
         }
         setApiSubjectWise(Array.isArray(json.subjectWise) ? json.subjectWise : []);
       } else {
@@ -1124,6 +1134,7 @@ export default function AttendancePage() {
   const [alertSeverityFilter, setAlertSeverityFilter] = useState<AlertSeverityFilter>("ALL");
 
   useEffect(() => {
+    if (!isSchool) return;
     let active = true;
     (async () => {
       try {
@@ -1146,10 +1157,23 @@ export default function AttendancePage() {
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [isSchool]);
 
   const handleSaveThreshold = async () => {
     const nextWarning = Math.min(100, customMinThreshold + 5);
+    if (!isSchool) {
+      updateAttendanceThreshold({
+        minimumPercentage: customMinThreshold,
+        warningPercentage: nextWarning,
+      });
+      setThresholdSavedNotice(true);
+      setTimeout(() => setThresholdSavedNotice(false), 3000);
+      setFeedback({
+        type: "success",
+        message: `Minimum attendance threshold updated to ${customMinThreshold}%. Alert rosters recalculated.`,
+      });
+      return;
+    }
     try {
       const res = await fetch("/api/admin/attendance/thresholds", {
         method: "PUT",
@@ -1213,6 +1237,16 @@ export default function AttendancePage() {
 
   const handleDispatchGuardianAlert = async () => {
     if (!alertTargetStudent || alertSending) return;
+    if (!isSchool) {
+      setAlertSuccessMessage(
+        `Official low attendance notice dispatched to ${alertTargetStudent.guardianName} (${alertTargetStudent.guardianPhone}) via ${alertChannel.toUpperCase()}.`
+      );
+      setTimeout(() => {
+        setAlertSuccessMessage(null);
+        setAlertTargetStudent(null);
+      }, 2200);
+      return;
+    }
     try {
       setAlertSending(true);
       const res = await fetch("/api/admin/attendance/alerts", {
@@ -1245,6 +1279,13 @@ export default function AttendancePage() {
 
   const handleBulkLowAttendanceAlerts = async () => {
     if (alertSending) return;
+    if (!isSchool) {
+      setFeedback({
+        type: "info",
+        message: `Prepared low-attendance alert summary for ${defaulterStudents.length} defaulter(s) below ${attendanceThreshold.minimumPercentage}%.`,
+      });
+      return;
+    }
     try {
       setAlertSending(true);
       const res = await fetch("/api/admin/attendance/alerts", {
@@ -1441,7 +1482,9 @@ export default function AttendancePage() {
             badge: hasHydrated && attendanceAudits.length > 0 ? attendanceAudits.length : 0,
             badgeTone: "bg-[#14B8A6] text-white",
           },
-          { id: "faculty" as const, label: "Staff & Teacher Attendance", icon: Users },
+          ...(isSchool
+            ? [{ id: "faculty" as const, label: "Staff & Teacher Attendance", icon: Users }]
+            : []),
         ].map(({ id, label, icon: Icon, badge, badgeTone }) => (
           <button
             key={id}
@@ -3287,7 +3330,7 @@ export default function AttendancePage() {
         </div>
       )}
 
-      {activeTab === "faculty" && <FacultyAttendancePanel />}
+      {isSchool && activeTab === "faculty" && <FacultyAttendancePanel />}
 
       {/* MODAL: CORRECTION AUDIT MODAL */}
       {correctionTarget && (

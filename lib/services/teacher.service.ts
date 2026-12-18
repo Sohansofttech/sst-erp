@@ -96,6 +96,7 @@ import { getSession } from "@/lib/auth/session"
 import type { TeacherRole } from "@/lib/auth/roles"
 import { calculateAttendance, RawAttendanceRecord } from "@/lib/services/attendance-calculator"
 import { loadInstitutionCalendarExclusions } from "@/lib/services/attendance-calendar-context"
+import { isSchoolInstitutionId } from "@/lib/security/school-gate"
 import { filterVisiblePlatformAnnouncements, notifyStudentAndParents, sendNotification } from "@/lib/services/notification.service"
 import { recordAudit } from "@/lib/services/audit.service"
 import {
@@ -754,6 +755,7 @@ async function getScopedTeacherSlots(teacherId: string, institutionId: string): 
         },
       },
     }
+    const isSchool = await isSchoolInstitutionId(institutionId)
     let slots: any[]
     if (!isUuid(institutionId)) {
       slots = await prisma.timetable_slots.findMany({
@@ -761,6 +763,18 @@ async function getScopedTeacherSlots(teacherId: string, institutionId: string): 
         include: minimalSlotIncludes,
         orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
       })
+    } else if (!isSchool) {
+      slots = await prisma.timetable_slots.findMany({
+        where: slotWhere,
+        include: baseSlotIncludes,
+        orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+      }).catch(() =>
+        prisma.timetable_slots.findMany({
+          where: slotWhere,
+          include: minimalSlotIncludes,
+          orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+        })
+      )
     } else {
       try {
         slots = await prisma.timetable_slots.findMany({
@@ -1455,6 +1469,7 @@ async function getTeacherAcademicResponsibilities(
     subject: { select: { name: true, course: { select: { name: true } } } },
     academicYear: { select: { id: true, name: true } },
   }
+  const isSchool = await isSchoolInstitutionId(institutionId)
   const [slots, classTeacherSections] = await Promise.all([
     !isUuid(institutionId)
       ? prisma.timetable_slots.findMany({
@@ -1462,7 +1477,19 @@ async function getTeacherAcademicResponsibilities(
           include: minimalRespSlotInclude,
           orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
         }).catch(() => [])
-      : prisma.timetable_slots.findMany({
+      : !isSchool
+        ? prisma.timetable_slots.findMany({
+            where: slotQueryWhere,
+            include: baseRespSlotInclude,
+            orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+          }).catch(() =>
+            prisma.timetable_slots.findMany({
+              where: slotQueryWhere,
+              include: minimalRespSlotInclude,
+              orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
+            }).catch(() => [])
+          )
+        : prisma.timetable_slots.findMany({
           where: slotQueryWhere,
           include: {
             ...baseRespSlotInclude,
@@ -2539,6 +2566,7 @@ export async function getWeeklyTimetable(
   let activeSubstitutions: any[] = []
   try {
     const todayIso = getReportingDateString()
+    const isSchool = await isSchoolInstitutionId(institutionId)
     const [ayRes, slotsRes, subRes, dbSubs] = await Promise.all([
       getScopedCurrentAcademicYear(institutionId),
       getScopedTeacherSlots(teacher.id, institutionId),
@@ -2551,7 +2579,7 @@ export async function getWeeklyTimetable(
         select: { requestedDataJson: true },
         take: 100,
       }).catch(() => []),
-      typeof (prisma as any).timetableSubstitution?.findMany === "function"
+      isSchool && typeof (prisma as any).timetableSubstitution?.findMany === "function"
         ? (prisma as any).timetableSubstitution.findMany({
             where: {
               institutionId,
@@ -2571,7 +2599,7 @@ export async function getWeeklyTimetable(
         : Promise.resolve([]),
     ])
     currentAY = ayRes
-    if (isUuid(institutionId) && currentAY?.id && isUuid(currentAY.id)) {
+    if (isSchool && isUuid(institutionId) && currentAY?.id && isUuid(currentAY.id)) {
       configuredPeriods = await prisma.periodConfig.findMany({
         where: { institutionId, academicYearId: currentAY.id, isActive: true },
         select: { periodNumber: true, startTime: true, endTime: true },
@@ -5057,11 +5085,13 @@ export async function getAssignments(sectionId?: string): Promise<Assignment[]> 
   }
 
   // Multi-tenant query for live assignments with subjects and submissions
+  let isSchool = false
   let dbAssignments: any[] = []
   let dbAssignmentMetas: any[] = []
   const studentCountsBySection = new Map<string, number>()
   try {
-    const [asgRes, stGroups, metaRes] = await Promise.all([
+    const [schoolFlag, asgRes, stGroups, metaRes] = await Promise.all([
+      isSchoolInstitutionId(activeTenantId),
       prisma.assignments.findMany({
         where: {
           institutionId: activeTenantId,
@@ -5108,6 +5138,7 @@ export async function getAssignments(sectionId?: string): Promise<Assignment[]> 
         take: 200,
       }),
     ])
+    isSchool = schoolFlag
     dbAssignments = asgRes
     dbAssignmentMetas = metaRes
     for (const grp of stGroups as any[]) {
@@ -5170,7 +5201,9 @@ export async function getAssignments(sectionId?: string): Promise<Assignment[]> 
       dueDate: dbAsg.dueDate ? new Date(dbAsg.dueDate).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10),
       maxMarks: Math.round(dbAsg.totalPoints || 50),
       allowLateSubmission: meta?.allowLateSubmission ?? true,
-      allowResubmission: Boolean(dbAsg.allowResubmission ?? meta?.allowResubmission ?? false),
+      ...(isSchool
+        ? { allowResubmission: Boolean(dbAsg.allowResubmission ?? meta?.allowResubmission ?? false) }
+        : {}),
       attachmentUrl: dbAsg.attachmentUrl ?? undefined,
       attachmentName: dbAsg.attachmentUrl
         ? decodeURIComponent(dbAsg.attachmentUrl.split("/").pop() || "").replace(/^\d+_/, "")
@@ -5311,7 +5344,7 @@ export async function createAssignment(
   }
 
   // TSEC-11: Verify teacher allocation, subject existence, and AY concurrently
-  const [isSectionAlloc, isSubjAlloc, dbSubject, activeAYId] = await Promise.all([
+  const [isSectionAlloc, isSubjAlloc, dbSubject, activeAYId, isSchool] = await Promise.all([
     checkTeacherSectionAllocation(resolved, input.sectionId),
     checkTeacherSubjectAllocation(resolved, input.subjectId),
     prisma.subjects.findFirst({
@@ -5321,6 +5354,7 @@ export async function createAssignment(
       },
     }),
     resolveCurrentAcademicYearId(activeTenantId),
+    isSchoolInstitutionId(activeTenantId),
   ])
   if (!isSectionAlloc) {
     throw new TeacherAuthError(`Forbidden: You are not assigned to class section ${input.sectionId}.`, "FORBIDDEN", 403)
@@ -5354,7 +5388,7 @@ export async function createAssignment(
         dueDate: dueDateObj,
         totalPoints: input.maxMarks,
         attachmentUrl,
-        allowResubmission: input.allowResubmission ?? false,
+        ...(isSchool ? { allowResubmission: input.allowResubmission ?? false } : {}),
         createdAt: new Date(),
       },
     })
@@ -5374,7 +5408,7 @@ export async function createAssignment(
           className: input.className,
           unit: input.unit || "General",
           allowLateSubmission: input.allowLateSubmission ?? true,
-          allowResubmission: input.allowResubmission ?? false,
+          ...(isSchool ? { allowResubmission: input.allowResubmission ?? false } : {}),
           status: input.status ?? "published",
         }),
       },
@@ -5471,7 +5505,7 @@ export async function createAssignment(
     dueDate: input.dueDate,
     maxMarks: input.maxMarks,
     allowLateSubmission: input.allowLateSubmission ?? true,
-    allowResubmission: input.allowResubmission ?? false,
+    ...(isSchool ? { allowResubmission: input.allowResubmission ?? false } : {}),
     attachmentName: input.attachmentName,
     attachmentUrl,
     status: input.status ?? "published",
@@ -5494,9 +5528,10 @@ export async function updateAssignment(
   if (!await teacherCanAccessAssignment(resolved, assignmentId, "", true)) {
     throw new TeacherAuthError("Only the assignment owner or HoD may edit this assignment.", "FORBIDDEN", 403)
   }
-  const [current, metaRecord] = await Promise.all([
+  const [current, metaRecord, isSchool] = await Promise.all([
     prisma.assignments.findFirst({ where: { id: assignmentId, institutionId }, include: { subject: { select: { name: true } } } }),
     getAssignmentMetaRecord(assignmentId, institutionId),
+    isSchoolInstitutionId(institutionId),
   ])
   if (!current || !metaRecord) throw new TeacherAuthError("Assignment not found.", "NOT_FOUND", 404)
   if (new Date() > new Date(current.dueDate)) throw new TeacherAuthError("Closed assignments cannot be edited.", "BAD_REQUEST", 400)
@@ -5511,13 +5546,14 @@ export async function updateAssignment(
   }
   let oldMeta: any = {}
   try { oldMeta = metaRecord.requestedDataJson ? JSON.parse(metaRecord.requestedDataJson) : {} } catch {}
-  const nextAllowResubmission =
-    input.allowResubmission ?? oldMeta.allowResubmission ?? current.allowResubmission ?? false
+  const nextAllowResubmission = isSchool
+    ? (input.allowResubmission ?? oldMeta.allowResubmission ?? current.allowResubmission ?? false)
+    : undefined
   const newMeta = {
     ...oldMeta,
     unit: input.unit?.trim() || oldMeta.unit,
     allowLateSubmission: input.allowLateSubmission ?? oldMeta.allowLateSubmission ?? true,
-    allowResubmission: nextAllowResubmission,
+    ...(isSchool ? { allowResubmission: nextAllowResubmission } : {}),
     updatedAt: new Date().toISOString(),
   }
   const attachmentUrl = input.clearAttachment
@@ -5534,7 +5570,7 @@ export async function updateAssignment(
         dueDate,
         totalPoints: input.maxMarks,
         attachmentUrl,
-        allowResubmission: nextAllowResubmission,
+        ...(isSchool ? { allowResubmission: nextAllowResubmission } : {}),
       },
     })
     await tx.approval_requests.update({
@@ -5801,10 +5837,12 @@ export async function getLearningMaterials(filters?: {
     }
   }
 
+  let isSchool = false
   let dbMaterials: any[] = []
   let dbMaterialMetas: any[] = []
   try {
-    const [matsRes, metasRes] = await Promise.all([
+    const [schoolFlag, matsRes, metasRes] = await Promise.all([
+      isSchoolInstitutionId(activeTenantId),
       prisma.lms_course_materials.findMany({
         where: {
           institutionId: activeTenantId,
@@ -5842,6 +5880,7 @@ export async function getLearningMaterials(filters?: {
         take: 300,
       }),
     ])
+    isSchool = schoolFlag
     dbMaterials = matsRes
     dbMaterialMetas = metasRes
   } catch (err) {
@@ -5878,7 +5917,9 @@ export async function getLearningMaterials(filters?: {
       fileUrl: m.fileUrl,
       fileSizeLabel: formatFileSizeLabel(m.fileSizeBytes),
       isPublished: meta?.isPublished ?? true,
-      allowDownload: Boolean(m.allowDownload ?? meta?.allowDownload ?? true),
+      ...(isSchool
+        ? { allowDownload: Boolean(m.allowDownload ?? meta?.allowDownload ?? true) }
+        : {}),
       uploadedAt: m.uploadedAt.toISOString().slice(0, 10),
     }
   })
@@ -5918,11 +5959,12 @@ export async function createLearningMaterial(
   }
   const validSubjectId = dbSubject.id
 
+  const isSchool = await isSchoolInstitutionId(activeTenantId)
   const id = `lm-${Date.now()}`
   const unitNumber = parseUnitNumber(input.unit) ?? 1
   const fileSizeBytes = parseFileSizeLabel(input.fileSizeLabel)
   const isPublished = input.isPublished ?? true
-  const allowDownload = input.allowDownload ?? true
+  const allowDownload = isSchool ? (input.allowDownload ?? true) : undefined
 
   await prisma.$transaction(async (tx: any) => {
     await tx.lms_course_materials.create({
@@ -5936,7 +5978,7 @@ export async function createLearningMaterial(
         fileType: input.type,
         fileSizeBytes,
         unitNumber,
-        allowDownload,
+        ...(isSchool ? { allowDownload } : {}),
         uploadedAt: new Date(),
       },
     })
@@ -5955,7 +5997,7 @@ export async function createLearningMaterial(
           className: input.className,
           unit: input.unit,
           isPublished,
-          allowDownload,
+          ...(isSchool ? { allowDownload } : {}),
         }),
       },
     })
@@ -6000,7 +6042,7 @@ export async function createLearningMaterial(
     fileUrl: input.fileUrl,
     fileSizeLabel: input.fileSizeLabel,
     isPublished,
-    allowDownload,
+    ...(isSchool ? { allowDownload } : {}),
     uploadedAt: new Date().toISOString().slice(0, 10),
   }
 
@@ -6036,7 +6078,7 @@ export async function updateLearningMaterial(
   const { teacher, user, institutionId } = resolved
   const activeTenantId = institutionId
 
-  const [existingMat, existingMeta] = await Promise.all([
+  const [existingMat, existingMeta, isSchool] = await Promise.all([
     prisma.lms_course_materials.findFirst({
       where: { id: materialId, institutionId: activeTenantId },
       include: { subject: { select: { name: true, courseId: true, course: { select: { name: true } } } } },
@@ -6044,6 +6086,7 @@ export async function updateLearningMaterial(
     prisma.approval_requests.findFirst({
       where: { id: `lms-meta-${materialId}`, institutionId: activeTenantId, requestType: "LMS_MATERIAL_META" },
     }),
+    isSchoolInstitutionId(activeTenantId),
   ])
   if (!existingMat) {
     throw new TeacherAuthError("Study material not found in this institution.", "NOT_FOUND", 404)
@@ -6061,8 +6104,9 @@ export async function updateLearningMaterial(
   } catch {}
   const wasPublished = Boolean(oldMeta?.isPublished ?? true)
   const nextPublished = input.isPublished ?? wasPublished
-  const nextAllowDownload =
-    input.allowDownload ?? oldMeta?.allowDownload ?? existingMat.allowDownload ?? true
+  const nextAllowDownload = isSchool
+    ? (input.allowDownload ?? oldMeta?.allowDownload ?? existingMat.allowDownload ?? true)
+    : undefined
   const unitNumber = parseUnitNumber(input.unit) ?? existingMat.unitNumber ?? 1
   const nextFileUrl = input.fileUrl?.trim() || existingMat.fileUrl
   const nextFileSizeBytes = input.fileSizeLabel
@@ -6079,7 +6123,7 @@ export async function updateLearningMaterial(
         fileUrl: nextFileUrl,
         fileSizeBytes: nextFileSizeBytes,
         unitNumber,
-        allowDownload: nextAllowDownload,
+        ...(isSchool ? { allowDownload: nextAllowDownload } : {}),
       },
     })
     await tx.approval_requests.upsert({
@@ -6092,7 +6136,7 @@ export async function updateLearningMaterial(
           materialId,
           unit: input.unit.trim(),
           isPublished: nextPublished,
-          allowDownload: nextAllowDownload,
+          ...(isSchool ? { allowDownload: nextAllowDownload } : {}),
         }),
       },
       create: {
@@ -6108,7 +6152,7 @@ export async function updateLearningMaterial(
           className: oldMeta?.className || existingMat.subject?.course?.name || "Class 10",
           unit: input.unit.trim(),
           isPublished: nextPublished,
-          allowDownload: nextAllowDownload,
+          ...(isSchool ? { allowDownload: nextAllowDownload } : {}),
         }),
       },
     })
@@ -6185,7 +6229,7 @@ export async function updateLearningMaterial(
     fileUrl: nextFileUrl,
     fileSizeLabel: formatFileSizeLabel(nextFileSizeBytes),
     isPublished: nextPublished,
-    allowDownload: nextAllowDownload,
+    ...(isSchool ? { allowDownload: nextAllowDownload } : {}),
     uploadedAt: existingMat.uploadedAt ? new Date(existingMat.uploadedAt).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10),
   }
 }
@@ -10399,18 +10443,21 @@ export async function getAssessmentsPageData(slug?: string) {
 export async function getTimetablePageData(slug?: string, selectedDay?: TimetableDay) {
   return runInTeacherScope(slug, async (resolved) => {
     const isHod = resolved.activeRole === "hod"
+    const isSchool = await isSchoolInstitutionId(resolved.institutionId)
     const [slots, subjectAllocs, deptRes, currentAY] = await Promise.all([
       getTimetable(),
       getSubjectAllocations(),
       isHod ? getDepartmentTimetableAndAttendance(selectedDay).catch(() => null) : Promise.resolve(null),
       getScopedCurrentAcademicYear(resolved.institutionId).catch(() => null),
     ])
-    const calendarConfig = await loadInstitutionCalendarExclusions(
-      resolved.institutionId,
-      currentAY?.id
-    ).catch(() => ({ holidayDates: [], weekendDays: [], workingDays: [], holidayTitlesByDate: {} }))
+    const calendarConfig = isSchool
+      ? await loadInstitutionCalendarExclusions(
+          resolved.institutionId,
+          currentAY?.id
+        ).catch(() => ({ holidayDates: [], weekendDays: [], workingDays: [], holidayTitlesByDate: {} }))
+      : { holidayDates: [], weekendDays: [], workingDays: [], holidayTitlesByDate: {} }
     let periods: Array<{ periodNumber: number; name: string; startTime: string; endTime: string; isBreak: boolean; type: string }> = []
-    if (isUuid(resolved.institutionId) && currentAY?.id && isUuid(currentAY.id)) {
+    if (isSchool && isUuid(resolved.institutionId) && currentAY?.id && isUuid(currentAY.id)) {
       try {
         periods = await prisma.periodConfig.findMany({
           where: { institutionId: resolved.institutionId, academicYearId: currentAY.id, isActive: true },

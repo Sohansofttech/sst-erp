@@ -6,6 +6,7 @@ import {
   handleAdminApiError,
 } from "@/lib/security/admin-auth";
 import { PERMISSIONS } from "@/lib/security/rbac";
+import { requireSchoolInstitution } from "@/lib/security/school-gate";
 import { resolveDivisionContext } from "@/lib/security/division-context";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import {
@@ -95,6 +96,7 @@ export async function GET(req: NextRequest) {
     const adminCtx = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.WELFARE_READ,
     });
+    await requireSchoolInstitution(adminCtx.institutionId, "Student Welfare");
     const divCtx = await resolveDivisionContext(req, undefined, {
       allowUnscoped: true,
       requiredPermission: PERMISSIONS.WELFARE_READ,
@@ -128,6 +130,7 @@ export async function POST(req: NextRequest) {
     const adminCtx = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.WELFARE_WRITE,
     });
+    await requireSchoolInstitution(adminCtx.institutionId, "Student Welfare");
     await requireWriteReq(req, adminCtx.institutionId);
 
     const body = await req.json().catch(() => ({}));
@@ -195,6 +198,7 @@ export async function PATCH(req: NextRequest) {
     const adminCtx = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.WELFARE_WRITE,
     });
+    await requireSchoolInstitution(adminCtx.institutionId, "Student Welfare");
     await requireWriteReq(req, adminCtx.institutionId);
 
     const body = await req.json().catch(() => ({}));

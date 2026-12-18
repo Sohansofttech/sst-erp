@@ -31,7 +31,15 @@ import {
 import { isKnownPortalRole, portalRoleAllows } from "@/lib/auth/portal-roles";
 import { resolveTeacherAssignmentsFromDb } from "@/lib/security/tenant-context";
 import { isInstitutionOperational } from "@/lib/services/institution-lifecycle";
-import { getRoleLandingRoute, isAdminPortalRole } from "@/lib/security/rbac";
+import {
+  filterPermissionsForInstitutionType,
+  getRoleLandingRoute,
+  isAdminPortalRole,
+  isFullAdminRole,
+  isRoleAllowedForInstitutionType,
+} from "@/lib/security/rbac";
+import { getInstitutionTypeById } from "@/lib/security/school-gate";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
 import { resolveUserPermissionsFromDb } from "@/lib/security/rbac-server";
 import { getRequestHostname, isMainErpHostname } from "@/lib/tenant-hostname";
 import { resolveInstitutionDomain } from "@/lib/institution-domain";
@@ -257,6 +265,7 @@ export async function POST(req: NextRequest) {
           select: {
             id: true,
             name: true,
+            type: true,
             slug: true,
             code: true,
             status: true,
@@ -457,12 +466,19 @@ export async function POST(req: NextRequest) {
         await syncInstitutionToAppDb(user.institutionId);
         currentInst = await db.institution.findUnique({
           where: { id: user.institutionId },
-          select: { id: true, name: true, slug: true, code: true, status: true, isActive: true },
+          select: { id: true, name: true, type: true, slug: true, code: true, status: true, isActive: true },
         });
       }
 
       if (!user.institutionId || !currentInst) {
         return NextResponse.json({ success: false, error: "Administrator institution association is missing." }, { status: 403 });
+      }
+
+      if (!isRoleAllowedForInstitutionType(userRole, currentInst.type)) {
+        return NextResponse.json(
+          { success: false, error: "Access denied: This role is only available for School / Montessori institutions." },
+          { status: 403 }
+        );
       }
 
       if (
@@ -634,7 +650,16 @@ export async function POST(req: NextRequest) {
         console.error("[Login] Failed to record teacher portal session in DB:", err);
       }
     } else if (isAdminPortalRole(userRole)) {
-      redirectUrl = getRoleLandingRoute(userRole);
+      const instType =
+        user.institution?.type ??
+        (user.institutionId ? await getInstitutionTypeById(user.institutionId) : null);
+      if (!isRoleAllowedForInstitutionType(userRole, instType)) {
+        return NextResponse.json(
+          { success: false, error: "Access denied: This role is only available for School / Montessori institutions." },
+          { status: 403 }
+        );
+      }
+      redirectUrl = getRoleLandingRoute(userRole, instType);
     } else if (userRole === "SECURITY_GUARD" || userRole === "SECURITY_SUPERVISOR") {
       redirectUrl = "/security/dashboard";
     } else {
@@ -652,6 +677,7 @@ export async function POST(req: NextRequest) {
         select: {
           id: true,
           name: true,
+          type: true,
           slug: true,
           code: true,
           status: true,
@@ -672,6 +698,7 @@ export async function POST(req: NextRequest) {
             select: {
               id: true,
               name: true,
+              type: true,
               slug: true,
               code: true,
               status: true,
@@ -709,6 +736,7 @@ export async function POST(req: NextRequest) {
     const institutionDetails = fullInst ? {
       id: fullInst.id,
       name: fullInst.name,
+      type: fullInst.type || null,
       code: fullInst.code || null,
       slug: fullInst.slug || null,
       logo: logoUrl,
@@ -730,9 +758,21 @@ export async function POST(req: NextRequest) {
     }
     const passwordSig = computePasswordSignature(user.passwordHash || "");
 
-    const { assignedRoles, permissions } = (isAdminPortalRole(userRole) || userRole === "SECURITY_GUARD" || userRole === "SECURITY_SUPERVISOR")
+    const rbacResolved = (isAdminPortalRole(userRole) || userRole === "SECURITY_GUARD" || userRole === "SECURITY_SUPERVISOR")
       ? await resolveUserPermissionsFromDb(user.id, user.institutionId, userRole)
-      : { assignedRoles: [userRole], permissions: [] };
+      : { assignedRoles: [userRole], permissions: [] as string[] };
+    const assignedRoles = rbacResolved.assignedRoles;
+    const permissions = isFullAdminRole(userRole)
+      ? rbacResolved.permissions
+      : filterPermissionsForInstitutionType(rbacResolved.permissions, fullInst?.type);
+    if (
+      isAdminPortalRole(userRole) &&
+      userRole !== "SUPER_ADMIN" &&
+      !isSchoolInstitution(fullInst?.type) &&
+      redirectUrl === "/admin/library"
+    ) {
+      redirectUrl = "/admin";
+    }
 
     const sessionId = crypto.randomUUID();
     const sessionUser: SessionUser = {

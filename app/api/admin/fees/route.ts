@@ -23,6 +23,8 @@ import {
 } from "@/lib/services/institution-admin.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { parseOfflineCollectionRequest, getFeeInvoiceSummary } from "@/lib/services/fee-collection.service";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
 
 
 export async function GET(req: NextRequest) {
@@ -78,14 +80,28 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId, actorDisplayName, permissions, userRole } = await requireActiveSubscription(req, {
+    const { institutionId, userId, actorDisplayName, permissions, userRole, institutionType } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.FEES_WRITE,
     });
     await requireWriteReq(req, institutionId);
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
     const body = await req.json();
 
     // 1. Bulk Assign Fee Structure
     if (body.type === "ASSIGN_STRUCTURE" || body.type === "BULK_ASSIGN") {
+      if (
+        !isSchool &&
+        ((Array.isArray(body.instalments) && body.instalments.length > 0) ||
+          Boolean(body.includeTransportFee) ||
+          Boolean(body.includeHostelFee))
+      ) {
+        throw new ForbiddenError(
+          "Instalment schedules and transport/hostel auto-fee additions are only available for School institutions."
+        );
+      }
       if (!body.title || !body.totalAmount || !body.dueDate) {
         return NextResponse.json(
           { success: false, error: "Fee structure title, total amount, and due date are required." },
@@ -103,11 +119,15 @@ export async function POST(req: NextRequest) {
         academicYearId: body.academicYearId,
         studentIds: body.studentIds,
         items: body.items,
-        instalments: Array.isArray(body.instalments) ? body.instalments : undefined,
-        includeTransportFee: Boolean(body.includeTransportFee),
-        transportFeeAmount: body.transportFeeAmount !== undefined ? Number(body.transportFeeAmount) : undefined,
-        includeHostelFee: Boolean(body.includeHostelFee),
-        hostelFeeAmount: body.hostelFeeAmount !== undefined ? Number(body.hostelFeeAmount) : undefined,
+        ...(isSchool
+          ? {
+              instalments: Array.isArray(body.instalments) ? body.instalments : undefined,
+              includeTransportFee: Boolean(body.includeTransportFee),
+              transportFeeAmount: body.transportFeeAmount !== undefined ? Number(body.transportFeeAmount) : undefined,
+              includeHostelFee: Boolean(body.includeHostelFee),
+              hostelFeeAmount: body.hostelFeeAmount !== undefined ? Number(body.hostelFeeAmount) : undefined,
+            }
+          : {}),
         adminUserId: userId,
       });
 
@@ -146,6 +166,19 @@ export async function POST(req: NextRequest) {
 
     // 2B. Save Reusable Fee Structure
     if (body.type === "SAVE_STRUCTURE") {
+      if (
+        !isSchool &&
+        ((Array.isArray(body.instalments) && body.instalments.length > 0) ||
+          body.lateFeeGraceDays !== undefined ||
+          body.lateFeePerDay !== undefined ||
+          (body.lateFeeMaxAmount !== undefined && body.lateFeeMaxAmount !== "") ||
+          Boolean(body.includeTransportFee) ||
+          Boolean(body.includeHostelFee))
+      ) {
+        throw new ForbiddenError(
+          "Instalment plans, late-fee rules, and transport/hostel auto-additions are only available for School institutions."
+        );
+      }
       const saved = await saveFeeStructure(institutionId, {
         id: body.id,
         name: body.name,
@@ -154,14 +187,18 @@ export async function POST(req: NextRequest) {
         semester: body.semester !== undefined ? Number(body.semester) : undefined,
         amount: parseFloat(body.amount),
         items: body.items,
-        instalments: Array.isArray(body.instalments) ? body.instalments : undefined,
-        lateFeeGraceDays: body.lateFeeGraceDays !== undefined ? Number(body.lateFeeGraceDays) : undefined,
-        lateFeePerDay: body.lateFeePerDay !== undefined ? Number(body.lateFeePerDay) : undefined,
-        lateFeeMaxAmount: body.lateFeeMaxAmount !== undefined && body.lateFeeMaxAmount !== "" ? Number(body.lateFeeMaxAmount) : undefined,
-        includeTransportFee: Boolean(body.includeTransportFee),
-        transportFeeAmount: body.transportFeeAmount !== undefined ? Number(body.transportFeeAmount) : undefined,
-        includeHostelFee: Boolean(body.includeHostelFee),
-        hostelFeeAmount: body.hostelFeeAmount !== undefined ? Number(body.hostelFeeAmount) : undefined,
+        ...(isSchool
+          ? {
+              instalments: Array.isArray(body.instalments) ? body.instalments : undefined,
+              lateFeeGraceDays: body.lateFeeGraceDays !== undefined ? Number(body.lateFeeGraceDays) : undefined,
+              lateFeePerDay: body.lateFeePerDay !== undefined ? Number(body.lateFeePerDay) : undefined,
+              lateFeeMaxAmount: body.lateFeeMaxAmount !== undefined && body.lateFeeMaxAmount !== "" ? Number(body.lateFeeMaxAmount) : undefined,
+              includeTransportFee: Boolean(body.includeTransportFee),
+              transportFeeAmount: body.transportFeeAmount !== undefined ? Number(body.transportFeeAmount) : undefined,
+              includeHostelFee: Boolean(body.includeHostelFee),
+              hostelFeeAmount: body.hostelFeeAmount !== undefined ? Number(body.hostelFeeAmount) : undefined,
+            }
+          : {}),
         actorUserId: userId,
       });
       return NextResponse.json({

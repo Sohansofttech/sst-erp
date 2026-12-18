@@ -1,13 +1,12 @@
-"use client";
+import { requireSchoolTeacherPage } from "@/lib/security/portal-page-guard";
+import { TeacherWelfareClient } from "./teacher-welfare-client";
 
-import React from "react";
-import { WelfareManagementClient } from "@/components/welfare/WelfareManagementClient";
-
-export default function TeacherWelfarePage() {
-  return (
-    <WelfareManagementClient
-      mode="teacher"
-      title="Class Welfare, Infirmary & Referrals"
-    />
-  );
+export default async function TeacherWelfarePage({
+  params,
+}: {
+  params: Promise<{ slug: string }>;
+}) {
+  const { slug } = await params;
+  await requireSchoolTeacherPage(slug);
+  return <TeacherWelfareClient />;
 }

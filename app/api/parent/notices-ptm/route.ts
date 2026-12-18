@@ -2,11 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
 import { requireAuth, UnauthorizedError, ForbiddenError } from "@/lib/auth/session";
 import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
+import { requireSchoolInstitution } from "@/lib/security/school-gate";
 import { sendNotification } from "@/lib/services/notification.service";
 
 export async function GET(req: NextRequest) {
   try {
     const session = await requireAuth(req);
+    await requireSchoolInstitution(session.institutionId, "Parent Notices & PTM");
     const url = new URL(req.url);
     const requestedStudentId =
       url.searchParams.get("studentId") || session.activeChildId || session.studentId;
@@ -102,6 +104,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const session = await requireAuth(req);
+    await requireSchoolInstitution(session.institutionId, "Parent Notices & PTM");
     const body = await req.json();
     const action = String(body.action || "").toUpperCase();
 

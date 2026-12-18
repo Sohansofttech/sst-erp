@@ -1,6 +1,8 @@
 import crypto from "crypto";
 import type { GuardianRelationship, Prisma } from "@prisma/client";
 import db from "@/lib/db";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
 import { measureInstitutionAdminDashboardOperation } from "./institution-admin-performance";
 import { sendAnnouncementNotification, sendPasswordSetupInvitation, sendRoleCredentialInvitation, getAppBaseUrl, getRolePortalLoginUrl } from "./email.service";
 import { filterVisiblePlatformAnnouncements, sendNotification, notifyStudentAndParents, notifyAdmissionApplicant, sendAdmissionLifecycleEmail, type AdmissionCommunicationType, notifyTransportAssignment, notifySubjectAllocation } from "./notification.service";
@@ -415,8 +417,12 @@ export async function getDashboardMetrics(
         console.warn("Could not load subscription status for dashboard:", err?.message);
         return null;
       }),
-      import("@/lib/services/executive-analytics.service")
-        .then((m) => m.getExecutiveAnalytics({ institutionId }))
+      import("@/lib/security/school-gate")
+        .then(async (g) => {
+          if (!(await g.isSchoolInstitutionId(institutionId))) return null;
+          const m = await import("@/lib/services/executive-analytics.service");
+          return m.getExecutiveAnalytics({ institutionId });
+        })
         .catch(() => null),
     ]);
 
@@ -1286,6 +1292,18 @@ export async function convertAdmissionApplicationToStudent(
   applicationId: string,
   options?: { classId?: string; sectionId?: string; rollNumber?: string; actorUserId?: string }
 ) {
+  let isSchool: boolean;
+  if (typeof (db as any)?.institution?.findUnique === "function") {
+    const inst = await (db as any).institution
+      .findUnique({ where: { id: institutionId }, select: { type: true } })
+      .catch(() => null);
+    isSchool =
+      inst?.type !== undefined && inst?.type !== null
+        ? isSchoolInstitution(inst.type)
+        : await isSchoolInstitutionId(institutionId);
+  } else {
+    isSchool = await isSchoolInstitutionId(institutionId);
+  }
   return await db.$transaction(async (tx) => {
     await lockAdmissionForUpdate(tx, applicationId, institutionId);
     await acquireInstitutionAdvisoryLock(tx, institutionId, "student_number");
@@ -1313,20 +1331,20 @@ export async function convertAdmissionApplicationToStudent(
 
     await assertStudentRegistrationCapacity(tx, institutionId);
 
-    // Resolve Class & Section and enforce Section.maxCapacity seat availability atomically
+    // Resolve Class & Section; only School institutions enforce preferredSectionId & Section.maxCapacity seat availability
     let resolvedClassId: string | null =
       options?.classId && isUuid(options.classId) ? options.classId : null;
     let resolvedSectionId: string | null =
       options?.sectionId && isUuid(options.sectionId)
         ? options.sectionId
-        : application.preferredSectionId && isUuid(application.preferredSectionId)
+        : isSchool && application.preferredSectionId && isUuid(application.preferredSectionId)
           ? application.preferredSectionId
           : null;
     let resolvedSectionName =
       options?.sectionId && !isUuid(options.sectionId) ? options.sectionId : "A";
     let resolvedDivisionId: string | null = null;
 
-    if (resolvedSectionId) {
+    if (isSchool && resolvedSectionId) {
       const sectionRows = await tx.$queryRaw<
         Array<{ id: string; name: string; maxCapacity: number; classId: string }>
       >`
@@ -1359,7 +1377,7 @@ export async function convertAdmissionApplicationToStudent(
       resolvedClassId = resolvedClassId || targetSection.classId;
     }
 
-    if (resolvedClassId) {
+    if (isSchool && resolvedClassId) {
       const cls = await tx.class.findFirst({
         where: { id: resolvedClassId, institutionId },
         select: { id: true, divisionId: true },
@@ -2215,6 +2233,18 @@ export async function updateStudent(
   const normalizedEmail = data.email === undefined ? undefined : normalizeStudentEmail(data.email);
   const normalizedGender = normalizeStudentGender(data.gender);
   const normalizedStatus = normalizeStudentStatus(data.status);
+  const isSchool = await isSchoolInstitutionId(institutionId);
+
+  if (
+    !isSchool &&
+    normalizedStatus &&
+    ["TRANSFERRED", "GRADUATED", "ON_LEAVE", "ENQUIRY"].includes(normalizedStatus)
+  ) {
+    throw new StudentProfileUpdateError(
+      `Student status '${normalizedStatus}' is only available for School / Montessori institutions.`,
+      403
+    );
+  }
 
   return db.$transaction(async (tx: any) => {
     const current = await tx.student.findFirst({
@@ -2248,12 +2278,14 @@ export async function updateStudent(
     if (data.phone !== undefined) studentData.phone = data.phone;
     if (normalizedGender !== undefined) studentData.gender = normalizedGender;
     if (normalizedStatus !== undefined) studentData.status = normalizedStatus;
-    if (data.bloodGroup !== undefined) studentData.bloodGroup = data.bloodGroup;
-    if (data.medicalConditions !== undefined) studentData.medicalConditions = data.medicalConditions;
-    if (data.allergies !== undefined) studentData.allergies = data.allergies;
-    if (data.doctorName !== undefined) studentData.doctorName = data.doctorName;
-    if (data.doctorPhone !== undefined) studentData.doctorPhone = data.doctorPhone;
-    if (data.authorisedPickupJson !== undefined) studentData.authorisedPickupJson = data.authorisedPickupJson;
+    if (isSchool) {
+      if (data.bloodGroup !== undefined) studentData.bloodGroup = data.bloodGroup;
+      if (data.medicalConditions !== undefined) studentData.medicalConditions = data.medicalConditions;
+      if (data.allergies !== undefined) studentData.allergies = data.allergies;
+      if (data.doctorName !== undefined) studentData.doctorName = data.doctorName;
+      if (data.doctorPhone !== undefined) studentData.doctorPhone = data.doctorPhone;
+      if (data.authorisedPickupJson !== undefined) studentData.authorisedPickupJson = data.authorisedPickupJson;
+    }
 
     await tx.student.update({ where: { id: studentId }, data: studentData });
     if (normalizedEmail && linkedUserId) {
@@ -3353,6 +3385,16 @@ export async function createStaff(
   const email = data.email.trim().toLowerCase();
   const fullName = data.fullName.trim();
   const effectiveRole = data.role || "TEACHER";
+  const { isSchoolInstitutionId } = await import("@/lib/security/school-gate");
+  const { isRoleAllowedForInstitutionType } = await import("@/lib/security/rbac");
+  const isSchool = await isSchoolInstitutionId(institutionId);
+  if (!isRoleAllowedForInstitutionType(effectiveRole, isSchool ? "SCHOOL" : "COLLEGE")) {
+    const err: any = new Error(
+      `Forbidden: Role '${effectiveRole}' is only available for School / Montessori institutions.`
+    );
+    err.statusCode = 403;
+    throw err;
+  }
   const isFacultyRole = effectiveRole === "TEACHER" || effectiveRole === "HOD";
   const userRole = effectiveRole === "HOD" ? "TEACHER" : effectiveRole;
 
@@ -6219,6 +6261,7 @@ export async function getResultBatches(institutionId: string) {
 }
 
 export async function publishResultBatch(institutionId: string, batchId: string) {
+  const isSchool = await isSchoolInstitutionId(institutionId);
   const schedule = await db.examSchedule.findFirst({
     where: { id: batchId, institutionId },
   });
@@ -6239,23 +6282,25 @@ export async function publishResultBatch(institutionId: string, batchId: string)
       data: { publishedAt: now },
     });
 
-    // Synchronize teacher-submitted RESULT_MODERATION / RESULT_PUBLICATION / SECTION_RESULT
-    // approval requests so published marks immediately pass student/parent visibility gates.
-    await tx.approvalRequest.updateMany({
-      where: {
-        institutionId,
-        requestType: { in: ["RESULT_MODERATION", "RESULT_PUBLICATION", "SECTION_RESULT"] },
-        status: { in: ["DRAFT", "SUBMITTED", "APPROVED", "PENDING"] },
-        OR: [
-          { requestedDataJson: { contains: batchId } },
-          { title: { contains: schedule.title } },
-        ],
-      },
-      data: {
-        status: "PUBLISHED",
-        reviewedAt: now,
-      },
-    });
+    if (isSchool) {
+      // Synchronize teacher-submitted RESULT_MODERATION / RESULT_PUBLICATION / SECTION_RESULT
+      // approval requests so published marks immediately pass student/parent visibility gates.
+      await tx.approvalRequest.updateMany({
+        where: {
+          institutionId,
+          requestType: { in: ["RESULT_MODERATION", "RESULT_PUBLICATION", "SECTION_RESULT"] },
+          status: { in: ["DRAFT", "SUBMITTED", "APPROVED", "PENDING"] },
+          OR: [
+            { requestedDataJson: { contains: batchId } },
+            { title: { contains: schedule.title } },
+          ],
+        },
+        data: {
+          status: "PUBLISHED",
+          reviewedAt: now,
+        },
+      });
+    }
 
     await recordAuditLog(tx, {
       institutionId,
@@ -7506,29 +7551,32 @@ export async function assignFeeStructure(
     throw new Error("No eligible students found matching the assignment criteria.");
   }
 
+  const isSchool = await isSchoolInstitutionId(institutionId);
   const dueDate = new Date(data.dueDate);
   const items = data.items && data.items.length > 0
     ? data.items
     : [{ description: data.title, amount: data.totalAmount }];
 
   const targetIds = targetStudents.map((s) => s.id);
-  const [transportAllocs, hostelAllocs] = await Promise.all([
-    data.includeTransportFee && Number(data.transportFeeAmount || 0) > 0
-      ? db.transportAllocation.findMany({
-          where: { institutionId, studentId: { in: targetIds } },
-          select: { studentId: true, routeNumber: true, routeName: true },
-        })
-      : Promise.resolve([]),
-    data.includeHostelFee && Number(data.hostelFeeAmount || 0) > 0
-      ? db.hostelAllocation.findMany({
-          where: { institutionId, studentId: { in: targetIds }, status: "ACTIVE" },
-          select: {
-            studentId: true,
-            room: { select: { roomNumber: true, block: { select: { name: true } } } },
-          },
-        })
-      : Promise.resolve([]),
-  ]);
+  const [transportAllocs, hostelAllocs] = isSchool
+    ? await Promise.all([
+        data.includeTransportFee && Number(data.transportFeeAmount || 0) > 0
+          ? db.transportAllocation.findMany({
+              where: { institutionId, studentId: { in: targetIds } },
+              select: { studentId: true, routeNumber: true, routeName: true },
+            })
+          : Promise.resolve([]),
+        data.includeHostelFee && Number(data.hostelFeeAmount || 0) > 0
+          ? db.hostelAllocation.findMany({
+              where: { institutionId, studentId: { in: targetIds }, status: "ACTIVE" },
+              select: {
+                studentId: true,
+                room: { select: { roomNumber: true, block: { select: { name: true } } } },
+              },
+            })
+          : Promise.resolve([]),
+      ])
+    : [[], []];
 
   const transportByStudent = new Map(transportAllocs.map((t) => [t.studentId, t]));
   const hostelByStudent = new Map(hostelAllocs.map((h) => [h.studentId, h]));
@@ -7541,6 +7589,50 @@ export async function assignFeeStructure(
     const list = [];
     let idx = 1;
     for (const student of targetStudents) {
+      if (!isSchool) {
+        const invoiceNumber = `INV-${year}-${String(currentCount + idx).padStart(5, "0")}`;
+        idx++;
+
+        const inv = await tx.feeInvoice.create({
+          data: {
+            institutionId,
+            studentId: student.id,
+            invoiceNumber,
+            title: data.title,
+            totalAmount: data.totalAmount,
+            paidAmount: 0,
+            outstandingAmount: data.totalAmount,
+            dueDate,
+            status: "UNPAID",
+            items: {
+              create: items.map((it) => ({
+                description: it.description,
+                amount: it.amount,
+              })),
+            },
+          },
+          select: {
+            id: true,
+            institutionId: true,
+            divisionId: true,
+            studentId: true,
+            enrollmentId: true,
+            invoiceNumber: true,
+            title: true,
+            totalAmount: true,
+            paidAmount: true,
+            outstandingAmount: true,
+            dueDate: true,
+            status: true,
+            createdAt: true,
+            updatedAt: true,
+            items: { select: { id: true, invoiceId: true, description: true, amount: true } },
+          },
+        });
+        list.push(inv);
+        continue;
+      }
+
       const tr = transportByStudent.get(student.id);
       const hs = hostelByStudent.get(student.id);
       const drafts = buildInstalmentInvoiceDrafts({
@@ -8169,23 +8261,25 @@ export async function createTransportAllocation(
     throw new Error("Student ID, route number, route name, vehicle number, and driver name are required.");
   }
 
-  // Validate against normalized transport catalog if present
+  const isSchool = await isSchoolInstitutionId(institutionId);
+  // Validate against configured transport catalog if present
   const catalog = await getTransportCatalog(institutionId);
   const catalogMatch = catalog.find(
     (c: any) =>
       c.routeNumber === data.routeNumber &&
-      c.vehicleNumber.toUpperCase() === data.vehicleNumber.trim().toUpperCase()
+      c.vehicleNumber?.toUpperCase() === data.vehicleNumber.trim().toUpperCase()
   );
   if (catalogMatch && catalogMatch.status && catalogMatch.status !== "ACTIVE") {
     throw new Error(`Vehicle '${data.vehicleNumber}' on Route '${data.routeNumber}' is currently ${catalogMatch.status} and cannot accept allocations.`);
   }
 
   const capacity = catalogMatch?.capacity || data.vehicleCapacity || 40;
-  const matchedStop = Array.isArray(catalogMatch?.stopDetails)
-    ? catalogMatch.stopDetails.find(
-        (s: any) => s.stopName?.toLowerCase() === data.pickupPoint?.trim().toLowerCase()
-      )
-    : null;
+  const matchedStop =
+    isSchool && Array.isArray(catalogMatch?.stopDetails)
+      ? catalogMatch.stopDetails.find(
+          (s: any) => s.stopName?.toLowerCase() === data.pickupPoint?.trim().toLowerCase()
+        )
+      : null;
 
   try {
     const allocation = await db.$transaction(
@@ -8217,9 +8311,9 @@ export async function createTransportAllocation(
         const createData = {
           institutionId,
           studentId: data.studentId,
-          routeId: catalogMatch?.routeId || null,
-          vehicleId: catalogMatch?.vehicleId || null,
-          stopId: matchedStop?.id || null,
+          routeId: isSchool ? catalogMatch?.routeId || null : null,
+          vehicleId: isSchool ? catalogMatch?.vehicleId || null : null,
+          stopId: isSchool ? matchedStop?.id || null : null,
           routeName: data.routeName,
           routeNumber: data.routeNumber,
           vehicleNumber: data.vehicleNumber,
@@ -8308,6 +8402,7 @@ export async function saveFeeStructure(
   if (!data.name?.trim() || !data.amount || data.amount <= 0) {
     throw new Error("Fee structure name and positive amount are required.");
   }
+  const isSchool = await isSchoolInstitutionId(institutionId);
   const key = `fee_structures:${institutionId}`;
   const existing = await getFeeStructures(institutionId);
   const item = {
@@ -8318,14 +8413,18 @@ export async function saveFeeStructure(
     semester: data.semester ?? null,
     amount: Number(data.amount),
     items: data.items && data.items.length > 0 ? data.items : [{ description: data.name.trim(), amount: Number(data.amount) }],
-    instalments: Array.isArray(data.instalments) ? data.instalments : [],
-    lateFeeGraceDays: data.lateFeeGraceDays ?? 7,
-    lateFeePerDay: data.lateFeePerDay ?? 0,
-    lateFeeMaxAmount: data.lateFeeMaxAmount ?? null,
-    includeTransportFee: Boolean(data.includeTransportFee),
-    transportFeeAmount: Number(data.transportFeeAmount || 0),
-    includeHostelFee: Boolean(data.includeHostelFee),
-    hostelFeeAmount: Number(data.hostelFeeAmount || 0),
+    ...(isSchool
+      ? {
+          instalments: Array.isArray(data.instalments) ? data.instalments : [],
+          lateFeeGraceDays: data.lateFeeGraceDays ?? 7,
+          lateFeePerDay: data.lateFeePerDay ?? 0,
+          lateFeeMaxAmount: data.lateFeeMaxAmount ?? null,
+          includeTransportFee: Boolean(data.includeTransportFee),
+          transportFeeAmount: Number(data.transportFeeAmount || 0),
+          includeHostelFee: Boolean(data.includeHostelFee),
+          hostelFeeAmount: Number(data.hostelFeeAmount || 0),
+        }
+      : {}),
     updatedAt: new Date().toISOString(),
   };
   const next = data.id ? existing.map((s: any) => (s.id === data.id ? item : s)) : [item, ...existing];
@@ -10524,6 +10623,11 @@ export async function updateHostelOperationStatus(
 }
 
 export async function getTransportCatalog(institutionId: string) {
+  const isSchool = await isSchoolInstitutionId(institutionId);
+  if (!isSchool) {
+    const { getLegacyTransportCatalog } = await import("./transport-legacy.service");
+    return getLegacyTransportCatalog(institutionId);
+  }
   const { getTransportCatalog: getNormalizedCatalog } = await import("./transport.service");
   return getNormalizedCatalog(institutionId);
 }
@@ -10545,11 +10649,21 @@ export async function saveTransportCatalogItem(
     actorUserId?: string;
   }
 ) {
+  const isSchool = await isSchoolInstitutionId(institutionId);
+  if (!isSchool) {
+    const { saveLegacyTransportCatalogItem } = await import("./transport-legacy.service");
+    return saveLegacyTransportCatalogItem(institutionId, data);
+  }
   const { saveTransportCatalogItem: saveNormalized } = await import("./transport.service");
   return saveNormalized(institutionId, data);
 }
 
 export async function getTransportMaintenance(institutionId: string) {
+  const isSchool = await isSchoolInstitutionId(institutionId);
+  if (!isSchool) {
+    const { getLegacyTransportMaintenance } = await import("./transport-legacy.service");
+    return getLegacyTransportMaintenance(institutionId);
+  }
   const { getTransportMaintenance: getNormalizedMaint } = await import("./transport.service");
   return getNormalizedMaint(institutionId);
 }
@@ -10569,6 +10683,11 @@ export async function createTransportMaintenanceRecord(
     actorUserId?: string;
   }
 ) {
+  const isSchool = await isSchoolInstitutionId(institutionId);
+  if (!isSchool) {
+    const { createLegacyTransportMaintenanceRecord } = await import("./transport-legacy.service");
+    return createLegacyTransportMaintenanceRecord(institutionId, data);
+  }
   const { createTransportMaintenanceRecord: createNormalizedMaint } = await import("./transport.service");
   return createNormalizedMaint(institutionId, data);
 }
@@ -10718,6 +10837,7 @@ export async function updateResourceBookingStatus(
 
 export async function getNotifications(institutionId: string) {
   try {
+    const isSchool = await isSchoolInstitutionId(institutionId);
     const list = await db.notification.findMany({
       where: { institutionId },
       select: {
@@ -10743,11 +10863,13 @@ export async function getNotifications(institutionId: string) {
           where: { notificationId: { in: notificationIds } },
           _count: { _all: true },
         }),
-        db.notificationRecipient.groupBy({
-          by: ["notificationId"],
-          where: { notificationId: { in: notificationIds }, acknowledgedAt: { not: null } },
-          _count: { _all: true },
-        }),
+        isSchool
+          ? db.notificationRecipient.groupBy({
+              by: ["notificationId"],
+              where: { notificationId: { in: notificationIds }, acknowledgedAt: { not: null } },
+              _count: { _all: true },
+            })
+          : Promise.resolve([]),
       ]);
       const ackMap = new Map<string, number>();
       for (const a of ackCounts) {
@@ -10770,12 +10892,16 @@ export async function getNotifications(institutionId: string) {
           message: n.message,
           category: n.category,
           audienceRole: n.audienceRole,
-          isEmergency: Boolean(n.isEmergency),
-          requiresAcknowledgement: Boolean(n.requiresAcknowledgement),
+          ...(isSchool
+            ? {
+                isEmergency: Boolean(n.isEmergency),
+                requiresAcknowledgement: Boolean(n.requiresAcknowledgement),
+                acknowledgedCount: ackMap.get(n.id) || 0,
+              }
+            : {}),
           createdAt: n.createdAt,
           totalRecipients: s.total,
           readCount: s.read,
-          acknowledgedCount: ackMap.get(n.id) || 0,
           recipients: [],
         };
       });
@@ -10803,8 +10929,9 @@ export async function broadcastNotification(
   }
 ) {
   let emailRecipients: Array<{ email: string; name?: string }> = [];
-  const isEmergency = Boolean(data.isEmergency || data.category === "EMERGENCY");
-  const requiresAcknowledgement = Boolean(data.requiresAcknowledgement ?? isEmergency);
+  const isSchool = await isSchoolInstitutionId(institutionId);
+  const isEmergency = isSchool ? Boolean(data.isEmergency || data.category === "EMERGENCY") : false;
+  const requiresAcknowledgement = isSchool ? Boolean(data.requiresAcknowledgement ?? isEmergency) : false;
 
   const result = await db.$transaction(async (tx) => {
     const notification = await tx.notification.create({
@@ -10869,16 +10996,18 @@ export async function broadcastNotification(
       });
     }
 
-    await tx.notificationDeliveryLog.create({
-      data: {
-        institutionId,
-        channel: "IN_APP",
-        purpose: isEmergency ? "EMERGENCY_ALERT" : "CIRCULAR_BROADCAST",
-        recipientMasked: `${users.length} portal user(s)`,
-        providerName: "PORTAL_INBOX",
-        status: users.length > 0 ? "SENT" : "DISABLED",
-      },
-    });
+    if (isSchool) {
+      await tx.notificationDeliveryLog.create({
+        data: {
+          institutionId,
+          channel: "IN_APP",
+          purpose: isEmergency ? "EMERGENCY_ALERT" : "CIRCULAR_BROADCAST",
+          recipientMasked: `${users.length} portal user(s)`,
+          providerName: "PORTAL_INBOX",
+          status: users.length > 0 ? "SENT" : "DISABLED",
+        },
+      });
+    }
 
     return notification;
   });

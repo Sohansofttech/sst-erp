@@ -163,6 +163,9 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   const showInternalAssessment = isFeatureEnabled(institutionKind, "internalAssessment");
   const showPromotions = isFeatureEnabled(institutionKind, "promotions");
   const showHostel = isFeatureEnabled(institutionKind, "hostel");
+  const showLibrary = isFeatureEnabled(institutionKind, "library");
+  const showInventory = isFeatureEnabled(institutionKind, "inventory");
+  const showWelfare = isFeatureEnabled(institutionKind, "welfare");
   const visibleAcademicItems = getVisibleAcademicNavItems(divType).filter(
     (item) => item.href !== "/admin/academics/departments" || showDepartments
   );
@@ -174,10 +177,10 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
           { href: "/admin/subscriptions", label: "Subscription Center", icon: CreditCard },
         ]
       : []),
-    ...(hasPermission(userPermissions, PERMISSIONS.LIBRARY_READ, userRole)
+    ...(showLibrary && hasPermission(userPermissions, PERMISSIONS.LIBRARY_READ, userRole)
       ? [{ href: "/admin/library", label: "Library", icon: BookOpen }]
       : []),
-    ...(hasPermission(userPermissions, PERMISSIONS.INVENTORY_READ, userRole)
+    ...(showInventory && hasPermission(userPermissions, PERMISSIONS.INVENTORY_READ, userRole)
       ? [{ href: "/admin/inventory", label: "Inventory & Assets", icon: Key }]
       : []),
     ...(hasPermission(userPermissions, PERMISSIONS.TRANSPORT_READ, userRole)
@@ -185,7 +188,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
       : []),
     { href: "/admin/events", label: "Events & Resources", icon: CalendarDays },
     { href: "/admin/communication", label: "Communication", icon: MessageSquare },
-    ...(hasPermission(userPermissions, PERMISSIONS.WELFARE_READ, userRole)
+    ...(showWelfare && hasPermission(userPermissions, PERMISSIONS.WELFARE_READ, userRole)
       ? [{ href: "/admin/welfare", label: "Student Welfare", icon: Shield }]
       : []),
     { href: "/admin/feedback", label: "Grievances & Feedback", icon: HeartHandshake },
@@ -589,7 +592,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                 </>
               )}
 
-              {hasPermission(userPermissions, PERMISSIONS.LIBRARY_READ, userRole) && (
+              {showLibrary && hasPermission(userPermissions, PERMISSIONS.LIBRARY_READ, userRole) && (
                 <div className="space-y-0.5">
                   <Link
                     href="/admin/library"
@@ -620,7 +623,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
                 </div>
               )}
 
-              {hasPermission(userPermissions, PERMISSIONS.INVENTORY_READ, userRole) && (
+              {showInventory && hasPermission(userPermissions, PERMISSIONS.INVENTORY_READ, userRole) && (
                 <Link
                   href="/admin/inventory"
                   onClick={onClose}

@@ -2,6 +2,7 @@ import crypto from "node:crypto"
 import db from "@/lib/db"
 import { calculateAttendance, type RawAttendanceRecord } from "@/lib/services/attendance-calculator"
 import { resolveGradeFromScales, type DbGradingScaleBand } from "@/lib/academics/school-grading"
+import { isSchoolInstitutionId } from "@/lib/security/school-gate"
 import type { ApprovalStatus } from "@/types/common"
 import type {
   SectionResultAuditEntry,
@@ -776,6 +777,7 @@ export async function getStudentPublishedReportCards(
   })
   if (!student) return []
 
+  const isSchool = await isSchoolInstitutionId(institutionId)
   const [publishedRequests, attendanceRecs, schoolPolicy] = await Promise.all([
     db.approvalRequest.findMany({
       where: {
@@ -790,13 +792,15 @@ export async function getStudentPublishedReportCards(
       select: { studentId: true, status: true, date: true, subjectId: true },
       take: 1000,
     }),
-    db.schoolPolicy.findFirst({
-      where: { institutionId },
-      orderBy: { createdAt: "asc" },
-      select: { showRankOnReportCard: true },
-    }),
+    isSchool
+      ? db.schoolPolicy.findFirst({
+          where: { institutionId },
+          orderBy: { createdAt: "asc" },
+          select: { showRankOnReportCard: true },
+        })
+      : Promise.resolve(null),
   ])
-  const showRank = Boolean(schoolPolicy?.showRankOnReportCard ?? false)
+  const showRank = isSchool ? Boolean(schoolPolicy?.showRankOnReportCard ?? false) : true
 
   const attCalc = calculateAttendance(attendanceRecs as RawAttendanceRecord[])
   const liveAtt = {

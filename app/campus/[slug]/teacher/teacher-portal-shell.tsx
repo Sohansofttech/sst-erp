@@ -512,6 +512,7 @@ function TeacherPortalShellInner({
     slug,
     institutionName,
     setInstitutionName,
+    isSchoolMode,
     user,
     signOut,
   } = useTeacherRole()
@@ -806,11 +807,15 @@ function TeacherPortalShellInner({
               href: `${base}/mentoring`,
               icon: <HeartHandshake className="size-4" />,
             },
-            {
-              label: "Health & Welfare",
-              href: `${base}/welfare`,
-              icon: <ShieldCheck className="size-4" />,
-            },
+            ...(isSchoolMode
+              ? [
+                  {
+                    label: "Health & Welfare",
+                    href: `${base}/welfare`,
+                    icon: <ShieldCheck className="size-4" />,
+                  },
+                ]
+              : []),
           ],
         },
       ]
@@ -963,11 +968,15 @@ function TeacherPortalShellInner({
             href: `${base}/mentoring`,
             icon: <HeartHandshake className="size-4" />,
           },
-          {
-            label: "Health & Welfare",
-            href: `${base}/welfare`,
-            icon: <ShieldCheck className="size-4" />,
-          },
+          ...(isSchoolMode
+            ? [
+                {
+                  label: "Health & Welfare",
+                  href: `${base}/welfare`,
+                  icon: <ShieldCheck className="size-4" />,
+                },
+              ]
+            : []),
           {
             label: "Log Book",
             href: `${base}/logbook`,
@@ -992,11 +1001,15 @@ function TeacherPortalShellInner({
             href: `${base}/duties`,
             icon: <Briefcase className="size-4" />,
           },
-          {
-            label: "Library",
-            href: `${base}/library`,
-            icon: <BookOpen className="size-4" />,
-          },
+          ...(isSchoolMode
+            ? [
+                {
+                  label: "Library",
+                  href: `${base}/library`,
+                  icon: <BookOpen className="size-4" />,
+                },
+              ]
+            : []),
           {
             label: "Communication",
             href: `${base}/communication`,
@@ -1005,7 +1018,7 @@ function TeacherPortalShellInner({
         ],
       },
     ]
-  }, [base, pendingApprovals, role, user.department, user.homeroomClass])
+  }, [base, isSchoolMode, pendingApprovals, role, user.department, user.homeroomClass])
 
   const currentRoleMeta = TEACHER_ROLE_CONFIGS[role]
 
@@ -1326,6 +1339,7 @@ function TeacherPortalShellInner({
 export function TeacherPortalShell({
   slug,
   institutionName,
+  institutionType = null,
   branding,
   initialRole = "teacher",
   availableRoles = ["teacher", "class_teacher", "hod"],
@@ -1341,6 +1355,7 @@ export function TeacherPortalShell({
 }: {
   slug: string
   institutionName: string
+  institutionType?: string | null
   branding: { logoUrl: string | null; themeConfig: InstitutionThemeConfig }
   initialRole?: TeacherRole
   availableRoles?: TeacherRole[]
@@ -1358,6 +1373,7 @@ export function TeacherPortalShell({
     <TeacherRoleProvider
       slug={slug}
       institutionName={institutionName}
+      institutionType={institutionType}
       initialRole={initialRole}
       availableRoles={availableRoles}
       academicYears={academicYears}

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { clearClientSessionCache } from "@/lib/auth/client-session";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
 import {
   LayoutDashboard,
@@ -94,8 +95,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { label: "Examinations & Results", href: "/student/examinations", icon: Award },
     { label: "Fees & Receipts", href: "/student/fees", icon: CreditCard },
     { label: "LMS & Assignments", href: "/student/lms", icon: BookOpen },
-    { label: "Library", href: "/student/library", icon: BookOpen },
-    { label: "Certificates & Downloads", href: "/student/certificates", icon: FileText },
+    { label: "Library", href: "/student/library", icon: BookOpen, schoolOnly: true },
+    { label: "Certificates & Downloads", href: "/student/certificates", icon: FileText, schoolOnly: true },
     { label: "Campus Services", href: "/student/campus-services", icon: Building2 },
     { label: "Mentoring & Log Book", href: "/student/mentoring", icon: Users2, collegeOnly: true },
     { label: "Feedback & Inquiries", href: "/student/feedback", icon: MessageSquare },
@@ -105,11 +106,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { label: "Dashboard", href: "/parent/dashboard", icon: LayoutDashboard },
     { label: "Child Attendance", href: "/parent/attendance", icon: CheckCircle2 },
     { label: "Timetable & Schedule", href: "/parent/timetable", icon: Calendar },
-    { label: "Homework & Assignments", href: "/parent/homework", icon: ClipboardList },
-    { label: "Study Materials", href: "/parent/study-materials", icon: BookOpen },
-    { label: "Exam Schedule", href: "/parent/examinations", icon: CalendarDays },
+    { label: "Homework & Assignments", href: "/parent/homework", icon: ClipboardList, schoolOnly: true },
+    { label: "Study Materials", href: "/parent/study-materials", icon: BookOpen, schoolOnly: true },
+    { label: "Exam Schedule", href: "/parent/examinations", icon: CalendarDays, schoolOnly: true },
     { label: "Exam Results", href: "/parent/results", icon: Award },
-    { label: "Notices & PTM", href: "/parent/notices", icon: Bell },
+    { label: "Notices & PTM", href: "/parent/notices", icon: Bell, schoolOnly: true },
     { label: "Fees & Invoices", href: "/parent/fees", icon: CreditCard },
     { label: "Faculty Mentoring", href: "/parent/mentoring", icon: Users2 },
     { label: "Requests & Inquiries", href: "/parent/requests", icon: MessageSquare },
@@ -145,12 +146,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ? securityNavItems
         : studentNavItems;
 
-  const isSchoolMode = String(institutionType || "").toUpperCase() === "SCHOOL";
+  const isSchoolMode = isSchoolInstitution(institutionType);
 
-  // Examinations & Results is strictly restricted to Student accounts (hidden from Parents)
-  // College-only modules (Internal Assessment / Mentoring & Log Book) are hidden for SCHOOL institutions
+  // Examinations & Results is strictly restricted to Student accounts (hidden from Parents).
+  // College-only modules (Internal Assessment / Mentoring & Log Book) are hidden for SCHOOL institutions.
+  // School-only ERP modules are hidden for non-SCHOOL institutions (College, Academy, Other).
   const displayNavItems = navItems.filter((item: any) => {
     if (isParent && item.href === "/student/examinations") {
+      return false;
+    }
+    if (item.schoolOnly && !isSchoolMode) {
       return false;
     }
     if (isSchoolMode && item.collegeOnly) {

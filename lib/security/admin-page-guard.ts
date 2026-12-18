@@ -7,11 +7,19 @@ import { getPortalAccessIssue } from "@/lib/super-admin/portal-access-message";
 import { ForbiddenError, getSession } from "@/lib/auth/session";
 import { computePasswordSignature } from "@/lib/auth/jwt";
 import {
+  filterPermissionsForInstitutionType,
   getRoleLandingRoute,
   isAdminPortalRole,
   isDepartmentalRole,
   isFullAdminRole,
+  isRoleAllowedForInstitutionType,
 } from "@/lib/security/rbac";
+import { getInstitutionTypeById } from "@/lib/security/school-gate";
+import {
+  isAdminPathAllowed,
+  normalizeInstitutionType,
+  type InstitutionTypeKey,
+} from "@/lib/institution-type-config";
 import {
   getAuthorizedAdminLandingRoute,
   isAdminPageAuthorized,
@@ -37,6 +45,7 @@ export interface VerifiedAdminPageAuth {
   fullName: string;
   email: string;
   institutionName?: string;
+  institutionType?: InstitutionTypeKey;
   branding?: ResolvedInstitutionBranding | null;
   supportAccess?: {
     institutionId: string;
@@ -71,11 +80,15 @@ export async function verifyAdminPageAccess(): Promise<VerifiedAdminPageAuth | n
   if (session.supportSessionId && session.supportInstitutionId) {
     const supportInstitution = await platformDb.platformInstitution.findUnique({
       where: { id: session.supportInstitutionId },
-      select: { id: true, name: true, status: true, archivedAt: true },
+      select: { id: true, name: true, type: true, status: true, archivedAt: true },
     });
     const supportIssue = getPortalAccessIssue(supportInstitution);
     if (!supportInstitution || supportIssue) {
       redirect(`/super-admin/institutions?portalIssue=${supportIssue ?? "not_found"}&portalInstitution=${session.supportInstitutionId}`);
+    }
+    const supportInstitutionType = normalizeInstitutionType(supportInstitution.type);
+    if (!isAdminPathAllowed(supportInstitutionType, pathname)) {
+      redirect("/admin");
     }
     return {
       userId: session.userId,
@@ -85,6 +98,7 @@ export async function verifyAdminPageAccess(): Promise<VerifiedAdminPageAuth | n
       fullName: session.fullName,
       email: session.email,
       institutionName: supportInstitution.name,
+      institutionType: supportInstitutionType,
       supportAccess: {
         institutionId: supportInstitution.id,
         institutionName: supportInstitution.name,
@@ -149,13 +163,30 @@ export async function verifyAdminPageAccess(): Promise<VerifiedAdminPageAuth | n
     }
   }
 
-  const { permissions } = await resolveUserPermissionsFromDb(dbUser.id, institutionId, liveRole);
-  let branding: ResolvedInstitutionBranding | null = null;
-  try {
-    branding = await resolveInstitutionBranding(institutionId);
-  } catch (err) {
-    console.warn("[AdminPageGuard] Branding resolution fallback:", err);
+  const [{ permissions: rawPermissions }, resolvedBranding, resolvedInstitutionType] =
+    await Promise.all([
+      resolveUserPermissionsFromDb(dbUser.id, institutionId, liveRole),
+      resolveInstitutionBranding(institutionId).catch((err) => {
+        console.warn("[AdminPageGuard] Branding resolution fallback:", err);
+        return null;
+      }),
+      getInstitutionTypeById(institutionId),
+    ]);
+  const branding = resolvedBranding;
+  const institutionType = resolvedInstitutionType;
+
+  if (!isRoleAllowedForInstitutionType(liveRole, institutionType)) {
+    redirect("/admin/login?error=forbidden");
   }
+
+  const permissions = isFullAdminRole(liveRole)
+    ? rawPermissions
+    : filterPermissionsForInstitutionType(rawPermissions, institutionType);
+
+  if (!isAdminPathAllowed(institutionType, pathname)) {
+    redirect("/admin");
+  }
+
   const sessionClaims = session as typeof session & {
     jti?: string;
     iat?: number;
@@ -167,12 +198,20 @@ export async function verifyAdminPageAccess(): Promise<VerifiedAdminPageAuth | n
     sessionClaims.iat ?? null,
     sessionClaims.exp ?? null,
     branding?.institutionId || institutionId,
+    institutionType,
     liveRole,
     [...permissions].sort(),
   ]);
 
-  if (isDepartmentalRole(liveRole) && !isAdminPageAuthorized(pathname, liveRole, permissions)) {
-    const landingRoute = getAuthorizedAdminLandingRoute(liveRole, permissions);
+  if (
+    isDepartmentalRole(liveRole) &&
+    !isAdminPageAuthorized(pathname, liveRole, permissions, institutionType)
+  ) {
+    const landingRoute = getAuthorizedAdminLandingRoute(
+      liveRole,
+      permissions,
+      institutionType
+    );
     redirect(landingRoute || "/admin/login?error=forbidden");
   }
 
@@ -229,6 +268,7 @@ export async function verifyAdminPageAccess(): Promise<VerifiedAdminPageAuth | n
     fullName: dbUser.fullName || session.fullName || "",
     email: dbUser.email || session.email || "",
     institutionName: session.institutionName || undefined,
+    institutionType,
     branding,
     supportAccess,
   };

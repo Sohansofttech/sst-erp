@@ -5,6 +5,9 @@ import {
   handleAdminApiError,
 } from "@/lib/security/admin-auth";
 import { PERMISSIONS } from "@/lib/security/rbac";
+import { ForbiddenError } from "@/lib/auth/session";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
 import {
   getTransportAllocations,
   createTransportAllocation,
@@ -27,12 +30,31 @@ import { requireInstitutionFeatureAccess } from "@/lib/super-admin/feature-acces
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, {
+    const { institutionId, institutionType } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.TRANSPORT_READ,
     });
     await requireReadReq(req, institutionId);
     // SAF-007: billable module entitlement (institution derived from server context).
     await requireInstitutionFeatureAccess(institutionId, "TRANSPORT");
+
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
+
+    if (!isSchool) {
+      const [allocations, catalog, maintenance] = await Promise.all([
+        getTransportAllocations(institutionId),
+        getTransportCatalog(institutionId),
+        getTransportMaintenance(institutionId),
+      ]);
+      return NextResponse.json({
+        success: true,
+        data: allocations,
+        catalog,
+        maintenance,
+      });
+    }
 
     const withinDays = Number(req.nextUrl.searchParams.get("expiryDays") || 30);
     const [allocations, catalog, maintenance, vehicles, routes, rosters] = await Promise.all([
@@ -63,13 +85,21 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId } = await requireActiveSubscription(req, {
+    const { institutionId, userId, institutionType } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.TRANSPORT_WRITE,
     });
     await requireWriteReq(req, institutionId);
     // SAF-007: billable module entitlement (institution derived from server context).
     await requireInstitutionFeatureAccess(institutionId, "TRANSPORT");
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
     const body = await req.json();
+
+    if (!isSchool && (body.type === "SAVE_VEHICLE" || body.type === "UPDATE_MAINTENANCE")) {
+      throw new ForbiddenError(`Transport action '${body.type}' is only available for School institutions.`);
+    }
 
     if (body.type === "SAVE_VEHICLE") {
       const vehicle = await saveTransportVehicle(institutionId, {
@@ -92,8 +122,12 @@ export async function POST(req: NextRequest) {
         capacity: Number(body.capacity || 40),
         driverName: body.driverName,
         driverContact: body.driverContact,
-        attendantName: body.attendantName,
-        attendantContact: body.attendantContact,
+        ...(isSchool
+          ? {
+              attendantName: body.attendantName,
+              attendantContact: body.attendantContact,
+            }
+          : {}),
         stops: body.stops,
         status: body.status,
         actorUserId: userId,
@@ -107,16 +141,20 @@ export async function POST(req: NextRequest) {
 
     if (body.type === "MAINTENANCE") {
       const record = await createTransportMaintenanceRecord(institutionId, {
-        vehicleId: body.vehicleId,
         vehicleNumber: body.vehicleNumber,
-        maintenanceType: body.maintenanceType,
         summary: body.summary,
         cost: body.cost,
-        serviceDate: body.serviceDate,
-        nextServiceDate: body.nextServiceDate,
-        vendorName: body.vendorName,
         status: body.status,
         actorUserId: userId,
+        ...(isSchool
+          ? {
+              vehicleId: body.vehicleId,
+              maintenanceType: body.maintenanceType,
+              serviceDate: body.serviceDate,
+              nextServiceDate: body.nextServiceDate,
+              vendorName: body.vendorName,
+            }
+          : {}),
       });
       return NextResponse.json({
         success: true,

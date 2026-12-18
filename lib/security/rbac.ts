@@ -1,3 +1,10 @@
+import {
+  isAdminPathAllowed,
+  isSchoolInstitution,
+  normalizeInstitutionType,
+  type InstitutionTypeKey,
+} from "@/lib/institution-type-config";
+
 export const DEPARTMENTAL_ROLES = [
   "PRINCIPAL",
   "VICE_PRINCIPAL",
@@ -12,6 +19,13 @@ export const DEPARTMENTAL_ROLES = [
 export const EXECUTIVE_SCHOOL_ROLES = [
   "PRINCIPAL",
   "VICE_PRINCIPAL",
+] as const;
+
+export const SCHOOL_ONLY_ROLES = [
+  "PRINCIPAL",
+  "VICE_PRINCIPAL",
+  "LIBRARIAN",
+  "INVENTORY_STAFF",
 ] as const;
 
 export type DepartmentalRole = (typeof DEPARTMENTAL_ROLES)[number];
@@ -219,6 +233,53 @@ export function isSchoolExecutiveRole(role?: string | null): boolean {
   return (EXECUTIVE_SCHOOL_ROLES as readonly string[]).includes(upper);
 }
 
+export function isSchoolOnlyRole(role?: string | null): boolean {
+  const upper = (role || "").toUpperCase();
+  return (SCHOOL_ONLY_ROLES as readonly string[]).includes(upper);
+}
+
+export function isRoleAllowedForInstitutionType(
+  role?: string | null,
+  institutionType?: string | InstitutionTypeKey | null
+): boolean {
+  if (!isSchoolOnlyRole(role)) return true;
+  return isSchoolInstitution(institutionType);
+}
+
+export const SCHOOL_ONLY_PERMISSIONS: ReadonlySet<string> = new Set<string>([
+  PERMISSIONS.STAFF_READ,
+  PERMISSIONS.ACADEMICS_READ,
+  PERMISSIONS.ACADEMICS_WRITE,
+  PERMISSIONS.POLICIES_READ,
+  PERMISSIONS.POLICIES_WRITE,
+  PERMISSIONS.ATTENDANCE_READ,
+  PERMISSIONS.ATTENDANCE_WRITE,
+  PERMISSIONS.TIMETABLE_READ,
+  PERMISSIONS.TIMETABLE_WRITE,
+  PERMISSIONS.EXAMS_READ,
+  PERMISSIONS.EXAMS_WRITE,
+  PERMISSIONS.APPROVALS_MANAGE,
+  PERMISSIONS.REPORTS_ACADEMIC,
+  PERMISSIONS.LIBRARY_READ,
+  PERMISSIONS.LIBRARY_WRITE,
+  PERMISSIONS.INVENTORY_READ,
+  PERMISSIONS.INVENTORY_WRITE,
+  PERMISSIONS.WELFARE_READ,
+  PERMISSIONS.WELFARE_WRITE,
+]);
+
+export function isSchoolOnlyPermission(code?: string | null): boolean {
+  return SCHOOL_ONLY_PERMISSIONS.has(String(code || "").trim().toLowerCase());
+}
+
+export function filterPermissionsForInstitutionType(
+  permissions: readonly string[] = [],
+  institutionType?: string | InstitutionTypeKey | null
+): string[] {
+  if (isSchoolInstitution(institutionType)) return [...permissions];
+  return permissions.filter((p) => !isSchoolOnlyPermission(p));
+}
+
 export function isDepartmentalRole(role?: string | null): boolean {
   const upper = (role || "").toUpperCase();
   return (DEPARTMENTAL_ROLES as readonly string[]).includes(upper);
@@ -245,8 +306,18 @@ export function isAdminRouteRoleAllowed(
   return allowedRoles.some((role) => assigned.has(role.toUpperCase()));
 }
 
-export function getRoleLandingRoute(role?: string | null): string {
+export function getRoleLandingRoute(
+  role?: string | null,
+  institutionType?: string | InstitutionTypeKey | null
+): string {
   const upper = (role || "").toUpperCase();
+  if (
+    institutionType !== undefined &&
+    isSchoolOnlyRole(upper) &&
+    !isSchoolInstitution(institutionType)
+  ) {
+    return "/admin";
+  }
   switch (upper) {
     case "STUDENT":
       return "/student/dashboard";
@@ -369,9 +440,19 @@ export function hasPermission(
 export function canAccessAdminPage(
   role?: string | null,
   permissions: string[] = [],
-  pathname = ""
+  pathname = "",
+  institutionType?: string | InstitutionTypeKey | null
 ): boolean {
   const roleUpper = (role || "").toUpperCase();
+  if (institutionType !== undefined) {
+    if (isSchoolOnlyRole(roleUpper) && !isSchoolInstitution(institutionType)) {
+      return pathname === "/admin/login";
+    }
+    const normalizedKind = normalizeInstitutionType(institutionType);
+    if (!isAdminPathAllowed(normalizedKind, pathname)) {
+      return false;
+    }
+  }
   if (roleUpper === "HOSTEL_WARDEN") {
     if (pathname === "/admin/login") return true;
     const isHostelRoute =
@@ -482,7 +563,8 @@ export function resolveSafeAdminRedirectTarget(
   requestedFrom: string | null | undefined,
   role?: string | null,
   permissions: string[] = [],
-  fallback = "/admin"
+  fallback = "/admin",
+  institutionType?: string | InstitutionTypeKey | null
 ): string {
   const safeFallback =
     fallback && fallback.startsWith("/") && !fallback.startsWith("//")
@@ -509,7 +591,7 @@ export function resolveSafeAdminRedirectTarget(
     return safeFallback;
   }
 
-  if (canAccessAdminPage(role, permissions, pathname)) {
+  if (canAccessAdminPage(role, permissions, pathname, institutionType)) {
     return trimmed;
   }
 

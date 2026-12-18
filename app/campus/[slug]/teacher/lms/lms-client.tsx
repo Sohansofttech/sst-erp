@@ -132,7 +132,7 @@ export function TeacherLMSClient({
 }: {
   initialData?: LmsInitialData | null
 }) {
-  const { academicYear, slug } = useTeacherRole()
+  const { academicYear, slug, isSchoolMode } = useTeacherRole()
 
   const [loading, setLoading] = React.useState(!initialData)
   const [error, setError] = React.useState<string | null>(null)
@@ -355,7 +355,7 @@ export function TeacherLMSClient({
           fileUrl: resolvedFileUrl,
           fileSizeLabel: resolvedSizeLabel,
           isPublished: targetPublished,
-          allowDownload: values.allowDownload,
+          ...(isSchoolMode ? { allowDownload: values.allowDownload } : {}),
         })
         setMaterials((prev) =>
           prev.map((m) => (m.id === updated.id ? updated : m))
@@ -386,7 +386,7 @@ export function TeacherLMSClient({
         fileUrl: resolvedFileUrl,
         fileSizeLabel: resolvedSizeLabel,
         isPublished: targetPublished,
-        allowDownload: values.allowDownload,
+        ...(isSchoolMode ? { allowDownload: values.allowDownload } : {}),
       })
 
       setMaterials((prev) => [created, ...prev])
@@ -895,15 +895,17 @@ export function TeacherLMSClient({
                   )}
                 </div>
               )}
-              <label className="flex items-center gap-2.5 rounded-lg border p-3 text-xs font-medium cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={allowDownload}
-                  onChange={(e) => setValue("allowDownload", e.target.checked)}
-                  className="rounded border-slate-300"
-                />
-                <span>Allow students to download / open offline file copy</span>
-              </label>
+              {isSchoolMode && (
+                <label className="flex items-center gap-2.5 rounded-lg border p-3 text-xs font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allowDownload}
+                    onChange={(e) => setValue("allowDownload", e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  <span>Allow students to download / open offline file copy</span>
+                </label>
+              )}
             </div>
 
             <DialogFooter className="flex-col-reverse sm:flex-row sm:justify-end gap-2">

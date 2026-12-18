@@ -3,6 +3,8 @@
 import React, { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { PortalLayout } from "@/components/layout/PortalLayout";
+import { usePortalBranding } from "@/components/layout/PortalBrandingProvider";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
 import { Card } from "@/components/shared/Card";
 import { LoadingState, Tabs, TabsList, TabsTrigger } from "@/components/shared";
 import { Badge } from "@/components/shared/Badge";
@@ -21,6 +23,8 @@ import {
 } from "lucide-react";
 
 export default function StudentLmsPage() {
+  const branding = usePortalBranding();
+  const isSchool = isSchoolInstitution(branding?.institutionType);
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<"MATERIALS" | "ASSIGNMENTS" | "QUIZZES">("MATERIALS");
@@ -222,7 +226,7 @@ export default function StudentLmsPage() {
                   </div>
                 </div>
 
-                {m.allowDownload === false ? (
+                {isSchool && m.allowDownload === false ? (
                   <Badge variant="neutral" size="sm" className="shrink-0 self-start sm:self-center">
                     View Only (Downloads Disabled)
                   </Badge>
@@ -282,7 +286,7 @@ export default function StudentLmsPage() {
                       <Badge variant={hasSubmitted ? "success" : "warning"}>
                         {hasSubmitted ? a.submission.status : "Pending Submission"}
                       </Badge>
-                      {(!hasSubmitted || a.allowResubmission) && (
+                      {(!hasSubmitted || (isSchool && a.allowResubmission)) && (
                         <Button
                           variant={hasSubmitted ? "outline" : "primary"}
                           size="sm"
@@ -293,7 +297,7 @@ export default function StudentLmsPage() {
                           }}
                           icon={<Upload className="w-3.5 h-3.5" />}
                         >
-                          {hasSubmitted ? "Resubmit" : "Submit"}
+                          {hasSubmitted && isSchool ? "Resubmit" : "Submit"}
                         </Button>
                       )}
                     </div>

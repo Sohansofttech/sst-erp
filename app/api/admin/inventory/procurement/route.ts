@@ -6,6 +6,7 @@ import {
 } from "@/lib/security/admin-auth";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { PERMISSIONS } from "@/lib/security/rbac";
+import { requireSchoolInstitution } from "@/lib/security/school-gate";
 import {
   getPurchaseRequests,
   createPurchaseRequest,
@@ -39,6 +40,7 @@ export async function GET(req: NextRequest) {
     const { institutionId } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.INVENTORY_READ,
     });
+    await requireSchoolInstitution(institutionId, "Inventory Procurement");
     await requireReadReq(req, institutionId);
 
     const status = req.nextUrl.searchParams.get("status") || undefined;
@@ -62,6 +64,7 @@ export async function POST(req: NextRequest) {
     const { institutionId, userId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.INVENTORY_WRITE,
     });
+    await requireSchoolInstitution(institutionId, "Inventory Procurement");
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
@@ -100,6 +103,7 @@ export async function PUT(req: NextRequest) {
     const { institutionId, userId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.INVENTORY_WRITE,
     });
+    await requireSchoolInstitution(institutionId, "Inventory Procurement");
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 

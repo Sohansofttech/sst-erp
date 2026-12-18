@@ -7,6 +7,8 @@ import {
 } from "@/lib/security/admin-auth";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import { requireReadReq } from "@/lib/security/support-access";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
 import { isValidUuid } from "@/lib/utils/credential-helpers";
 import {
   loadReceiptPdfModel,
@@ -27,10 +29,14 @@ function readInt(value: unknown, def = 20, max = 100) {
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, {
+    const { institutionId, institutionType } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.FEES_READ,
     });
     await requireReadReq(req, institutionId);
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
 
     const params = req.nextUrl.searchParams;
     const studentId = readText(params.get("studentId"), 64);
@@ -44,20 +50,22 @@ export async function GET(req: NextRequest) {
 
     // PDF download / print-ready HTML path — shared institution-scoped renderer.
     if ((download || print || htmlPreview) && receiptNumber) {
-      const statusCheck = await db.feeReceipt
-        .findFirst({
-          where: { institutionId, receiptNumber },
-          select: { status: true, cancellationReason: true },
-        })
-        .catch(() => null);
-      if (download && statusCheck?.status === "CANCELLED") {
-        return NextResponse.json(
-          {
-            success: false,
-            error: `Receipt ${receiptNumber} was cancelled (${statusCheck.cancellationReason || "no reason"}) and cannot be downloaded as a valid receipt.`,
-          },
-          { status: 409 }
-        );
+      if (isSchool) {
+        const statusCheck = await db.feeReceipt
+          .findFirst({
+            where: { institutionId, receiptNumber },
+            select: { status: true, cancellationReason: true },
+          })
+          .catch(() => null);
+        if (download && statusCheck?.status === "CANCELLED") {
+          return NextResponse.json(
+            {
+              success: false,
+              error: `Receipt ${receiptNumber} was cancelled (${statusCheck.cancellationReason || "no reason"}) and cannot be downloaded as a valid receipt.`,
+            },
+            { status: 409 }
+          );
+        }
       }
 
       const model = await loadReceiptPdfModel({ institutionId, receiptNumber });

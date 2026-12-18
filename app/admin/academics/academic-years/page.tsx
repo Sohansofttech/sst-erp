@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { AcademicYear, Term } from "@/types/institution";
 import { formatDate } from "@/lib/utils";
+import { useInstitution } from "@/lib/store";
 import { AcademicHolidaysPanel } from "@/components/admin/AcademicHolidaysPanel";
 
 function normalizeDateToYMD(val: any): string {
@@ -65,6 +66,8 @@ function mapApiToAY(item: any): AcademicYear {
 }
 
 export default function AcademicYearsPage() {
+  const { institutionKind } = useInstitution();
+  const isSchool = institutionKind === "SCHOOL";
   // Data fetching state
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
   const [showActiveYearOnly, setShowActiveYearOnly] = useState(false);
@@ -716,7 +719,7 @@ export default function AcademicYearsPage() {
         </div>
       </Modal>
 
-      <AcademicHolidaysPanel academicYears={academicYears} />
+      {isSchool && <AcademicHolidaysPanel academicYears={academicYears} />}
     </div>
   );
 }

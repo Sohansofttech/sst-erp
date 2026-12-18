@@ -140,7 +140,9 @@ export default function TimetablePage() {
     periodConfigs,
     updatePeriodConfigs,
     getAvailableRooms,
+    institutionKind,
   } = useInstitution();
+  const isSchool = institutionKind === "SCHOOL";
 
   const hasHydrated = useSyncExternalStore(
     emptySubscribe,
@@ -194,6 +196,12 @@ export default function TimetablePage() {
   const [viewMode, setViewMode] = useState<
     "class" | "teacher" | "day" | "substitutions" | "revisions"
   >("class");
+
+  useEffect(() => {
+    if (!isSchool && (viewMode === "substitutions" || viewMode === "revisions")) {
+      setViewMode("class");
+    }
+  }, [isSchool, viewMode]);
   const [selectedKpiCard, setSelectedKpiCard] = useState<"periods" | "hours" | "faculty" | "venues" | null>(null);
 
   // Division-scoped Courses
@@ -511,9 +519,9 @@ export default function TimetablePage() {
     };
   }, [fetchLiveTimetableData, fetchLiveFaculty, activeDivisionId]);
 
-  // Sync institution bell-schedule PeriodConfigs & academic-year holidays when AY changes
+  // Sync institution bell-schedule PeriodConfigs & academic-year holidays when AY changes (School only)
   useEffect(() => {
-    if (!hasHydrated || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(effectiveAYId)) {
+    if (!isSchool || !hasHydrated || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(effectiveAYId)) {
       return;
     }
     let active = true;
@@ -537,7 +545,7 @@ export default function TimetablePage() {
     return () => {
       active = false;
     };
-  }, [hasHydrated, effectiveAYId, updatePeriodConfigs]);
+  }, [isSchool, hasHydrated, effectiveAYId, updatePeriodConfigs]);
 
   // Derive normalized timetable slots cleanly without triggering refetch loops
   const effectiveTimetableSlots = useMemo(() => {
@@ -1324,15 +1332,17 @@ export default function TimetablePage() {
             <span>Refresh</span>
           </Button>
 
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void handleOpenPeriodModal()}
-            className="h-9 px-3 rounded-[6px] border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5"
-          >
-            <Settings className="h-3.5 w-3.5 text-[#64748B]" />
-            <span>Bell Schedule / Periods</span>
-          </Button>
+          {isSchool && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void handleOpenPeriodModal()}
+              className="h-9 px-3 rounded-[6px] border-[#CBD5E1] bg-white text-[#1E293B] hover:bg-[#F8FAFC] text-xs font-semibold gap-1.5"
+            >
+              <Settings className="h-3.5 w-3.5 text-[#64748B]" />
+              <span>Bell Schedule / Periods</span>
+            </Button>
+          )}
 
           <Button
             variant="outline"
@@ -1595,34 +1605,38 @@ export default function TimetablePage() {
                   <Calendar className="h-3.5 w-3.5 shrink-0" />
                   <span>Day-wise Master View</span>
                 </button>
-                <button
-                  type="button"
-                  data-button-style="preserve"
-                  onClick={() => setViewMode("substitutions")}
-                  aria-current={viewMode === "substitutions" ? "page" : undefined}
-                  className={`h-7 shrink-0 whitespace-nowrap px-2.5 xl:px-3 rounded-[4px] text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
-                    viewMode === "substitutions"
-                      ? "bg-[#123B5A] text-white shadow-xs"
-                      : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
-                  }`}
-                >
-                  <UserCheck className="h-3.5 w-3.5 shrink-0" />
-                  <span>Daily Substitutions</span>
-                </button>
-                <button
-                  type="button"
-                  data-button-style="preserve"
-                  onClick={() => setViewMode("revisions")}
-                  aria-current={viewMode === "revisions" ? "page" : undefined}
-                  className={`h-7 shrink-0 whitespace-nowrap px-2.5 xl:px-3 rounded-[4px] text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
-                    viewMode === "revisions"
-                      ? "bg-[#123B5A] text-white shadow-xs"
-                      : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
-                  }`}
-                >
-                  <History className="h-3.5 w-3.5 shrink-0" />
-                  <span>Publish &amp; Revisions</span>
-                </button>
+                {isSchool && (
+                  <>
+                    <button
+                      type="button"
+                      data-button-style="preserve"
+                      onClick={() => setViewMode("substitutions")}
+                      aria-current={viewMode === "substitutions" ? "page" : undefined}
+                      className={`h-7 shrink-0 whitespace-nowrap px-2.5 xl:px-3 rounded-[4px] text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+                        viewMode === "substitutions"
+                          ? "bg-[#123B5A] text-white shadow-xs"
+                          : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
+                      }`}
+                    >
+                      <UserCheck className="h-3.5 w-3.5 shrink-0" />
+                      <span>Daily Substitutions</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-button-style="preserve"
+                      onClick={() => setViewMode("revisions")}
+                      aria-current={viewMode === "revisions" ? "page" : undefined}
+                      className={`h-7 shrink-0 whitespace-nowrap px-2.5 xl:px-3 rounded-[4px] text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+                        viewMode === "revisions"
+                          ? "bg-[#123B5A] text-white shadow-xs"
+                          : "text-[#475569] hover:text-[#1E293B] hover:bg-white/80"
+                      }`}
+                    >
+                      <History className="h-3.5 w-3.5 shrink-0" />
+                      <span>Publish &amp; Revisions</span>
+                    </button>
+                  </>
+                )}
               </nav>
             </div>
           </div>
@@ -2351,11 +2365,11 @@ export default function TimetablePage() {
         </div>
       )}
 
-      {viewMode === "substitutions" && (
+      {isSchool && viewMode === "substitutions" && (
         <TimetableSubstitutionsPanel onNotice={showToast} />
       )}
 
-      {viewMode === "revisions" && (
+      {isSchool && viewMode === "revisions" && (
         <TimetableRevisionsPanel
           sectionId={effectiveSectionId || undefined}
           academicYearId={effectiveAYId || undefined}

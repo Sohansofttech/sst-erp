@@ -1,12 +1,14 @@
 "use client";
 
 import React, { useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { Sidebar } from "./Sidebar";
 import { Header } from "./Header";
 import { MustChangePasswordBanner } from "@/components/shared/MustChangePasswordBanner";
 import { StudentPreferencesApplier } from "@/components/student/StudentPreferencesApplier";
 import { usePortalBranding } from "./PortalBrandingProvider";
 import { DEFAULT_INSTITUTION_THEME, getContrastingTextColor } from "@/lib/theme-utils";
+import { isPortalPathAllowedForInstitution } from "@/lib/institution-type-config";
 
 interface PortalLayoutProps {
   children: React.ReactNode;
@@ -80,7 +82,12 @@ const PortalLayoutFrame: React.FC<PortalLayoutProps> = ({
 }) => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [internalChildId, setInternalChildId] = useState<string>("");
+  const pathname = usePathname();
+  const router = useRouter();
   const branding = usePortalBranding();
+  const isPortalRouteAllowed = branding
+    ? isPortalPathAllowedForInstitution(branding.institutionType, pathname)
+    : true;
   const user = branding
     ? {
         fullName: branding.fullName,
@@ -119,6 +126,12 @@ const PortalLayoutFrame: React.FC<PortalLayoutProps> = ({
         : user?.role === "PARENT" || (!user && portalType === "PARENT")
           ? "PARENT"
           : "STUDENT";
+
+  useEffect(() => {
+    if (!isPortalRouteAllowed) {
+      router.replace(effectiveRole === "PARENT" ? "/parent/dashboard" : "/student/dashboard");
+    }
+  }, [effectiveRole, isPortalRouteAllowed, router]);
   const theme = branding?.themeConfig || DEFAULT_INSTITUTION_THEME;
   const portalThemeStyle = {
     "--portal-sidebar-bg": theme.sidebarBackground,
@@ -176,6 +189,7 @@ const PortalLayoutFrame: React.FC<PortalLayoutProps> = ({
             userEmail={user?.email}
             userAvatarUrl={user?.avatarUrl}
             institutionName={user?.institutionName || "Campus Portal"}
+            institutionType={user?.institutionType}
             institutionCode={user?.institutionCode}
             institutionLogo={user?.institutionLogo}
             selectedChildId={currentChildId}
@@ -196,7 +210,13 @@ const PortalLayoutFrame: React.FC<PortalLayoutProps> = ({
                 </h1>
               </div>
             )}
-            {children}
+            {isPortalRouteAllowed ? (
+              children
+            ) : (
+              <div className="p-6 text-sm text-[#64748B]" role="status">
+                This module is not available for your institution type. Redirecting...
+              </div>
+            )}
           </div>
         </main>
       </div>
