@@ -4,6 +4,7 @@ import { test } from "node:test";
 
 const institutionId = "11111111-1111-4111-8111-111111111111";
 const userIds = ["22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"];
+const mismatchedEmailUserId = "55555555-5555-4555-8555-555555555555";
 const announcementId = "44444444-4444-4444-8444-444444444444";
 
 test("delivery is institution scoped, retry only retries failed email, and never duplicates in-app recipients", async () => {
@@ -13,6 +14,7 @@ test("delivery is institution scoped, retry only retries failed email, and never
   let recipientCreates = 0;
   let notificationUpserts = 0;
   let sendCount = 0;
+  const sentEmails: string[] = [];
 
   const platformDb = {
     platformNotification: {
@@ -22,7 +24,14 @@ test("delivery is institution scoped, retry only retries failed email, and never
       findMany: async () => [{ id: institutionId, name: "Test Institute", code: "TST", status: "ACTIVE", archivedAt: null }],
     },
     institutionMembership: {
-      findMany: async () => userIds.map((userId) => ({ userId })),
+      findMany: async ({ where }: { where: { institutionId: string; roles: { some: { role: { code: { in: string[] } } } } } }) => {
+        assert.equal(where.institutionId, institutionId);
+        assert.deepEqual(where.roles.some.role.code.in, ["INSTITUTION_ADMIN", "ADMIN"]);
+        return [...userIds, mismatchedEmailUserId].map((userId) => ({
+          userId,
+          user: { email: userId === mismatchedEmailUserId ? "different@example.test" : `${userId.slice(0, 4)}@example.test` },
+        }));
+      },
     },
     platformAuditLog: {
       findMany: async ({ where }: { where: { entityId: { in: string[] } } }) => attempts
@@ -38,11 +47,17 @@ test("delivery is institution scoped, retry only retries failed email, and never
 
   const appDb = {
     institution: { findUnique: async () => ({ id: institutionId, name: "Test Institute", code: "TST", isActive: true }) },
-    user: { findMany: async ({ where }: { where: { id: { in: string[] }; institutionId: string; isActive: boolean; status: string } }) => {
+    user: { findMany: async ({ where }: { where: { id: { in: string[] }; institutionId: string; role: { in: string[] }; isActive: boolean; status: string } }) => {
       assert.equal(where.institutionId, institutionId);
+      assert.deepEqual(where.role.in, ["ADMIN", "INSTITUTION_ADMIN"]);
       assert.equal(where.isActive, true);
       assert.equal(where.status, "ACTIVE");
-      return where.id.in.map((id) => ({ id, email: `${id.slice(0, 4)}@example.test`, name: "Member", fullName: "Member Name" }));
+      return where.id.in.map((id) => ({
+        id,
+        email: id === mismatchedEmailUserId ? "changed@example.test" : `${id.slice(0, 4)}@example.test`,
+        name: "Institution Admin",
+        fullName: "Institution Admin",
+      }));
     } },
     platformSetting: { findMany: async () => [] },
     notification: { upsert: async () => { notificationUpserts++; } },
@@ -59,8 +74,9 @@ test("delivery is institution scoped, retry only retries failed email, and never
     if (request === "server-only") return {};
     if (request === "@/lib/super-admin/prisma") return { prisma: platformDb };
     if (request === "@/lib/db") return { __esModule: true, default: appDb };
-    if (request === "@/lib/services/email.service") return { sendAnnouncementNotification: async () => {
+    if (request === "@/lib/services/email.service") return { sendAnnouncementNotification: async (recipients: Array<{ email: string }>) => {
       sendCount++;
+      sentEmails.push(recipients[0]?.email);
       return sendCount === 1 ? { success: false, error: "provider unavailable" } : { success: true, provider: "test", messageId: `mail-${sendCount}` };
     } };
     if (request === "@/lib/student/settings-shared") return {
@@ -87,6 +103,7 @@ test("delivery is institution scoped, retry only retries failed email, and never
     assert.equal(recipientPairs.size, 2);
     assert.equal(recipientCreates, 1);
     assert.equal(notificationUpserts, 1);
+    assert.deepEqual(sentEmails, userIds.map((id) => `${id.slice(0, 4)}@example.test`), "emails go only to matched admin identities");
 
     const retried = await deliverPlatformAnnouncement(announcementId, userIds[0], institutionId);
     assert.equal(retried[0].emailAcceptedCount, 2);

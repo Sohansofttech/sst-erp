@@ -20,7 +20,6 @@ import { PlatformUserUpdateAction } from "@/app/super-admin/(protected)/platform
 import { availablePlanCodeFilter } from "@/lib/subscriptions/plan-availability";
 import { getDeletionDependencyDiagnostic, getDeletionDependencyFailure } from "@/lib/super-admin/deletion-dependencies";
 import { loadDeletionInstitutions } from "@/lib/super-admin/deletion-institutions";
-import { SupportNotificationBell } from "@/components/super-admin/support-notification-bell";
 import { AnnouncementForm } from "@/components/super-admin/announcement-form";
 import { AnnouncementHistoryActions, type AnnouncementDeliveryDetail } from "@/components/super-admin/announcement-history-actions";
 import { SafeDeletionPanel, type SafeDeletionHistoryRecord, type SafeDeletionInstitution } from "@/components/super-admin/safe-deletion-panel";
@@ -34,6 +33,20 @@ const onboardingOrder = ["DETAILS", "PLAN", "DOMAIN", "ADMIN", "REVIEW", "COMPLE
 function adjacentStages(stage: string) {
   const index = onboardingOrder.indexOf(stage as (typeof onboardingOrder)[number]);
   return [onboardingOrder[index - 1], onboardingOrder[index + 1]].filter((value): value is (typeof onboardingOrder)[number] => Boolean(value));
+}
+
+function tableHeaderLabel(section: string, header: string) {
+  if (section !== "notifications") return header;
+  const labels: Record<string, string> = {
+    Title: "Announcement",
+    "Target audience": "Target Audience",
+    "Target institutions": "Target Institutions",
+    "Total recipients": "Total Recipients",
+    "In-app notifications": "In-App Notifications",
+    "Emails accepted": "Emails Accepted",
+    "Failed emails": "Failed Emails",
+  };
+  return labels[header] ?? header;
 }
 
 export function generateStaticParams() {
@@ -357,10 +370,9 @@ export default async function SuperAdminModulePage({ params, searchParams }: { p
         <SafeDeletionPanel institutions={error ? [] : safeDeletionRecords} history={deletionHistory} />
       </div>
     ) : null}
-    {section === "notifications" && <section className="sa-card sa-module-panel"><h3>Support ticket notifications</h3><p className="sa-muted-copy">Unread notifications open the related support ticket and are marked read for your Super Admin account.</p><SupportNotificationBell defaultOpen /></section>}
     {section === "support-access" && <form className="sa-card sa-form-card sa-form-grid" action={requestSupportAccess}><h3 className="sa-form-title">Request controlled support access</h3><label>Institution<select name="institutionId" required defaultValue=""><option value="" disabled>Select institution</option>{institutions.map((i) => <option value={i.id} key={i.id}>{i.name}</option>)}</select></label><label>Related ticket ID (optional)<input name="ticketId" /></label><label>Permission scope<select name="permission" defaultValue="READ_SUPPORT_CONTEXT"><option value="READ_SUPPORT_CONTEXT">Read only (READ_SUPPORT_CONTEXT)</option><option value="WRITE_SUPPORT_CONTEXT">Write only (WRITE_SUPPORT_CONTEXT)</option><option value="BOTH">Read and Write (both)</option></select></label><label>Duration (minutes, 1-480)<input name="requestedDurationMinutes" type="number" min={1} max={480} defaultValue={60} required /></label><label className="sa-form-wide">Purpose (minimum 20 characters)<textarea name="reason" required minLength={20} maxLength={2000} rows={3} /></label><p className="sa-form-help">A different Super Admin must approve; the access window (start and expiry) begins only at approval and is recorded. READ does not grant WRITE and WRITE does not grant READ &mdash; select both only if the task needs both. No impersonation feature is provided.</p><button className="sa-button sa-button-secondary">Submit access request</button></form>}
     {section !== "deletion" && <section className={`sa-card sa-module-panel${isPlatformUserSection ? " sa-platform-users-records" : ""}`}><h3>{section === "notifications" ? "Announcement history" : `${moduleItem.label} records`}</h3>
-      {error ? <p className="sa-form-message sa-form-error" role="alert">Data could not be loaded. Confirm the database connection and approved migrations are available.</p> : rows.length === 0 ? <div className="sa-empty-state"><strong>{section === "users" || section === "platform-users" ? "Primary Super Admin not found" : "Nothing here yet"}</strong><span>{emptyMessage}</span></div> : <div className="sa-table-wrap"><table className={`sa-table${isPlatformUserSection ? " sa-platform-users-table" : ""}`}><thead><tr>{headers.map((header) => <th key={header}>{header}</th>)}{["modules", "billing", "support", "support-access", "subscription-plans", "domains", "onboarding", "deletion", "users", "platform-users", "notifications"].includes(section) && <th>Action</th>}</tr></thead><tbody>{rows.map((row, index) => <tr key={index}>{headers.map((header) => {
+      {error ? <p className="sa-form-message sa-form-error" role="alert">Data could not be loaded. Confirm the database connection and approved migrations are available.</p> : rows.length === 0 ? <div className="sa-empty-state"><strong>{section === "users" || section === "platform-users" ? "Primary Super Admin not found" : "Nothing here yet"}</strong><span>{emptyMessage}</span></div> : <div className="sa-table-wrap"><table className={`sa-table${isPlatformUserSection ? " sa-platform-users-table" : ""}${section === "notifications" ? " sa-announcement-history-table" : ""}`}><thead><tr>{headers.map((header) => <th key={header}>{tableHeaderLabel(section, header)}</th>)}{["modules", "billing", "support", "support-access", "subscription-plans", "domains", "onboarding", "deletion", "users", "platform-users", "notifications"].includes(section) && <th>{section === "notifications" ? "Actions" : "Action"}</th>}</tr></thead><tbody>{rows.map((row, index) => <tr key={index}>{headers.map((header) => {
         const val = row[header];
         const displayVal = val !== undefined && val !== null ? String(val) : "—";
         const isLong = displayVal.length > 28;

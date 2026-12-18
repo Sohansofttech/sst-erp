@@ -435,21 +435,29 @@ export async function resolveSessionDivisionContext(
   // Check if teacher / staff: permitted to access explicitly assigned divisions
   if (roleUpper === "TEACHER" || roleUpper === "STAFF" || roleUpper === "FACULTY") {
     const teacherId = (session as any).teacherId;
+    const matchingStaff = await db.staff.findMany({
+      where: {
+        institutionId: session.institutionId,
+        OR: [
+          { userId: session.userId },
+          ...(teacherId ? [{ id: teacherId }] : []),
+        ],
+      },
+      select: { id: true },
+    });
+    const matchingStaffIds = matchingStaff.map((s) => s.id);
     const [assignments, memberships] = await Promise.all([
-      db.staffDivisionAssignment.findMany({
-        where: {
-          institutionId: session.institutionId,
-          staff: {
-            OR: [
-              { userId: session.userId },
-              ...(teacherId ? [{ id: teacherId }] : []),
-            ],
-          },
-          status: "ACTIVE",
-        },
-        include: { division: { select: { id: true, type: true } } },
-        orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
-      }),
+      matchingStaffIds.length > 0
+        ? db.staffDivisionAssignment.findMany({
+            where: {
+              institutionId: session.institutionId,
+              staffId: { in: matchingStaffIds },
+              status: "ACTIVE",
+            },
+            include: { division: { select: { id: true, type: true } } },
+            orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }],
+          })
+        : Promise.resolve([]),
       db.divisionMembership.findMany({
         where: {
           userId: session.userId,

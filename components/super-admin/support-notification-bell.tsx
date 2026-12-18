@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Bell } from "lucide-react";
+import { Bell, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { supportPriorityClass, supportPriorityLabel } from "@/lib/support-priority";
 
@@ -112,7 +112,7 @@ export function SupportNotificationBell({ defaultOpen = false }: { defaultOpen?:
         <section className="sa-notification-panel" role="dialog" aria-label="Support notifications" aria-busy={loading}>
           <div className="sa-notification-panel-header">
             <div><strong>Support notifications</strong><span>{unreadCount === null ? "Unread count unavailable" : `${unreadCount} unread`}</span></div>
-            <button type="button" className="sa-notification-close" onClick={() => setOpen(false)} aria-label="Close notifications">X</button>
+            <button type="button" className="sa-notification-close" onClick={() => setOpen(false)} aria-label="Close notifications"><X size={16} aria-hidden="true" /></button>
           </div>
           {error && <p className="sa-notification-error" role="alert">{error}</p>}
           {loading && notifications.length === 0 ? (

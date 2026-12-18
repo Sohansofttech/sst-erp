@@ -205,7 +205,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    await markNotificationAsRead(notificationRecipientId, session.userId);
+    await markNotificationAsRead(notificationRecipientId, session.userId, session.institutionId);
 
     return NextResponse.json({
       success: true,

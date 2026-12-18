@@ -1,16 +1,9 @@
 import { NextRequest } from "next/server";
 import net from "net";
 
-/**
- * Safely extracts the client IP address without blindly trusting spoofed X-Forwarded-For headers.
- *
- * Precedence:
- * 1. Platform-trusted headers from verified edge network proxies:
- *    - 'x-vercel-forwarded-for' (Vercel Edge Network)
- *    - 'cf-connecting-ip' (Cloudflare Edge Proxy)
- *    - 'x-real-ip' (Nginx / ALB / Gateway proxy)
- * 2. 'x-forwarded-for': Validated against IPv4/IPv6 format.
- * 3. Safe fallback to '127.0.0.1'.
+/** Resolve the client address only from the explicitly configured edge provider.
+ * Raw X-Forwarded-For is deliberately never trusted: syntactic IP validation
+ * does not prove that the header was written by a trusted proxy.
  */
 export function getClientIp(req: NextRequest | Headers): string {
   const getHeader = (name: string): string | null => {
@@ -23,32 +16,22 @@ export function getClientIp(req: NextRequest | Headers): string {
     return null;
   };
 
-  // 1. Platform edge headers
-  const vercelIp = getHeader("x-vercel-forwarded-for");
-  if (vercelIp && net.isIP(vercelIp.trim())) {
-    return vercelIp.trim();
+  const provider = (process.env.TRUSTED_PROXY_PROVIDER ?? "").trim().toLowerCase();
+  const isVercel = process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
+
+  if (isVercel || provider === "vercel") {
+    const value = getHeader("x-vercel-forwarded-for")?.trim();
+    if (value && net.isIP(value)) return value;
+  } else if (provider === "cloudflare") {
+    const value = getHeader("cf-connecting-ip")?.trim();
+    if (value && net.isIP(value)) return value;
+  } else if (provider === "nginx" || provider === "load-balancer") {
+    // These providers must be configured to overwrite x-real-ip at ingress.
+    const value = getHeader("x-real-ip")?.trim();
+    if (value && net.isIP(value)) return value;
   }
 
-  const cfIp = getHeader("cf-connecting-ip");
-  if (cfIp && net.isIP(cfIp.trim())) {
-    return cfIp.trim();
-  }
-
-  const realIp = getHeader("x-real-ip");
-  if (realIp && net.isIP(realIp.trim())) {
-    return realIp.trim();
-  }
-
-  // 2. Inspect X-Forwarded-For
-  const forwarded = getHeader("x-forwarded-for");
-  if (forwarded) {
-    const parts = forwarded.split(",").map((p) => p.trim()).filter(Boolean);
-    for (const part of parts) {
-      if (net.isIP(part)) {
-        return part;
-      }
-    }
-  }
-
-  return "127.0.0.1";
+  // Keep local development useful, but don't turn an unverified production
+  // request into loopback (which downstream controls could treat as trusted).
+  return process.env.NODE_ENV === "production" ? "unknown" : "127.0.0.1";
 }

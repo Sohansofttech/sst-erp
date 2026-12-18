@@ -86,17 +86,33 @@ async function resolveTeacherSectionIds(
   teacherId: string | null,
   userId: string
 ): Promise<string[]> {
-  const sectionRows = await db.section.findMany({
-    where: {
-      institutionId,
-      OR: [
-        { classTeacher: { userId } },
-        ...(teacherId ? [{ timetableSlots: { some: { teacherId } } }] : []),
-      ],
-    },
-    select: { id: true },
-  });
-  return sectionRows.map((s) => s.id);
+  const [staffRows, slotRows] = await Promise.all([
+    db.staff.findMany({
+      where: { institutionId, userId },
+      select: { id: true },
+    }),
+    teacherId
+      ? db.timetableSlot.findMany({
+          where: { institutionId, teacherId, sectionId: { not: null } },
+          select: { sectionId: true },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const staffIds = staffRows.map((s) => s.id);
+  const classTeacherSections = staffIds.length
+    ? await db.section.findMany({
+        where: { institutionId, classTeacherStaffId: { in: staffIds } },
+        select: { id: true },
+      })
+    : [];
+
+  return Array.from(
+    new Set([
+      ...classTeacherSections.map((s) => s.id),
+      ...slotRows.map((s) => s.sectionId).filter((id): id is string => Boolean(id)),
+    ])
+  );
 }
 
 export async function GET(req: NextRequest) {

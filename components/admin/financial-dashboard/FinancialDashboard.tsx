@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import dynamic from "next/dynamic";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
@@ -14,43 +15,38 @@ import {
   DollarSign,
   Receipt,
   FileText,
-  Download,
   RefreshCw,
-  Filter,
   ChevronLeft,
   ChevronRight,
 } from "lucide-react";
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  PieChart,
-  Pie,
-  Cell,
-  LineChart,
-  Line,
-} from "recharts";
-
-const COLORS = {
-  "1st PUC": "#16466C",
-  "2nd PUC": "#F5A000",
-  Combined: "#10B981",
-  expenses: "#EF4444",
-  collected: "#16A34A",
-  outstanding: "#F59E0B",
-  overdue: "#EF4444",
-};
-
 interface FinancialDashboardProps {
   institutionId: string;
 }
 
 type DirectoryStatusFilter = "ALL" | "PAID" | "OUTSTANDING" | "OPENING_BALANCE";
-const PIE_PALETTE = ["#16466C", "#F5A000", "#10B981", "#EF4444", "#8B5CF6", "#EC4899", "#06B6D4", "#84CC16"];
+
+function FinancialDashboardChartFallback() {
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6" aria-label="Loading financial charts" aria-busy="true">
+      {[0, 1].map((item) => (
+        <Card key={item}>
+          <CardContent className="pt-6">
+            <div className="h-[300px] animate-pulse rounded-md bg-slate-100" />
+          </CardContent>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+const FeeCharts = dynamic(
+  () => import("./FinancialDashboardCharts").then((module) => module.FeeCharts),
+  { ssr: false, loading: FinancialDashboardChartFallback },
+);
+const ExpenseCharts = dynamic(
+  () => import("./FinancialDashboardCharts").then((module) => module.ExpenseCharts),
+  { ssr: false, loading: FinancialDashboardChartFallback },
+);
 
 export default function FinancialDashboard({ institutionId }: FinancialDashboardProps) {
   const [data, setData] = useState<any>(null);
@@ -318,76 +314,13 @@ export default function FinancialDashboard({ institutionId }: FinancialDashboard
         </button>
       </div>
 
-      {/* Charts Row */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Fee Breakdown Bar Chart */}
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <BarChart className="w-4 h-4 text-slate-600" />
-              Fee Demand vs Collection by PUC
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <ResponsiveContainer width="100%" height={300}>
-              <BarChart
-                data={[
-                  { name: "1st PUC", demand: puc1.totalFeeDemand, collected: puc1.totalCollected, outstanding: puc1.totalOutstanding },
-                  { name: "2nd PUC", demand: puc2.totalFeeDemand, collected: puc2.totalCollected, outstanding: puc2.totalOutstanding },
-                  { name: "Combined", demand: combined.totalFeeDemand, collected: combined.totalCollected, outstanding: combined.totalOutstanding },
-                ]}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                <XAxis dataKey="name" stroke="#64748B" fontSize={12} />
-                <YAxis stroke="#64748B" fontSize={12} tickFormatter={formatCurrency} />
-                <Tooltip
-                  formatter={(value: any) => value !== undefined ? formatCurrency(value) : ""}
-                  labelFormatter={(label: any) => label}
-                />
-                <Bar dataKey="demand" name="Fee Demand" fill={COLORS["1st PUC"]} radius={[4, 4, 0, 0]} />
-                <Bar dataKey="collected" name="Collected" fill={COLORS.collected} radius={[4, 4, 0, 0]} />
-                <Bar dataKey="outstanding" name="Outstanding" fill={COLORS.outstanding} radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </CardContent>
-        </Card>
-
-        {/* Collection Rate Pie Chart */}
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <PieChart className="w-4 h-4 text-slate-600" />
-              Collection Status - {activePuc}
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            <ResponsiveContainer width="100%" height={300}>
-              <PieChart>
-                <Pie
-                  data={[
-                    { name: "Collected", value: activeSummary.totalCollected, fill: COLORS.collected },
-                    { name: "Outstanding (Current)", value: Math.max(0, activeSummary.totalOutstanding - activeSummary.totalOverdue), fill: COLORS.outstanding },
-                    { name: "Overdue", value: activeSummary.totalOverdue, fill: COLORS.overdue },
-                  ]}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={60}
-                  outerRadius={100}
-                  paddingAngle={2}
-                  dataKey="value"
-                  label={({ name, percent }: any) => `${name || ""} ${(percent * 100).toFixed(1)}%`}
-                  labelLine={false}
-                >
-                  <Cell fill={COLORS.collected} />
-                  <Cell fill={COLORS.outstanding} />
-                  <Cell fill={COLORS.overdue} />
-                </Pie>
-                <Tooltip formatter={(value: any) => value !== undefined ? formatCurrency(value) : ""} />
-              </PieChart>
-            </ResponsiveContainer>
-          </CardContent>
-        </Card>
-      </div>
+      <FeeCharts
+        puc1={puc1}
+        puc2={puc2}
+        combined={combined}
+        activeSummary={activeSummary}
+        activePuc={activePuc}
+      />
 
       {/* Expenses Section */}
       <Card>
@@ -418,55 +351,7 @@ export default function FinancialDashboard({ institutionId }: FinancialDashboard
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* Expense by Category */}
-                <ResponsiveContainer width="100%" height={300}>
-                  <PieChart>
-                    <Pie
-                      data={expenses.byCategory.slice(0, 8).map((c: { category: string; amount: number }, i: number) => ({
-                        name: c.category,
-                        value: c.amount,
-                        fill: [`#16466C`, `#F5A000`, `#10B981`, `#EF4444`, `#8B5CF6`, `#EC4899`, `#06B6D4`, `#84CC16`][i],
-                      }))}
-                      cx="50%"
-                      cy="50%"
-                      innerRadius={50}
-                      outerRadius={100}
-                      paddingAngle={2}
-                      dataKey="value"
-                      label={({ name, percent }: any) => percent > 0.05 ? `${name || ""} ${(percent * 100).toFixed(1)}%` : ""}
-                    >
-                      {expenses.byCategory.slice(0, 8).map((_: unknown, i: number) => (
-                        <Cell key={i} fill={PIE_PALETTE[i % PIE_PALETTE.length]} />
-                      ))}
-                    </Pie>
-                <Tooltip formatter={(value: any) => value !== undefined ? formatCurrency(value) : ""} />
-                  </PieChart>
-                </ResponsiveContainer>
-
-                {/* Monthly Expense Trend */}
-                <ResponsiveContainer width="100%" height={300}>
-                  <LineChart
-                    data={expenses.monthly.slice(-12).map((m: { month: string; amount: number }) => ({
-                      month: m.month,
-                      amount: m.amount,
-                    }))}
-                  >
-                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                <XAxis dataKey="month" stroke="#64748B" fontSize={11} />
-                <YAxis stroke="#64748B" fontSize={11} tickFormatter={formatCurrency} />
-                <Tooltip formatter={(value: any) => value !== undefined ? formatCurrency(value) : ""} />
-                <Line
-                  type="monotone"
-                  dataKey="amount"
-                  stroke={COLORS.expenses}
-                  strokeWidth={2}
-                  dot={{ fill: COLORS.expenses, strokeWidth: 2 }}
-                  activeDot={{ r: 6 }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
+          <ExpenseCharts expenses={expenses} />
         </CardContent>
       </Card>
 

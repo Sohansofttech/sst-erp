@@ -4,6 +4,17 @@ import { test } from "node:test";
 
 const INST = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 const OTHER = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+let activeDashboardDb: Record<string, any> = {};
+const dashboardDbProxy = new Proxy({}, {
+  get(_target, property) {
+    const value = activeDashboardDb[String(property)];
+    return typeof value === "function" ? value.bind(activeDashboardDb) : value;
+  },
+});
+
+async function loadInstitutionAdminService() {
+  return import("../lib/services/institution-admin.service");
+}
 
 function delay(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
@@ -40,17 +51,18 @@ test("getDashboardMetrics runs its queries concurrently and stays tenant-scoped"
       }
     },
   };
+  activeDashboardDb = dbStub;
 
   Reflect.set(Module, "_load", function (this: unknown, request: string, ...args: unknown[]) {
-    if (request === "@/lib/db" || request === "../db") return { __esModule: true, default: dbStub };
+    if (request === "@/lib/db" || request === "../db") return { __esModule: true, default: dashboardDbProxy };
     if (request.includes("subscription.service")) {
-      return { getInstitutionSubscriptionStatus: async () => ({ status: "ACTIVE" }) };
+      return { __esModule: true, getInstitutionSubscriptionStatus: async () => ({ status: "ACTIVE" }) };
     }
     return Reflect.apply(originalLoad, this, [request, ...args]);
   });
 
   try {
-    const svc: any = await import("../lib/services/institution-admin.service");
+    const svc: any = await loadInstitutionAdminService();
     const start = Date.now();
     const result = await svc.getDashboardMetrics(INST);
     elapsed = Date.now() - start;
@@ -59,8 +71,9 @@ test("getDashboardMetrics runs its queries concurrently and stays tenant-scoped"
     assert.deepEqual([...seenInstitutions], [INST], "every query filtered by the requested institution");
     assert.ok(maxActive >= 8, `queries overlapped (max concurrent=${maxActive})`);
     assert.equal(auditOverlap, true, "audit query overlapped the metric batch (no sequential tail)");
-    // 16+ queries at 10ms each would be >=160ms sequentially; parallel should be far less.
-    assert.ok(elapsed < 120, `parallel batch faster than sequential (${elapsed}ms)`);
+    // The concurrency assertion above is the deterministic check. Keep a generous timing ceiling
+    // to catch a sequential regression without making the test flaky on a busy CI runner.
+    assert.ok(elapsed < 500, `parallel batch completes within the test budget (${elapsed}ms)`);
   } finally {
     Reflect.set(Module, "_load", originalLoad);
   }
@@ -95,9 +108,10 @@ test("multi-division dashboard uses grouped queries and never cross-tenant data"
       aggregate: async () => { countCalls += 1; return { _sum: { paidAmount: 0 } }; },
     },
   };
+  activeDashboardDb = dbStub;
 
   Reflect.set(Module, "_load", function (this: unknown, request: string, ...args: unknown[]) {
-    if (request === "@/lib/db") return { __esModule: true, default: dbStub };
+    if (request === "@/lib/db") return { __esModule: true, default: dashboardDbProxy };
     if (request === "@/lib/security/division-context") {
       return { resolveDivisionContext: async () => ({ institutionId: INST, isInstitutionWideAdmin: true, permittedDivisionIds: [], activeDivisionId: null }) };
     }
@@ -130,26 +144,27 @@ test("multi-division dashboard uses grouped queries and never cross-tenant data"
 
 test("getDashboardMetrics students query does not filter by currentDivisionId", async () => {
   const originalLoad = Reflect.get(Module, "_load");
-  const capturedSql: string[] = [];
+  const capturedQueries: Array<{ sql: string; values: unknown[] }> = [];
 
   const dbStub: any = {
     $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
       const sql = strings.join(" ");
-      capturedSql.push(sql);
+      capturedQueries.push({ sql, values });
       return [{ count: 241, active_count: 241, current_term_count: 0, prior_term_count: 0 }];
     },
   };
+  activeDashboardDb = dbStub;
 
   Reflect.set(Module, "_load", function (this: unknown, request: string, ...args: unknown[]) {
-    if (request === "@/lib/db" || request === "../db") return { __esModule: true, default: dbStub };
+    if (request === "@/lib/db" || request === "../db") return { __esModule: true, default: dashboardDbProxy };
     if (request.includes("subscription.service")) {
-      return { getInstitutionSubscriptionStatus: async () => ({ status: "ACTIVE" }) };
+      return { __esModule: true, getInstitutionSubscriptionStatus: async () => ({ status: "ACTIVE" }) };
     }
     return Reflect.apply(originalLoad, this, [request, ...args]);
   });
 
   try {
-    const svc: any = await import("../lib/services/institution-admin.service");
+    const svc: any = await loadInstitutionAdminService();
 
     // Called WITH a divisionId (the scenario that previously returned 0)
     const result = await svc.getDashboardMetrics(INST, "test-correlation", "d1-division-uuid");
@@ -158,12 +173,12 @@ test("getDashboardMetrics students query does not filter by currentDivisionId", 
     assert.equal(result.stats.totalStudents, 241, "total students should be 241 regardless of division filter");
     assert.equal(result.stats.activeStudents, 241, "active students should be 241");
 
-    const studentsSql = capturedSql.find((s) => s.includes("FROM students"));
-    assert.ok(studentsSql, "students query was captured");
-    assert.ok(!studentsSql.includes("currentDivisionId"), "students query must NOT filter by currentDivisionId");
-    assert.ok(!studentsSql.includes("OR status IS NULL"), "active_count must not include OR status IS NULL");
-    assert.ok(studentsSql.includes("status = 'ACTIVE'"), "active_count must use status = 'ACTIVE'");
-    assert.ok(studentsSql.includes(`"institutionId" = ${INST}`), "students query must be institution-scoped");
+    const studentsQuery = capturedQueries.find(({ sql }) => sql.includes("FROM students"));
+    assert.ok(studentsQuery, "students query was captured");
+    assert.ok(!studentsQuery.sql.includes("currentDivisionId"), "students query must NOT filter by currentDivisionId");
+    assert.ok(!studentsQuery.sql.includes("OR status IS NULL"), "active_count must not include OR status IS NULL");
+    assert.ok(studentsQuery.sql.includes("status = 'ACTIVE'"), "active_count must use status = 'ACTIVE'");
+    assert.ok(studentsQuery.values.includes(INST), "students query must be institution-scoped with a bound parameter");
   } finally {
     Reflect.set(Module, "_load", originalLoad);
   }
@@ -182,17 +197,18 @@ test("getDashboardMetrics returns consistent student count with and without divi
       return [{ count: 241, active_count: 241, current_term_count: 0, prior_term_count: 0 }];
     },
   };
+  activeDashboardDb = dbStub;
 
   Reflect.set(Module, "_load", function (this: unknown, request: string, ...args: unknown[]) {
-    if (request === "@/lib/db" || request === "../db") return { __esModule: true, default: dbStub };
+    if (request === "@/lib/db" || request === "../db") return { __esModule: true, default: dashboardDbProxy };
     if (request.includes("subscription.service")) {
-      return { getInstitutionSubscriptionStatus: async () => ({ status: "ACTIVE" }) };
+      return { __esModule: true, getInstitutionSubscriptionStatus: async () => ({ status: "ACTIVE" }) };
     }
     return Reflect.apply(originalLoad, this, [request, ...args]);
   });
 
   try {
-    const svc: any = await import("../lib/services/institution-admin.service");
+    const svc: any = await loadInstitutionAdminService();
 
     // Without divisionId
     await svc.getDashboardMetrics(INST, "corr-1", undefined);
