@@ -40,7 +40,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
     initialNotifications ?? []
   );
   const [unreadOverride, setUnreadOverride] = useState<number | undefined>(initialUnreadCount);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(!hasInitialData);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -50,8 +50,6 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      setLoading(true);
-      setFetchError(null);
       const res = await fetch("/api/shared/notifications", {
         credentials: "include",
         signal: controller.signal,
@@ -73,8 +71,9 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
   };
 
   useEffect(() => {
+    let initialLoadTimer: number | undefined;
     if (!hasInitialData) {
-      fetchNotifications();
+      initialLoadTimer = window.setTimeout(() => { void fetchNotifications(); }, 0);
     }
 
     const handleClickOutside = (e: MouseEvent) => {
@@ -85,14 +84,19 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
     const handleRefresh = () => {
       fetchNotifications();
     };
+    const refreshInterval = window.setInterval(handleRefresh, 30_000);
     document.addEventListener("mousedown", handleClickOutside);
     window.addEventListener("notificationsUpdated", handleRefresh);
     window.addEventListener("activeChildChanged", handleRefresh);
+    window.addEventListener("focus", handleRefresh);
     return () => {
       abortRef.current?.abort();
+      if (initialLoadTimer !== undefined) window.clearTimeout(initialLoadTimer);
+      window.clearInterval(refreshInterval);
       document.removeEventListener("mousedown", handleClickOutside);
       window.removeEventListener("notificationsUpdated", handleRefresh);
       window.removeEventListener("activeChildChanged", handleRefresh);
+      window.removeEventListener("focus", handleRefresh);
     };
   }, [hasInitialData]);
 
@@ -100,6 +104,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
     const nextState = !isOpen;
     setIsOpen(nextState);
     if (nextState) {
+      setLoading(true);
       fetchNotifications();
     }
   };

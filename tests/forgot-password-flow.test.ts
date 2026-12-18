@@ -238,11 +238,15 @@ test("Forgot/Reset Password flow: URL, token consumption, base URL safety, reset
     const ipVercel = new NextRequest("http://localhost:3001/api/auth/forgot-password", {
       headers: { "x-vercel-forwarded-for": "157.240.22.35", "x-forwarded-for": "1.2.3.4, 5.6.7.8" },
     });
+    process.env.VERCEL = "1";
     assert.equal(getClientIp(ipVercel), "157.240.22.35", "trusted Vercel header wins");
+    delete process.env.VERCEL;
     const ipCf = new NextRequest("http://localhost:3001/api/auth/forgot-password", {
       headers: { "cf-connecting-ip": "104.16.132.229", "x-forwarded-for": "1.1.1.1" },
     });
+    process.env.TRUSTED_PROXY_PROVIDER = "cloudflare";
     assert.equal(getClientIp(ipCf), "104.16.132.229", "Cloudflare header wins over XFF");
+    delete process.env.TRUSTED_PROXY_PROVIDER;
     const ipMalformed = new NextRequest("http://localhost:3001/api/auth/forgot-password", {
       headers: { "x-forwarded-for": "999.999.999.999, not-an-ip" },
     });
@@ -250,7 +254,7 @@ test("Forgot/Reset Password flow: URL, token consumption, base URL safety, reset
     const ipSingle = new NextRequest("http://localhost:3001/api/auth/forgot-password", {
       headers: { "x-forwarded-for": "192.168.1.50" },
     });
-    assert.equal(getClientIp(ipSingle), "192.168.1.50", "valid single XFF IP extracted");
+    assert.equal(getClientIp(ipSingle), "127.0.0.1", "untrusted XFF is ignored in development");
 
     // ---- Source-level guards ----
     const routeSrc = fs.readFileSync(

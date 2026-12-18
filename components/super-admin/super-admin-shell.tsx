@@ -33,6 +33,7 @@ import {
 } from "@/components/super-admin/navigation-items";
 import { LogoutButton } from "@/components/super-admin/logout-button";
 import { SupportNotificationBell } from "@/components/super-admin/support-notification-bell";
+import { useSuperAdminPopup } from "@/components/super-admin/use-super-admin-popup";
 import {
   buildDashboardHref,
   readPersistedDashboardFilters,
@@ -78,6 +79,8 @@ export function SuperAdminShell({
   const [menuOpen, setMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const profileRef = useSuperAdminPopup<HTMLDivElement>("super-admin-profile", profileOpen, () => setProfileOpen(false));
+  const mobileNavigationRef = useSuperAdminPopup<HTMLElement>("super-admin-mobile-navigation", menuOpen, () => setMenuOpen(false));
 
   const pathname = usePathname();
   const isHydrated = useSyncExternalStore(
@@ -88,8 +91,9 @@ export function SuperAdminShell({
   const router = useRouter();
   const hydratedPathname = isHydrated ? pathname : null;
 
-  const activeItem =
-    superAdminNavigation.find(
+  const activeItem = pathname === "/super-admin/account-settings"
+    ? { label: "Account Settings", href: "/super-admin/account-settings", section: "account-settings" }
+    : superAdminNavigation.find(
       (item) =>
         !("showInSidebar" in item && item.showInSidebar === false) &&
         hydratedPathname !== null && isSuperAdminNavigationItemActive(hydratedPathname, item.href)
@@ -135,6 +139,7 @@ export function SuperAdminShell({
       )}
 
       <aside
+        ref={mobileNavigationRef}
         className={`sa-sidebar ${
           menuOpen ? "sa-sidebar-open" : ""
         }`}
@@ -260,6 +265,7 @@ export function SuperAdminShell({
             <div
               className="sa-profile"
               aria-label="Signed-in Super Admin profile"
+              ref={profileRef}
             >
               <div className="sa-avatar">SA</div>
 
@@ -273,7 +279,8 @@ export function SuperAdminShell({
                 type="button"
                 className="sa-profile-toggle"
                 aria-expanded={profileOpen}
-                aria-label="Open profile menu"
+                aria-haspopup="menu"
+                aria-label={profileOpen ? "Close profile menu" : "Open profile menu"}
                 onClick={() =>
                   setProfileOpen((open) => !open)
                 }
@@ -286,18 +293,21 @@ export function SuperAdminShell({
               </button>
 
               {profileOpen && (
-                <div className="sa-profile-menu">
+                <div className="sa-profile-menu" role="menu" aria-label="Super Admin account menu">
                   <strong>Signed in as</strong>
                   <span>{userEmail}</span>
 
                   <Link
-                    href="/super-admin/settings"
+                    role="menuitem"
+                    href="/super-admin/account-settings"
                     onClick={() => setProfileOpen(false)}
                   >
                     Account settings
                   </Link>
 
-                  <LogoutButton className="sa-logout-button" />
+                  <div onClick={() => setProfileOpen(false)}>
+                    <LogoutButton className="sa-logout-button" />
+                  </div>
                 </div>
               )}
             </div>

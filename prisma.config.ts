@@ -4,9 +4,11 @@ import dotenv from "dotenv";
 import { defineConfig } from "prisma/config";
 import { resolvePrismaDatasourceUrl } from "./lib/db/prisma-migration-url";
 
-// Load environment variables: .env.local first (standard Next.js secrets), then fallback to .env
-dotenv.config({ path: ".env.local" });
-dotenv.config();
+// Local test commands inject only .env.test and must never read development/production env files.
+if (process.env.NODE_ENV !== "test") {
+  dotenv.config({ path: ".env.local" });
+  dotenv.config();
+}
 
 export default defineConfig({
   schema: "prisma/schema.prisma",

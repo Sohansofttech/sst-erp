@@ -1,6 +1,8 @@
 import dotenv from "dotenv";
-dotenv.config({ path: ".env.local" });
-dotenv.config();
+if (process.env.NODE_ENV !== "test") {
+  dotenv.config({ path: ".env.local" });
+  dotenv.config();
+}
 
 import bcrypt from "bcryptjs";
 import crypto from "crypto";

@@ -10,12 +10,15 @@
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
     "seed:demo-teacher": "tsx prisma/demo-seed-teacher.ts",
-    "test": "tsx tests/run-tests.ts",
+    "test": "node scripts/run-isolated-test-suite.cjs",
+    "test:dashboard": "node --conditions=react-server --import tsx --test tests/dashboard-performance.test.ts tests/dashboard-performance-instrumentation.test.ts",
     "test:student-import": "node --conditions=react-server --import tsx scripts/test-bulk-student-import.ts",
     "test:pr101-email-sync": "node --conditions=react-server --import tsx scripts/test-pr101-student-email-sync.ts",
-    "db:check:test": "dotenv -e .env.test -- tsx scripts/check-db-connection.ts",
-    "db:seed:test": "dotenv -e .env.test -- tsx prisma/seed.ts",
-    "test:local": "dotenv -e .env.test -- tsx tests/run-tests.ts"
+    "db:check:test": "node scripts/run-local-test-command.cjs check",
+    "db:seed:test": "node scripts/run-local-test-command.cjs seed",
+    "db:migrate:status:test": "node scripts/run-local-test-command.cjs migrate-status",
+    "db:migrate:deploy:test": "node scripts/run-local-test-command.cjs migrate-deploy",
+    "test:local": "node scripts/run-isolated-test-suite.cjs"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

@@ -60,7 +60,7 @@ function normalizeIdentifierKey(identifier?: string | null, namespace?: string |
 function normalizeIpKey(ip?: string | null, namespace?: string | null): string | null {
   if (!ip) return null;
   const clean = ip.trim();
-  if (!clean) return null;
+  if (!clean || clean.toLowerCase() === "unknown") return null;
   const base = `ip:${clean}`;
   return namespace ? `${namespace}:${base}` : base;
 }

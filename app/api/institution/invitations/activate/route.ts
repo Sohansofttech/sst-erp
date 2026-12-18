@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/super-admin/prisma";
 import { hashInvitationToken } from "@/lib/services/institution-invitation.service";
 import { validatePasswordStrength, hashPassword, checkPwnedPassword } from "@/lib/auth/password-security";
+import { getClientIp } from "@/lib/security/client-ip";
 
 const attempts = new Map<string, { count: number; resetAt: number }>();
 
@@ -18,7 +19,7 @@ function rateLimit(key: string) {
 }
 
 export async function POST(request: NextRequest) {
-  const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const ip = getClientIp(request);
   if (!rateLimit(ip)) {
     return NextResponse.json({ success: false, error: "Too many activation attempts. Try again later." }, { status: 429 });
   }
