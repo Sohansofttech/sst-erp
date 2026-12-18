@@ -5,6 +5,11 @@ import { useRouter } from "next/navigation"
 import { toast } from "sonner"
 import type { TeacherRole } from "@/lib/auth/roles"
 import { TEACHER_ROLE_CONFIGS } from "@/lib/auth/roles"
+import {
+  isSchoolInstitution,
+  normalizeInstitutionType,
+  type InstitutionTypeKey,
+} from "@/lib/institution-type-config"
 
 export type { TeacherRole }
 
@@ -31,6 +36,9 @@ export interface TeacherRoleContextValue {
   slug: string
   institutionName: string
   setInstitutionName: (name: string) => void
+  institutionType: string | null
+  institutionKind: InstitutionTypeKey
+  isSchoolMode: boolean
   user: TeacherRoleContextUser
   signOut: () => Promise<void>
 }
@@ -40,6 +48,7 @@ const TeacherRoleContext = React.createContext<TeacherRoleContextValue | null>(n
 export function TeacherRoleProvider({
   slug,
   institutionName,
+  institutionType = null,
   initialRole = "teacher",
   availableRoles = ["teacher", "class_teacher", "hod"],
   initialAcademicYear,
@@ -54,6 +63,7 @@ export function TeacherRoleProvider({
 }: {
   slug: string
   institutionName: string
+  institutionType?: string | null
   initialRole?: TeacherRole
   availableRoles?: TeacherRole[]
   initialAcademicYear?: string
@@ -133,6 +143,9 @@ export function TeacherRoleProvider({
     }
   }, [slug])
 
+  const institutionKind = normalizeInstitutionType(institutionType)
+  const isSchoolMode = isSchoolInstitution(institutionType)
+
   const value = React.useMemo(
     () => ({
       role,
@@ -146,6 +159,9 @@ export function TeacherRoleProvider({
       slug,
       institutionName: activeInstitutionName,
       setInstitutionName: setActiveInstitutionName,
+      institutionType,
+      institutionKind,
+      isSchoolMode,
       user,
       signOut,
     }),
@@ -158,6 +174,9 @@ export function TeacherRoleProvider({
       academicYears,
       slug,
       activeInstitutionName,
+      institutionType,
+      institutionKind,
+      isSchoolMode,
       user,
       signOut,
     ]

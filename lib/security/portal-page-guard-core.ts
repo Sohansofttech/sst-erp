@@ -1,4 +1,5 @@
 import { ForbiddenError } from "@/lib/auth/errors";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
 import { getRoleLandingRoute, isAdminPortalRole } from "@/lib/security/rbac";
 import type { PortalBrandingSnapshot } from "@/components/layout/PortalBrandingProvider";
 
@@ -195,3 +196,73 @@ export async function verifyPortalPageAccessWithDeps(
     branding,
   };
 }
+
+export interface SchoolPortalPageDeps extends PortalPageGuardDeps {
+  getInstitutionTypeById?: (institutionId: string) => Promise<string | null>;
+}
+
+/**
+ * Server-side page guard for School-only Student & Parent routes.
+ * Redirects non-school users to their portal dashboard before rendering.
+ */
+export async function requireSchoolPortalPageWithDeps(
+  requiredRole: PortalRole,
+  deps: SchoolPortalPageDeps
+): Promise<PortalAuthContext> {
+  const auth = await verifyPortalPageAccessWithDeps(requiredRole, deps);
+  if (!auth) {
+    deps.redirect(getPortalLoginPath(requiredRole));
+  }
+
+  let resolvedType: string | null | undefined = auth.branding?.institutionType;
+  if (!resolvedType && deps.getInstitutionTypeById) {
+    try {
+      resolvedType = await deps.getInstitutionTypeById(auth.institutionId);
+    } catch {
+      resolvedType = null;
+    }
+  }
+
+  if (!isSchoolInstitution(resolvedType)) {
+    deps.redirect(requiredRole === "PARENT" ? "/parent/dashboard" : "/student/dashboard");
+  }
+
+  return auth;
+}
+
+export interface TeacherSchoolPageDeps<TSession extends { institution?: { type?: string | null } | null }> {
+  connection: () => Promise<void>;
+  getTeacherSession: (slug: string) => Promise<TSession | null>;
+  redirect: (url: string) => never;
+}
+
+/**
+ * Server-side page guard for School-only Teacher portal routes (/library, /welfare).
+ * Redirects non-school teachers to /campus/[slug]/teacher before rendering.
+ */
+export async function requireSchoolTeacherPageWithDeps<
+  TSession extends { institution?: { type?: string | null } | null }
+>(slug: string, deps: TeacherSchoolPageDeps<TSession>): Promise<TSession> {
+  await deps.connection();
+
+  let teacherSession: TSession | null = null;
+  try {
+    teacherSession = await deps.getTeacherSession(slug);
+  } catch (error) {
+    if (error instanceof ForbiddenError) {
+      deps.redirect("/login?error=institution_inactive");
+    }
+    throw error;
+  }
+
+  if (!teacherSession) {
+    deps.redirect(`/login?from=${encodeURIComponent(`/campus/${slug}/teacher`)}&error=unauthorized`);
+  }
+
+  if (!isSchoolInstitution(teacherSession.institution?.type)) {
+    deps.redirect(`/campus/${slug}/teacher`);
+  }
+
+  return teacherSession;
+}
+

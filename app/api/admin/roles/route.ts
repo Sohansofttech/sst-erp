@@ -4,13 +4,17 @@ import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import {
   BUILT_IN_ROLE_CODES,
   DEFAULT_ROLE_PERMISSIONS,
+  isRoleAllowedForInstitutionType,
+  isSchoolOnlyPermission,
   PERMISSIONS,
   RESERVED_PRIVILEGED_ROLE_CODES,
 } from "@/lib/security/rbac";
 import {
   ASSIGNABLE_PERMISSION_DEFINITIONS,
+  isCatalogPermissionAllowedForInstitution,
   isPermissionBackendEnforced,
 } from "@/lib/security/permission-catalog";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
 import { recordAuditLog } from "@/lib/services/institution-admin.service";
 import db from "@/lib/db";
 
@@ -22,7 +26,9 @@ function isValidUuid(id: string): boolean {
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, { requiredPermission: PERMISSIONS.ADMIN_ALL });
+    const { institutionId, institutionType } = await resolveAdminContext(req, {
+      requiredPermission: PERMISSIONS.ADMIN_ALL,
+    });
     await requireReadReq(req, institutionId);
 
     if (!isValidUuid(institutionId)) {
@@ -32,6 +38,7 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    const isSchool = isSchoolInstitution(institutionType);
     let roles: any[] = await db.role.findMany({
       where: { institutionId },
       include: {
@@ -41,7 +48,21 @@ export async function GET(req: NextRequest) {
       },
       orderBy: { name: "asc" },
     });
-    const permissions = await db.permission.findMany({ orderBy: { name: "asc" } });
+    const allPermissions = await db.permission.findMany({ orderBy: { name: "asc" } });
+    const permissions = isSchool
+      ? allPermissions
+      : allPermissions.filter((p) => !isSchoolOnlyPermission(p.code));
+
+    if (!isSchool) {
+      roles = roles
+        .filter((r: any) => isRoleAllowedForInstitutionType(r.code, institutionType))
+        .map((r: any) => ({
+          ...r,
+          permissions: Array.isArray(r.permissions)
+            ? r.permissions.filter((rp: any) => !isSchoolOnlyPermission(rp?.permission?.code))
+            : [],
+        }));
+    }
 
     if (roles.length > 0) {
       const counts = await db.userRoleAssignment.groupBy({
@@ -69,11 +90,12 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId: adminUserId } = await resolveAdminContext(req, {
+    const { institutionId, institutionType, userId: adminUserId } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.ADMIN_ALL,
     });
     await requireWriteReq(req, institutionId);
     const body = await req.json();
+    const isSchool = isSchoolInstitution(institutionType);
 
     if (body.action === "INITIALIZE_PERMISSIONS") {
       if (!isValidUuid(institutionId)) {
@@ -87,6 +109,7 @@ export async function POST(req: NextRequest) {
       const missingDefinitions = ASSIGNABLE_PERMISSION_DEFINITIONS.filter(
         (def) =>
           isPermissionBackendEnforced(def.code) &&
+          isCatalogPermissionAllowedForInstitution(def.code, institutionType) &&
           !existingCodes.has(def.code.toLowerCase())
       );
       if (missingDefinitions.length > 0 && typeof (db.permission as any)?.createMany === "function") {
@@ -99,7 +122,10 @@ export async function POST(req: NextRequest) {
           skipDuplicates: true,
         });
       }
-      const permissions = await db.permission.findMany({ orderBy: { name: "asc" } });
+      const allPermissions = await db.permission.findMany({ orderBy: { name: "asc" } });
+      const permissions = isSchool
+        ? allPermissions
+        : allPermissions.filter((p) => !isSchoolOnlyPermission(p.code));
       return NextResponse.json({
         success: true,
         initializedCount: missingDefinitions.length,
@@ -136,7 +162,9 @@ export async function POST(req: NextRequest) {
         },
       });
 
-      const defaultCodes = DEFAULT_ROLE_PERMISSIONS[code] || [];
+      const defaultCodes = (DEFAULT_ROLE_PERMISSIONS[code] || []).filter(
+        (permCode) => isSchool || !isSchoolOnlyPermission(permCode)
+      );
       if (defaultCodes.length > 0) {
         const missingDefs = ASSIGNABLE_PERMISSION_DEFINITIONS.filter((def) =>
           defaultCodes.includes(def.code)
@@ -190,10 +218,11 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId, userId: adminUserId } = await resolveAdminContext(req, {
+    const { institutionId, institutionType, userId: adminUserId } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.ADMIN_ALL,
     });
     await requireWriteReq(req, institutionId);
+    const isSchool = isSchoolInstitution(institutionType);
     const { id, name, description, permissionIds } = await req.json();
 
     if (!id) {
@@ -239,6 +268,15 @@ export async function PUT(req: NextRequest) {
         if (requestedPerms.some((p) => p.code === PERMISSIONS.ADMIN_ALL)) {
           return NextResponse.json(
             { success: false, error: "Forbidden: Tenant-defined roles cannot be granted 'admin:all' permission." },
+            { status: 403 }
+          );
+        }
+        if (!isSchool && requestedPerms.some((p) => isSchoolOnlyPermission(p.code))) {
+          return NextResponse.json(
+            {
+              success: false,
+              error: "Forbidden: School ERP permissions can only be assigned for School / Montessori institutions.",
+            },
             { status: 403 }
           );
         }

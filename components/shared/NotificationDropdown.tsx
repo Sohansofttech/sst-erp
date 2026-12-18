@@ -24,6 +24,7 @@ interface NotificationDropdownProps {
   buttonClassName?: string;
   initialNotifications?: NotificationDropdownItem[];
   initialUnreadCount?: number;
+  showSchoolAlerts?: boolean;
 }
 
 export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
@@ -31,6 +32,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
   buttonClassName = "",
   initialNotifications,
   initialUnreadCount,
+  showSchoolAlerts = true,
 }) => {
   const hasInitialData = initialNotifications !== undefined;
   const [isOpen, setIsOpen] = useState(false);
@@ -265,7 +267,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 mb-1 flex-wrap">
                         {getCategoryBadge(item.category)}
-                        {item.isEmergency && (
+                        {showSchoolAlerts && item.isEmergency && (
                           <Badge variant="error" size="sm">Emergency</Badge>
                         )}
                         <span className="text-[13px] font-semibold text-[#202936] truncate">
@@ -275,7 +277,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                       <p className="text-xs text-[#788391] leading-relaxed break-words">
                         {item.message}
                       </p>
-                      {item.requiresAcknowledgement && (
+                      {showSchoolAlerts && item.requiresAcknowledgement && (
                         <div className="mt-2">
                           {item.acknowledgedAt ? (
                             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">

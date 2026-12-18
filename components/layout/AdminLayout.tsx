@@ -230,11 +230,17 @@ export const AdminLayout: React.FC<{
   // Do not let a client session refresh replace that identity in the portal frame.
   const authenticatedRole = initialAuth?.role ?? userRole;
   const authenticatedPermissions = initialAuth?.permissions ?? userPermissions;
+  const authenticatedInstitutionType = initialAuth?.institutionType;
   const isRouteAuthorized =
     !authenticatedRole ||
     (isAdminPortalRole(authenticatedRole) &&
       (!isDepartmentalRole(authenticatedRole) ||
-        canAccessAdminPage(authenticatedRole, authenticatedPermissions, pathname)));
+        canAccessAdminPage(
+          authenticatedRole,
+          authenticatedPermissions,
+          pathname,
+          authenticatedInstitutionType
+        )));
 
   useEffect(() => {
     pathnameRef.current = pathname;
@@ -296,8 +302,12 @@ export const AdminLayout: React.FC<{
         } else if (!isAdminPortalRole(role)) {
           router.replace("/admin/login");
         } else {
-          if (isDepartmentalRole(role) && !canAccessAdminPage(role, perms, pathnameRef.current)) {
-            router.replace(getRoleLandingRoute(role));
+          const instType = initialAuth?.institutionType ?? json.data.session.institution?.type;
+          if (
+            isDepartmentalRole(role) &&
+            !canAccessAdminPage(role, perms, pathnameRef.current, instType)
+          ) {
+            router.replace(getRoleLandingRoute(role, instType));
           } else {
             setSessionVerified(true);
           }
@@ -338,13 +348,26 @@ export const AdminLayout: React.FC<{
       isLoginPage ||
       !sessionVerified ||
       !isDepartmentalRole(authenticatedRole) ||
-      canAccessAdminPage(authenticatedRole, authenticatedPermissions, pathname)
+      canAccessAdminPage(
+        authenticatedRole,
+        authenticatedPermissions,
+        pathname,
+        authenticatedInstitutionType
+      )
     ) {
       return;
     }
 
-    router.replace(getRoleLandingRoute(authenticatedRole));
-  }, [authenticatedPermissions, authenticatedRole, isLoginPage, pathname, router, sessionVerified]);
+    router.replace(getRoleLandingRoute(authenticatedRole, authenticatedInstitutionType));
+  }, [
+    authenticatedInstitutionType,
+    authenticatedPermissions,
+    authenticatedRole,
+    isLoginPage,
+    pathname,
+    router,
+    sessionVerified,
+  ]);
 
   if (isLoginPage) {
     return (

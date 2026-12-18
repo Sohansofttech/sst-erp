@@ -1,14 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isValidUuid, resolveDivisionContext } from "@/lib/security/division-context";
 import { handleAdminApiError } from "@/lib/security/admin-auth";
-import { PERMISSIONS } from "@/lib/security/rbac";
+import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
+import { ForbiddenError } from "@/lib/auth/session";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
 import {
   getHostelAllocations,
   getTransportAllocations,
   getDashboardMetrics,
   getDailyFeeCollectionSummary,
 } from "@/lib/services/institution-admin.service";
-import { getLibraryCirculationReport } from "@/lib/services/library.service";
+import {
+  getLibraryCirculationReport,
+  getLegacyLibraryCirculationReport,
+} from "@/lib/services/library.service";
 import { getExecutiveAnalytics } from "@/lib/services/executive-analytics.service";
 import {
   getConsolidatedInstitutionReport,
@@ -76,19 +82,43 @@ export async function GET(req: NextRequest) {
           }
         : isLibraryReport
           ? {
-              requiredPermission: PERMISSIONS?.LIBRARY_READ || "library:read",
               allowInstitutionWideDepartmental: true,
             }
-          : isAcademicReport
-            ? {
-                requiredPermission: PERMISSIONS?.REPORTS_ACADEMIC || "reports:academic",
-              }
-            : {
-                requiredPermission: PERMISSIONS.REPORTS_FINANCE,
-              }),
+          : {}),
     });
     await requireReadReq(req, context.institutionId);
     const institutionId = context.institutionId;
+    const isSchool =
+      context.institutionType !== undefined
+        ? isSchoolInstitution(context.institutionType)
+        : await isSchoolInstitutionId(institutionId);
+
+    if (!isSchool && (reportType === "executive" || reportType === "at-risk")) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Executive and at-risk analytics reports are only available for School institutions.",
+        },
+        { status: 403 },
+      );
+    }
+
+    if (isSchool && context.permissions !== undefined && typeof hasPermission === "function") {
+      if (isLibraryReport && !hasPermission(context.permissions, PERMISSIONS?.LIBRARY_READ || "library:read", context.userRole)) {
+        throw new ForbiddenError("Forbidden: Missing library:read permission.");
+      }
+      if (isAcademicReport && !hasPermission(context.permissions, PERMISSIONS?.REPORTS_ACADEMIC || "reports:academic", context.userRole)) {
+        throw new ForbiddenError("Forbidden: Missing reports:academic permission.");
+      }
+      if (!isFinanceReport && !isLibraryReport && !isAcademicReport && !hasPermission(context.permissions, PERMISSIONS.REPORTS_FINANCE, context.userRole)) {
+        throw new ForbiddenError("Forbidden: Missing reports:finance permission.");
+      }
+    } else if (!isSchool && !isFinanceReport && !isLibraryReport && !isAcademicReport && context.permissions !== undefined && typeof hasPermission === "function") {
+      // Pre-School-ERP default/overview reports also allowed non-finance portal reports
+      if (!hasPermission(context.permissions, PERMISSIONS.REPORTS_FINANCE, context.userRole)) {
+        throw new ForbiddenError("Forbidden: Missing reports:finance permission.");
+      }
+    }
     const divisionIdParam = req.nextUrl.searchParams.get("divisionId");
     const academicYearId = req.nextUrl.searchParams.get("academicYearId") || undefined;
     const gradeLevel = req.nextUrl.searchParams.get("gradeLevel") || undefined;
@@ -371,10 +401,12 @@ export async function GET(req: NextRequest) {
       const totalExams = schedules.length;
       const publishedExams = schedules.filter((s) => s.isPublished).length;
       const overallPassRate = totalResults > 0 ? Number(((passedResults / totalResults) * 100).toFixed(1)) : 0;
-      const executiveAnalytics = await getExecutiveAnalytics({
-        institutionId,
-        divisionId: targetDivisionId,
-      }).catch(() => null);
+      const executiveAnalytics = isSchool
+        ? await getExecutiveAnalytics({
+            institutionId,
+            divisionId: targetDivisionId,
+          }).catch(() => null)
+        : undefined;
 
       return NextResponse.json({
         success: true,
@@ -387,7 +419,7 @@ export async function GET(req: NextRequest) {
           passedResults,
           overallPassRate,
           schedules,
-          executiveAnalytics,
+          ...(isSchool ? { executiveAnalytics } : {}),
         },
       });
     }
@@ -408,10 +440,13 @@ export async function GET(req: NextRequest) {
 
     // 5. Library Circulation
     if (reportType === "library") {
-      const libReport = await getLibraryCirculationReport(institutionId, targetDivisionId, {
-        startDate,
-        endDate,
-      });
+      const libReport =
+        !isSchool && typeof getLegacyLibraryCirculationReport === "function"
+          ? await getLegacyLibraryCirculationReport(institutionId, targetDivisionId)
+          : await getLibraryCirculationReport(institutionId, targetDivisionId, {
+              startDate,
+              endDate,
+            });
       return NextResponse.json({
         success: true,
         reportType: "LIBRARY",

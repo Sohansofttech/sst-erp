@@ -10,7 +10,10 @@ import type { DayOfWeek, Prisma } from "@prisma/client";
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { isInternalDatabaseError } from "@/lib/api/response";
-import { PERMISSIONS } from "@/lib/security/rbac";
+import { ForbiddenError } from "@/lib/auth/session";
+import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
 import { parseTimeToMinutes, timeRangesOverlap } from "@/lib/academics/timetable-conflicts";
 import { loadInstitutionCalendarExclusions } from "@/lib/services/attendance-calendar-context";
 
@@ -181,10 +184,14 @@ async function duplicateTimetableDay(
 
 export async function GET(req: NextRequest) {
   try {
-    const { context: { institutionId }, divisionId } = await resolveAuthorizedDivisionFilter(req, {
+    const { context: { institutionId, institutionType }, divisionId } = await resolveAuthorizedDivisionFilter(req, {
       requiredPermission: PERMISSIONS.ACADEMICS_READ,
     });
     await requireReadReq(req, institutionId);
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
     const sectionId = req.nextUrl.searchParams.get("sectionId") || undefined;
     const dayOfWeek = req.nextUrl.searchParams.get("dayOfWeek") || undefined;
     const courseId = req.nextUrl.searchParams.get("courseId") || undefined;
@@ -289,14 +296,16 @@ export async function GET(req: NextRequest) {
         take: limit,
       }),
       db.timetableSlot.count({ where }),
-      loadInstitutionCalendarExclusions(institutionId, academicYearId, divisionId),
+      isSchool
+        ? loadInstitutionCalendarExclusions(institutionId, academicYearId, divisionId)
+        : Promise.resolve(null),
     ]);
 
     return NextResponse.json({
       success: true,
       institutionId,
       data: slots,
-      calendarConfig,
+      ...(calendarConfig ? { calendarConfig } : {}),
       pagination: {
         page,
         limit,
@@ -315,16 +324,22 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId } = await requireActiveSubscription(req, {
-      requiredPermission: PERMISSIONS.ACADEMICS_WRITE,
-    });
+    const { institutionId, userId, permissions, userRole, institutionType } = await requireActiveSubscription(req);
     await requireWriteReq(req, institutionId);
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
+    if (isSchool && !hasPermission(permissions, PERMISSIONS.ACADEMICS_WRITE, userRole)) {
+      throw new ForbiddenError("Forbidden: Missing academics:write permission.");
+    }
     const body = await req.json();
 
     if (body.action === "duplicate-day") {
-      const { divisionId } = await resolveAuthorizedDivisionFilter(req, {
-        requiredPermission: PERMISSIONS.ACADEMICS_WRITE,
-      });
+      const { divisionId } = await resolveAuthorizedDivisionFilter(
+        req,
+        isSchool ? { requiredPermission: PERMISSIONS.ACADEMICS_WRITE } : {}
+      );
       return duplicateTimetableDay(institutionId, divisionId, body);
     }
 
@@ -677,10 +692,15 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const { institutionId, userId } = await requireActiveSubscription(req, {
-      requiredPermission: PERMISSIONS.ACADEMICS_WRITE,
-    });
+    const { institutionId, userId, permissions, userRole, institutionType } = await requireActiveSubscription(req);
     await requireWriteReq(req, institutionId);
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
+    if (isSchool && !hasPermission(permissions, PERMISSIONS.ACADEMICS_WRITE, userRole)) {
+      throw new ForbiddenError("Forbidden: Missing academics:write permission.");
+    }
     const id = req.nextUrl.searchParams.get("id");
 
     if (!id) {

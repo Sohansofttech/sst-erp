@@ -389,7 +389,7 @@ test("GET /api/admin/timetable scopes calendarConfig strictly to authenticated i
     if (request === "@/lib/security/division-context") {
       return {
         resolveAuthorizedDivisionFilter: async () => ({
-          context: { institutionId: activeInst },
+          context: { institutionId: activeInst, institutionType: "SCHOOL" },
           divisionId: null,
         }),
       }

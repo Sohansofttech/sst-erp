@@ -3,6 +3,7 @@
 import React, { useState, useMemo, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { useInstitution } from "@/lib/store";
 import { initialGradingScaleConfig } from "@/lib/defaults/institution-defaults";
 import {
   ResultBatchItem,
@@ -66,6 +67,8 @@ const BATCH_STATUS_CONFIG: Record<
 };
 
 function ResultsManagementContent() {
+  const { institutionKind } = useInstitution();
+  const isSchool = institutionKind === "SCHOOL";
   const searchParams = useSearchParams();
   const initialBatchId = searchParams.get("batchId") || "";
 
@@ -99,7 +102,7 @@ function ResultsManagementContent() {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [isSchool]);
 
   const loadAcademics = React.useCallback(async () => {
     try {
@@ -108,13 +111,15 @@ function ResultsManagementContent() {
         fetch("/api/admin/academics/courses").then((r) => r.json()).catch(() => ({})),
         fetch("/api/admin/academics/classes").then((r) => r.json()).catch(() => ({})),
         fetch("/api/admin/examinations").then((r) => r.json()).catch(() => ({})),
-        fetch("/api/admin/academics/grading-scales").then((r) => r.json()).catch(() => ({})),
+        isSchool
+          ? fetch("/api/admin/academics/grading-scales").then((r) => r.json()).catch(() => ({}))
+          : Promise.resolve({}),
       ]);
       if (ayRes.success) setAcademicYears(ayRes.data || []);
       if (cRes.success) setCourses(cRes.data || []);
       if (clRes.success) setClasses(clRes.data || []);
       if (exRes.success) setExaminations(exRes.data?.examinations || []);
-      if (gsRes.success && gsRes.data) {
+      if (isSchool && gsRes.success && gsRes.data) {
         const loadedGrades = Array.isArray(gsRes.data.grades) ? gsRes.data.grades : [];
         const loadedPolicy = gsRes.data.policy;
         if (loadedGrades.length > 0 || loadedPolicy) {
@@ -145,7 +150,7 @@ function ResultsManagementContent() {
     } catch (err) {
       console.error("Error loading academics for results:", err);
     }
-  }, []);
+  }, [isSchool]);
 
   React.useEffect(() => {
     loadResultsData();
@@ -466,6 +471,12 @@ function ResultsManagementContent() {
       Number(localGradingConfig.iaWeightage) + Number(localGradingConfig.semesterExamWeightage);
     if (totalWeight !== 100) {
       setConfigErrorMessage("IA Weightage + Final Exam Weightage must equal 100%.");
+      return;
+    }
+    if (!isSchool) {
+      setGradingConfig(localGradingConfig);
+      setConfigSuccessMessage("Grading configuration updated.");
+      setActionAlert({ type: "success", message: "Grading configuration updated." });
       return;
     }
     try {

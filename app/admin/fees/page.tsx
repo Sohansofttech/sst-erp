@@ -69,7 +69,12 @@ function FeeViewParamSyncInner({
 
 export default function FeesFinancePage() {
   const router = useRouter();
-  const { students, academicYears } = useInstitution();
+  const { students, academicYears, institutionKind } = useInstitution();
+  const isSchool = institutionKind === "SCHOOL";
+  const visibleFeesTabs = useMemo(
+    () => (isSchool ? FEES_TABS : FEES_TABS.filter((t) => t !== "operations")),
+    [isSchool]
+  );
   const { activeDivisionId } = useDivision();
   const [directoryStudents, setDirectoryStudents] = useState<any[]>([]);
   const availableStudents = directoryStudents.length > 0 ? directoryStudents : students;
@@ -292,7 +297,7 @@ export default function FeesFinancePage() {
         tab === "receipts" ||
         tab === "concessions" ||
         tab === "refunds" ||
-        tab === "operations" ||
+        (tab === "operations" && isSchool) ||
         tab === "team"
       ) {
         setActiveTab(tab);
@@ -543,7 +548,7 @@ export default function FeesFinancePage() {
         </div>
       )}
       {/* Module Navigation Tabs */}
-      <TabParamSync allowedTabs={FEES_TABS} onTabChange={(tab) => setActiveTab(tab as any)} />
+      <TabParamSync allowedTabs={visibleFeesTabs} onTabChange={(tab) => setActiveTab(tab as any)} />
       <Suspense fallback={null}>
         <FeeViewParamSyncInner onTabReset={handleResetToDashboard} onViewChange={setCollectionView} />
       </Suspense>
@@ -554,7 +559,7 @@ export default function FeesFinancePage() {
           { id: "structures", label: `Fee Structures (${structures.length})`, icon: Layers },
           { id: "collection", label: "Fee Collection", icon: DollarSign },
           { id: "receipts", label: "Payments & Receipts", icon: Receipt },
-          { id: "operations", label: "Late Fines & Ops", icon: AlertCircle },
+          ...(isSchool ? [{ id: "operations", label: "Late Fines & Ops", icon: AlertCircle }] : []),
           { id: "concessions", label: "Concessions", icon: FileText },
           { id: "refunds", label: `Refunds (${refunds.length})`, icon: AlertCircle },
           { id: "team", label: "Department Team", icon: ListChecks },
@@ -1015,7 +1020,7 @@ export default function FeesFinancePage() {
         <DepartmentStaffPanel departmentRole="ACCOUNTANT" departmentLabel="Accountant" />
       )}
 
-      {activeTab === "operations" && (
+      {isSchool && activeTab === "operations" && (
         <SchoolFinanceOperationsPanel onRefresh={() => void fetchFeeData(activeDivisionId)} />
       )}
 
@@ -1067,11 +1072,15 @@ export default function FeesFinancePage() {
                       amount: parsedAmount,
                       academicYearId: structureAcademicYearId || undefined,
                       semester: structureSemester ? parseInt(structureSemester, 10) : undefined,
-                      instalments,
-                      includeTransportFee: structureIncludeTransport,
-                      transportFeeAmount: structureIncludeTransport ? Number(structureTransportAmount || 0) : 0,
-                      includeHostelFee: structureIncludeHostel,
-                      hostelFeeAmount: structureIncludeHostel ? Number(structureHostelAmount || 0) : 0,
+                      ...(isSchool
+                        ? {
+                            instalments,
+                            includeTransportFee: structureIncludeTransport,
+                            transportFeeAmount: structureIncludeTransport ? Number(structureTransportAmount || 0) : 0,
+                            includeHostelFee: structureIncludeHostel,
+                            hostelFeeAmount: structureIncludeHostel ? Number(structureHostelAmount || 0) : 0,
+                          }
+                        : {}),
                     }),
                   });
                   const json = await res.json();
@@ -1139,60 +1148,62 @@ export default function FeesFinancePage() {
                     </Button>
                   )}
                 </div>
-                    <div className="md:col-span-5 grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#F1F5F9]">
-                      <div>
-                        <label className="block text-[11px] font-bold text-[#64748B] mb-1">Instalment Plan</label>
-                        <select
-                          value={structureInstalmentPlan}
-                          onChange={(e) => setStructureInstalmentPlan(e.target.value as any)}
-                          className="w-full px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white"
-                        >
-                          <option value="SINGLE">Single Full Invoice</option>
-                          <option value="TWO_TERMS">2 Instalments (50% / 50%)</option>
-                          <option value="THREE_TERMS">3 Instalments (40% / 30% / 30%)</option>
-                        </select>
-                      </div>
-                      <div className="flex items-center gap-2 border border-[#E2E8F0] rounded-lg px-3 py-2">
-                        <input
-                          type="checkbox"
-                          id="struct-transport"
-                          checked={structureIncludeTransport}
-                          onChange={(e) => setStructureIncludeTransport(e.target.checked)}
-                        />
-                        <label htmlFor="struct-transport" className="text-[11px] font-semibold text-[#334155]">
-                          Auto-add Transport (₹)
-                        </label>
-                        {structureIncludeTransport && (
-                          <Input
-                            type="number"
-                            min="0"
-                            value={structureTransportAmount}
-                            onChange={(e) => setStructureTransportAmount(e.target.value)}
-                            className="w-24 text-xs"
+                    {isSchool && (
+                      <div className="md:col-span-5 grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[#F1F5F9]">
+                        <div>
+                          <label className="block text-[11px] font-bold text-[#64748B] mb-1">Instalment Plan</label>
+                          <select
+                            value={structureInstalmentPlan}
+                            onChange={(e) => setStructureInstalmentPlan(e.target.value as any)}
+                            className="w-full px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white"
+                          >
+                            <option value="SINGLE">Single Full Invoice</option>
+                            <option value="TWO_TERMS">2 Instalments (50% / 50%)</option>
+                            <option value="THREE_TERMS">3 Instalments (40% / 30% / 30%)</option>
+                          </select>
+                        </div>
+                        <div className="flex items-center gap-2 border border-[#E2E8F0] rounded-lg px-3 py-2">
+                          <input
+                            type="checkbox"
+                            id="struct-transport"
+                            checked={structureIncludeTransport}
+                            onChange={(e) => setStructureIncludeTransport(e.target.checked)}
                           />
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2 border border-[#E2E8F0] rounded-lg px-3 py-2">
-                        <input
-                          type="checkbox"
-                          id="struct-hostel"
-                          checked={structureIncludeHostel}
-                          onChange={(e) => setStructureIncludeHostel(e.target.checked)}
-                        />
-                        <label htmlFor="struct-hostel" className="text-[11px] font-semibold text-[#334155]">
-                          Auto-add Hostel (₹)
-                        </label>
-                        {structureIncludeHostel && (
-                          <Input
-                            type="number"
-                            min="0"
-                            value={structureHostelAmount}
-                            onChange={(e) => setStructureHostelAmount(e.target.value)}
-                            className="w-24 text-xs"
+                          <label htmlFor="struct-transport" className="text-[11px] font-semibold text-[#334155]">
+                            Auto-add Transport (₹)
+                          </label>
+                          {structureIncludeTransport && (
+                            <Input
+                              type="number"
+                              min="0"
+                              value={structureTransportAmount}
+                              onChange={(e) => setStructureTransportAmount(e.target.value)}
+                              className="w-24 text-xs"
+                            />
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 border border-[#E2E8F0] rounded-lg px-3 py-2">
+                          <input
+                            type="checkbox"
+                            id="struct-hostel"
+                            checked={structureIncludeHostel}
+                            onChange={(e) => setStructureIncludeHostel(e.target.checked)}
                           />
-                        )}
+                          <label htmlFor="struct-hostel" className="text-[11px] font-semibold text-[#334155]">
+                            Auto-add Hostel (₹)
+                          </label>
+                          {structureIncludeHostel && (
+                            <Input
+                              type="number"
+                              min="0"
+                              value={structureHostelAmount}
+                              onChange={(e) => setStructureHostelAmount(e.target.value)}
+                              className="w-24 text-xs"
+                            />
+                          )}
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </form>
                 </CardContent>
           </Card>
@@ -1241,7 +1252,7 @@ export default function FeesFinancePage() {
                           </span>
                         </div>
                       ))}
-                      {Array.isArray(tmpl.instalments) && tmpl.instalments.length > 1 && (
+                      {isSchool && Array.isArray(tmpl.instalments) && tmpl.instalments.length > 1 && (
                         <div className="text-[11px] text-[#123B5A] bg-amber-50 border border-amber-200 rounded px-2 py-1 font-medium">
                           {tmpl.instalments.map((ins: any) => `${ins.label}: ${ins.percentage}%`).join(" • ")}
                         </div>
@@ -1284,11 +1295,15 @@ export default function FeesFinancePage() {
                               dueDate,
                               academicYearId: tmpl.academicYearId || undefined,
                               items: tmpl.items,
-                              instalments: tmpl.instalments,
-                              includeTransportFee: tmpl.includeTransportFee,
-                              transportFeeAmount: tmpl.transportFeeAmount,
-                              includeHostelFee: tmpl.includeHostelFee,
-                              hostelFeeAmount: tmpl.hostelFeeAmount,
+                              ...(isSchool
+                                ? {
+                                    instalments: tmpl.instalments,
+                                    includeTransportFee: tmpl.includeTransportFee,
+                                    transportFeeAmount: tmpl.transportFeeAmount,
+                                    includeHostelFee: tmpl.includeHostelFee,
+                                    hostelFeeAmount: tmpl.hostelFeeAmount,
+                                  }
+                                : {}),
                             }),
                           });
                           const j = await res.json();
@@ -1466,15 +1481,17 @@ export default function FeesFinancePage() {
                         className="w-full sm:w-auto"
                         leftIcon={<Download className="w-4 h-4" />}
                         onClick={() => {
-                          void fetch("/api/admin/fees/operations", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({
-                              action: "LOG_RECEIPT_REPRINT",
-                              receiptNumber: selectedReceipt.receiptNumber,
-                              reason: "Admin PDF download",
-                            }),
-                          }).catch(() => {});
+                          if (isSchool) {
+                            void fetch("/api/admin/fees/operations", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                action: "LOG_RECEIPT_REPRINT",
+                                receiptNumber: selectedReceipt.receiptNumber,
+                                reason: "Admin PDF download",
+                              }),
+                            }).catch(() => {});
+                          }
                           const link = document.createElement("a");
                           link.href = `/api/admin/fees/receipts?download=1&receiptNumber=${encodeURIComponent(
                             selectedReceipt.receiptNumber
@@ -1492,15 +1509,17 @@ export default function FeesFinancePage() {
                         className="w-full sm:w-auto"
                         leftIcon={<Printer className="w-4 h-4" />}
                         onClick={() => {
-                          void fetch("/api/admin/fees/operations", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({
-                              action: "LOG_RECEIPT_REPRINT",
-                              receiptNumber: selectedReceipt.receiptNumber,
-                              reason: "Admin receipt print",
-                            }),
-                          }).catch(() => {});
+                          if (isSchool) {
+                            void fetch("/api/admin/fees/operations", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                action: "LOG_RECEIPT_REPRINT",
+                                receiptNumber: selectedReceipt.receiptNumber,
+                                reason: "Admin receipt print",
+                              }),
+                            }).catch(() => {});
+                          }
                           const frameWin = receiptIframeRef.current?.contentWindow;
                           if (frameWin) {
                             frameWin.focus();

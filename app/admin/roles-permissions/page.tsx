@@ -5,15 +5,18 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
 import { Alert } from "@/components/ui/alert";
+import { useInstitution } from "@/lib/store";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
 import {
   ASSIGNABLE_PERMISSION_DEFINITIONS,
   groupDbPermissionsByCategory,
+  isCatalogPermissionAllowedForInstitution,
   isPermissionBackendEnforced,
   isValidPermissionUuid,
   type DbPermissionRow,
   type GroupedPermissionItem,
 } from "@/lib/security/permission-catalog";
-import { BUILT_IN_ROLE_CODES, PERMISSIONS } from "@/lib/security/rbac";
+import { BUILT_IN_ROLE_CODES, isRoleAllowedForInstitutionType, PERMISSIONS } from "@/lib/security/rbac";
 import {
   ShieldAlert,
   Plus,
@@ -36,6 +39,8 @@ interface RoleViewModel {
 }
 
 export default function RolesPermissionsPage() {
+  const { institutionKind } = useInstitution();
+  const isSchool = isSchoolInstitution(institutionKind);
   const [roles, setRoles] = useState<RoleViewModel[]>([]);
   const [dbPermissions, setDbPermissions] = useState<DbPermissionRow[]>([]);
   const [selectedRoleId, setSelectedRoleId] = useState<string>("");
@@ -66,7 +71,9 @@ export default function RolesPermissionsPage() {
       let rawPermissions: DbPermissionRow[] = json.data.permissions;
       const existingCodes = new Set(rawPermissions.map((p) => String(p.code || "").toLowerCase()));
       const hasMissingCatalogPerms = ASSIGNABLE_PERMISSION_DEFINITIONS.some(
-        (def) => !existingCodes.has(def.code.toLowerCase())
+        (def) =>
+          isCatalogPermissionAllowedForInstitution(def.code, institutionKind) &&
+          !existingCodes.has(def.code.toLowerCase())
       );
       if (hasMissingCatalogPerms) {
         try {
@@ -93,7 +100,9 @@ export default function RolesPermissionsPage() {
       }
       setDbPermissions(rawPermissions);
 
-      const mapped: RoleViewModel[] = json.data.roles.map((r: any) => {
+      const mapped: RoleViewModel[] = json.data.roles
+        .filter((r: any) => isRoleAllowedForInstitutionType(r?.code, institutionKind))
+        .map((r: any) => {
         if (
           !isValidPermissionUuid(r?.id) ||
           !String(r?.name || "").trim() ||
@@ -141,15 +150,15 @@ export default function RolesPermissionsPage() {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [institutionKind]);
 
   useEffect(() => {
     void loadRolesData();
   }, [loadRolesData]);
 
   const permissionCategories = useMemo(
-    () => groupDbPermissionsByCategory(dbPermissions),
-    [dbPermissions]
+    () => groupDbPermissionsByCategory(dbPermissions, { institutionType: institutionKind }),
+    [dbPermissions, institutionKind]
   );
 
   const validCatalogPermissionIds = useMemo(
@@ -167,11 +176,16 @@ export default function RolesPermissionsPage() {
     const knownCodes = new Set([
       ...Object.values(PERMISSIONS),
       ...ASSIGNABLE_PERMISSION_DEFINITIONS.map((definition) => definition.code),
-    ].filter((code) => code !== PERMISSIONS.ADMIN_ALL && isPermissionBackendEnforced(code)));
+    ].filter(
+      (code) =>
+        code !== PERMISSIONS.ADMIN_ALL &&
+        isPermissionBackendEnforced(code) &&
+        isCatalogPermissionAllowedForInstitution(code, institutionKind)
+    ));
     return Array.from(knownCodes)
       .filter((code) => !registeredCodes.has(code.toLowerCase()))
       .sort();
-  }, [dbPermissions]);
+  }, [dbPermissions, institutionKind]);
 
   const unsupportedPermissionCodes = useMemo(
     () =>
@@ -179,9 +193,14 @@ export default function RolesPermissionsPage() {
         ...Object.values(PERMISSIONS),
         ...ASSIGNABLE_PERMISSION_DEFINITIONS.map((definition) => definition.code),
       ]))
-        .filter((code) => code !== PERMISSIONS.ADMIN_ALL && !isPermissionBackendEnforced(code))
+        .filter(
+          (code) =>
+            code !== PERMISSIONS.ADMIN_ALL &&
+            !isPermissionBackendEnforced(code) &&
+            isCatalogPermissionAllowedForInstitution(code, institutionKind)
+        )
         .sort(),
-    []
+    [institutionKind]
   );
 
   const selectedRole = roles.find((r) => r.id === selectedRoleId) || roles[0] || null;

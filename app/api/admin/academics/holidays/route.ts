@@ -6,6 +6,7 @@ import {
   handleAdminApiError,
 } from "@/lib/security/admin-auth";
 import { PERMISSIONS } from "@/lib/security/rbac";
+import { requireSchoolInstitution } from "@/lib/security/school-gate";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { recordAuditLog } from "@/lib/services/institution-admin.service";
 
@@ -22,6 +23,7 @@ export async function GET(req: NextRequest) {
     const { institutionId } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.ACADEMICS_READ,
     });
+    await requireSchoolInstitution(institutionId, "Academic Holidays");
     await requireReadReq(req, institutionId);
 
     const academicYearId = req.nextUrl.searchParams.get("academicYearId") || undefined;
@@ -50,6 +52,7 @@ export async function POST(req: NextRequest) {
     const { institutionId, userId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.ACADEMICS_WRITE,
     });
+    await requireSchoolInstitution(institutionId, "Academic Holidays");
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
@@ -156,6 +159,7 @@ export async function DELETE(req: NextRequest) {
     const { institutionId, userId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.ACADEMICS_WRITE,
     });
+    await requireSchoolInstitution(institutionId, "Academic Holidays");
     await requireWriteReq(req, institutionId);
 
     const id = req.nextUrl.searchParams.get("id");

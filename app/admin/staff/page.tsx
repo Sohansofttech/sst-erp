@@ -4,6 +4,8 @@ import React, { useState, useMemo, useEffect, useCallback, useRef } from "react"
 import Link from "next/link";
 import { useInstitution } from "@/lib/store";
 import { useDebounce } from "@/lib/hooks/use-debounce";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
+import { isRoleAllowedForInstitutionType } from "@/lib/security/rbac";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -63,7 +65,13 @@ export default function StaffPage() {
     updateStaff,
     departments,
     roles,
+    institutionKind,
   } = useInstitution();
+  const isSchool = isSchoolInstitution(institutionKind);
+  const visibleRoles = useMemo(
+    () => roles.filter((r) => isRoleAllowedForInstitutionType(r.code, institutionKind)),
+    [roles, institutionKind]
+  );
 
   useEffect(() => {
     refreshStaff();
@@ -95,14 +103,12 @@ export default function StaffPage() {
   const getStaffPortalBadge = (st: StaffItem) => {
     const roleUpper = ((st as any).role || st.assignedRoleName || "").toUpperCase();
     const isDepartmentalStaff = [
-      "PRINCIPAL",
-      "VICE_PRINCIPAL",
+      ...(isSchool ? ["PRINCIPAL", "VICE_PRINCIPAL"] : []),
       "ADMISSIONS_OFFICER",
       "ACCOUNTANT",
       "HOSTEL_WARDEN",
       "TRANSPORT_OFFICER",
-      "LIBRARIAN",
-      "INVENTORY_STAFF",
+      ...(isSchool ? ["LIBRARIAN", "INVENTORY_STAFF"] : []),
     ].includes(roleUpper);
     const isEligible =
       isDepartmentalStaff ||
@@ -380,14 +386,12 @@ export default function StaffPage() {
 
     const deptName = deptObj ? deptObj.name : "General Department";
     const DEPT_ROLE_OPTIONS: Record<string, string> = {
-      PRINCIPAL: "Principal",
-      VICE_PRINCIPAL: "Vice Principal",
+      ...(isSchool ? { PRINCIPAL: "Principal", VICE_PRINCIPAL: "Vice Principal" } : {}),
       ADMISSIONS_OFFICER: "Admissions Officer",
       ACCOUNTANT: "Accountant",
       HOSTEL_WARDEN: "Hostel Warden",
       TRANSPORT_OFFICER: "Transport Officer",
-      LIBRARIAN: "Librarian",
-      INVENTORY_STAFF: "Inventory Staff",
+      ...(isSchool ? { LIBRARIAN: "Librarian", INVENTORY_STAFF: "Inventory Staff" } : {}),
     };
     const isDirectDeptCode = Boolean(DEPT_ROLE_OPTIONS[formData.assignedRoleId]);
     const roleName = isDirectDeptCode
@@ -403,14 +407,12 @@ export default function StaffPage() {
           "ADMIN",
           "STAFF",
           "HOD",
-          "PRINCIPAL",
-          "VICE_PRINCIPAL",
+          ...(isSchool ? ["PRINCIPAL", "VICE_PRINCIPAL"] : []),
           "ADMISSIONS_OFFICER",
           "ACCOUNTANT",
           "HOSTEL_WARDEN",
           "TRANSPORT_OFFICER",
-          "LIBRARIAN",
-          "INVENTORY_STAFF",
+          ...(isSchool ? ["LIBRARIAN", "INVENTORY_STAFF"] : []),
         ].includes(
           roleObj.code.toUpperCase()
         )
@@ -708,19 +710,19 @@ export default function StaffPage() {
                 className="text-xs font-medium bg-slate-50 border border-slate-200 rounded-md px-3 py-2 text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#F5A000] select-none"
               >
                 <option value="ALL">All Access Roles</option>
-                {roles.map((r) => (
+                {visibleRoles.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.name}
                   </option>
                 ))}
-                <option value="PRINCIPAL">Principal (School Leadership)</option>
-                <option value="VICE_PRINCIPAL">Vice Principal (School Leadership)</option>
+                {isSchool && <option value="PRINCIPAL">Principal (School Leadership)</option>}
+                {isSchool && <option value="VICE_PRINCIPAL">Vice Principal (School Leadership)</option>}
                 <option value="ADMISSIONS_OFFICER">Admissions Officer (Departmental)</option>
                 <option value="ACCOUNTANT">Accountant (Departmental)</option>
                 <option value="HOSTEL_WARDEN">Hostel Warden (Departmental)</option>
                 <option value="TRANSPORT_OFFICER">Transport Officer (Departmental)</option>
-                <option value="LIBRARIAN">Librarian (Departmental)</option>
-                <option value="INVENTORY_STAFF">Inventory Staff (Departmental)</option>
+                {isSchool && <option value="LIBRARIAN">Librarian (Departmental)</option>}
+                {isSchool && <option value="INVENTORY_STAFF">Inventory Staff (Departmental)</option>}
               </select>
 
               {/* Status */}
@@ -1217,19 +1219,19 @@ export default function StaffPage() {
                 onChange={(e) => setFormData({ ...formData, assignedRoleId: e.target.value })}
                 className="w-full h-10 px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-[#F5A000]"
               >
-                {roles.map((r) => (
+                {visibleRoles.map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.name}
                   </option>
                 ))}
-                <option value="PRINCIPAL">Principal (School Leadership)</option>
-                <option value="VICE_PRINCIPAL">Vice Principal (School Leadership)</option>
+                {isSchool && <option value="PRINCIPAL">Principal (School Leadership)</option>}
+                {isSchool && <option value="VICE_PRINCIPAL">Vice Principal (School Leadership)</option>}
                 <option value="ADMISSIONS_OFFICER">Admissions Officer (Departmental)</option>
                 <option value="ACCOUNTANT">Accountant (Departmental)</option>
                 <option value="HOSTEL_WARDEN">Hostel Warden (Departmental)</option>
                 <option value="TRANSPORT_OFFICER">Transport Officer (Departmental)</option>
-                <option value="LIBRARIAN">Librarian (Departmental)</option>
-                <option value="INVENTORY_STAFF">Inventory Staff (Departmental)</option>
+                {isSchool && <option value="LIBRARIAN">Librarian (Departmental)</option>}
+                {isSchool && <option value="INVENTORY_STAFF">Inventory Staff (Departmental)</option>}
               </select>
             </div>
 

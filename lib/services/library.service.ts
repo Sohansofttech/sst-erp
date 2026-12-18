@@ -1,4 +1,4 @@
-import crypto from "crypto";
+﻿import crypto from "crypto";
 import { db } from "../db";
 
 export interface LibraryPolicyDTO {
@@ -1843,3 +1843,13 @@ export async function getLibraryCirculationReport(
     recentTransactions: issues.slice(0, 20),
   };
 }
+
+export {
+  getLegacyLibraryBooks,
+  addLegacyLibraryBook,
+  updateLegacyLibraryBook,
+  issueLegacyBook,
+  returnLegacyBook,
+  getLegacyIssuedBooks,
+  getLegacyLibraryCirculationReport,
+} from "./library-legacy.service";

@@ -18,9 +18,23 @@ export const schoolCategories = ["School", "Montessori", "School / Montessori"] 
 /** Maps any stored value (DB enum or legacy profile label) to a supported template. OTHER and legacy college labels use the College template. */
 export function normalizeInstitutionType(value?: string | null): InstitutionTypeKey {
   const normalized = (value ?? "").trim().toUpperCase();
-  if (normalized === "SCHOOL" || normalized === "K-12 SCHOOL" || normalized === "K12" || normalized === "MONTESSORI") return "SCHOOL";
+  if (
+    normalized === "SCHOOL" ||
+    normalized === "SCHOOL / MONTESSORI" ||
+    normalized === "K-12 SCHOOL" ||
+    normalized === "K12" ||
+    normalized === "MONTESSORI"
+  ) {
+    return "SCHOOL";
+  }
   if (normalized === "ACADEMY") return "ACADEMY";
   return "COLLEGE";
+}
+
+/** Returns true strictly when the resolved/stored institution type is School / Montessori. */
+export function isSchoolInstitution(value?: string | InstitutionTypeKey | null): boolean {
+  if (value === null || value === undefined) return false;
+  return normalizeInstitutionType(value) === "SCHOOL";
 }
 
 /** Human label for lists and details; keeps legacy OTHER records visible as such. */
@@ -29,16 +43,26 @@ export function describeInstitutionType(value?: string | null): string {
   return institutionTypeLabels[normalizeInstitutionType(value)];
 }
 
-export type PortalFeature = "departments" | "internalAssessment" | "promotions" | "hostel";
+export type PortalFeature =
+  | "departments"
+  | "internalAssessment"
+  | "promotions"
+  | "hostel"
+  | "library"
+  | "inventory"
+  | "welfare";
 
 /**
- * Existing modules that are not relevant for a type. Everything else stays available.
+ * Modules gated by institution type.
+ * - College keeps legacy college modules and excludes School-only ERP modules.
+ * - School enables School ERP modules and excludes college-only departments/IA.
+ * - Academy excludes college-only modules, hostel/promotions, and School-only ERP modules.
  * "Programs & Courses" is intentionally kept for every type because Class.courseId is required.
  */
 const disabledFeatures: Record<InstitutionTypeKey, readonly PortalFeature[]> = {
-  COLLEGE: [],
+  COLLEGE: ["library", "inventory", "welfare"],
   SCHOOL: ["departments", "internalAssessment"],
-  ACADEMY: ["departments", "internalAssessment", "promotions", "hostel"],
+  ACADEMY: ["departments", "internalAssessment", "promotions", "hostel", "library", "inventory", "welfare"],
 };
 
 const featurePaths: Record<PortalFeature, readonly string[]> = {
@@ -46,7 +70,51 @@ const featurePaths: Record<PortalFeature, readonly string[]> = {
   internalAssessment: ["/admin/ia"],
   promotions: ["/admin/promotions"],
   hostel: ["/admin/hostel"],
+  library: ["/admin/library"],
+  inventory: ["/admin/inventory"],
+  welfare: ["/admin/welfare"],
 };
+
+export const SCHOOL_ONLY_STUDENT_PATHS = [
+  "/student/library",
+  "/student/certificates",
+] as const;
+
+export const SCHOOL_ONLY_PARENT_PATHS = [
+  "/parent/homework",
+  "/parent/study-materials",
+  "/parent/examinations",
+  "/parent/notices",
+] as const;
+
+export const SCHOOL_ONLY_TEACHER_SUBPATHS = [
+  "/library",
+  "/welfare",
+] as const;
+
+export function isSchoolOnlyPortalPath(pathname: string): boolean {
+  const cleanPath = (pathname || "").split("?")[0].split("#")[0];
+  if (
+    SCHOOL_ONLY_STUDENT_PATHS.some((prefix) => pathMatches(cleanPath, prefix)) ||
+    SCHOOL_ONLY_PARENT_PATHS.some((prefix) => pathMatches(cleanPath, prefix))
+  ) {
+    return true;
+  }
+  const teacherMatch = cleanPath.match(/^\/campus\/[^/]+\/teacher(\/.*)?$/);
+  if (teacherMatch) {
+    const sub = teacherMatch[1] || "";
+    return SCHOOL_ONLY_TEACHER_SUBPATHS.some((prefix) => pathMatches(sub, prefix));
+  }
+  return false;
+}
+
+export function isPortalPathAllowedForInstitution(
+  kind: InstitutionTypeKey | string | null | undefined,
+  pathname: string,
+): boolean {
+  if (!isSchoolOnlyPortalPath(pathname)) return true;
+  return isSchoolInstitution(kind);
+}
 
 /** An unresolved type (still loading or failed to load) enables none of the gated modules. */
 export function isFeatureEnabled(kind: InstitutionTypeKey | null, feature: PortalFeature): boolean {

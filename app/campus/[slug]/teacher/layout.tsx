@@ -1,6 +1,8 @@
 import { Suspense } from "react"
+import { headers } from "next/headers"
 import { redirect } from "next/navigation"
 import { connection } from "next/server"
+import { isPortalPathAllowedForInstitution } from "@/lib/institution-type-config"
 import { ForbiddenError, getSession } from "@/lib/auth/session"
 import { getTeacherSession } from "@/lib/auth/teacher-session"
 import { TeacherPortalShell } from "./teacher-portal-shell"
@@ -60,6 +62,15 @@ async function TeacherLayoutResolver({
     redirect(`/login?from=${encodeURIComponent(`/campus/${slug}/teacher`)}&error=unauthorized`)
   }
 
+  const hdrs = await headers()
+  const pathname = hdrs.get("x-pathname") || ""
+  if (
+    pathname &&
+    !isPortalPathAllowedForInstitution(teacherSession.institution?.type, pathname)
+  ) {
+    redirect(`/campus/${slug}/teacher`)
+  }
+
   const mustChangePassword = Boolean(
     erpSession?.mustChangePassword || (teacherSession.user as any)?.mustChangePassword
   )
@@ -92,6 +103,7 @@ async function TeacherLayoutResolver({
     <TeacherPortalShell
       slug={slug}
       institutionName={institutionName}
+      institutionType={teacherSession.institution?.type ?? null}
       initialRole={activeRole}
       availableRoles={availableRoles}
       academicYears={academicYearsList}

@@ -49,13 +49,27 @@ const ADMIN_PORTAL_ROLES = new Set<string>([
   "INVENTORY_STAFF",
 ]);
 
+import {
+  isRoleAllowedForInstitutionType,
+} from "@/lib/security/rbac";
+import type { InstitutionTypeKey } from "@/lib/institution-type-config";
+
 /**
  * Returns the role-specific login path for a recognized role, or `null` when
- * the role is not recognized.
+ * the role is not recognized or not permitted for the institution type.
  */
-export function resolvePostSetupLoginRedirect(role: string | null | undefined): string | null {
+export function resolvePostSetupLoginRedirect(
+  role: string | null | undefined,
+  institutionType?: string | InstitutionTypeKey | null
+): string | null {
   const norm = (role || "").toUpperCase();
   if (!RECOGNIZED_ONBOARDING_ROLES.includes(norm as OnboardingRole)) {
+    return null;
+  }
+  if (
+    institutionType !== undefined &&
+    !isRoleAllowedForInstitutionType(norm, institutionType)
+  ) {
     return null;
   }
   switch (norm) {

@@ -111,7 +111,7 @@ export function TeacherTimetableClient({
 }: {
   initialData?: TimetableInitialData | null
 }) {
-  const { academicYear, slug, role, user } = useTeacherRole()
+  const { academicYear, slug, role, user, isSchoolMode } = useTeacherRole()
   const isHod = role === "hod"
 
   const [loading, setLoading] = React.useState(!initialData)
@@ -171,12 +171,14 @@ export function TeacherTimetableClient({
       setSlots(tt)
       setAllocations(subs)
       setPeriods(
-        (configuredPeriods ?? []).map((period) => ({
-          ...period,
-          type: period.type.toLowerCase() as TeacherTimetablePeriod["type"],
-        }))
+        isSchoolMode
+          ? (configuredPeriods ?? []).map((period) => ({
+              ...period,
+              type: period.type.toLowerCase() as TeacherTimetablePeriod["type"],
+            }))
+          : []
       )
-      if (cal) setCalendarConfig(cal)
+      if (isSchoolMode && cal) setCalendarConfig(cal)
       if (deptRes) setDeptSchedules(deptRes.schedules)
       hasLoadedBaseRef.current = true
       const teaching = filterTeachingSlots(tt)
@@ -207,12 +209,14 @@ export function TeacherTimetableClient({
         setSlots(tt)
         setAllocations(subs)
         setPeriods(
-          (configuredPeriods ?? []).map((period) => ({
-            ...period,
-            type: period.type.toLowerCase() as TeacherTimetablePeriod["type"],
-          }))
+          isSchoolMode
+            ? (configuredPeriods ?? []).map((period) => ({
+                ...period,
+                type: period.type.toLowerCase() as TeacherTimetablePeriod["type"],
+              }))
+            : []
         )
-        if (cal) setCalendarConfig(cal)
+        if (isSchoolMode && cal) setCalendarConfig(cal)
         if (deptRes) setDeptSchedules(deptRes.schedules)
         hasLoadedBaseRef.current = true
         const teaching = filterTeachingSlots(tt)
@@ -290,7 +294,9 @@ export function TeacherTimetableClient({
     slotLookup.set(key, existing)
   }
 
-  const periodRows = buildWeeklyPeriodRows(periods, teachingSlots)
+  const activePeriods = isSchoolMode ? periods : []
+  const activeCalendarConfig = isSchoolMode ? calendarConfig : null
+  const periodRows = buildWeeklyPeriodRows(activePeriods, teachingSlots)
   const selectedDate = getDateForWeekday(weekStart, selectedDay)
   const weekEnd = getDateForWeekday(weekStart, "Sunday")
 
@@ -410,7 +416,7 @@ export function TeacherTimetableClient({
                   </td>
                   {DAYS_OF_WEEK.map((day) => {
                     const dayDate = getDateForWeekday(weekStart, day)
-                    const holidayInfo = resolveDayHolidayInfo(day, dayDate, calendarConfig)
+                    const holidayInfo = resolveDayHolidayInfo(day, dayDate, activeCalendarConfig)
                     if (holidayInfo.isHoliday) {
                       return (
                         <td key={day} style={{ textAlign: "center", background: "#f8fafc", fontWeight: 700 }}>
@@ -652,7 +658,7 @@ export function TeacherTimetableClient({
                       isLab: getSlotLocationInfo(s).isLab,
                       status: s.status,
                     })),
-                    calendarConfig,
+                    calendarConfig: activeCalendarConfig,
                     fileName: `weekly-class-timetable-${isoDateString(weekStart)}.pdf`,
                   })
                 }
@@ -744,7 +750,7 @@ export function TeacherTimetableClient({
                             </TableCell>
                             {DAYS_OF_WEEK.map((day) => {
                               const dayDate = getDateForWeekday(weekStart, day)
-                              const holidayInfo = resolveDayHolidayInfo(day, dayDate, calendarConfig)
+                              const holidayInfo = resolveDayHolidayInfo(day, dayDate, activeCalendarConfig)
                               if (holidayInfo.isHoliday) {
                                 return (
                                   <TableCell
@@ -943,7 +949,7 @@ export function TeacherTimetableClient({
                 </strong>
               </p>
 
-              {resolveDayHolidayInfo(selectedDay, selectedDate, calendarConfig).isHoliday ? (
+              {resolveDayHolidayInfo(selectedDay, selectedDate, activeCalendarConfig).isHoliday ? (
                 <div className="rounded-2xl border border-slate-200 bg-slate-50/90 p-8 text-center">
                   <span className="inline-flex rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-bold tracking-wider text-slate-600 uppercase">
                     HOLIDAY
@@ -952,7 +958,7 @@ export function TeacherTimetableClient({
                     {selectedDay} ({formatShortMonthDay(selectedDate)}) is a non-working day
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
-                    {resolveDayHolidayInfo(selectedDay, selectedDate, calendarConfig).label}
+                    {resolveDayHolidayInfo(selectedDay, selectedDate, activeCalendarConfig).label}
                   </p>
                 </div>
               ) : daySlots.length === 0 ? (

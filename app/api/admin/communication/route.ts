@@ -7,6 +7,9 @@ import {
   deleteNotification,
 } from "@/lib/services/institution-admin.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
+import { isSchoolOnlyRole } from "@/lib/security/rbac";
 import db from "@/lib/db";
 
 const ALLOWED_CATEGORIES = [
@@ -46,9 +49,13 @@ const ALLOWED_TARGET_ROLES = [
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId, institutionType } = await resolveAdminContext(req);
     await requireReadReq(req, institutionId);
-    const includeLogs = req.nextUrl.searchParams.get("includeLogs") === "true";
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
+    const includeLogs = isSchool && req.nextUrl.searchParams.get("includeLogs") === "true";
 
     const [notifications, deliveryLogs] = await Promise.all([
       getNotifications(institutionId),
@@ -78,8 +85,12 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId, institutionType } = await resolveAdminContext(req);
     await requireWriteReq(req, institutionId);
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
     const body = await req.json();
 
     const title = typeof body.title === "string" ? body.title.trim() : "";
@@ -104,7 +115,10 @@ export async function POST(req: NextRequest) {
     const targetRole = body.targetRole
       ? String(body.targetRole).trim().toUpperCase()
       : "ALL";
-    if (!ALLOWED_TARGET_ROLES.includes(targetRole as (typeof ALLOWED_TARGET_ROLES)[number])) {
+    if (
+      !ALLOWED_TARGET_ROLES.includes(targetRole as (typeof ALLOWED_TARGET_ROLES)[number]) ||
+      (!isSchool && isSchoolOnlyRole(targetRole))
+    ) {
       return NextResponse.json(
         { success: false, error: "Invalid target audience role." },
         { status: 400 }
@@ -120,8 +134,8 @@ export async function POST(req: NextRequest) {
       targetSemester: body.targetSemester !== undefined ? parseInt(body.targetSemester, 10) : undefined,
       targetSectionId: body.targetSectionId,
       priority: body.priority,
-      isEmergency: Boolean(body.isEmergency || category === "EMERGENCY"),
-      requiresAcknowledgement: Boolean(body.requiresAcknowledgement),
+      isEmergency: isSchool ? Boolean(body.isEmergency || category === "EMERGENCY") : false,
+      requiresAcknowledgement: isSchool ? Boolean(body.requiresAcknowledgement) : false,
     });
 
     return NextResponse.json({

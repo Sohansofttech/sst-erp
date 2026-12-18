@@ -6,6 +6,7 @@ import {
   handleAdminApiError,
 } from "@/lib/security/admin-auth";
 import { PERMISSIONS } from "@/lib/security/rbac";
+import { requireSchoolInstitution } from "@/lib/security/school-gate";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { recordAuditLog } from "@/lib/services/institution-admin.service";
 
@@ -80,6 +81,7 @@ export async function GET(req: NextRequest) {
     const { institutionId } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.POLICIES_READ,
     });
+    await requireSchoolInstitution(institutionId, "School Policies");
     await requireReadReq(req, institutionId);
 
     const divisionId = req.nextUrl.searchParams.get("divisionId") || null;
@@ -116,6 +118,7 @@ export async function PUT(req: NextRequest) {
     const { institutionId, userId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.POLICIES_WRITE,
     });
+    await requireSchoolInstitution(institutionId, "School Policies");
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 

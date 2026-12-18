@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, requireActiveSubscription, handleAdminApiError } from "@/lib/security/admin-auth";
-import { PERMISSIONS } from "@/lib/security/rbac";
+import { ForbiddenError } from "@/lib/auth/session";
+import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
 import {
   getApprovalRequests,
   processApprovalRequest,
@@ -10,10 +13,17 @@ import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, {
+    const { institutionId, permissions, userRole, institutionType } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.APPROVALS_MANAGE,
     });
     await requireReadReq(req, institutionId);
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
+    if (!isSchool && !hasPermission(permissions, PERMISSIONS.ADMIN_ALL, userRole)) {
+      throw new ForbiddenError("Forbidden: Approvals require administrator privileges.");
+    }
     const status = req.nextUrl.searchParams.get("status") || undefined;
     const requests = await getApprovalRequests(institutionId, status);
 
@@ -28,10 +38,17 @@ export async function GET(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId, userId } = await requireActiveSubscription(req, {
+    const { institutionId, userId, permissions, userRole, institutionType } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.APPROVALS_MANAGE,
     });
     await requireWriteReq(req, institutionId);
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
+    if (!isSchool && !hasPermission(permissions, PERMISSIONS.ADMIN_ALL, userRole)) {
+      throw new ForbiddenError("Forbidden: Approvals require administrator privileges.");
+    }
     const { id, status, adminRemarks } = await req.json();
 
     if (!id || !status) {

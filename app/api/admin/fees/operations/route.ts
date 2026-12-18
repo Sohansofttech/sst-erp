@@ -7,6 +7,7 @@ import {
 } from "@/lib/security/admin-auth";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
+import { requireSchoolInstitution } from "@/lib/security/school-gate";
 import { ForbiddenError } from "@/lib/auth/session";
 import { recordAuditLog } from "@/lib/services/institution-admin.service";
 import { calculateOverdueLateFee, roundMoney } from "@/lib/fees/school-finance-rules";
@@ -28,6 +29,7 @@ export async function GET(req: NextRequest) {
     const { institutionId } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.FEES_READ,
     });
+    await requireSchoolInstitution(institutionId, "School Fee Operations");
     await requireReadReq(req, institutionId);
 
     const now = new Date();
@@ -140,6 +142,7 @@ export async function POST(req: NextRequest) {
       const { institutionId, userId } = await resolveAdminContext(req, {
         requiredPermission: PERMISSIONS.FEES_READ,
       });
+      await requireSchoolInstitution(institutionId, "School Fee Operations");
       await requireWriteReq(req, institutionId);
       const receiptNumber =
         typeof body.receiptNumber === "string" ? body.receiptNumber.trim() : "";
@@ -201,6 +204,7 @@ export async function POST(req: NextRequest) {
       req,
       { requiredPermission: PERMISSIONS.FEES_WRITE }
     );
+    await requireSchoolInstitution(institutionId, "School Fee Operations");
     await requireWriteReq(req, institutionId);
 
     // 1. Permission-Controlled Receipt Cancellation
