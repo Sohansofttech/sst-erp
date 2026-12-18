@@ -27,11 +27,14 @@ interface AcademicYearOption {
 export function AcademicHolidaysPanel({ academicYears }: { academicYears: AcademicYearOption[] }) {
   const [selectedYearId, setSelectedYearId] = useState<string>("");
   const effectiveYearId =
-    selectedYearId || (academicYears.find((y) => y.isActive) || academicYears[0])?.id || "";
+    (selectedYearId && academicYears.some((y) => y.id === selectedYearId)
+      ? selectedYearId
+      : (academicYears.find((y) => y.isActive) || academicYears[0])?.id) || "";
   const [holidays, setHolidays] = useState<HolidayItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const [title, setTitle] = useState("");
   const [date, setDate] = useState("");
@@ -45,7 +48,7 @@ export function AcademicHolidaysPanel({ academicYears }: { academicYears: Academ
       setError(null);
       const res = await fetch(
         `/api/admin/academics/holidays?academicYearId=${encodeURIComponent(yearId)}`,
-        { cache: "no-store" }
+        { credentials: "include", cache: "no-store" }
       );
       const json = await res.json();
       if (!res.ok || !json.success) {
@@ -61,44 +64,31 @@ export function AcademicHolidaysPanel({ academicYears }: { academicYears: Academ
 
   useEffect(() => {
     if (!effectiveYearId) return;
-    let active = true;
-    (async () => {
-      try {
-        const res = await fetch(
-          `/api/admin/academics/holidays?academicYearId=${encodeURIComponent(effectiveYearId)}`,
-          { cache: "no-store" }
-        );
-        const json = await res.json();
-        if (active && res.ok && json.success) {
-          setHolidays(Array.isArray(json.data) ? json.data : []);
-          setError(null);
-        } else if (active && !res.ok) {
-          setError(json.error || "Failed to load academic holidays.");
-        }
-      } catch (err: unknown) {
-        if (active) setError(err instanceof Error ? err.message : "Failed to load academic holidays.");
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [effectiveYearId]);
+    void loadHolidays(effectiveYearId);
+  }, [effectiveYearId, loadHolidays]);
 
   const handleAddHoliday = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!effectiveYearId || !title.trim() || !date) {
+    const trimmedTitle = title.trim();
+    if (!effectiveYearId || !trimmedTitle || !date) {
       setError("Academic year, holiday title, and start date are required.");
+      return;
+    }
+    if (endDate && endDate < date) {
+      setError("Holiday end date must be on or after start date.");
       return;
     }
     setSubmitting(true);
     setError(null);
+    setSuccessMessage(null);
     try {
       const res = await fetch("/api/admin/academics/holidays", {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           academicYearId: effectiveYearId,
-          title: title.trim(),
+          title: trimmedTitle,
           date,
           endDate: endDate || undefined,
           holidayType,
@@ -111,6 +101,7 @@ export function AcademicHolidaysPanel({ academicYears }: { academicYears: Academ
       setTitle("");
       setDate("");
       setEndDate("");
+      setSuccessMessage(json.message || `Holiday "${trimmedTitle}" added to academic calendar.`);
       await loadHolidays(effectiveYearId);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to add holiday.");
@@ -120,14 +111,18 @@ export function AcademicHolidaysPanel({ academicYears }: { academicYears: Academ
   };
 
   const handleDeleteHoliday = async (id: string) => {
+    setError(null);
+    setSuccessMessage(null);
     try {
       const res = await fetch(`/api/admin/academics/holidays?id=${encodeURIComponent(id)}`, {
         method: "DELETE",
+        credentials: "include",
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
         throw new Error(json.error || "Failed to remove holiday.");
       }
+      setSuccessMessage(json.message || "Holiday removed from calendar.");
       await loadHolidays(effectiveYearId);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to remove holiday.");
@@ -149,9 +144,13 @@ export function AcademicHolidaysPanel({ academicYears }: { academicYears: Academ
           </p>
         </div>
         <select
+          aria-label="Filter holidays by academic year"
           value={effectiveYearId}
-          onChange={(e) => setSelectedYearId(e.target.value)}
-          className="text-xs font-medium bg-white border border-slate-300 rounded-md px-3 py-1.5"
+          onChange={(e) => {
+            setSelectedYearId(e.target.value);
+            setSuccessMessage(null);
+          }}
+          className="h-9 text-xs font-medium bg-white border border-slate-300 rounded-md px-3 py-1.5"
         >
           {academicYears.map((ay) => (
             <option key={ay.id} value={ay.id}>
@@ -161,35 +160,61 @@ export function AcademicHolidaysPanel({ academicYears }: { academicYears: Academ
         </select>
       </CardHeader>
       <CardContent className="space-y-4">
-        {error && <Alert variant="error">{error}</Alert>}
+        {error && <Alert variant="error" title="Holiday Update Failed">{error}</Alert>}
+        {successMessage && (
+          <Alert variant="success" title="Holiday Calendar Updated">
+            <div className="flex items-center justify-between gap-3">
+              <span>{successMessage}</span>
+              <button
+                type="button"
+                onClick={() => setSuccessMessage(null)}
+                className="text-xs font-semibold underline-offset-2 hover:underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          </Alert>
+        )}
 
-        <form onSubmit={handleAddHoliday} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
-          <Input
-            label="Holiday Title"
-            placeholder="e.g. Republic Day / Winter Break"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            required
-          />
-          <Input
-            label="Start Date"
-            type="date"
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
-            required
-          />
-          <Input
-            label="End Date (Optional)"
-            type="date"
-            value={endDate}
-            onChange={(e) => setEndDate(e.target.value)}
-          />
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Type</label>
+        <form onSubmit={handleAddHoliday} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+          <div className="md:col-span-3">
+            <Input
+              label="Holiday Title"
+              placeholder="e.g. Republic Day / Winter Break"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              required
+            />
+          </div>
+          <div className="md:col-span-2">
+            <Input
+              label="Start Date"
+              type="date"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+              required
+            />
+          </div>
+          <div className="md:col-span-2">
+            <Input
+              label="End Date (Optional)"
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+            />
+          </div>
+          <div className="md:col-span-3 space-y-1.5">
+            <label
+              htmlFor="holiday-type-select"
+              className="block text-[13px] font-medium text-foreground"
+            >
+              Type
+            </label>
             <select
+              id="holiday-type-select"
               value={holidayType}
               onChange={(e) => setHolidayType(e.target.value)}
-              className="w-full h-10 px-3 text-xs bg-white border border-slate-300 rounded-md"
+              className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-[6px] shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A]"
             >
               <option value="PUBLIC_HOLIDAY">Public Holiday</option>
               <option value="VACATION">Vacation</option>
@@ -198,14 +223,17 @@ export function AcademicHolidaysPanel({ academicYears }: { academicYears: Academ
               <option value="WEEKEND_OVERRIDE">Weekend Override</option>
             </select>
           </div>
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={submitting}
-            leftIcon={<Plus className="w-4 h-4" />}
-          >
-            {submitting ? "Adding..." : "Add Holiday"}
-          </Button>
+          <div className="md:col-span-2">
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={submitting}
+              className="h-10 w-full rounded-[6px]"
+              leftIcon={<Plus className="w-4 h-4" />}
+            >
+              {submitting ? "Adding..." : "Add Holiday"}
+            </Button>
+          </div>
         </form>
 
         {loading ? (

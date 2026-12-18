@@ -5,6 +5,7 @@ import {
   getPromotionBatches,
   getPromotionPolicies,
 } from "@/lib/services/institution-admin.service";
+import { resolvePromotionBatchStatusForDb } from "@/lib/db/enum-capabilities";
 import db from "@/lib/db";
 
 export async function GET(req: NextRequest) {
@@ -232,15 +233,16 @@ export async function PUT(req: NextRequest) {
     }
 
     // Status transition (e.g. Under Review, Approved, Draft)
-    const nextStatus = status || action || "APPROVED";
+    const rawNextStatus = String(status || action || "APPROVED");
+    const resolvedStatus = await resolvePromotionBatchStatusForDb(rawNextStatus);
     const updated = await db.promotionBatch.updateMany({
       where: { id: targetBatchId, institutionId },
-      data: { status: nextStatus.toUpperCase() },
+      data: { status: resolvedStatus as any },
     });
 
     return NextResponse.json({
       success: true,
-      message: `Promotion batch status updated to ${nextStatus}.`,
+      message: `Promotion batch status updated to ${rawNextStatus}.`,
       data: updated,
     });
   } catch (error) {

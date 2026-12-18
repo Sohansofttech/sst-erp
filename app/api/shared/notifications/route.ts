@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth, UnauthorizedError, ForbiddenError } from "@/lib/auth/session";
+import { requireAuth } from "@/lib/auth/session";
 import { getUserNotifications, markNotificationAsRead } from "@/lib/services/notification.service";
+import { apiErrorResponse } from "@/lib/api/response";
 import db from "@/lib/db";
 
 function resolveNotificationAction(
@@ -142,14 +143,7 @@ export async function GET(req: NextRequest) {
       }),
     });
   } catch (err: any) {
-    if (err instanceof UnauthorizedError || err?.name === "UnauthorizedError" || err?.status === 401) {
-      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-    }
-    if (err instanceof ForbiddenError || err?.name === "ForbiddenError" || err?.status === 403) {
-      return NextResponse.json({ success: false, error: err.message }, { status: 403 });
-    }
-    console.error("[Notifications GET] Error:", err?.message || err);
-    return NextResponse.json({ success: false, error: err?.message || "Internal server error" }, { status: 500 });
+    return apiErrorResponse(err, "Internal server error");
   }
 }
 
@@ -218,13 +212,6 @@ export async function POST(req: NextRequest) {
       message: "Notification marked as read.",
     });
   } catch (err: any) {
-    if (err instanceof UnauthorizedError || err?.name === "UnauthorizedError" || err?.status === 401) {
-      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-    }
-    if (err instanceof ForbiddenError || err?.name === "ForbiddenError" || err?.status === 403) {
-      return NextResponse.json({ success: false, error: err.message }, { status: 403 });
-    }
-    console.error("[Notifications POST] Error:", err?.message || err);
-    return NextResponse.json({ success: false, error: err?.message || "Internal server error" }, { status: 500 });
+    return apiErrorResponse(err, "Internal server error");
   }
 }

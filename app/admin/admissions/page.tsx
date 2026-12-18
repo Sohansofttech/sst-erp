@@ -57,6 +57,13 @@ import {
   DocumentSubmissionStatus,
 } from "@/types/institution";
 
+type AdmissionDepartmentOption = {
+  id: string;
+  name: string;
+  code: string;
+  divisionId: string | null;
+};
+
 function mapApiAdmission(item: any): AdmissionApplication {
   const normStatus = (s: string): AdmissionStatus => {
     const upper = (s || "SUBMITTED").toUpperCase();
@@ -111,8 +118,8 @@ function mapApiAdmission(item: any): AdmissionApplication {
     guardianPhone: item.guardianPhone || item.phone || "",
     guardianEmail: item.guardianEmail || item.email || "",
     guardianOccupation: item.guardianOccupation || "Self-Employed",
-    departmentId: item.course?.departmentId || item.departmentId || "",
-    departmentName: item.course?.department || item.departmentName || "Department",
+    departmentId: item.department?.id || item.departmentId || "",
+    departmentName: item.department?.name || item.departmentName || "Department",
     courseId: item.courseId || "",
     courseName: item.course?.name || "General Studies",
     academicYearId: item.academicYearId || "",
@@ -141,6 +148,7 @@ export default function AdmissionsPage() {
   const canApproveAdmissions = hasPermission(adminPermissions, PERMISSIONS.ADMISSIONS_APPROVE, adminRole);
   const [admissions, setAdmissions] = useState<AdmissionApplication[]>([]);
   const [departments, setDepartments] = useState<any[]>([]);
+  const [assignableDepartments, setAssignableDepartments] = useState<AdmissionDepartmentOption[]>([]);
   const [courses, setCourses] = useState<any[]>([]);
   const [academicYears, setAcademicYears] = useState<any[]>([]);
   const [classes, setClasses] = useState<any[]>([]);
@@ -180,6 +188,7 @@ export default function AdmissionsPage() {
         setAdmissions(json.data.map(mapApiAdmission));
         if (json.meta) {
           if (Array.isArray(json.meta.departments)) setDepartments(json.meta.departments);
+          if (Array.isArray(json.meta.assignableDepartments)) setAssignableDepartments(json.meta.assignableDepartments);
           if (Array.isArray(json.meta.courses)) setCourses(json.meta.courses);
           if (Array.isArray(json.meta.academicYears)) setAcademicYears(json.meta.academicYears);
           if (Array.isArray(json.meta.classes)) setClasses(json.meta.classes);
@@ -253,7 +262,8 @@ export default function AdmissionsPage() {
   const [guardianEmail, setGuardianEmail] = useState("");
   const [guardianOccupation, setGuardianOccupation] = useState("");
 
-  const [selectedDeptId, setSelectedDeptId] = useState(departments[0]?.id || "");
+  const [selectedDeptId, setSelectedDeptId] = useState("");
+  const selectedDepartmentIsAssignable = assignableDepartments.some((department) => department.id === selectedDeptId);
   const [selectedCourseId, setSelectedCourseId] = useState(courses[0]?.id || "");
   const [selectedAYId, setSelectedAYId] = useState(
     academicYears.find((ay) => ay.status === "ACTIVE")?.id || academicYears[0]?.id || ""
@@ -387,7 +397,7 @@ export default function AdmissionsPage() {
     setGuardianEmail("");
     setGuardianOccupation("");
 
-    setSelectedDeptId(departments[0]?.id || "");
+    setSelectedDeptId(assignableDepartments[0]?.id || "");
     setSelectedCourseId(courses[0]?.id || "");
     setSelectedAYId(
       academicYears.find((ay) => ay.status === "ACTIVE")?.id || academicYears[0]?.id || ""
@@ -607,6 +617,12 @@ export default function AdmissionsPage() {
       return;
     }
 
+    const selectedDepartmentId = selectedDepartmentIsAssignable
+      ? selectedDeptId
+      : editingApp?.departmentId && editingApp.departmentId === selectedDeptId
+        ? undefined
+        : null;
+
     try {
       if (editingApp) {
         const res = await fetch("/api/admin/admissions", {
@@ -632,6 +648,7 @@ export default function AdmissionsPage() {
             guardianOccupation: guardianOccupation.trim(),
             courseId: selectedCourseId || editingApp.courseId,
             academicYearId: selectedAYId || editingApp.academicYearId,
+            departmentId: showDepartmentField ? selectedDepartmentId : undefined,
             documents,
           }),
         });
@@ -650,6 +667,7 @@ export default function AdmissionsPage() {
             phone: phone.trim(),
             courseId: selectedCourseId || courses[0]?.id || "",
             academicYearId: selectedAYId || academicYears[0]?.id || "",
+            departmentId: showDepartmentField ? selectedDepartmentId : undefined,
             gender: gender.toUpperCase(),
             dob: new Date(dob),
             documents,
@@ -1389,9 +1407,11 @@ export default function AdmissionsPage() {
                         <span className="block max-w-full truncate text-xs font-semibold text-[#1E293B]" title={app.courseName}>
                           {app.courseName}
                         </span>
-                        <span className="block truncate text-[11px] text-[#64748B]" title={app.departmentName}>
-                          {app.departmentName}
-                        </span>
+                        {showDepartmentField && app.departmentId && (
+                          <span className="block truncate text-[11px] text-[#64748B]" title={app.departmentName}>
+                            {app.departmentName}
+                          </span>
+                        )}
                       </TableCell>
 
                       {/* Prior Score */}
@@ -1562,7 +1582,7 @@ export default function AdmissionsPage() {
                 </span>
                 <h4 className="text-base font-bold text-[#123B5A]">{selectedApp.courseName}</h4>
                 <p className="text-xs text-[#64748B]">
-                  {selectedApp.departmentName} • Academic Year {selectedApp.academicYearName}
+                  {showDepartmentField && selectedApp.departmentId ? `${selectedApp.departmentName} • ` : ""}Academic Year {selectedApp.academicYearName}
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -1880,7 +1900,8 @@ export default function AdmissionsPage() {
                     <strong>{selectedApp.applicantFullName}</strong> • Application ID: {selectedApp.applicationNumber}
                   </p>
                   <p className="text-[#64748B]">
-                    Course: <strong>{selectedApp.courseName}</strong> ({selectedApp.departmentName})
+                    Course: <strong>{selectedApp.courseName}</strong>
+                    {showDepartmentField && selectedApp.departmentId ? ` (${selectedApp.departmentName})` : ""}
                   </p>
                   <p className="text-[#64748B]">
                     Guardian: <strong>{selectedApp.guardianName}</strong> ({selectedApp.guardianRelation}) — will be automatically linked as primary guardian.
@@ -2139,14 +2160,20 @@ export default function AdmissionsPage() {
               {showDepartmentField && (
                 <div>
                   <label className="block text-xs font-bold text-[#1E293B] uppercase tracking-wider mb-1.5">
-                    Department *
+                    Department
                   </label>
                   <select
                     value={selectedDeptId}
                     onChange={(e) => setSelectedDeptId(e.target.value)}
                     className="w-full px-3 py-2 text-xs rounded-lg border border-[#E2E8F0] bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none"
                   >
-                    {departments.map((d) => (
+                    <option value="">Select a department</option>
+                    {Boolean(editingApp?.departmentId && editingApp.departmentId === selectedDeptId && !selectedDepartmentIsAssignable) && (
+                      <option value={selectedDeptId} disabled>
+                        {editingApp?.departmentName} (inactive; current assignment)
+                      </option>
+                    )}
+                    {assignableDepartments.map((d) => (
                       <option key={d.id} value={d.id}>
                         {d.code} - {d.name}
                       </option>
