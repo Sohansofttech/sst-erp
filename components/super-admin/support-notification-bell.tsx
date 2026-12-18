@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Bell, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { supportPriorityClass, supportPriorityLabel } from "@/lib/support-priority";
+import { useSuperAdminPopup } from "@/components/super-admin/use-super-admin-popup";
 
 type SupportNotification = {
   ticketId: string;
@@ -29,6 +30,7 @@ export function SupportNotificationBell({ defaultOpen = false }: { defaultOpen?:
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
+  const popupRef = useSuperAdminPopup<HTMLDivElement>("support-notifications", open, () => setOpen(false));
 
   useEffect(() => {
     let active = true;
@@ -91,7 +93,7 @@ export function SupportNotificationBell({ defaultOpen = false }: { defaultOpen?:
   }
 
   return (
-    <div className="sa-notification-bell">
+    <div className="sa-notification-bell" ref={popupRef}>
       <button
         type="button"
         className="sa-icon-button"
