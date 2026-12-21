@@ -13,14 +13,14 @@ import {
   ShieldCheck,
   LogOut,
   Sparkles,
-  ExternalLink,
+  LayoutDashboard,
   KeyRound,
   Settings,
 } from "lucide-react";
 import { NotificationDropdown } from "@/components/shared/NotificationDropdown";
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
 import { ChangePasswordModal } from "../shared/ChangePasswordModal";
-import { isFullAdminRole, ROLE_LABELS } from "@/lib/security/rbac";
+import { getRoleLandingRoute, isFullAdminRole, ROLE_LABELS } from "@/lib/security/rbac";
 import { DivisionSwitcher } from "@/components/layout/DivisionSwitcher";
 
 interface AdminHeaderProps {
@@ -102,6 +102,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
   }, []);
 
   const resolvedRole = (currentUser?.role || userRole || "").toUpperCase();
+  const portalHomeHref = resolvedRole ? getRoleLandingRoute(resolvedRole) : "/admin";
   const isInstitutionAdminRole =
     resolvedRole === "ADMIN" || resolvedRole === "INSTITUTION_ADMIN";
   const isAccountantRole = resolvedRole === "ACCOUNTANT";
@@ -186,14 +187,14 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
 
       {/* Right Controls */}
       <div className="flex items-center gap-2 sm:gap-3">
-        {/* Portal Portal Home Switcher Link */}
+        {/* Role-aware Portal Home Link */}
         <Link
-          href="/"
-          className="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] text-xs font-medium text-[#64748B] hover:text-[#1E293B] hover:bg-[#F8FAFC] transition-colors"
-          title="Return to Shared ERP Portal Selector"
+          href={portalHomeHref}
+          className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] text-xs font-medium text-[#64748B] hover:text-[#1E293B] hover:bg-[#F8FAFC] transition-colors"
+          title="Return to Portal Home"
         >
-          <span>Main Portal</span>
-          <ExternalLink className="w-3 h-3 text-[#64748B]" />
+          <LayoutDashboard className="w-3.5 h-3.5 text-[#123B5A]" />
+          <span>Portal Home</span>
         </Link>
 
         {/* Active Academic Year Switcher */}

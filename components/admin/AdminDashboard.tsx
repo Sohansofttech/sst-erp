@@ -581,10 +581,22 @@ export default function DashboardPage() {
                 </button>
               </div>
 
-              {/* Action Button matching Reference "Check Now" */}
-              <Link href="/admin/audit-logs">
+              {/* Contextual Drill-down Action for Active Analytics Tab */}
+              <Link
+                href={
+                  activeChartTab === "finance"
+                    ? "/admin/fees"
+                    : activeChartTab === "attendance"
+                      ? "/admin/attendance"
+                      : "/admin/students"
+                }
+              >
                 <Button size="sm" className="bg-[#F5A000] hover:bg-[#D98E00] text-white text-xs h-7 px-3 font-semibold shadow-xs">
-                  Check Now
+                  {activeChartTab === "finance"
+                    ? "View Fees"
+                    : activeChartTab === "attendance"
+                      ? "View Attendance"
+                      : "View Enrollment"}
                 </Button>
               </Link>
             </div>
