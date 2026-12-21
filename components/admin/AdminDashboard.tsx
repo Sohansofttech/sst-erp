@@ -40,7 +40,7 @@ import {
   Receipt,
 } from "lucide-react";
 import { TrialSubscriptionBanner } from "@/components/admin/TrialSubscriptionBanner";
-import { getTerminology, isFeatureEnabled } from "@/lib/institution-type-config";
+import { getTerminology } from "@/lib/institution-type-config";
 
 function getShortInstitutionLabel(name?: string | null, code?: string | null): string {
   const codePrefix = (code || "").trim().match(/^[A-Za-z]+/)?.[0];
@@ -96,7 +96,6 @@ export default function DashboardPage() {
   const terms = getTerminology(institutionKind);
   const isCollegeTemplate = institutionKind === "COLLEGE";
   const isGroupTemplate = institutionKind === "SCHOOL" || institutionKind === "ACADEMY";
-  const showHostelShortcut = isFeatureEnabled(institutionKind, "hostel");
   const peopleLabel = terms.learners;
   const staffLabel = terms.staff;
 
@@ -907,48 +906,6 @@ export default function DashboardPage() {
         </CardHeader>
         <CardContent className="p-4">
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
-            <Link href="/admin/admissions" className="group">
-              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
-                <div className="w-9 h-9 rounded-lg bg-[#FEF3C7] text-[#F5A000] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
-                  <UserPlus className="w-4 h-4" />
-                </div>
-                <span className="text-xs font-bold text-[#1E293B] group-hover:text-[#F5A000]">Admissions</span>
-                <span className="text-[10px] text-[#64748B]">Intake Pipeline</span>
-              </div>
-            </Link>
-
-            <Link href="/admin/fees" className="group">
-              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
-                <div className="w-9 h-9 rounded-lg bg-[#EFF6FF] text-[#F5A000] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
-                  <CreditCard className="w-4 h-4" />
-                </div>
-                <span className="text-xs font-bold text-[#1E293B] group-hover:text-[#F5A000]">Fees</span>
-                <span className="text-[10px] text-[#64748B]">Cashier Desk</span>
-              </div>
-            </Link>
-
-            {showHostelShortcut && (
-            <Link href="/admin/hostel" className="group">
-              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
-                <div className="w-9 h-9 rounded-lg bg-[#E0E7FF] text-[#123B5A] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
-                  <Home className="w-4 h-4" />
-                </div>
-                <span className="text-xs font-bold text-[#1E293B] group-hover:text-[#F5A000]">Hostel</span>
-                <span className="text-[10px] text-[#64748B]">Rooms & Beds</span>
-              </div>
-            </Link>
-            )}
-
-            <Link href="/admin/transport" className="group">
-              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
-                <div className="w-9 h-9 rounded-lg bg-[#FEF3C7] text-[#F59E0B] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
-                  <Bus className="w-4 h-4" />
-                </div>
-                <span className="text-xs font-bold text-[#1E293B] group-hover:text-[#F5A000]">Transport</span>
-                <span className="text-[10px] text-[#64748B]">Fleet & Routes</span>
-              </div>
-            </Link>
-
             <Link href="/admin/gate-management" className="group">
               <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
                 <div className="w-9 h-9 rounded-lg bg-[#E0E7FF] text-[#123B5A] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
@@ -966,16 +923,6 @@ export default function DashboardPage() {
                 </div>
                 <span className="text-xs font-bold text-[#1E293B] group-hover:text-[#F5A000]">Events</span>
                 <span className="text-[10px] text-[#64748B]">Campus Venues</span>
-              </div>
-            </Link>
-
-            <Link href="/admin/approvals" className="group">
-              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
-                <div className="w-9 h-9 rounded-lg bg-[#EFF6FF] text-[#F5A000] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
-                  <CheckSquare className="w-4 h-4" />
-                </div>
-                <span className="text-xs font-bold text-[#1E293B] group-hover:text-[#F5A000]">Approvals</span>
-                <span className="text-[10px] text-[#64748B]">Decision Center</span>
               </div>
             </Link>
 
