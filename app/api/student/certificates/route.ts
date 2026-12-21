@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
-import { requireAuth, UnauthorizedError, ForbiddenError } from "@/lib/auth/session";
+import { requireAuth } from "@/lib/auth/session";
 import { assertStudentPasswordChanged, authorizeStudentOrParentAccess } from "@/lib/security/authorize";
 import { acquireInstitutionAdvisoryLock } from "@/lib/db/concurrency";
+import { apiErrorResponse } from "@/lib/api/response";
 
 export async function GET(req: NextRequest) {
   try {
@@ -60,16 +61,7 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (err: any) {
-    if (err instanceof UnauthorizedError || err?.name === "UnauthorizedError") {
-      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-    }
-    if (err instanceof ForbiddenError || err?.name === "ForbiddenError") {
-      return NextResponse.json({ success: false, error: err.message }, { status: 403 });
-    }
-    return NextResponse.json(
-      { success: false, error: err?.message || "Failed to load student certificates." },
-      { status: 500 }
-    );
+    return apiErrorResponse(err, "Failed to load student certificates.");
   }
 }
 
@@ -130,15 +122,6 @@ export async function POST(req: NextRequest) {
       data: created,
     });
   } catch (err: any) {
-    if (err instanceof UnauthorizedError || err?.name === "UnauthorizedError") {
-      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-    }
-    if (err instanceof ForbiddenError || err?.name === "ForbiddenError") {
-      return NextResponse.json({ success: false, error: err.message }, { status: 403 });
-    }
-    return NextResponse.json(
-      { success: false, error: err?.message || "Failed to submit certificate request." },
-      { status: 500 }
-    );
+    return apiErrorResponse(err, "Failed to submit certificate request.");
   }
 }

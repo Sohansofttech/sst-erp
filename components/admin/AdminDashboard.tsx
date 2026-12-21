@@ -40,7 +40,7 @@ import {
   Receipt,
 } from "lucide-react";
 import { TrialSubscriptionBanner } from "@/components/admin/TrialSubscriptionBanner";
-import { getTerminology, isFeatureEnabled } from "@/lib/institution-type-config";
+import { getTerminology } from "@/lib/institution-type-config";
 
 function getShortInstitutionLabel(name?: string | null, code?: string | null): string {
   const codePrefix = (code || "").trim().match(/^[A-Za-z]+/)?.[0];
@@ -96,7 +96,6 @@ export default function DashboardPage() {
   const terms = getTerminology(institutionKind);
   const isCollegeTemplate = institutionKind === "COLLEGE";
   const isGroupTemplate = institutionKind === "SCHOOL" || institutionKind === "ACADEMY";
-  const showHostelShortcut = isFeatureEnabled(institutionKind, "hostel");
   const peopleLabel = terms.learners;
   const staffLabel = terms.staff;
 
@@ -232,6 +231,7 @@ export default function DashboardPage() {
   const liveStats = dashboardData?.stats;
 
   const totalStudents = liveStats?.totalStudents !== undefined ? liveStats.totalStudents : (stats.totalStudents ?? 0);
+  const activeStudents = liveStats?.activeStudents !== undefined ? liveStats.activeStudents : (stats.activeStudents ?? 0);
   const totalStaff = liveStats?.totalFaculty !== undefined ? liveStats.totalFaculty : (stats.totalStaff ?? 0);
   const totalAdmissions = liveStats?.pendingAdmissions !== undefined ? liveStats.pendingAdmissions : (stats.totalAdmissions ?? 0);
   const pendingApprovalsCount = liveStats?.pendingApprovals !== undefined
@@ -362,7 +362,7 @@ export default function DashboardPage() {
             </Link>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {multiDivData.divisions.map((div: any) => (
+            {multiDivData.divisions.slice(0, 5).map((div: any) => (
               <Card key={div.id} className="border-[#E2E8F0] shadow-xs hover:border-[#123B5A] transition-all">
                 <CardContent className="p-4 space-y-3">
                   <div className="flex items-center justify-between">
@@ -411,7 +411,7 @@ export default function DashboardPage() {
             </div>
             <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] font-medium mt-1">
               <TrendingUp className="w-3 h-3 text-[#123B5A]" />
-              <span>{totalStudents > 0 ? (liveStats?.studentGrowth || `View ${peopleLabel.toLowerCase()}`) : `No active ${peopleLabel.toLowerCase()}`}</span>
+              <span>{totalStudents > 0 ? (liveStats?.studentGrowth || `${activeStudents.toLocaleString()} active of ${totalStudents.toLocaleString()} total`) : `No active ${peopleLabel.toLowerCase()}`}</span>
             </div>
           </CardContent>
         </Card>
@@ -581,10 +581,22 @@ export default function DashboardPage() {
                 </button>
               </div>
 
-              {/* Action Button matching Reference "Check Now" */}
-              <Link href="/admin/audit-logs">
+              {/* Contextual Drill-down Action for Active Analytics Tab */}
+              <Link
+                href={
+                  activeChartTab === "finance"
+                    ? "/admin/fees"
+                    : activeChartTab === "attendance"
+                      ? "/admin/attendance"
+                      : "/admin/students"
+                }
+              >
                 <Button size="sm" className="bg-[#F5A000] hover:bg-[#D98E00] text-white text-xs h-7 px-3 font-semibold shadow-xs">
-                  Check Now
+                  {activeChartTab === "finance"
+                    ? "View Fees"
+                    : activeChartTab === "attendance"
+                      ? "View Attendance"
+                      : "View Enrollment"}
                 </Button>
               </Link>
             </div>
@@ -610,7 +622,7 @@ export default function DashboardPage() {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {classes.slice(0, 12).map((cls) => (
+                  {classes.slice(0, 5).map((cls) => (
                       <div key={cls.id} className="p-3.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC]">
                         <div className="flex items-center justify-between text-xs mb-1.5">
                           <span className="font-bold text-[#1E293B] truncate max-w-[200px]" title={cls.name}>{cls.name}</span>
@@ -621,6 +633,14 @@ export default function DashboardPage() {
                         </div>
                       </div>
                   ))}
+                  {classes.length > 5 && (
+                    <Link
+                      href="/admin/academics/classes"
+                      className="text-xs font-bold text-[#F5A000] hover:underline flex items-center gap-1 mt-2"
+                    >
+                      View All <ArrowRight className="w-3 h-3" />
+                    </Link>
+                  )}
                 </div>
               )}
             </div>
@@ -752,7 +772,7 @@ export default function DashboardPage() {
                   No attendance sessions recorded for any {terms.group} yet.
                 </div>
               ) : (
-                classAttendanceList.slice(0, 8).map((summary) => {
+                classAttendanceList.slice(0, 5).map((summary) => {
                   const pct = summary.averagePercentage ?? null;
                   return (
                     <div key={summary.className} className="p-3 text-center rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
@@ -766,6 +786,14 @@ export default function DashboardPage() {
                     </div>
                   );
                 })
+              )}
+              {classAttendanceList.length > 5 && (
+                <Link
+                  href="/admin/attendance"
+                  className="text-xs font-bold text-[#F5A000] hover:underline flex items-center gap-1 mt-2"
+                >
+                  View All <ArrowRight className="w-3 h-3" />
+                </Link>
               )}
             </div>
           )}
@@ -879,48 +907,6 @@ export default function DashboardPage() {
         </CardHeader>
         <CardContent className="p-4">
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
-            <Link href="/admin/admissions" className="group">
-              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
-                <div className="w-9 h-9 rounded-lg bg-[#FEF3C7] text-[#F5A000] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
-                  <UserPlus className="w-4 h-4" />
-                </div>
-                <span className="text-xs font-bold text-[#1E293B] group-hover:text-[#F5A000]">Admissions</span>
-                <span className="text-[10px] text-[#64748B]">Intake Pipeline</span>
-              </div>
-            </Link>
-
-            <Link href="/admin/fees" className="group">
-              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
-                <div className="w-9 h-9 rounded-lg bg-[#EFF6FF] text-[#F5A000] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
-                  <CreditCard className="w-4 h-4" />
-                </div>
-                <span className="text-xs font-bold text-[#1E293B] group-hover:text-[#F5A000]">Fees</span>
-                <span className="text-[10px] text-[#64748B]">Cashier Desk</span>
-              </div>
-            </Link>
-
-            {showHostelShortcut && (
-            <Link href="/admin/hostel" className="group">
-              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
-                <div className="w-9 h-9 rounded-lg bg-[#E0E7FF] text-[#123B5A] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
-                  <Home className="w-4 h-4" />
-                </div>
-                <span className="text-xs font-bold text-[#1E293B] group-hover:text-[#F5A000]">Hostel</span>
-                <span className="text-[10px] text-[#64748B]">Rooms & Beds</span>
-              </div>
-            </Link>
-            )}
-
-            <Link href="/admin/transport" className="group">
-              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
-                <div className="w-9 h-9 rounded-lg bg-[#FEF3C7] text-[#F59E0B] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
-                  <Bus className="w-4 h-4" />
-                </div>
-                <span className="text-xs font-bold text-[#1E293B] group-hover:text-[#F5A000]">Transport</span>
-                <span className="text-[10px] text-[#64748B]">Fleet & Routes</span>
-              </div>
-            </Link>
-
             <Link href="/admin/gate-management" className="group">
               <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
                 <div className="w-9 h-9 rounded-lg bg-[#E0E7FF] text-[#123B5A] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
@@ -938,16 +924,6 @@ export default function DashboardPage() {
                 </div>
                 <span className="text-xs font-bold text-[#1E293B] group-hover:text-[#F5A000]">Events</span>
                 <span className="text-[10px] text-[#64748B]">Campus Venues</span>
-              </div>
-            </Link>
-
-            <Link href="/admin/approvals" className="group">
-              <div className="p-3 rounded-xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm group-hover:border-[#F5A000]/50 group-hover:shadow-md transition-all text-center h-full flex flex-col items-center justify-center">
-                <div className="w-9 h-9 rounded-lg bg-[#EFF6FF] text-[#F5A000] flex items-center justify-center mb-1.5 group-hover:scale-110 transition-transform">
-                  <CheckSquare className="w-4 h-4" />
-                </div>
-                <span className="text-xs font-bold text-[#1E293B] group-hover:text-[#F5A000]">Approvals</span>
-                <span className="text-[10px] text-[#64748B]">Decision Center</span>
               </div>
             </Link>
 
@@ -1076,7 +1052,7 @@ export default function DashboardPage() {
                     {dashboardData.executiveAnalytics.thresholds?.minPassPct ?? 33}%)
                   </p>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                    {dashboardData.executiveAnalytics.atRiskStudents.slice(0, 6).map((s: any) => (
+                    {dashboardData.executiveAnalytics.atRiskStudents.slice(0, 5).map((s: any) => (
                       <div
                         key={s.studentId}
                         className="flex items-start justify-between gap-2 p-2.5 rounded-lg border border-[#E2E8F0] bg-white"
@@ -1147,7 +1123,7 @@ export default function DashboardPage() {
                     <p className="text-[11px] text-[#64748B]">No audit events recorded for this institution yet.</p>
                   </div>
                 ) : (
-                  effectiveActivities.slice(0, 6).map((activity: any) => (
+                  effectiveActivities.slice(0, 5).map((activity: any) => (
                     <Link
                       key={activity.id}
                       href="/admin/audit-logs"

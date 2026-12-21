@@ -1,7 +1,52 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth, UnauthorizedError, ForbiddenError } from "@/lib/auth/session";
+import { requireAuth } from "@/lib/auth/session";
 import { getUserNotifications, markNotificationAsRead } from "@/lib/services/notification.service";
+import { apiErrorResponse } from "@/lib/api/response";
 import db from "@/lib/db";
+import { getRoleLandingRoute } from "@/lib/security/rbac";
+
+const ADMIN_PORTAL_FULL_ACCESS_ROLES = new Set([
+  "ADMIN",
+  "INSTITUTION_ADMIN",
+  "PRINCIPAL",
+  "VICE_PRINCIPAL",
+  "SUPER_ADMIN",
+]);
+
+function resolveDepartmentalNotificationAction(
+  normRole: string,
+  normCategory: string,
+  normTitle: string
+): { actionUrl: string | null; actionLabel: string | null } {
+  switch (normRole) {
+    case "HOSTEL_WARDEN":
+      if (normTitle.includes("leave")) {
+        return { actionUrl: "/admin/hostel?tab=leave", actionLabel: "Review Hostel Leave" };
+      }
+      return { actionUrl: "/admin/hostel", actionLabel: "Open Hostel Portal" };
+    case "ACCOUNTANT":
+      if (
+        normCategory === "FEE" ||
+        normTitle.includes("fee") ||
+        normTitle.includes("invoice") ||
+        normTitle.includes("payment") ||
+        normTitle.includes("receipt")
+      ) {
+        return { actionUrl: "/admin/fees", actionLabel: "View Fee Operations" };
+      }
+      return { actionUrl: "/admin/fees", actionLabel: "Open Finance Portal" };
+    case "ADMISSIONS_OFFICER":
+      return { actionUrl: "/admin/admissions", actionLabel: "View Admissions" };
+    case "TRANSPORT_OFFICER":
+      return { actionUrl: "/admin/transport", actionLabel: "View Transport" };
+    case "LIBRARIAN":
+      return { actionUrl: "/admin/library", actionLabel: "View Library" };
+    case "INVENTORY_STAFF":
+      return { actionUrl: "/admin/inventory", actionLabel: "View Inventory" };
+    default:
+      return { actionUrl: getRoleLandingRoute(normRole), actionLabel: "Open Workspace" };
+  }
+}
 
 function resolveNotificationAction(
   role: string,
@@ -14,13 +59,31 @@ function resolveNotificationAction(
   const normTitle = (title || "").toLowerCase();
 
   if (normCategory === "SYSTEM" && title === "New Subscription Plan Assigned") {
-    return { actionUrl: "/admin/subscriptions", actionLabel: "Review subscription details" };
+    if (ADMIN_PORTAL_FULL_ACCESS_ROLES.has(normRole) || !normRole) {
+      return { actionUrl: "/admin/subscriptions", actionLabel: "Review subscription details" };
+    }
+    return resolveDepartmentalNotificationAction(normRole, normCategory, normTitle);
   }
 
   if (normCategory === "ANNOUNCEMENT") {
     if (normRole === "STUDENT") return { actionUrl: "/dashboard", actionLabel: "View Announcement" };
     if (normRole === "PARENT" || normRole === "GUARDIAN") return { actionUrl: "/parent/dashboard", actionLabel: "View Announcement" };
-    if (normRole === "TEACHER" && institutionSlug) return { actionUrl: `/campus/${encodeURIComponent(institutionSlug)}/teacher/communication`, actionLabel: "View Announcement" };
+    if (normRole === "TEACHER") {
+      if (institutionSlug) {
+        return { actionUrl: `/campus/${encodeURIComponent(institutionSlug)}/teacher/communication`, actionLabel: "View Announcement" };
+      }
+      return { actionUrl: "/teacher", actionLabel: "View Announcement" };
+    }
+    if (
+      normRole === "HOSTEL_WARDEN" ||
+      normRole === "ACCOUNTANT" ||
+      normRole === "ADMISSIONS_OFFICER" ||
+      normRole === "TRANSPORT_OFFICER" ||
+      normRole === "LIBRARIAN" ||
+      normRole === "INVENTORY_STAFF"
+    ) {
+      return resolveDepartmentalNotificationAction(normRole, normCategory, normTitle);
+    }
     return { actionUrl: "/admin/communication", actionLabel: "View Announcement" };
   }
 
@@ -102,6 +165,103 @@ function resolveNotificationAction(
     }
   }
 
+  if (normRole === "TEACHER") {
+    const teacherBase = institutionSlug
+      ? `/campus/${encodeURIComponent(institutionSlug)}/teacher`
+      : "/teacher";
+    if (normCategory === "EVENT" || normTitle.includes("event") || normTitle.includes("query")) {
+      return {
+        actionUrl: institutionSlug ? `${teacherBase}/communication` : "/teacher",
+        actionLabel: "Open Teacher Communication",
+      };
+    }
+    return { actionUrl: teacherBase, actionLabel: "Open Faculty Portal" };
+  }
+
+  if (normRole === "SECURITY_GUARD" || normRole === "SECURITY_SUPERVISOR") {
+    return { actionUrl: "/security/dashboard", actionLabel: "Open Security Portal" };
+  }
+
+  if (
+    normRole === "HOSTEL_WARDEN" ||
+    normRole === "ACCOUNTANT" ||
+    normRole === "ADMISSIONS_OFFICER" ||
+    normRole === "TRANSPORT_OFFICER" ||
+    normRole === "LIBRARIAN" ||
+    normRole === "INVENTORY_STAFF"
+  ) {
+    return resolveDepartmentalNotificationAction(normRole, normCategory, normTitle);
+  }
+
+  if (
+    ADMIN_PORTAL_FULL_ACCESS_ROLES.has(normRole) ||
+    normRole === "HOD" ||
+    normRole === "STAFF"
+  ) {
+    if (normTitle.includes("student query") || normTitle.includes("feedback")) {
+      return { actionUrl: "/admin/feedback", actionLabel: "View Student Queries" };
+    }
+    if (normTitle.includes("parent inquiry") || normTitle.includes("faculty query") || normTitle.includes("query")) {
+      return { actionUrl: "/admin/approvals", actionLabel: "Review Inquiries" };
+    }
+    if (normTitle.includes("ticket") || normCategory === "ALERT") {
+      return { actionUrl: "/admin/support", actionLabel: "View Support Ticket" };
+    }
+    if (normTitle.includes("subscription") || normTitle.includes("trial") || normTitle.includes("plan")) {
+      return { actionUrl: "/admin/subscriptions", actionLabel: "Review Subscription" };
+    }
+    if (normTitle.includes("hostel leave")) {
+      return { actionUrl: "/admin/hostel?tab=leave", actionLabel: "Review Hostel Leave" };
+    }
+    if (
+      normTitle.includes("leave") ||
+      normTitle.includes("approval") ||
+      normTitle.includes("profile correction") ||
+      normTitle.includes("request")
+    ) {
+      return { actionUrl: "/admin/approvals", actionLabel: "Review Approvals" };
+    }
+    if (
+      normCategory === "FEE" ||
+      normTitle.includes("fee") ||
+      normTitle.includes("invoice") ||
+      normTitle.includes("payment") ||
+      normTitle.includes("receipt")
+    ) {
+      return { actionUrl: "/admin/fees", actionLabel: "View Fees & Finance" };
+    }
+    if (normCategory === "EVENT" || normTitle.includes("event") || normTitle.includes("booking")) {
+      return { actionUrl: "/admin/events", actionLabel: "View Events & Resources" };
+    }
+    if (normTitle.includes("admission") || normTitle.includes("application") || normTitle.includes("enquiry")) {
+      return { actionUrl: "/admin/admissions", actionLabel: "View Admissions" };
+    }
+    if (normTitle.includes("hostel")) {
+      return { actionUrl: "/admin/hostel", actionLabel: "View Hostel" };
+    }
+    if (normTitle.includes("transport") || normTitle.includes("route") || normTitle.includes("vehicle")) {
+      return { actionUrl: "/admin/transport", actionLabel: "View Transport" };
+    }
+    if (normTitle.includes("attendance")) {
+      return { actionUrl: "/admin/attendance", actionLabel: "View Attendance" };
+    }
+    if (normCategory === "EXAMINATION" || normTitle.includes("exam") || normTitle.includes("result")) {
+      return { actionUrl: "/admin/examinations", actionLabel: "View Examinations" };
+    }
+    if (normCategory === "SECURITY" || normTitle.includes("gate") || normTitle.includes("visitor")) {
+      return { actionUrl: "/admin/gate-management", actionLabel: "View Gate Management" };
+    }
+    if (
+      normCategory === "EMERGENCY" ||
+      normTitle.includes("announcement") ||
+      normTitle.includes("notice") ||
+      normTitle.includes("circular")
+    ) {
+      return { actionUrl: "/admin/communication", actionLabel: "View Communication" };
+    }
+    return { actionUrl: "/admin", actionLabel: "Go to Dashboard" };
+  }
+
   return { actionUrl: null, actionLabel: null };
 }
 
@@ -112,9 +272,14 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: true, data: [] });
     }
     const notifications = await getUserNotifications(session.userId, session.institutionId);
-    const institutionSlug = session.role === "TEACHER" && notifications.some((notification) => notification.notification?.category === "ANNOUNCEMENT")
-      ? (await db.institution.findUnique({ where: { id: session.institutionId }, select: { slug: true } }))?.slug ?? undefined
-      : undefined;
+    const institutionSlug =
+      String(session.role || "").toUpperCase() === "TEACHER" && notifications.length > 0
+        ? (
+            await db.institution
+              .findUnique({ where: { id: session.institutionId }, select: { slug: true } })
+              .catch(() => null)
+          )?.slug ?? undefined
+        : undefined;
 
     return NextResponse.json({
       success: true,
@@ -142,14 +307,7 @@ export async function GET(req: NextRequest) {
       }),
     });
   } catch (err: any) {
-    if (err instanceof UnauthorizedError || err?.name === "UnauthorizedError" || err?.status === 401) {
-      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-    }
-    if (err instanceof ForbiddenError || err?.name === "ForbiddenError" || err?.status === 403) {
-      return NextResponse.json({ success: false, error: err.message }, { status: 403 });
-    }
-    console.error("[Notifications GET] Error:", err?.message || err);
-    return NextResponse.json({ success: false, error: err?.message || "Internal server error" }, { status: 500 });
+    return apiErrorResponse(err, "Internal server error");
   }
 }
 
@@ -218,13 +376,6 @@ export async function POST(req: NextRequest) {
       message: "Notification marked as read.",
     });
   } catch (err: any) {
-    if (err instanceof UnauthorizedError || err?.name === "UnauthorizedError" || err?.status === 401) {
-      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-    }
-    if (err instanceof ForbiddenError || err?.name === "ForbiddenError" || err?.status === 403) {
-      return NextResponse.json({ success: false, error: err.message }, { status: 403 });
-    }
-    console.error("[Notifications POST] Error:", err?.message || err);
-    return NextResponse.json({ success: false, error: err?.message || "Internal server error" }, { status: 500 });
+    return apiErrorResponse(err, "Internal server error");
   }
 }

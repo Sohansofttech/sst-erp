@@ -169,6 +169,7 @@ export interface DashboardStats {
   totalAdmissions?: number;
   totalGuardians?: number;
   totalFeesCollected?: number;
+  activeStudents?: number;
 }
 
 // -------------------------------------------------------------

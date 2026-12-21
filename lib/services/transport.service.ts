@@ -22,21 +22,25 @@ async function getRecordAuditLog() {
 
 export interface TransportSchemaCapabilities {
   transportAllocationExtended: boolean;
+  transportAllocationReferences: boolean;
   transportVehicleExtended: boolean;
   transportDriversTable: boolean;
   transportAttendantsTable: boolean;
   transportStopsTable: boolean;
   transportSchedulesTable: boolean;
+  transportRouteStopsTable: boolean;
   transportVehicleDocumentsTable: boolean;
 }
 
 const ALL_TRANSPORT_SUPPORTED: TransportSchemaCapabilities = {
   transportAllocationExtended: true,
+  transportAllocationReferences: true,
   transportVehicleExtended: true,
   transportDriversTable: true,
   transportAttendantsTable: true,
   transportStopsTable: true,
   transportSchedulesTable: true,
+  transportRouteStopsTable: true,
   transportVehicleDocumentsTable: true,
 };
 
@@ -95,6 +99,26 @@ export const LEGACY_TRANSPORT_ALLOCATION_SELECT = {
   stopId: true,
 } as const;
 
+const BASE_TRANSPORT_ALLOCATION_SELECT = {
+  id: true, institutionId: true, studentId: true, routeName: true, routeNumber: true,
+  vehicleNumber: true, driverName: true, driverContact: true, pickupPoint: true, pickupTime: true, dropTime: true,
+} as const;
+
+export function buildTransportAllocationSelect(
+  caps: Pick<TransportSchemaCapabilities, "transportAllocationExtended" | "transportAllocationReferences">,
+  studentSelect?: Record<string, any>,
+) {
+  return {
+    ...BASE_TRANSPORT_ALLOCATION_SELECT,
+    ...(caps.transportAllocationReferences ? { routeId: true, vehicleId: true, stopId: true } : {}),
+    ...(caps.transportAllocationExtended ? {
+      startDate: true, endDate: true, status: true, changeRequestReason: true,
+      changeRequestedAt: true, changeApprovedBy: true, changeApprovedAt: true,
+    } : {}),
+    ...(studentSelect ? { student: { select: studentSelect } } : {}),
+  };
+}
+
 export async function detectTransportSchemaCapabilities(
   client: any = db
 ): Promise<TransportSchemaCapabilities> {
@@ -111,8 +135,35 @@ export async function detectTransportSchemaCapabilities(
         FROM information_schema.columns
         WHERE table_schema = current_schema()
           AND (
-            (table_name = 'transport_allocations' AND column_name IN ('startDate', 'endDate', 'status'))
-            OR (table_name = 'transport_vehicles' AND column_name IN ('routeNumber', 'driverId', 'attendantId'))
+            (table_name = 'transport_allocations' AND column_name IN (
+              'startDate', 'endDate', 'status', 'changeRequestReason',
+              'changeRequestedAt', 'changeApprovedBy', 'changeApprovedAt', 'routeId', 'vehicleId', 'stopId'
+            ))
+            OR (table_name = 'transport_vehicles' AND column_name IN (
+              'routeNumber', 'routeName', 'driverId', 'attendantId', 'registrationExpiry'
+            ))
+            OR (table_name = 'transport_drivers' AND column_name IN (
+              'id', 'institutionId', 'staffId', 'employeeId', 'fullName', 'phone', 'email',
+              'licenseNumber', 'licenseExpiry', 'badgeNumber', 'status', 'createdAt', 'updatedAt'
+            ))
+            OR (table_name = 'transport_attendants' AND column_name IN (
+              'id', 'institutionId', 'staffId', 'employeeId', 'fullName', 'phone', 'email',
+              'badgeNumber', 'status', 'createdAt', 'updatedAt'
+            ))
+            OR (table_name = 'transport_stops' AND column_name IN (
+              'id', 'routeId', 'stopNumber', 'stopName', 'pickupTime', 'dropTime', 'createdAt'
+            ))
+            OR (table_name = 'transport_schedules' AND column_name IN (
+              'id', 'institutionId', 'routeId', 'vehicleId', 'driverId', 'attendantId',
+              'effectiveFrom', 'effectiveTo', 'status', 'createdAt', 'updatedAt'
+            ))
+            OR (table_name = 'transport_vehicle_documents' AND column_name IN (
+              'id', 'vehicleId', 'documentType', 'title', 'fileName', 'fileUrl', 'fileSize',
+              'expiryDate', 'uploadedAt', 'uploadedById'
+            ))
+            OR (table_name = 'transport_route_stops' AND column_name IN (
+              'id', 'institutionId', 'routeId', 'stopOrder', 'stopName', 'pickupTime', 'dropTime', 'landmark', 'createdAt'
+            ))
           )
       ` as Promise<Array<{ table_name: string; column_name: string }>>,
       client.$queryRaw`
@@ -124,7 +175,8 @@ export async function detectTransportSchemaCapabilities(
             'transport_attendants',
             'transport_stops',
             'transport_schedules',
-            'transport_vehicle_documents'
+            'transport_vehicle_documents',
+            'transport_route_stops'
           )
       ` as Promise<Array<{ table_name: string }>>,
     ]);
@@ -133,52 +185,104 @@ export async function detectTransportSchemaCapabilities(
       (Array.isArray(columnRows) ? columnRows : []).map((r) => `${r.table_name}.${r.column_name}`)
     );
     const tables = new Set((Array.isArray(tableRows) ? tableRows : []).map((r) => r.table_name));
+    const hasColumns = (table: string, columns: string[]) =>
+      columns.every((column) => cols.has(`${table}.${column}`));
 
     transportCapsCached = {
       transportAllocationExtended:
         cols.has("transport_allocations.startDate") &&
         cols.has("transport_allocations.endDate") &&
-        cols.has("transport_allocations.status"),
+        cols.has("transport_allocations.status") &&
+        cols.has("transport_allocations.changeRequestReason") &&
+        cols.has("transport_allocations.changeRequestedAt") &&
+        cols.has("transport_allocations.changeApprovedBy") &&
+        cols.has("transport_allocations.changeApprovedAt"),
+      transportAllocationReferences:
+        cols.has("transport_allocations.routeId") &&
+        cols.has("transport_allocations.vehicleId") &&
+        cols.has("transport_allocations.stopId"),
       transportVehicleExtended:
         cols.has("transport_vehicles.routeNumber") &&
+        cols.has("transport_vehicles.routeName") &&
         cols.has("transport_vehicles.driverId") &&
-        cols.has("transport_vehicles.attendantId"),
-      transportDriversTable: tables.has("transport_drivers"),
-      transportAttendantsTable: tables.has("transport_attendants"),
-      transportStopsTable: tables.has("transport_stops"),
-      transportSchedulesTable: tables.has("transport_schedules"),
-      transportVehicleDocumentsTable: tables.has("transport_vehicle_documents"),
+        cols.has("transport_vehicles.attendantId") &&
+        cols.has("transport_vehicles.registrationExpiry"),
+      transportDriversTable: tables.has("transport_drivers") && hasColumns("transport_drivers", [
+        "id", "institutionId", "staffId", "employeeId", "fullName", "phone", "email",
+        "licenseNumber", "licenseExpiry", "badgeNumber", "status", "createdAt", "updatedAt",
+      ]),
+      transportAttendantsTable: tables.has("transport_attendants") && hasColumns("transport_attendants", [
+        "id", "institutionId", "staffId", "employeeId", "fullName", "phone", "email",
+        "badgeNumber", "status", "createdAt", "updatedAt",
+      ]),
+      transportStopsTable: tables.has("transport_stops") && hasColumns("transport_stops", [
+        "id", "routeId", "stopNumber", "stopName", "pickupTime", "dropTime", "createdAt",
+      ]),
+      transportSchedulesTable: tables.has("transport_schedules") && hasColumns("transport_schedules", [
+        "id", "institutionId", "routeId", "vehicleId", "driverId", "attendantId",
+        "effectiveFrom", "effectiveTo", "status", "createdAt", "updatedAt",
+      ]),
+      transportRouteStopsTable: tables.has("transport_route_stops") && hasColumns("transport_route_stops", [
+        "id", "institutionId", "routeId", "stopOrder", "stopName", "pickupTime", "dropTime", "landmark", "createdAt",
+      ]),
+      transportVehicleDocumentsTable: tables.has("transport_vehicle_documents") && hasColumns("transport_vehicle_documents", [
+        "id", "vehicleId", "documentType", "title", "fileName", "fileUrl", "fileSize",
+        "expiryDate", "uploadedAt", "uploadedById",
+      ]),
     };
     return transportCapsCached;
   } catch {
     transportCapsCached = {
       transportAllocationExtended: false,
+      transportAllocationReferences: false,
       transportVehicleExtended: false,
       transportDriversTable: false,
       transportAttendantsTable: false,
       transportStopsTable: false,
       transportSchedulesTable: false,
+      transportRouteStopsTable: false,
       transportVehicleDocumentsTable: false,
     };
     return transportCapsCached;
   }
 }
 
-export function resetTransportSchemaCapabilitiesForTests(): void {
-  transportCapsCached = null;
+async function requireTransportCapabilities(
+  required: Array<keyof TransportSchemaCapabilities>,
+  feature: string,
+): Promise<TransportSchemaCapabilities> {
+  const caps = await detectTransportSchemaCapabilities();
+  if (required.some((capability) => !caps[capability])) {
+    throw new TransportMigrationPendingError(
+      `${feature} requires pending database migrations to be deployed.`,
+    );
+  }
+  return caps;
 }
 
-function withAllocationLifecycleCompat<T extends Record<string, any>>(row: T): T {
-  return {
-    ...row,
-    startDate: row.startDate ?? null,
-    endDate: row.endDate ?? null,
-    status: row.status ?? "ACTIVE",
-    changeRequestReason: row.changeRequestReason ?? null,
-    changeRequestedAt: row.changeRequestedAt ?? null,
-    changeApprovedBy: row.changeApprovedBy ?? null,
-    changeApprovedAt: row.changeApprovedAt ?? null,
-  };
+async function requireStaffInInstitution(staffId: string | null | undefined, institutionId: string) {
+  if (!staffId) return;
+  const staff = await db.staff.findFirst({
+    where: { id: staffId, institutionId },
+    select: { id: true },
+  });
+  if (!staff) throw new Error("Staff member not found for this institution.");
+}
+
+export async function assertTransportStudentBelongsToInstitution(
+  client: any,
+  studentId: string,
+  institutionId: string,
+): Promise<void> {
+  const student = await client.student.findFirst({
+    where: { id: studentId, institutionId },
+    select: { id: true },
+  });
+  if (!student) throw new Error("Student not found for this institution.");
+}
+
+export function resetTransportSchemaCapabilitiesForTests(): void {
+  transportCapsCached = null;
 }
 
 export interface VehicleExpiryAlert {
@@ -449,6 +553,7 @@ export async function createTransportVehicle(
     registrationExpiry?: Date | string;
   }
 ) {
+  await requireTransportCapabilities(["transportVehicleExtended", "transportDriversTable", "transportAttendantsTable"], "Transport vehicle changes");
   if (!data.vehicleNumber?.trim()) {
     throw new Error("Vehicle number is required.");
   }
@@ -526,6 +631,7 @@ export async function updateTransportVehicle(
     registrationExpiry?: Date | string | null;
   }
 ) {
+  await requireTransportCapabilities(["transportVehicleExtended", "transportDriversTable", "transportAttendantsTable"], "Transport vehicle changes");
   const vehicle = await db.transportVehicle.findFirst({
     where: { id, institutionId },
   });
@@ -625,15 +731,30 @@ export async function updateTransportVehicle(
 }
 
 export async function deleteTransportVehicle(institutionId: string, id: string) {
+  const caps = await requireTransportCapabilities(["transportSchedulesTable"], "Vehicle deletion");
   const vehicle = await db.transportVehicle.findFirst({
     where: { id, institutionId },
-    include: { schedules: true },
+    select: {
+      ...CORE_TRANSPORT_VEHICLE_SELECT,
+      ...(caps.transportVehicleExtended ? {
+        routeNumber: true, routeName: true, driverId: true, attendantId: true, registrationExpiry: true,
+      } : {}),
+      schedules: { select: { id: true } },
+    },
   });
   if (!vehicle) {
     throw new Error("Vehicle not found.");
   }
-  if (vehicle.schedules.length > 0) {
+  if ((vehicle.schedules?.length || 0) > 0) {
     throw new Error("Cannot delete vehicle with active schedules. Remove schedules first.");
+  }
+  const allocationWhere = caps.transportAllocationReferences
+    ? { institutionId, OR: [{ vehicleId: id }, { vehicleNumber: vehicle.vehicleNumber }] }
+    : { institutionId, vehicleNumber: vehicle.vehicleNumber };
+  if (await db.transportAllocation.count({ where: allocationWhere })) {
+    const conflict: any = new Error("Cannot delete vehicle while transport allocations reference it.");
+    conflict.statusCode = 409;
+    throw conflict;
   }
 
   return db.transportVehicle.delete({ where: { id } });
@@ -746,6 +867,14 @@ export async function getTransportVehicleDocuments(institutionId: string, vehicl
   });
 }
 
+export async function getTransportVehicleDocument(institutionId: string, documentId: string) {
+  await requireTransportCapabilities(["transportVehicleDocumentsTable"], "Transport vehicle documents");
+  return db.transportVehicleDocument.findFirst({
+    where: { id: documentId, vehicle: { institutionId } },
+    include: { vehicle: true },
+  });
+}
+
 export async function createTransportVehicleDocument(
   institutionId: string,
   vehicleId: string,
@@ -759,6 +888,7 @@ export async function createTransportVehicleDocument(
   },
   actorUserId?: string
 ) {
+  await requireTransportCapabilities(["transportVehicleDocumentsTable"], "Transport vehicle documents");
   const vehicle = await db.transportVehicle.findFirst({
     where: { id: vehicleId, institutionId },
   });
@@ -800,11 +930,11 @@ export async function updateTransportVehicleDocument(
     expiryDate?: Date | string | null;
   }
 ) {
+  await requireTransportCapabilities(["transportVehicleDocumentsTable"], "Transport vehicle documents");
   const document = await db.transportVehicleDocument.findFirst({
-    where: { id: documentId },
-    include: { vehicle: true },
+    where: { id: documentId, vehicle: { institutionId } },
   });
-  if (!document || document.vehicle.institutionId !== institutionId) {
+  if (!document) {
     throw new Error("Document not found.");
   }
 
@@ -824,11 +954,11 @@ export async function updateTransportVehicleDocument(
 }
 
 export async function deleteTransportVehicleDocument(institutionId: string, documentId: string) {
+  await requireTransportCapabilities(["transportVehicleDocumentsTable"], "Transport vehicle documents");
   const document = await db.transportVehicleDocument.findFirst({
-    where: { id: documentId },
-    include: { vehicle: true },
+    where: { id: documentId, vehicle: { institutionId } },
   });
-  if (!document || document.vehicle.institutionId !== institutionId) {
+  if (!document) {
     throw new Error("Document not found.");
   }
 
@@ -877,12 +1007,14 @@ export async function createTransportDriver(
   },
   actorUserId?: string
 ) {
+  await requireTransportCapabilities(["transportDriversTable", "transportVehicleExtended"], "Transport driver changes");
   if (!data.employeeId?.trim()) {
     throw new Error("Employee ID is required.");
   }
   if (!data.licenseNumber?.trim()) {
     throw new Error("License number is required.");
   }
+  await requireStaffInInstitution(data.staffId, institutionId);
 
   const existing = await db.transportDriver.findFirst({
     where: {
@@ -937,12 +1069,16 @@ export async function updateTransportDriver(
     status?: string;
   }
 ) {
+  await requireTransportCapabilities(["transportDriversTable"], "Transport driver changes");
+  await requireStaffInInstitution(data.staffId, institutionId);
   const driver = await db.transportDriver.findFirst({
     where: { id, institutionId },
   });
   if (!driver) {
     throw new Error("Driver not found.");
   }
+  if (data.staffId !== undefined) await requireStaffInInstitution(data.staffId, institutionId);
+  if (data.staffId !== undefined) await requireStaffInInstitution(data.staffId, institutionId);
 
   return db.transportDriver.update({
     where: { id },
@@ -966,6 +1102,8 @@ export async function updateTransportDriver(
 }
 
 export async function deleteTransportDriver(institutionId: string, id: string) {
+  await requireTransportCapabilities(["transportDriversTable", "transportVehicleExtended"], "Transport driver changes");
+  await requireTransportCapabilities(["transportDriversTable"], "Transport driver changes");
   const driver = await db.transportDriver.findFirst({
     where: { id, institutionId },
     include: { schedules: true },
@@ -976,6 +1114,8 @@ export async function deleteTransportDriver(institutionId: string, id: string) {
   if (driver.schedules.length > 0) {
     throw new Error("Cannot delete driver with active schedules. Remove schedules first.");
   }
+  const assignedVehicle = await db.transportVehicle.findFirst({ where: { institutionId, driverId: id }, select: { id: true } });
+  if (assignedVehicle) throw new Error("Cannot delete driver assigned to a vehicle. Unassign the driver first.");
 
   return db.transportDriver.delete({ where: { id } });
 }
@@ -1020,9 +1160,11 @@ export async function createTransportAttendant(
   },
   actorUserId?: string
 ) {
+  await requireTransportCapabilities(["transportAttendantsTable", "transportVehicleExtended"], "Transport attendant changes");
   if (!data.employeeId?.trim()) {
     throw new Error("Employee ID is required.");
   }
+  await requireStaffInInstitution(data.staffId, institutionId);
 
   const existing = await db.transportAttendant.findFirst({
     where: { institutionId, employeeId: data.employeeId.trim() },
@@ -1070,12 +1212,16 @@ export async function updateTransportAttendant(
     status?: string;
   }
 ) {
+  await requireTransportCapabilities(["transportAttendantsTable"], "Transport attendant changes");
+  await requireStaffInInstitution(data.staffId, institutionId);
   const attendant = await db.transportAttendant.findFirst({
     where: { id, institutionId },
   });
   if (!attendant) {
     throw new Error("Attendant not found.");
   }
+  if (data.staffId !== undefined) await requireStaffInInstitution(data.staffId, institutionId);
+  if (data.staffId !== undefined) await requireStaffInInstitution(data.staffId, institutionId);
 
   return db.transportAttendant.update({
     where: { id },
@@ -1092,6 +1238,8 @@ export async function updateTransportAttendant(
 }
 
 export async function deleteTransportAttendant(institutionId: string, id: string) {
+  await requireTransportCapabilities(["transportAttendantsTable", "transportVehicleExtended"], "Transport attendant changes");
+  await requireTransportCapabilities(["transportAttendantsTable"], "Transport attendant changes");
   const attendant = await db.transportAttendant.findFirst({
     where: { id, institutionId },
     include: { schedules: true },
@@ -1102,6 +1250,8 @@ export async function deleteTransportAttendant(institutionId: string, id: string
   if (attendant.schedules.length > 0) {
     throw new Error("Cannot delete attendant with active schedules. Remove schedules first.");
   }
+  const assignedVehicle = await db.transportVehicle.findFirst({ where: { institutionId, attendantId: id }, select: { id: true } });
+  if (assignedVehicle) throw new Error("Cannot delete attendant assigned to a vehicle. Unassign the attendant first.");
 
   return db.transportAttendant.delete({ where: { id } });
 }
@@ -1120,7 +1270,7 @@ export async function getTransportRoutes(institutionId: string, status?: string)
     },
     include: {
       vehicle: caps.transportVehicleExtended ? true : { select: CORE_TRANSPORT_VEHICLE_SELECT },
-      stops: { orderBy: { stopOrder: "asc" } },
+      ...(caps.transportRouteStopsTable ? { stops: { orderBy: { stopOrder: "asc" } } } : {}),
       ...(caps.transportStopsTable ? { portalStops: { orderBy: { stopNumber: "asc" } } } : {}),
     },
     orderBy: { routeNumber: "asc" },
@@ -1134,7 +1284,7 @@ export async function getTransportRoute(institutionId: string, id: string) {
     where: { id, institutionId },
     include: {
       vehicle: caps.transportVehicleExtended ? true : { select: CORE_TRANSPORT_VEHICLE_SELECT },
-      stops: { orderBy: { stopOrder: "asc" } },
+      ...(caps.transportRouteStopsTable ? { stops: { orderBy: { stopOrder: "asc" } } } : {}),
       ...(caps.transportStopsTable ? { portalStops: { orderBy: { stopNumber: "asc" } } } : {}),
       ...(caps.transportSchedulesTable ? { schedules: true } : {}),
     },
@@ -1163,7 +1313,7 @@ export async function createTransportRoute(
     throw new Error("Route name is required.");
   }
 
-  const caps = await detectTransportSchemaCapabilities();
+  const caps = await requireTransportCapabilities(["transportRouteStopsTable"], "Transport route creation");
   const existing = await db.transportRoute.findFirst({
     where: { institutionId, routeNumber: data.routeNumber.trim() },
   });
@@ -1247,7 +1397,7 @@ export async function updateTransportRoute(
 }
 
 export async function deleteTransportRoute(institutionId: string, id: string) {
-  const caps = await detectTransportSchemaCapabilities();
+  const caps = await requireTransportCapabilities(["transportRouteStopsTable"], "Route deletion");
   const route: any = await db.transportRoute.findFirst({
     where: { id, institutionId },
     include: {
@@ -1265,6 +1415,14 @@ export async function deleteTransportRoute(institutionId: string, id: string) {
     (route.schedules?.length || 0) > 0
   ) {
     throw new Error("Cannot delete route with stops or schedules. Remove them first.");
+  }
+  const allocationWhere = caps.transportAllocationReferences
+    ? { institutionId, OR: [{ routeId: id }, { routeNumber: route.routeNumber }] }
+    : { institutionId, routeNumber: route.routeNumber };
+  if (await db.transportAllocation.count({ where: allocationWhere })) {
+    const conflict: any = new Error("Cannot delete route while transport allocations reference it.");
+    conflict.statusCode = 409;
+    throw conflict;
   }
 
   return db.transportRoute.delete({ where: { id } });
@@ -1299,7 +1457,7 @@ export async function saveTransportCatalogItem(
   const routeNumber = data.routeNumber.trim();
   const vehicleNumber = data.vehicleNumber.trim().toUpperCase();
 
-  const caps = await detectTransportSchemaCapabilities();
+  const caps = await requireTransportCapabilities(["transportRouteStopsTable"], "Transport catalog changes");
   const saved = await db.$transaction(async (tx: any) => {
     const existingVehicle = await tx.transportVehicle.findFirst({
       where: { institutionId, vehicleNumber },
@@ -1452,15 +1610,14 @@ export async function getTransportCatalog(institutionId: string) {
 // STOPS (Portal TransportStop)
 // ----------------------------------------------------------------------------
 
-export async function getTransportStops(routeId: string, institutionId?: string) {
-  if (institutionId) {
-    const route = await db.transportRoute.findFirst({
-      where: { id: routeId, institutionId },
-      select: { id: true },
-    });
-    if (!route) {
-      throw new Error("Route not found.");
-    }
+export async function getTransportStops(routeId: string, institutionId: string) {
+  await requireTransportCapabilities(["transportStopsTable"], "Transport stops");
+  const route = await db.transportRoute.findFirst({
+    where: { id: routeId, institutionId },
+    select: { id: true },
+  });
+  if (!route) {
+    throw new Error("Route not found.");
   }
   return db.transportStop.findMany({
     where: { routeId },
@@ -1486,11 +1643,10 @@ export async function createTransportStop(
     pickupTime?: string;
     dropTime?: string;
   },
-  institutionId?: string
+  institutionId: string
 ) {
-  const route = institutionId
-    ? await db.transportRoute.findFirst({ where: { id: routeId, institutionId } })
-    : await db.transportRoute.findUnique({ where: { id: routeId } });
+  await requireTransportCapabilities(["transportStopsTable"], "Transport stop changes");
+  const route = await db.transportRoute.findFirst({ where: { id: routeId, institutionId } });
   if (!route) {
     throw new Error("Route not found.");
   }
@@ -1514,18 +1670,17 @@ export async function updateTransportStop(
     pickupTime?: string | null;
     dropTime?: string | null;
   },
-  institutionId?: string,
+  institutionId: string,
   routeId?: string
 ) {
-  const stop = institutionId
-    ? await db.transportStop.findFirst({
+  await requireTransportCapabilities(["transportStopsTable"], "Transport stop changes");
+  const stop = await db.transportStop.findFirst({
         where: {
           id: stopId,
           ...(routeId ? { routeId } : {}),
           route: { institutionId },
         },
-      })
-    : await db.transportStop.findUnique({ where: { id: stopId } });
+      });
   if (!stop) {
     throw new Error("Stop not found.");
   }
@@ -1543,18 +1698,17 @@ export async function updateTransportStop(
 
 export async function deleteTransportStop(
   stopId: string,
-  institutionId?: string,
+  institutionId: string,
   routeId?: string
 ) {
-  const stop = institutionId
-    ? await db.transportStop.findFirst({
+  await requireTransportCapabilities(["transportStopsTable"], "Transport stop changes");
+  const stop = await db.transportStop.findFirst({
         where: {
           id: stopId,
           ...(routeId ? { routeId } : {}),
           route: { institutionId },
         },
-      })
-    : await db.transportStop.findUnique({ where: { id: stopId } });
+      });
   if (!stop) {
     throw new Error("Stop not found.");
   }
@@ -1621,6 +1775,7 @@ export async function createTransportSchedule(
     status?: string;
   }
 ) {
+  await requireTransportCapabilities(["transportSchedulesTable"], "Transport schedule changes");
   // Verify all entities belong to the same institution
   const [route, vehicle, driver] = await Promise.all([
     db.transportRoute.findFirst({ where: { id: data.routeId, institutionId } }),
@@ -1722,11 +1877,29 @@ export async function updateTransportSchedule(
     status?: string;
   }
 ) {
+  await requireTransportCapabilities(["transportSchedulesTable"], "Transport schedule updates");
   const schedule = await db.transportSchedule.findFirst({
     where: { id, institutionId },
   });
   if (!schedule) {
     throw new Error("Schedule not found.");
+  }
+
+  if (data.routeId) {
+    const route = await db.transportRoute.findFirst({ where: { id: data.routeId, institutionId }, select: { id: true } });
+    if (!route) throw new Error("Route not found for this institution.");
+  }
+  if (data.vehicleId) {
+    const vehicle = await db.transportVehicle.findFirst({ where: { id: data.vehicleId, institutionId }, select: { id: true } });
+    if (!vehicle) throw new Error("Vehicle not found for this institution.");
+  }
+  if (data.driverId) {
+    const driver = await db.transportDriver.findFirst({ where: { id: data.driverId, institutionId }, select: { id: true } });
+    if (!driver) throw new Error("Driver not found for this institution.");
+  }
+  if (data.attendantId) {
+    const attendant = await db.transportAttendant.findFirst({ where: { id: data.attendantId, institutionId }, select: { id: true } });
+    if (!attendant) throw new Error("Attendant not found for this institution.");
   }
 
   const updated = await db.transportSchedule.update({
@@ -1760,6 +1933,7 @@ export async function updateTransportSchedule(
 }
 
 export async function deleteTransportSchedule(institutionId: string, id: string) {
+  await requireTransportCapabilities(["transportSchedulesTable"], "Transport schedule changes");
   const schedule = await db.transportSchedule.findFirst({
     where: { id, institutionId },
   });
@@ -1779,31 +1953,16 @@ export async function getTransportAllocationsWithLifecycle(
   status?: string,
   studentId?: string
 ) {
-  const caps = await detectTransportSchemaCapabilities();
-  if (!caps.transportAllocationExtended) {
-    if (status && status.toUpperCase() !== "ACTIVE") {
-      return [];
-    }
-    const rows = await db.transportAllocation.findMany({
-      where: {
-        institutionId,
-        ...(studentId ? { studentId } : {}),
-      },
-      select: {
-        ...LEGACY_TRANSPORT_ALLOCATION_SELECT,
-        student: { select: { id: true, fullName: true, rollNumber: true } },
-      },
-      orderBy: { routeNumber: "asc" },
-    });
-    return rows.map((row) => withAllocationLifecycleCompat(row));
-  }
+  const caps = status
+    ? await requireTransportCapabilities(["transportAllocationExtended"], "Transport allocation status filtering")
+    : await detectTransportSchemaCapabilities();
   return db.transportAllocation.findMany({
     where: {
       institutionId,
       ...(status ? { status } : {}),
       ...(studentId ? { studentId } : {}),
     },
-    include: { student: { select: { id: true, fullName: true, rollNumber: true } } },
+    select: buildTransportAllocationSelect(caps, { id: true, fullName: true, rollNumber: true }),
     orderBy: { routeNumber: "asc" },
   });
 }
@@ -1819,12 +1978,7 @@ export async function updateTransportAllocationLifecycle(
   },
   actorUserId?: string
 ) {
-  const caps = await detectTransportSchemaCapabilities();
-  if (!caps.transportAllocationExtended) {
-    throw new TransportMigrationPendingError(
-      "Transport allocation lifecycle management requires pending database migrations to be deployed."
-    );
-  }
+  await requireTransportCapabilities(["transportAllocationExtended", "transportAllocationReferences"], "Transport allocation lifecycle management");
   const allocation = await db.transportAllocation.findFirst({
     where: { id, institutionId },
     include: { student: true },
@@ -1880,6 +2034,7 @@ export async function withdrawTransportAllocation(
   id: string,
   actorUserId?: string
 ) {
+  await requireTransportCapabilities(["transportAllocationExtended", "transportAllocationReferences"], "Transport allocation withdrawal");
   const allocation = await db.transportAllocation.findFirst({
     where: { id, institutionId },
     include: { student: true },
@@ -1924,6 +2079,7 @@ export async function requestTransportAllocationChange(
     reason: string;
   }
 ) {
+  await requireTransportCapabilities(["transportAllocationExtended", "transportAllocationReferences"], "Transport allocation change requests");
   const allocation = await db.transportAllocation.findFirst({
     where: { id, institutionId },
     include: { student: true },
@@ -1952,6 +2108,7 @@ export async function approveTransportAllocationChange(
   approvedBy: string,
   actorUserId?: string
 ) {
+  await requireTransportCapabilities(["transportAllocationExtended", "transportAllocationReferences"], "Transport allocation change approvals");
   const allocation = await db.transportAllocation.findFirst({
     where: { id, institutionId },
     include: { student: true },
@@ -2110,6 +2267,9 @@ export async function createTransportMaintenanceRecord(
         where: { institutionId, vehicleNumber: plate },
         select: { id: true },
       });
+  if (data.vehicleId && !vehicle) {
+    throw new Error("Vehicle not found for this institution.");
+  }
 
   const record = await db.transportMaintenanceLog.create({
     data: {
@@ -2157,61 +2317,18 @@ export async function updateTransportMaintenanceStatus(
 
 export async function getRouteStudentRosters(institutionId: string, routeNumber?: string) {
   const caps = await detectTransportSchemaCapabilities();
-  const allocationSelect = caps.transportAllocationExtended
-    ? undefined
-    : {
-        ...LEGACY_TRANSPORT_ALLOCATION_SELECT,
-        student: {
-          select: {
-            id: true,
-            fullName: true,
-            firstName: true,
-            lastName: true,
-            rollNumber: true,
-            admissionNumber: true,
-            currentClass: true,
-            currentSection: true,
-            phone: true,
-            emergencyPhone: true,
-            emergencyContact: true,
-          },
-        },
-      };
+  const allocationSelect = buildTransportAllocationSelect(caps, {
+    id: true, fullName: true, firstName: true, lastName: true, rollNumber: true,
+    admissionNumber: true, currentClass: { select: { name: true } }, currentSection: true, phone: true,
+    emergencyPhone: true, emergencyContact: true,
+  });
   const [routes, allocations] = await Promise.all([
     getTransportRoutes(institutionId),
-    allocationSelect
-      ? db.transportAllocation.findMany({
-          where: {
-            institutionId,
-            ...(routeNumber ? { routeNumber } : {}),
-          },
-          select: allocationSelect,
-          orderBy: [{ routeNumber: "asc" }, { pickupTime: "asc" }],
-        })
-      : db.transportAllocation.findMany({
-          where: {
-            institutionId,
-            ...(routeNumber ? { routeNumber } : {}),
-          },
-          include: {
-            student: {
-              select: {
-                id: true,
-                fullName: true,
-                firstName: true,
-                lastName: true,
-                rollNumber: true,
-                admissionNumber: true,
-                currentClass: true,
-                currentSection: true,
-                phone: true,
-                emergencyPhone: true,
-                emergencyContact: true,
-              },
-            },
-          },
-          orderBy: [{ routeNumber: "asc" }, { pickupTime: "asc" }],
-        }),
+    db.transportAllocation.findMany({
+      where: { institutionId, ...(routeNumber ? { routeNumber } : {}) },
+      select: allocationSelect,
+      orderBy: [{ routeNumber: "asc" }, { pickupTime: "asc" }],
+    }),
   ]);
 
   const routeMap = new Map<string, any>();
@@ -2231,7 +2348,7 @@ export async function getRouteStudentRosters(institutionId: string, routeNumber?
     });
   }
 
-  for (const a of allocations) {
+  for (const a of allocations as Array<any>) {
     if (!routeMap.has(a.routeNumber)) {
       routeMap.set(a.routeNumber, {
         routeId: a.routeId || null,

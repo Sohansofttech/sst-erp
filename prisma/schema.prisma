@@ -72,8 +72,8 @@ model Institution {
   id        String            @id @default(uuid())
   name      String
   slug      String?           @unique
-  type      String   @default("COLLEGE")
-  status    String @default("PENDING")
+  type      String            @default("COLLEGE")
+  status    String            @default("PENDING")
   email     String?
   phone     String?
   address   String?
@@ -443,6 +443,7 @@ model AuditLog {
 enum DepartmentStatus {
   ACTIVE
   INACTIVE
+  ARCHIVED
 }
 
 enum DegreeType {
@@ -462,6 +463,7 @@ enum CourseStatus {
 enum SectionStatus {
   ACTIVE
   INACTIVE
+  ARCHIVED
 }
 
 enum SubjectType {
@@ -567,7 +569,7 @@ model AcademicTerm {
 model AcademicHoliday {
   id                String   @id @default(uuid()) @db.Uuid
   institutionId     String
-  // Note: academic_years.id is PostgreSQL TEXT; Prisma uses @db.Uuid to match AcademicYear.id while migration SQL creates TEXT.
+  // Note: academic_years.id is PostgreSQL TEXT; Prisma uses String while migration SQL creates TEXT.
   academicYearId    String
   divisionId        String?  @db.Uuid
   title             String
@@ -649,6 +651,7 @@ model Department {
   courses     Course[]
   subjects    Subject[]
   students    Student[]
+  admissionApplications AdmissionApplication[] @relation("AdmissionApplicationDepartment")
 
   @@unique([institutionId, code])
   @@unique([id, institutionId])
@@ -665,12 +668,12 @@ model Course {
   department     String?
   name           String
   code           String
-  degreeType     String   @default("UNDERGRADUATE")
+  degreeType     String       @default("UNDERGRADUATE")
   durationYears  Int          @default(4)
   totalSemesters Int          @default(8)
   totalCredits   Int          @default(160)
   description    String?
-  status         String @default("ACTIVE")
+  status         String       @default("ACTIVE")
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
 
@@ -807,14 +810,14 @@ model Subject {
   courseId      String?
   name          String
   code          String?
-  type          String   @default("CORE_THEORY")
+  type          String        @default("CORE_THEORY")
   credits       Int           @default(3)
   hoursPerWeek  Int           @default(3)
   isElective    Boolean       @default(false)
   semester      Int?
   syllabus      String?
   description   String?
-  status        String @default("ACTIVE")
+  status        String        @default("ACTIVE")
   createdAt     DateTime      @default(now())
   updatedAt     DateTime      @updatedAt
 
@@ -911,6 +914,7 @@ model AdmissionApplication {
   institutionId        String
   academicYearId       String
   courseId             String
+  departmentId         String?                    @db.Uuid
   applicationNumber    String
   firstName            String
   lastName             String
@@ -942,6 +946,7 @@ model AdmissionApplication {
   institution      Institution  @relation(fields: [institutionId], references: [id], onDelete: Cascade)
   academicYear     AcademicYear @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: Restrict)
   course           Course       @relation(fields: [courseId, institutionId], references: [id, institutionId], onDelete: Restrict)
+  department       Department?  @relation("AdmissionApplicationDepartment", fields: [departmentId], references: [id], onDelete: Restrict)
   convertedStudent Student?     @relation("ApplicationConvertedStudent", fields: [convertedStudentId], references: [id], onDelete: SetNull)
 
   @@unique([institutionId, applicationNumber])
@@ -949,6 +954,7 @@ model AdmissionApplication {
   @@index([institutionId, status])
   @@index([academicYearId, institutionId])
   @@index([courseId, institutionId])
+  @@index([departmentId, institutionId])
   @@map("admission_applications")
 }
 
@@ -976,7 +982,7 @@ model AdmissionEnquiry {
   updatedAt              DateTime @updatedAt
 
   institution  Institution          @relation(fields: [institutionId], references: [id], onDelete: Cascade)
-  academicYear AcademicYear?        @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: SetNull)
+  academicYear AcademicYear?        @relation(fields: [academicYearId, institutionId], references: [id, institutionId], onDelete: Restrict)
   division     InstitutionDivision? @relation("DivisionEnquiries", fields: [divisionId], references: [id], onDelete: Restrict)
 
   @@unique([institutionId, enquiryNumber])
@@ -1261,7 +1267,7 @@ model StudentEnrollmentHistory {
   gradeLevel           String?
   semester             Int?
   enrolledAt           DateTime             @default(now())
-  status               String     @default("ACTIVE")
+  status               String               @default("ACTIVE")
   promotionDecision    String?
   sgpa                 Decimal?             @db.Decimal(4, 2)
   cgpa                 Decimal?             @db.Decimal(4, 2)
@@ -1453,7 +1459,7 @@ model TimetableSlot {
   endTime        String?
   dayOfWeek      DayOfWeek
   roomNumber     String?
-  status         String @default("ACTIVE")
+  status         String              @default("ACTIVE")
   remarks        String?
   createdAt      DateTime            @default(now())
   updatedAt      DateTime            @updatedAt
@@ -2263,6 +2269,7 @@ model ResultAuditLog {
 // ====================================
 enum PromotionBatchStatus {
   DRAFT
+  IN_REVIEW
   ELIGIBILITY_CHECKED
   UNDER_REVIEW
   APPROVED
@@ -2274,12 +2281,16 @@ enum PromotionBatchStatus {
 }
 
 enum PromotionDecision {
+  ELIGIBLE
+  CONDITIONALLY_ELIGIBLE
   PROMOTED
   PROMOTED_WITH_BACKLOG
   DETAINED
+  ON_HOLD
   HELD
   DISCONTINUED
   REPEAT_SEMESTER
+  EXEMPTED
 }
 
 enum PromotionRecordStatus {
@@ -2293,22 +2304,29 @@ enum PromotionRecordStatus {
 enum CertificateType {
   BONAFIDE
   TRANSFER_CERTIFICATE
+  CHARACTER
   COURSE_COMPLETION
+  DEGREE
   PROVISIONAL_DEGREE
   DEGREE_CERTIFICATE
   MIGRATION_CERTIFICATE
   CHARACTER_CERTIFICATE
   RANK_CERTIFICATE
+  TRANSCRIPT
   TRANSCRIPT_SUMMARY
+  CUSTOM
   OTHER
 }
 
 enum CertificateApplicationStatus {
   SUBMITTED
+  UNDER_REVIEW
   UNDER_VERIFICATION
   DOCUMENTS_REQUIRED
   APPROVED
   REJECTED
+  GENERATED
+  DISPATCHED
   ISSUED
   CANCELLED
 }
@@ -2316,6 +2334,7 @@ enum CertificateApplicationStatus {
 enum IssuedCertificateStatus {
   ACTIVE
   REISSUED
+  SUPERSEDED
   REVOKED
   EXPIRED
 }
@@ -2578,7 +2597,7 @@ model CertificateApplication {
   applicationNumber String
   purpose           String
   additionalData    String?                      @db.Text
-  status            String @default("SUBMITTED")
+  status            String                       @default("SUBMITTED")
   feeCleared        Boolean                      @default(true)
   duesCleared       Boolean                      @default(true)
   submittedAt       DateTime                     @default(now())
