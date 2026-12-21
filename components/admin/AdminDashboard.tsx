@@ -362,7 +362,7 @@ export default function DashboardPage() {
             </Link>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {multiDivData.divisions.map((div: any) => (
+            {multiDivData.divisions.slice(0, 5).map((div: any) => (
               <Card key={div.id} className="border-[#E2E8F0] shadow-xs hover:border-[#123B5A] transition-all">
                 <CardContent className="p-4 space-y-3">
                   <div className="flex items-center justify-between">
@@ -622,7 +622,7 @@ export default function DashboardPage() {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {classes.slice(0, 12).map((cls) => (
+                  {classes.slice(0, 5).map((cls) => (
                       <div key={cls.id} className="p-3.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC]">
                         <div className="flex items-center justify-between text-xs mb-1.5">
                           <span className="font-bold text-[#1E293B] truncate max-w-[200px]" title={cls.name}>{cls.name}</span>
@@ -633,6 +633,14 @@ export default function DashboardPage() {
                         </div>
                       </div>
                   ))}
+                  {classes.length > 5 && (
+                    <Link
+                      href="/admin/academics/classes"
+                      className="text-xs font-bold text-[#F5A000] hover:underline flex items-center gap-1 mt-2"
+                    >
+                      View All <ArrowRight className="w-3 h-3" />
+                    </Link>
+                  )}
                 </div>
               )}
             </div>
@@ -764,7 +772,7 @@ export default function DashboardPage() {
                   No attendance sessions recorded for any {terms.group} yet.
                 </div>
               ) : (
-                classAttendanceList.slice(0, 8).map((summary) => {
+                classAttendanceList.slice(0, 5).map((summary) => {
                   const pct = summary.averagePercentage ?? null;
                   return (
                     <div key={summary.className} className="p-3 text-center rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]">
@@ -778,6 +786,14 @@ export default function DashboardPage() {
                     </div>
                   );
                 })
+              )}
+              {classAttendanceList.length > 5 && (
+                <Link
+                  href="/admin/attendance"
+                  className="text-xs font-bold text-[#F5A000] hover:underline flex items-center gap-1 mt-2"
+                >
+                  View All <ArrowRight className="w-3 h-3" />
+                </Link>
               )}
             </div>
           )}
@@ -1088,7 +1104,7 @@ export default function DashboardPage() {
                     {dashboardData.executiveAnalytics.thresholds?.minPassPct ?? 33}%)
                   </p>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                    {dashboardData.executiveAnalytics.atRiskStudents.slice(0, 6).map((s: any) => (
+                    {dashboardData.executiveAnalytics.atRiskStudents.slice(0, 5).map((s: any) => (
                       <div
                         key={s.studentId}
                         className="flex items-start justify-between gap-2 p-2.5 rounded-lg border border-[#E2E8F0] bg-white"
@@ -1159,7 +1175,7 @@ export default function DashboardPage() {
                     <p className="text-[11px] text-[#64748B]">No audit events recorded for this institution yet.</p>
                   </div>
                 ) : (
-                  effectiveActivities.slice(0, 6).map((activity: any) => (
+                  effectiveActivities.slice(0, 5).map((activity: any) => (
                     <Link
                       key={activity.id}
                       href="/admin/audit-logs"

@@ -410,7 +410,7 @@ export async function getDashboardMetrics(
         correlationId,
         "dashboard.metrics.audit_logs",
         "dashboard_task",
-        () => getAuditLogs(institutionId, 8),
+        () => getAuditLogs(institutionId, 5),
       ).catch((err) => {
         console.warn("Recent activities fallback:", err?.message);
         return [] as any[];
