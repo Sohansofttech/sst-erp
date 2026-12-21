@@ -231,6 +231,7 @@ export default function DashboardPage() {
   const liveStats = dashboardData?.stats;
 
   const totalStudents = liveStats?.totalStudents !== undefined ? liveStats.totalStudents : (stats.totalStudents ?? 0);
+  const activeStudents = liveStats?.activeStudents !== undefined ? liveStats.activeStudents : (stats.activeStudents ?? 0);
   const totalStaff = liveStats?.totalFaculty !== undefined ? liveStats.totalFaculty : (stats.totalStaff ?? 0);
   const totalAdmissions = liveStats?.pendingAdmissions !== undefined ? liveStats.pendingAdmissions : (stats.totalAdmissions ?? 0);
   const pendingApprovalsCount = liveStats?.pendingApprovals !== undefined
@@ -410,7 +411,7 @@ export default function DashboardPage() {
             </div>
             <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] font-medium mt-1">
               <TrendingUp className="w-3 h-3 text-[#123B5A]" />
-              <span>{totalStudents > 0 ? (liveStats?.studentGrowth || `View ${peopleLabel.toLowerCase()}`) : `No active ${peopleLabel.toLowerCase()}`}</span>
+              <span>{totalStudents > 0 ? (liveStats?.studentGrowth || `${activeStudents.toLocaleString()} active of ${totalStudents.toLocaleString()} total`) : `No active ${peopleLabel.toLowerCase()}`}</span>
             </div>
           </CardContent>
         </Card>
