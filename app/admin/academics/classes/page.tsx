@@ -141,7 +141,7 @@ export default function ClassesSectionsPage() {
     setEditingClass(null);
     setClassName("");
     setClassCode("");
-    setCourseId(courses[0]?.id || "");
+    setCourseId(courseOptions[0]?.value || "");
     setAcademicYearId(activeAcademicYear?.id || academicYears[0]?.id || "");
     if (isSchool) {
       setGradeLevel("Grade 1");
@@ -358,10 +358,15 @@ export default function ClassesSectionsPage() {
     setSections((prev) => prev.filter((s) => s.id !== id));
   };
 
-  const courseOptions = courses.map((c) => ({
-    value: c.id,
-    label: `${c.name} (${c.code})`,
-  }));
+  const courseOptions = courses
+    .filter((c) => {
+      if (!activeDivisionId || activeDivisionId === ALL_DIVISIONS_ID) return true;
+      return c.divisionId === activeDivisionId || c.divisionId === null;
+    })
+    .map((c) => ({
+      value: c.id,
+      label: `${c.name} (${c.code})`,
+    }));
 
   const ayOptions = academicYears.map((ay) => ({
     value: ay.id,
