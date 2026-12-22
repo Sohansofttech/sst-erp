@@ -187,16 +187,6 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
 
       {/* Right Controls */}
       <div className="flex items-center gap-2 sm:gap-3">
-        {/* Role-aware Portal Home Link */}
-        <Link
-          href={portalHomeHref}
-          className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] text-xs font-medium text-[#64748B] hover:text-[#1E293B] hover:bg-[#F8FAFC] transition-colors"
-          title="Return to Portal Home"
-        >
-          <LayoutDashboard className="w-3.5 h-3.5 text-[#123B5A]" />
-          <span>Portal Home</span>
-        </Link>
-
         {/* Active Academic Year Switcher */}
         <div className="relative" ref={yearMenuRef}>
           <button
@@ -322,7 +312,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                   <>
                     <Link
                       role="menuitem"
-                      href="/admin/settings"
+                      href="/admin/settings?tab=profile"
                       onClick={() => setShowProfileMenu(false)}
                       className="sst-btn-glass flex w-full items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium text-[#1E293B] transition-all"
                     >
@@ -354,7 +344,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                 {isInstitutionAdminRole && (
                   <Link
                     role="menuitem"
-                    href="/admin/settings"
+                    href="/admin/settings?tab=appearance"
                     onClick={() => setShowProfileMenu(false)}
                     className="sst-btn-glass flex w-full items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium text-[#1E293B] transition-all"
                   >

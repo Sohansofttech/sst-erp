@@ -35,6 +35,8 @@ import { isFeatureEnabled, normalizeInstitutionType } from "../institution-type-
 import { createWardenScopeForbiddenError } from "@/lib/hostel/warden-scope";
 import {
   applyProfileCorrectionInTransaction,
+  isValidEmail,
+  isValidPhone,
   parseProfileCorrectionSummary,
 } from "@/lib/student/profile-correction";
 import {
@@ -1906,6 +1908,7 @@ export async function getStudents(
       include: {
         user: true,
         currentCourse: true,
+        currentDepartment: { select: { id: true, name: true, code: true } },
         currentAcademicYear: true,
         guardianLinks: {
           include: { guardianAccount: true },
@@ -1932,6 +1935,9 @@ export async function getStudents(
     });
     return await attachArchiveFlags(students.map((student) => ({
       ...student,
+      departmentId: student.currentDepartmentId || student.currentCourse?.departmentId || null,
+      departmentName:
+        student.currentDepartment?.name || student.currentCourse?.department || null,
       courseName: student.currentCourse?.name || null,
       courseCode: student.currentCourse?.code || null,
       academicYearName: student.currentAcademicYear?.name || null,
@@ -1943,16 +1949,26 @@ export async function getStudents(
         SELECT s.*,
                c.name as "courseName",
                c.code as "courseCode",
+               c."departmentId" as "courseDepartmentId",
+               c.department as "courseDepartmentName",
+               d.name as "departmentName",
                ay.name as "academicYearName"
         FROM students s
         LEFT JOIN courses c ON s."currentCourseId"::text = c.id::text
+        LEFT JOIN departments d ON s."currentDepartmentId"::text = d.id::text
         LEFT JOIN academic_years ay ON s."currentAcademicYearId"::text = ay.id::text
         WHERE s."institutionId" = ${institutionId}
         ORDER BY s."createdAt" DESC, s.id DESC
         LIMIT ${safeTake}
         OFFSET ${safeSkip};
       `;
-      return await attachArchiveFlags(fallbackRows);
+      return await attachArchiveFlags(
+        fallbackRows.map((row: any) => ({
+          ...row,
+          departmentId: row.currentDepartmentId || row.courseDepartmentId || null,
+          departmentName: row.departmentName || row.courseDepartmentName || null,
+        })),
+      );
     } catch {
       return [];
     }
@@ -1961,8 +1977,13 @@ export async function getStudents(
 
 export function projectStudentDirectoryItem(s: any) {
   const courseObj = s.currentCourse || s.course || null;
+  const deptObj = s.currentDepartment || s.department || null;
   const ayObj = s.currentAcademicYear || s.academicYear || null;
   const courseId = s.currentCourseId || s.courseId || courseObj?.id || null;
+  const departmentId =
+    s.currentDepartmentId || s.departmentId || deptObj?.id || courseObj?.departmentId || null;
+  const departmentName =
+    deptObj?.name || s.departmentName || courseObj?.department || null;
   const academicYearId = s.currentAcademicYearId || s.academicYearId || ayObj?.id || null;
 
   return {
@@ -1971,6 +1992,11 @@ export function projectStudentDirectoryItem(s: any) {
     rollNumber: s.rollNumber,
     admissionNumber: s.admissionNumber,
     status: s.status,
+    departmentId,
+    departmentName,
+    department: departmentId
+      ? { id: departmentId, name: departmentName || "Department" }
+      : null,
     courseId,
     course: courseObj
       ? { id: courseObj.id, name: courseObj.name, code: courseObj.code }
@@ -2779,8 +2805,10 @@ export async function createGuardian(
   }
 ) {
   const email = data.email?.trim().toLowerCase();
-  if (!email) {
-    throw new Error("Guardian email is required to register a parent account.");
+  if (!email || !isValidEmail(email)) {
+    const err: any = new Error("Please enter a valid guardian email address.");
+    err.statusCode = 400;
+    throw err;
   }
 
   const { guardianAccount, user, isAuthorized } = await db.$transaction(async (tx) => {
@@ -3040,6 +3068,16 @@ export async function updateGuardian(
 ) {
   if (!id || typeof id !== "string" || !id.trim()) {
     throw new Error("Guardian ID is required.");
+  }
+
+  if (data.email !== undefined) {
+    const cleanEmail = data.email.trim().toLowerCase();
+    if (!cleanEmail || !isValidEmail(cleanEmail)) {
+      const err: any = new Error("Please enter a valid guardian email address.");
+      err.statusCode = 400;
+      throw err;
+    }
+    data.email = cleanEmail;
   }
 
   const cleanId = id.trim();
@@ -4728,6 +4766,16 @@ export async function getDepartments(institutionId: string) {
         where: { institutionId },
         include: {
           division: { select: { id: true, name: true, code: true, status: true } },
+          hodStaff: {
+            select: {
+              id: true,
+              userId: true,
+              fullName: true,
+              email: true,
+              phone: true,
+              user: { select: { id: true, fullName: true, email: true, phone: true } },
+            },
+          },
           courses: { select: { id: true, name: true, code: true, department: true, departmentId: true, divisionId: true } },
         },
         orderBy: { name: "asc" },
@@ -4773,6 +4821,24 @@ export async function getDepartments(institutionId: string) {
         ? dept.courses
         : courseDepts.filter((c) => c.departmentId === dept.id || c.department?.trim().toLowerCase() === nameLower);
 
+      const hodName =
+        dept.hodStaff?.user?.fullName ||
+        dept.hodStaff?.fullName ||
+        hod?.user?.fullName ||
+        "Unassigned";
+      const hodEmail =
+        dept.email ||
+        dept.hodStaff?.user?.email ||
+        dept.hodStaff?.email ||
+        hod?.user?.email ||
+        "";
+      const hodPhone =
+        dept.phone ||
+        dept.hodStaff?.user?.phone ||
+        dept.hodStaff?.phone ||
+        hod?.user?.phone ||
+        "";
+
       result.push({
         id: dept.id,
         institutionId,
@@ -4781,11 +4847,13 @@ export async function getDepartments(institutionId: string) {
         name: dept.name,
         code: dept.code,
         status: dept.status,
-        headOfDepartment: hod?.user?.fullName || "Unassigned",
-        email: hod?.user?.email || "",
-        phone: hod?.user?.phone || "",
+        hodStaffId: dept.hodStaffId || dept.hodStaff?.id || null,
+        hodUserId: dept.hodStaff?.userId || dept.hodStaff?.user?.id || null,
+        headOfDepartment: hodName,
+        email: hodEmail,
+        phone: hodPhone,
         facultyCount: matchingTeachers.length,
-        studentCapacity: combinedCourses.length > 0 ? combinedCourses.length * 60 : 120,
+        studentCapacity: dept.studentCapacity || (combinedCourses.length > 0 ? combinedCourses.length * 60 : 120),
         description: dept.description || `${dept.name} Department`,
         courses: combinedCourses,
         staff: matchingTeachers,
@@ -4835,6 +4903,122 @@ export async function getDepartments(institutionId: string) {
   }
 }
 
+async function resolveOrProvisionDepartmentHod(
+  institutionId: string,
+  params: {
+    departmentId: string;
+    departmentName: string;
+    departmentCode: string;
+    hodStaffId?: string;
+    hodUserId?: string;
+    hodName?: string;
+    hodEmail?: string;
+    hodPhone?: string;
+  },
+): Promise<{
+  hodStaffId: string | null;
+  hodUserId: string | null;
+  hodName: string;
+  hodEmail: string;
+  hodPhone: string;
+}> {
+  const cleanEmail = params.hodEmail?.trim().toLowerCase() || "";
+  const cleanPhone = params.hodPhone?.trim() || "";
+  const cleanName = params.hodName?.trim() || "";
+
+  let staffRecord: any = null;
+  if (params.hodStaffId && isUuid(params.hodStaffId)) {
+    staffRecord = await db.staff.findFirst({
+      where: { id: params.hodStaffId, institutionId },
+      include: { user: { select: { id: true, fullName: true, email: true, phone: true } } },
+    });
+  }
+
+  if (!staffRecord && params.hodUserId && isUuid(params.hodUserId)) {
+    staffRecord = await db.staff.findFirst({
+      where: { userId: params.hodUserId, institutionId },
+      include: { user: { select: { id: true, fullName: true, email: true, phone: true } } },
+    });
+    if (!staffRecord) {
+      const userRec = await db.user.findFirst({
+        where: { id: params.hodUserId, institutionId },
+        select: { id: true, fullName: true, email: true, phone: true },
+      });
+      if (userRec) {
+        const resolvedFullName = cleanName || userRec.fullName || `HOD ${params.departmentName}`;
+        const nameParts = resolvedFullName.trim().split(/\s+/);
+        const firstName = nameParts[0] || "HOD";
+        const lastName = nameParts.slice(1).join(" ") || "Faculty";
+        staffRecord = await db.staff.create({
+          data: {
+            institutionId,
+            userId: userRec.id,
+            staffEmployeeId: `HOD-${params.departmentCode}-${Date.now().toString(36).slice(-4)}`.toUpperCase(),
+            firstName,
+            lastName,
+            fullName: resolvedFullName,
+            email: cleanEmail || userRec.email,
+            phone: cleanPhone || userRec.phone || "",
+            designation: `HOD (${params.departmentCode})`,
+            departmentId: params.departmentId,
+            status: "ACTIVE",
+          },
+          include: { user: { select: { id: true, fullName: true, email: true, phone: true } } },
+        });
+      }
+    }
+  }
+
+  if (!staffRecord && cleanEmail) {
+    staffRecord = await db.staff.findFirst({
+      where: { institutionId, email: { equals: cleanEmail, mode: "insensitive" } },
+      include: { user: { select: { id: true, fullName: true, email: true, phone: true } } },
+    });
+  }
+
+  if (!staffRecord && cleanEmail) {
+    try {
+      const provisioned = await createStaff(institutionId, {
+        fullName: cleanName || `HOD ${params.departmentName}`,
+        email: cleanEmail,
+        phone: cleanPhone || undefined,
+        role: "HOD",
+        designation: `Professor & HOD (${params.departmentCode})`,
+        departmentId: params.departmentId,
+      });
+      if (provisioned?.id) {
+        staffRecord = await db.staff.findFirst({
+          where: { userId: provisioned.id, institutionId },
+          include: { user: { select: { id: true, fullName: true, email: true, phone: true } } },
+        });
+      }
+    } catch (hodErr: any) {
+      console.warn("[DepartmentHOD] Provisioning warning:", hodErr?.message);
+    }
+  }
+
+  const resolvedUserId = staffRecord?.userId || staffRecord?.user?.id || params.hodUserId || null;
+  if (staffRecord?.id) {
+    await db.staff
+      .update({
+        where: { id: staffRecord.id },
+        data: {
+          departmentId: params.departmentId,
+          designation: staffRecord.designation || `HOD (${params.departmentCode})`,
+        },
+      })
+      .catch(() => {});
+  }
+
+  return {
+    hodStaffId: staffRecord?.id || null,
+    hodUserId: resolvedUserId,
+    hodName: cleanName || staffRecord?.user?.fullName || staffRecord?.fullName || "Unassigned",
+    hodEmail: cleanEmail || staffRecord?.user?.email || staffRecord?.email || "",
+    hodPhone: cleanPhone || staffRecord?.user?.phone || staffRecord?.phone || "",
+  };
+}
+
 export async function createDepartment(
   institutionId: string,
   data: {
@@ -4842,13 +5026,38 @@ export async function createDepartment(
     code: string;
     description?: string;
     divisionId?: string | null;
+    hodStaffId?: string;
+    hodUserId?: string;
     hodName?: string;
     hodEmail?: string;
+    hodPhone?: string;
+    facultyCount?: number;
+    studentCapacity?: number;
   }
 ) {
   adminDepartmentsCache.delete(institutionId);
   const cleanCode = data.code.trim().toUpperCase();
   const cleanName = data.name.trim();
+  const cleanHodName = data.hodName?.trim() || "";
+  const cleanHodEmail = data.hodEmail?.trim().toLowerCase() || "";
+  const cleanHodPhone = data.hodPhone?.trim() || "";
+
+  if (!cleanHodName) {
+    const err: any = new Error("Head of Department (HOD) is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!cleanHodEmail || !isValidEmail(cleanHodEmail)) {
+    const err: any = new Error("A valid Official Department Email is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!cleanHodPhone || !isValidPhone(cleanHodPhone)) {
+    const err: any = new Error("A valid Department Contact Number is required (7-15 digits).");
+    err.statusCode = 400;
+    throw err;
+  }
+
   let divisionId: string | null = null;
   if (data.divisionId && isUuid(data.divisionId)) {
     const div = await db.institutionDivision.findFirst({
@@ -4873,6 +5082,11 @@ export async function createDepartment(
     throw err;
   }
 
+  const capacity =
+    typeof data.studentCapacity === "number" && Number.isFinite(data.studentCapacity) && data.studentCapacity > 0
+      ? Math.round(data.studentCapacity)
+      : 120;
+
   const created = await db.department.create({
     data: {
       id: crypto.randomUUID(),
@@ -4880,6 +5094,9 @@ export async function createDepartment(
       divisionId,
       name: cleanName,
       code: cleanCode,
+      email: cleanHodEmail,
+      phone: cleanHodPhone,
+      studentCapacity: capacity,
       description: data.description?.trim() || `${cleanName} Department`,
       status: "ACTIVE",
     },
@@ -4888,19 +5105,38 @@ export async function createDepartment(
     },
   });
 
-  if (data.hodEmail && data.hodEmail.includes("@")) {
-    try {
-      await createStaff(institutionId, {
-        fullName: data.hodName?.trim() || `HOD ${cleanName}`,
-        email: data.hodEmail.trim().toLowerCase(),
-        role: "HOD",
-        designation: `Professor & HOD (${cleanCode})`,
-        departmentId: cleanName,
-      });
-    } catch (hodErr: any) {
-      console.warn("[createDepartment] HOD provisioning warning:", hodErr?.message);
-    }
+  const resolvedHod = await resolveOrProvisionDepartmentHod(institutionId, {
+    departmentId: created.id,
+    departmentName: cleanName,
+    departmentCode: cleanCode,
+    hodStaffId: data.hodStaffId,
+    hodUserId: data.hodUserId,
+    hodName: cleanHodName,
+    hodEmail: cleanHodEmail,
+    hodPhone: cleanHodPhone,
+  });
+
+  if (resolvedHod.hodStaffId) {
+    await db.department.update({
+      where: { id: created.id },
+      data: { hodStaffId: resolvedHod.hodStaffId },
+    });
   }
+
+  if (resolvedHod.hodUserId) {
+    await sendNotification({
+      institutionId,
+      title: `HOD Assignment: ${cleanName} (${cleanCode})`,
+      message: `You have been assigned as Head of Department (HOD) for ${cleanName} (${cleanCode}).`,
+      category: "SYSTEM",
+      audienceRole: "TEACHER",
+      recipientUserIds: [resolvedHod.hodUserId],
+    }).catch((err) => {
+      console.warn("[createDepartment] HOD notification warning:", err?.message);
+    });
+  }
+
+  adminDepartmentsCache.delete(institutionId);
 
   return {
     id: created.id,
@@ -4910,15 +5146,131 @@ export async function createDepartment(
     name: created.name,
     code: created.code,
     status: created.status,
-    headOfDepartment: data.hodName?.trim() || "Unassigned",
-    email: data.hodEmail?.trim() || "",
-    phone: "",
-    facultyCount: data.hodEmail ? 1 : 0,
-    studentCapacity: 120,
+    hodStaffId: resolvedHod.hodStaffId,
+    hodUserId: resolvedHod.hodUserId,
+    headOfDepartment: resolvedHod.hodName,
+    email: resolvedHod.hodEmail,
+    phone: resolvedHod.hodPhone,
+    facultyCount:
+      typeof data.facultyCount === "number" && data.facultyCount > 0 ? data.facultyCount : 1,
+    studentCapacity: capacity,
     description: created.description || `${cleanName} Department`,
     courses: [],
     staff: [],
   };
+}
+
+export async function updateDepartment(
+  institutionId: string,
+  data: {
+    id: string;
+    name?: string;
+    code?: string;
+    description?: string;
+    divisionId?: string | null;
+    hodStaffId?: string;
+    hodUserId?: string;
+    hodName?: string;
+    hodEmail?: string;
+    hodPhone?: string;
+    studentCapacity?: number;
+  }
+) {
+  const existing = await db.department.findFirst({
+    where: { id: data.id, institutionId },
+    include: { hodStaff: { select: { id: true, userId: true } } },
+  });
+  if (!existing) {
+    const err: any = new Error("Department not found or access denied.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  let validatedDivisionId: string | null | undefined = undefined;
+  if (data.divisionId !== undefined) {
+    if (data.divisionId === null || data.divisionId === "") {
+      validatedDivisionId = null;
+    } else {
+      const div = await db.institutionDivision.findFirst({
+        where: { id: String(data.divisionId), institutionId },
+        select: { id: true, status: true },
+      });
+      if (!div || div.status === "ARCHIVED") {
+        const err: any = new Error("Requested educational division does not exist or has been archived.");
+        err.statusCode = 403;
+        throw err;
+      }
+      validatedDivisionId = div.id;
+    }
+  }
+
+  const nextName = data.name?.trim() || existing.name;
+  const nextCode = data.code?.trim().toUpperCase() || existing.code;
+  const cleanHodName = data.hodName !== undefined ? data.hodName.trim() : undefined;
+  const cleanHodEmail = data.hodEmail !== undefined ? data.hodEmail.trim().toLowerCase() : undefined;
+  const cleanHodPhone = data.hodPhone !== undefined ? data.hodPhone.trim() : undefined;
+
+  if (cleanHodName !== undefined && !cleanHodName) {
+    const err: any = new Error("Head of Department (HOD) is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (cleanHodEmail !== undefined && (!cleanHodEmail || !isValidEmail(cleanHodEmail))) {
+    const err: any = new Error("A valid Official Department Email is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (cleanHodPhone !== undefined && (!cleanHodPhone || !isValidPhone(cleanHodPhone))) {
+    const err: any = new Error("A valid Department Contact Number is required (7-15 digits).");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let resolvedHod: Awaited<ReturnType<typeof resolveOrProvisionDepartmentHod>> | null = null;
+  if (data.hodStaffId || data.hodUserId || data.hodName || cleanHodEmail) {
+    resolvedHod = await resolveOrProvisionDepartmentHod(institutionId, {
+      departmentId: existing.id,
+      departmentName: nextName,
+      departmentCode: nextCode,
+      hodStaffId: data.hodStaffId,
+      hodUserId: data.hodUserId,
+      hodName: data.hodName,
+      hodEmail: cleanHodEmail ?? existing.email ?? undefined,
+      hodPhone: cleanHodPhone ?? existing.phone ?? undefined,
+    });
+  }
+
+  const updated = await db.department.update({
+    where: { id: existing.id },
+    data: {
+      name: nextName,
+      code: nextCode,
+      ...(data.description !== undefined ? { description: data.description } : {}),
+      ...(validatedDivisionId !== undefined ? { divisionId: validatedDivisionId } : {}),
+      ...(cleanHodEmail !== undefined ? { email: cleanHodEmail } : {}),
+      ...(cleanHodPhone !== undefined ? { phone: cleanHodPhone } : {}),
+      ...(resolvedHod?.hodStaffId ? { hodStaffId: resolvedHod.hodStaffId } : {}),
+      ...(typeof data.studentCapacity === "number" && data.studentCapacity > 0
+        ? { studentCapacity: Math.round(data.studentCapacity) }
+        : {}),
+    },
+  });
+
+  // Notify newly assigned HOD only when the HOD user actually changes (avoids duplicate notifications)
+  const previousHodUserId = existing.hodStaff?.userId || null;
+  if (resolvedHod?.hodUserId && resolvedHod.hodUserId !== previousHodUserId) {
+    await sendNotification({
+      institutionId,
+      title: `HOD Assignment: ${nextName} (${nextCode})`,
+      message: `You have been assigned as Head of Department (HOD) for ${nextName} (${nextCode}).`,
+      category: "SYSTEM",
+      audienceRole: "TEACHER",
+      recipientUserIds: [resolvedHod.hodUserId],
+    }).catch(() => {});
+  }
+
+  adminDepartmentsCache.delete(institutionId);
+  return updated;
 }
 
 export async function getCourses(institutionId: string) {
@@ -5758,17 +6110,39 @@ export async function getSubjects(institutionId: string, courseId?: string) {
 }
 
 async function resolveTeacherUserId(institutionId: string, teacherName: string): Promise<string | null> {
+  const cleanName = teacherName.trim();
+  if (!cleanName) return null;
+
   try {
+    const userMatch = await db.user.findFirst({
+      where: {
+        institutionId,
+        fullName: { equals: cleanName, mode: "insensitive" },
+        role: { in: ["TEACHER", "HOD", "ADMIN", "INSTITUTION_ADMIN", "STAFF"] },
+        isActive: true,
+      },
+      select: { id: true },
+    });
+    if (userMatch?.id) return userMatch.id;
+
     const staff: any = await db.staff.findFirst({
-      where: { institutionId, fullName: teacherName },
+      where: { institutionId, fullName: { equals: cleanName, mode: "insensitive" } },
       select: { userId: true },
     });
-    if (!staff?.userId) {
-      const err: any = new Error("Selected faculty is not an instructor in this institution.");
-      err.statusCode = 400;
-      throw err;
-    }
-    return staff.userId;
+    if (staff?.userId) return staff.userId;
+
+    const teacher: any = await db.teacher.findFirst({
+      where: {
+        institutionId,
+        user: { fullName: { equals: cleanName, mode: "insensitive" } },
+      },
+      select: { userId: true },
+    });
+    if (teacher?.userId) return teacher.userId;
+
+    const err: any = new Error("Selected faculty is not an instructor in this institution.");
+    err.statusCode = 400;
+    throw err;
   } catch (err: any) {
     if (err?.statusCode === 400) throw err;
     return null;
