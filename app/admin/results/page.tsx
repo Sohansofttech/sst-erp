@@ -84,7 +84,7 @@ function ResultsManagementContent() {
   const loadResultsData = React.useCallback(async () => {
     try {
       setIsLoading(true);
-      const res = await fetch("/api/admin/results");
+      const res = await adminFetch("/api/admin/results");
       const json = await res.json();
       if (!res.ok || !json.success) throw new Error(json.error || "Unable to load examination results.");
       if (!Array.isArray(json.data)) throw new Error("The results service returned an invalid response.");
@@ -104,11 +104,11 @@ function ResultsManagementContent() {
   const loadAcademics = React.useCallback(async () => {
     try {
       const [ayRes, cRes, clRes, exRes, gsRes] = await Promise.all([
-        fetch("/api/admin/academics/academic-years").then((r) => r.json()).catch(() => ({})),
-        fetch("/api/admin/academics/courses").then((r) => r.json()).catch(() => ({})),
-        fetch("/api/admin/academics/classes").then((r) => r.json()).catch(() => ({})),
-        fetch("/api/admin/examinations").then((r) => r.json()).catch(() => ({})),
-        fetch("/api/admin/academics/grading-scales").then((r) => r.json()).catch(() => ({})),
+        adminFetch("/api/admin/academics/academic-years").then((r) => r.json()).catch(() => ({})),
+        adminFetch("/api/admin/academics/courses").then((r) => r.json()).catch(() => ({})),
+        adminFetch("/api/admin/academics/classes").then((r) => r.json()).catch(() => ({})),
+        adminFetch("/api/admin/examinations").then((r) => r.json()).catch(() => ({})),
+        adminFetch("/api/admin/academics/grading-scales").then((r) => r.json()).catch(() => ({})),
       ]);
       if (ayRes.success) setAcademicYears(ayRes.data || []);
       if (cRes.success) setCourses(cRes.data || []);
@@ -313,7 +313,7 @@ function ResultsManagementContent() {
   const handleRunCalculation = async () => {
     setActionAlert(null);
     try {
-      const res = await fetch("/api/admin/results", {
+      const res = await adminFetch("/api/admin/results", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -356,7 +356,7 @@ function ResultsManagementContent() {
     }
 
     try {
-      const res = await fetch("/api/admin/results", {
+      const res = await adminFetch("/api/admin/results", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -385,7 +385,7 @@ function ResultsManagementContent() {
     }
 
     try {
-      const res = await fetch("/api/admin/results", {
+      const res = await adminFetch("/api/admin/results", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -412,7 +412,7 @@ function ResultsManagementContent() {
   // Delete Result Batch
   const handleDeleteResultBatch = async (batchId: string) => {
     try {
-      const res = await fetch(`/api/admin/results?id=${encodeURIComponent(batchId)}`, {
+      const res = await adminFetch(`/api/admin/results?id=${encodeURIComponent(batchId)}`, {
         method: "DELETE",
       });
       const data = await res.json();
@@ -469,7 +469,7 @@ function ResultsManagementContent() {
       return;
     }
     try {
-      const res = await fetch("/api/admin/academics/grading-scales", {
+      const res = await adminFetch("/api/admin/academics/grading-scales", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -2464,4 +2464,7 @@ export default function ResultsManagementPage() {
       <ResultsManagementContent />
     </Suspense>
   );
+}
+async function adminFetch(input: string, init?: RequestInit): Promise<Response> {
+  return fetch(input, { ...init, credentials: init?.credentials ?? "include" });
 }

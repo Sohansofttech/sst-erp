@@ -152,11 +152,11 @@ export default function SubjectsPage() {
       setIsLoading(true);
       setFetchError(null);
       const [subRes, crsRes, clRes, deptRes, staffRes] = await Promise.all([
-        fetch("/api/admin/academics/subjects"),
-        fetch("/api/admin/academics/courses"),
-        fetch("/api/admin/academics/classes").catch(() => null),
-        fetch("/api/admin/academics/departments").catch(() => null),
-        fetch("/api/admin/staff").catch(() => null),
+        adminFetch("/api/admin/academics/subjects"),
+        adminFetch("/api/admin/academics/courses"),
+        adminFetch("/api/admin/academics/classes").catch(() => null),
+        adminFetch("/api/admin/academics/departments").catch(() => null),
+        adminFetch("/api/admin/staff").catch(() => null),
       ]);
 
       const [subJson, crsJson] = await Promise.all([subRes.json(), crsRes.json()]);
@@ -256,7 +256,7 @@ export default function SubjectsPage() {
     setIsSubmitting(true);
     try {
       if (editingSubject) {
-        const res = await fetch("/api/admin/academics/subjects", {
+        const res = await adminFetch("/api/admin/academics/subjects", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -276,7 +276,7 @@ export default function SubjectsPage() {
           throw new Error(json.error || "Failed to update subject.");
         }
       } else {
-        const res = await fetch("/api/admin/academics/subjects", {
+        const res = await adminFetch("/api/admin/academics/subjects", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -312,7 +312,7 @@ export default function SubjectsPage() {
 
     setIsSubmitting(true);
     try {
-      const res = await fetch(`/api/admin/academics/subjects?id=${id}`, {
+      const res = await adminFetch(`/api/admin/academics/subjects?id=${id}`, {
         method: "DELETE",
       });
       const json = await res.json();
@@ -700,4 +700,7 @@ export default function SubjectsPage() {
       </Modal>
     </div>
   );
+}
+async function adminFetch(input: string, init?: RequestInit): Promise<Response> {
+  return fetch(input, { ...init, credentials: init?.credentials ?? "include" });
 }

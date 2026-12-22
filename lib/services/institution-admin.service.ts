@@ -267,6 +267,7 @@ export async function getDashboardMetrics(
       ayRes,
       hostelRes,
       transportRes,
+      deptEnrollmentRes,
       admBreakdownRes,
       auditRes,
       subRes,
@@ -396,6 +397,14 @@ export async function getDashboardMetrics(
         SELECT COUNT(*)::int as count
         FROM transport_allocations
         WHERE "institutionId" = ${institutionId}
+      `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.department_enrollment", "database_client_call", () => db.$queryRaw`
+        SELECT d.id, d.name, d.code, COUNT(s.id)::int as count
+        FROM departments d
+        LEFT JOIN students s ON s."currentDepartmentId" = d.id AND s."institutionId" = ${institutionId}
+        WHERE d."institutionId" = ${institutionId}
+        GROUP BY d.id, d.name, d.code
+        ORDER BY d.name
       `),
       measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.admission_breakdown", "database_client_call", () => db.$queryRaw`
         SELECT
@@ -558,6 +567,17 @@ export async function getDashboardMetrics(
       transportAllocatedStudents = (transportRes.value as any[])[0]?.count ?? 0;
     }
 
+    let departmentEnrollment: Array<{ name: string; code: string | null; count: number; capacity: number; percentage: number }> = [];
+    if (deptEnrollmentRes.status === "fulfilled") {
+      departmentEnrollment = (deptEnrollmentRes.value as any[]).map((d: any) => ({
+        name: d.name,
+        code: d.code,
+        count: d.count || 0,
+        capacity: 0,
+        percentage: 0,
+      }));
+    }
+
     let admBreakdown = { total: 0, submitted: 0, approved: 0, enrolled: 0 };
     if (admBreakdownRes.status === "fulfilled") {
       const r = (admBreakdownRes.value as any[])[0];
@@ -592,7 +612,7 @@ export async function getDashboardMetrics(
         hostel: { occupiedBeds: hostelOccupiedBeds },
         transport: { allocatedStudents: transportAllocatedStudents },
       },
-      departmentEnrollment: [],
+      departmentEnrollment,
       schemaStatus: {
         students: studentsStatus,
         departments: departmentsAvailable ? "OK" : "PENDING_MIGRATION",
@@ -2097,6 +2117,14 @@ export async function createStudent(
 
     const rawGender = (data.gender || "MALE").toString().toUpperCase();
     const genderStr = ["MALE", "FEMALE", "OTHER"].includes(rawGender) ? rawGender : "MALE";
+
+    let safeAdmissionDate: Date | null = null;
+    if (data.admissionDate) {
+      const parsed = new Date(data.admissionDate);
+      if (!isNaN(parsed.getTime())) {
+        safeAdmissionDate = parsed;
+      }
+    }
     const rawStatus = (data.status || "ACTIVE").toString().toUpperCase();
     const statusStr = ["ACTIVE", "INACTIVE", "SUSPENDED", "ALUMNI"].includes(rawStatus) ? rawStatus : "ACTIVE";
 
@@ -2171,12 +2199,29 @@ export async function createStudent(
     const resolvedClassId: string | null = data.classId && isUuid(data.classId) ? data.classId : null;
     const resolvedSectionId: string | null = data.sectionId && isUuid(data.sectionId) ? data.sectionId : null;
 
+    // Department is a real tenant-scoped table; resolve and validate the department UUID before linking
+    let resolvedDepartmentId: string | null = null;
+    if (data.departmentId) {
+      if (isUuid(data.departmentId)) {
+        try {
+          const dept = await tx.department.findFirst({
+            where: { id: data.departmentId, institutionId },
+            select: { id: true },
+          });
+          if (dept) resolvedDepartmentId = dept.id;
+        } catch {
+          // Keep null if lookup fails
+        }
+      }
+    }
+
     // Direct SQL INSERT avoids Prisma client casting to non-existent public.Gender / public.StudentStatus PostgreSQL enums
     const insertResult: any = await tx.$queryRaw`
       INSERT INTO students (
         "id", "institutionId", "userId", "firstName", "lastName", "fullName",
         "email", "rollNumber", "admissionNumber", "phone", "gender", "status",
-        "dateOfBirth", "currentCourseId", "currentAcademicYearId", "currentClassId", "currentSectionId",
+        "dateOfBirth", "currentCourseId", "currentAcademicYearId", "currentClassId", "currentSectionId", "currentDepartmentId",
+        "addressLine", "city", "state", "postalCode", "bloodGroup", "category", "batch", "admissionDate",
         "createdAt", "updatedAt"
       ) VALUES (
         ${studentId},
@@ -2196,6 +2241,15 @@ export async function createStudent(
         ${resolvedAcademicYearId},
         ${resolvedClassId},
         ${resolvedSectionId},
+        ${resolvedDepartmentId},
+        ${data.addressLine?.trim() || null},
+        ${data.city?.trim() || null},
+        ${data.state?.trim() || null},
+        ${data.postalCode?.trim() || null},
+        ${data.bloodGroup || null},
+        ${data.category || null},
+        ${data.batch || null},
+        ${safeAdmissionDate},
         NOW(), NOW()
       )
       RETURNING *
@@ -2395,6 +2449,20 @@ export async function updateStudent(
     gender: any;
     status: any;
     bloodGroup: string;
+    category: string;
+    addressLine: string;
+    city: string;
+    state: string;
+    postalCode: string;
+    admissionDate: Date | string;
+    batch: string;
+    rollNumber: string;
+    admissionNumber: string;
+    courseId: string;
+    academicYearId: string;
+    classId: string;
+    sectionId: string;
+    departmentId: string;
     medicalConditions: string | null;
     allergies: string | null;
     doctorName: string | null;
@@ -2433,6 +2501,36 @@ export async function updateStudent(
       if (conflictingUser) throw new StudentProfileUpdateError("This email address is already used by another account.", 409);
     }
 
+    // Safe UUID resolution for tenant-scoped foreign key columns.
+    let resolvedCourseId: string | null = null;
+    if (data.courseId && isUuid(data.courseId)) {
+      try {
+        const course = await tx.course.findFirst({ where: { id: data.courseId, institutionId }, select: { id: true } });
+        if (course) resolvedCourseId = course.id;
+      } catch { /* keep null */ }
+    }
+    let resolvedAcademicYearId: string | null = null;
+    if (data.academicYearId && isUuid(data.academicYearId)) {
+      try {
+        const ay = await tx.academicYear.findFirst({ where: { id: data.academicYearId, institutionId }, select: { id: true } });
+        if (ay) resolvedAcademicYearId = ay.id;
+      } catch { /* keep null */ }
+    }
+    let resolvedClassId: string | null = data.classId && isUuid(data.classId) ? data.classId : null;
+    let resolvedSectionId: string | null = data.sectionId && isUuid(data.sectionId) ? data.sectionId : null;
+    let resolvedDepartmentId: string | null = null;
+    if (data.departmentId && isUuid(data.departmentId)) {
+      try {
+        const dept = await tx.department.findFirst({ where: { id: data.departmentId, institutionId }, select: { id: true } });
+        if (dept) resolvedDepartmentId = dept.id;
+      } catch { /* keep null */ }
+    }
+    let safeAdmissionDate: Date | null = null;
+    if (data.admissionDate) {
+      const parsed = new Date(data.admissionDate);
+      if (!isNaN(parsed.getTime())) safeAdmissionDate = parsed;
+    }
+
     const studentData: Record<string, unknown> = {};
     if (data.fullName !== undefined) studentData.fullName = data.fullName;
     if (normalizedEmail !== undefined) studentData.email = normalizedEmail;
@@ -2440,6 +2538,20 @@ export async function updateStudent(
     if (normalizedGender !== undefined) studentData.gender = normalizedGender;
     if (normalizedStatus !== undefined) studentData.status = normalizedStatus;
     if (data.bloodGroup !== undefined) studentData.bloodGroup = data.bloodGroup;
+    if (data.category !== undefined) studentData.category = data.category;
+    if (data.addressLine !== undefined) studentData.addressLine = data.addressLine;
+    if (data.city !== undefined) studentData.city = data.city;
+    if (data.state !== undefined) studentData.state = data.state;
+    if (data.postalCode !== undefined) studentData.postalCode = data.postalCode;
+    if (data.admissionDate !== undefined) studentData.admissionDate = safeAdmissionDate;
+    if (data.batch !== undefined) studentData.batch = data.batch;
+    if (data.rollNumber !== undefined) studentData.rollNumber = data.rollNumber;
+    if (data.admissionNumber !== undefined) studentData.admissionNumber = data.admissionNumber;
+    if (resolvedCourseId !== null) studentData.currentCourseId = resolvedCourseId;
+    if (resolvedAcademicYearId !== null) studentData.currentAcademicYearId = resolvedAcademicYearId;
+    if (resolvedClassId !== null) studentData.currentClassId = resolvedClassId;
+    if (resolvedSectionId !== null) studentData.currentSectionId = resolvedSectionId;
+    if (resolvedDepartmentId !== null) studentData.currentDepartmentId = resolvedDepartmentId;
     if (data.medicalConditions !== undefined) studentData.medicalConditions = data.medicalConditions;
     if (data.allergies !== undefined) studentData.allergies = data.allergies;
     if (data.doctorName !== undefined) studentData.doctorName = data.doctorName;
@@ -4921,6 +5033,139 @@ export async function createDepartment(
   };
 }
 
+export async function updateDepartment(
+  institutionId: string,
+  data: {
+    id: string;
+    name?: string;
+    code?: string;
+    description?: string | null;
+    divisionId?: string | null;
+    headOfDepartment?: string | null;
+    email?: string | null;
+    phone?: string | null;
+    studentCapacity?: number | null;
+  }
+) {
+  if (!data.id || !isUuid(data.id)) {
+    const err: any = new Error("Department ID is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  const existing = await db.department.findFirst({
+    where: { id: data.id, institutionId },
+    select: { id: true, code: true, name: true },
+  });
+  if (!existing) {
+    const err: any = new Error("Department not found or access denied.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  let cleanCode: string | undefined = undefined;
+  if (data.code !== undefined) {
+    cleanCode = data.code.trim().toUpperCase();
+    if (cleanCode && cleanCode !== existing.code) {
+      const dup = await db.department.findFirst({
+        where: { institutionId, code: cleanCode },
+        select: { id: true },
+      });
+      if (dup) {
+        const err: any = new Error(`Department with code "${cleanCode}" already exists.`);
+        err.statusCode = 409;
+        throw err;
+      }
+    }
+  }
+
+  let divisionId: string | null | undefined = undefined;
+  if (data.divisionId !== undefined) {
+    if (data.divisionId === null || data.divisionId === "") {
+      divisionId = null;
+    } else if (isUuid(data.divisionId)) {
+      const div = await db.institutionDivision.findFirst({
+        where: { id: data.divisionId, institutionId },
+        select: { id: true, status: true },
+      });
+      if (!div || div.status === "ARCHIVED") {
+        const err: any = new Error("Requested educational division does not exist or has been archived.");
+        err.statusCode = 403;
+        throw err;
+      }
+      divisionId = div.id;
+    } else {
+      const err: any = new Error("Invalid division ID.");
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
+  let hodStaffId: string | null | undefined = undefined;
+  if (data.headOfDepartment !== undefined) {
+    const trimmed = String(data.headOfDepartment).trim();
+    if (trimmed === "") {
+      hodStaffId = null;
+    } else {
+      const match = await db.staff.findFirst({
+        where: { institutionId, fullName: { contains: trimmed } },
+        select: { id: true },
+      });
+      hodStaffId = match ? match.id : undefined;
+    }
+  }
+
+  let studentCapacity: number | null | undefined = undefined;
+  if (data.studentCapacity !== undefined) {
+    studentCapacity = data.studentCapacity === null || data.studentCapacity === undefined ? null : Number(data.studentCapacity);
+    if (studentCapacity !== null && (Number.isNaN(studentCapacity) || studentCapacity < 0)) {
+      const err: any = new Error("Student capacity must be a non-negative number.");
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
+  const updated = await db.department.updateMany({
+    where: { id: data.id, institutionId },
+    data: {
+      ...(data.name !== undefined ? { name: data.name.trim() } : {}),
+      ...(cleanCode !== undefined ? { code: cleanCode } : {}),
+      ...(data.description !== undefined ? { description: data.description === null ? null : data.description.trim() || null } : {}),
+      ...(divisionId !== undefined ? { divisionId } : {}),
+      ...(hodStaffId !== undefined ? { hodStaffId } : {}),
+      ...(data.email !== undefined ? { email: data.email === null ? null : data.email.trim() || null } : {}),
+      ...(data.phone !== undefined ? { phone: data.phone === null ? null : data.phone.trim() || null } : {}),
+      ...(studentCapacity !== undefined ? { studentCapacity } : {}),
+    },
+  });
+
+  if (updated.count === 0) {
+    const err: any = new Error("Department not found or access denied.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  await recordAuditLog(db, {
+    institutionId,
+    action: "DEPARTMENT_UPDATED",
+    entityType: "DEPARTMENT",
+    entityId: data.id,
+    newValuesJson: JSON.stringify({
+      name: data.name,
+      code: cleanCode,
+      divisionId,
+      headOfDepartment: data.headOfDepartment,
+      email: data.email,
+      phone: data.phone,
+      studentCapacity,
+    }),
+  });
+
+  return db.department.findFirst({
+    where: { id: data.id, institutionId },
+    include: { division: { select: { id: true, name: true, code: true, status: true } } },
+  });
+}
+
 export async function getCourses(institutionId: string) {
   const cached = adminCoursesCache.get(institutionId);
   if (cached && Date.now() - cached.timestamp < 30_000) {
@@ -6549,6 +6794,113 @@ export async function updateExaminationStatus(
   }
 
   return schedule;
+}
+
+export async function updateExamination(
+  institutionId: string,
+  scheduleId: string,
+  data: {
+    name?: string;
+    type?: string;
+    academicYearId?: string;
+    startDate?: string | Date;
+    endDate?: string | Date;
+    status?: string;
+  }
+) {
+  if (!isUuid(scheduleId)) {
+    const err: any = new Error("Examination ID is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  const existing = await db.examSchedule.findFirst({
+    where: { id: scheduleId, institutionId },
+    select: { id: true, academicYearId: true },
+  });
+  if (!existing) {
+    const err: any = new Error("Examination schedule not found or access denied.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  let academicYearId = existing.academicYearId;
+  if (data.academicYearId !== undefined && data.academicYearId) {
+    const ay = await db.academicYear.findFirst({
+      where: { id: data.academicYearId, institutionId },
+      select: { id: true },
+    });
+    if (!ay) {
+      const err: any = new Error("Academic year does not belong to this institution.");
+      err.statusCode = 400;
+      throw err;
+    }
+    academicYearId = ay.id;
+  }
+
+  let startDate: Date | undefined;
+  let endDate: Date | undefined;
+  if (data.startDate !== undefined) {
+    startDate = new Date(data.startDate);
+    if (Number.isNaN(startDate.getTime())) {
+      const err: any = new Error("Invalid start date.");
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+  if (data.endDate !== undefined) {
+    endDate = new Date(data.endDate);
+    if (Number.isNaN(endDate.getTime())) {
+      const err: any = new Error("Invalid end date.");
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+  if (startDate && endDate && startDate.getTime() > endDate.getTime()) {
+    const err: any = new Error("Examination start date cannot be after end date.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const isPublished = data.status !== undefined ? String(data.status).toUpperCase() === "PUBLISHED" : undefined;
+
+  const updated = await db.examSchedule.updateMany({
+    where: { id: scheduleId, institutionId },
+    data: {
+      ...(data.name !== undefined ? { title: data.name.trim() } : {}),
+      ...(data.type !== undefined ? { examType: data.type } : {}),
+      ...(data.academicYearId !== undefined ? { academicYearId } : {}),
+      ...(startDate !== undefined ? { startDate } : {}),
+      ...(endDate !== undefined ? { endDate } : {}),
+      ...(isPublished !== undefined ? { isPublished } : {}),
+    },
+  });
+
+  if (updated.count === 0) {
+    const err: any = new Error("Examination schedule not found or access denied.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  await recordAuditLog(db, {
+    institutionId,
+    action: "EXAMINATION_UPDATED",
+    entityType: "EXAM_SCHEDULE",
+    entityId: scheduleId,
+    newValuesJson: JSON.stringify({
+      name: data.name,
+      type: data.type,
+      academicYearId,
+      startDate,
+      endDate,
+      status: data.status,
+      isPublished,
+    }),
+  });
+
+  return db.examSchedule.findFirst({
+    where: { id: scheduleId, institutionId },
+    include: { slots: true },
+  });
 }
 
 export async function getExamHalls(institutionId: string) {
@@ -12794,6 +13146,13 @@ export async function restoreStudent(
         status: "ACTIVE",
       },
     });
+
+    if (student.userId) {
+      await tx.user.updateMany({
+        where: { id: student.userId, institutionId },
+        data: { isActive: true, status: "ACTIVE" },
+      });
+    }
 
     await recordAuditLog(tx, {
       institutionId,

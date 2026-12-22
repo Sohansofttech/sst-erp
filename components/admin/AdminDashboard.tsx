@@ -840,7 +840,7 @@ export default function DashboardPage() {
                 <UserPlus className="w-4 h-4 text-[#F5A000]" />
               </div>
               <div className="text-2xl font-black text-[#1E293B]">
-                {dashboardData?.departmentMetrics?.admissions?.total ?? liveStats?.pendingAdmissions ?? 0}
+                {liveStats?.pendingAdmissions ?? dashboardData?.departmentMetrics?.admissions?.submitted ?? 0}
               </div>
               <p className="text-[11px] text-[#64748B]">
                 {dashboardData?.departmentMetrics?.admissions?.submitted ?? 0} pending •{" "}

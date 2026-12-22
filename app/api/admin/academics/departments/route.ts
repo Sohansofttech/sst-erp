@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
-import { getDepartments, createDepartment, adminDepartmentsCache } from "@/lib/services/institution-admin.service";
+import { getDepartments, createDepartment, updateDepartment, adminDepartmentsCache } from "@/lib/services/institution-admin.service";
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 
@@ -49,39 +49,16 @@ export async function PUT(req: NextRequest) {
     const { institutionId } = await resolveAdminContext(req);
     await requireWriteReq(req, institutionId);
     const body = await req.json();
-    const { id, name, code, description, divisionId } = body;
-
-    if (!id) {
-      return NextResponse.json({ success: false, error: "Department ID required." }, { status: 400 });
-    }
-
-    let validatedDivisionId: string | null | undefined = undefined;
-    if (divisionId !== undefined) {
-      if (divisionId === null || divisionId === "") {
-        validatedDivisionId = null;
-      } else {
-        const div = await db.institutionDivision.findFirst({
-          where: { id: String(divisionId), institutionId },
-          select: { id: true, status: true },
-        });
-        if (!div || div.status === "ARCHIVED") {
-          return NextResponse.json(
-            { success: false, error: "Requested educational division does not exist or has been archived." },
-            { status: 403 }
-          );
-        }
-        validatedDivisionId = div.id;
-      }
-    }
-
-    const updated = await db.department.updateMany({
-      where: { id, institutionId },
-      data: {
-        ...(name ? { name } : {}),
-        ...(code ? { code: code.toUpperCase() } : {}),
-        ...(description !== undefined ? { description } : {}),
-        ...(validatedDivisionId !== undefined ? { divisionId: validatedDivisionId } : {}),
-      },
+    const updated = await updateDepartment(institutionId, {
+      id: body.id,
+      name: body.name,
+      code: body.code,
+      description: body.description,
+      divisionId: body.divisionId,
+      headOfDepartment: body.headOfDepartment,
+      email: body.email,
+      phone: body.phone,
+      studentCapacity: body.studentCapacity,
     });
 
     adminDepartmentsCache.delete(institutionId);

@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { Bell, Check, CheckCheck } from "lucide-react";
 import { Badge } from "./Badge";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 
 export interface NotificationDropdownItem {
   id: string;
@@ -32,6 +33,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
   initialNotifications,
   initialUnreadCount,
 }) => {
+  const router = useRouter();
   const hasInitialData = initialNotifications !== undefined;
   const [isOpen, setIsOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationDropdownItem[]>(
@@ -107,7 +109,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
     }
   };
 
-  const markRead = async (id: string) => {
+  const markRead = async (id: string): Promise<boolean> => {
     try {
       const res = await fetch("/api/shared/notifications", {
         method: "POST",
@@ -118,15 +120,17 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
       const json = await res.json().catch(() => null);
       if (!res.ok || json?.success === false) {
         setFetchError(json?.error || "Unable to mark notification as read.");
-        return;
+        return false;
       }
       setNotifications((prev) =>
         prev.map((n) => (n.id === id ? { ...n, isRead: true } : n))
       );
       setUnreadOverride((prev) => (prev !== undefined ? Math.max(0, prev - 1) : undefined));
+      return true;
     } catch (err) {
       console.error(err);
       setFetchError("Unable to mark notification as read.");
+      return false;
     }
   };
 
@@ -267,10 +271,13 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                       {item.actionUrl ? (
                         <Link
                           href={item.actionUrl}
-                          onClick={() => {
-                            if (!item.isRead) void markRead(item.id);
-                            setIsOpen(false);
-                          }}
+onClick={async (e) => {
+                          e.preventDefault();
+                          if (!item.isRead) await markRead(item.id);
+                          setIsOpen(false);
+                          const href = item.actionUrl;
+                          if (href) router.push(href);
+                        }}
                           className="block rounded-[4px] group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A]"
                         >
                           <div className="flex items-center gap-2 mb-1 flex-wrap">

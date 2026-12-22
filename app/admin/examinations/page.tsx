@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import Link from "next/link";
@@ -127,7 +127,7 @@ export default function ExaminationsPage() {
   const loadExamData = useCallback(async () => {
     try {
       setIsLoading(true);
-      const res = await fetch("/api/admin/examinations");
+      const res = await adminFetch("/api/admin/examinations");
       const json = await res.json();
       if (json.success && json.data) {
         setExaminations(
@@ -137,11 +137,11 @@ export default function ExaminationsPage() {
             code: e.code || `EX-${e.id.slice(0, 6).toUpperCase()}`,
             type: e.type || "Semester Examination",
             academicYearId: e.academicYearId || "",
-            academicYearName: e.academicYear?.name || "—",
+            academicYearName: e.academicYear?.name || "�",
             courseId: e.courseId || "",
-            courseName: e.course?.name || "—",
+            courseName: e.course?.name || "�",
             classId: e.classId || "",
-            className: e.class?.name || "—",
+            className: e.class?.name || "�",
             startDate: e.startDate ? new Date(e.startDate).toISOString().split("T")[0] : new Date().toISOString().split("T")[0],
             endDate: e.endDate ? new Date(e.endDate).toISOString().split("T")[0] : new Date().toISOString().split("T")[0],
             status: normalizeExamStatus(e.status),
@@ -188,11 +188,11 @@ export default function ExaminationsPage() {
   const loadAcademics = useCallback(async () => {
     try {
       const [ayRes, cRes, clRes, subRes, stRes] = await Promise.all([
-        fetch("/api/admin/academics/academic-years").then((r) => r.json()).catch(() => ({})),
-        fetch("/api/admin/academics/courses").then((r) => r.json()).catch(() => ({})),
-        fetch("/api/admin/academics/classes").then((r) => r.json()).catch(() => ({})),
-        fetch("/api/admin/academics/subjects").then((r) => r.json()).catch(() => ({})),
-        fetch("/api/admin/staff").then((r) => r.json()).catch(() => ({})),
+        adminFetch("/api/admin/academics/academic-years").then((r) => r.json()).catch(() => ({})),
+        adminFetch("/api/admin/academics/courses").then((r) => r.json()).catch(() => ({})),
+        adminFetch("/api/admin/academics/classes").then((r) => r.json()).catch(() => ({})),
+        adminFetch("/api/admin/academics/subjects").then((r) => r.json()).catch(() => ({})),
+        adminFetch("/api/admin/staff").then((r) => r.json()).catch(() => ({})),
       ]);
       if (ayRes.success) setAcademicYears(ayRes.data || []);
       if (cRes.success) setCourses(cRes.data || []);
@@ -409,14 +409,27 @@ export default function ExaminationsPage() {
 
     try {
       if (editingExamId) {
-        await fetch("/api/admin/examinations", {
+        await adminFetch("/api/admin/examinations", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: editingExamId, status: examFormData.status }),
+          body: JSON.stringify({
+            id: editingExamId,
+            name: examFormData.name,
+            code: examFormData.code,
+            type: examFormData.type,
+            academicYearId: examFormData.academicYearId,
+            courseId: examFormData.courseId,
+            classId: examFormData.classId,
+            sectionId: examFormData.sectionId,
+            startDate: examFormData.startDate,
+            endDate: examFormData.endDate,
+            description: examFormData.description,
+            status: examFormData.status,
+          }),
         });
         showFeedback("success", `Examination "${examFormData.name}" updated successfully.`);
       } else {
-        const res = await fetch("/api/admin/examinations", {
+        const res = await adminFetch("/api/admin/examinations", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -454,7 +467,7 @@ export default function ExaminationsPage() {
       )
     ) {
       try {
-        await fetch(`/api/admin/examinations?id=${exam.id}`, { method: "DELETE" });
+        await adminFetch(`/api/admin/examinations?id=${exam.id}`, { method: "DELETE" });
         showFeedback("info", `Examination "${exam.name}" deleted.`);
         await loadExamData();
       } catch (err) {
@@ -566,7 +579,7 @@ export default function ExaminationsPage() {
     const targetHall = examHalls.find((h) => h.id === slotFormData.hallId);
 
     try {
-      const res = await fetch("/api/admin/examinations", {
+      const res = await adminFetch("/api/admin/examinations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -661,7 +674,7 @@ export default function ExaminationsPage() {
     }
 
     try {
-      const res = await fetch("/api/admin/examinations", {
+      const res = await adminFetch("/api/admin/examinations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -689,7 +702,7 @@ export default function ExaminationsPage() {
   const handleDeleteHall = async (hall: ExamHall) => {
     if (confirm(`Are you sure you want to delete hall "${hall.name}" (${hall.code})?`)) {
       try {
-        await fetch(`/api/admin/examinations?id=${hall.id}&type=HALL`, { method: "DELETE" });
+        await adminFetch(`/api/admin/examinations?id=${hall.id}&type=HALL`, { method: "DELETE" });
         showFeedback("info", `Hall "${hall.name}" deleted.`);
         await loadExamData();
       } catch (err) {
@@ -1153,11 +1166,11 @@ export default function ExaminationsPage() {
                       </div>
                       <div className="flex items-center justify-between">
                         <span>Course:</span>
-                          <span className="font-semibold text-[#1E293B]">{exam.courseName || "—"}</span>
+                          <span className="font-semibold text-[#1E293B]">{exam.courseName || "�"}</span>
                       </div>
                       <div className="flex items-center justify-between">
                         <span>Cohort:</span>
-                          <span className="font-semibold text-[#1E293B]">{exam.className || "—"}</span>
+                          <span className="font-semibold text-[#1E293B]">{exam.className || "�"}</span>
                       </div>
                       <div className="flex items-center justify-between">
                         <span>Duration:</span>
@@ -1234,7 +1247,7 @@ export default function ExaminationsPage() {
                     <div>
                       <p className="font-semibold text-[#1E293B]">{log.details}</p>
                       <p className="text-[11px] text-[#64748B]">
-                        Action: <span className="font-medium">{log.action}</span> â€¢ By{" "}
+                        Action: <span className="font-medium">{log.action}</span> • By{" "}
                         {log.performedBy}
                       </p>
                     </div>
@@ -1364,9 +1377,9 @@ export default function ExaminationsPage() {
                           <p className="font-semibold text-[#1E293B]">{exam.type}</p>
                         </td>
                         <td className="px-4 py-3">
-                          <p className="font-semibold text-[#1E293B]">{exam.courseName || "—"}</p>
+                          <p className="font-semibold text-[#1E293B]">{exam.courseName || "�"}</p>
                           <p className="text-[11px] text-[#64748B]">
-                            {exam.className || "—"}
+                            {exam.className || "�"}
                           </p>
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
@@ -1470,10 +1483,10 @@ export default function ExaminationsPage() {
                 {selectedExam && (
                   <div className="sm:border-l border-[#CBD5E1] sm:pl-3 space-y-0.5 text-xs text-[#64748B]">
                     <p>
-                      <strong className="text-[#1E293B]">Course:</strong> {selectedExam.courseName || "—"}
+                      <strong className="text-[#1E293B]">Course:</strong> {selectedExam.courseName || "�"}
                     </p>
                     <p>
-                      <strong className="text-[#1E293B]">Cohort:</strong> {selectedExam.className || "—"}
+                      <strong className="text-[#1E293B]">Cohort:</strong> {selectedExam.className || "�"}
                     </p>
                     <p>
                       <strong className="text-[#1E293B]">Dates:</strong> {selectedExam.startDate}{" "}
@@ -1579,7 +1592,7 @@ export default function ExaminationsPage() {
                         <td className="px-4 py-3">
                           <p className="font-bold text-[#1E293B]">{slot.hallName || "Main Hall"}</p>
                           <p className="text-[11px] text-[#64748B]">
-                            Cap: {slot.hallCapacity || 60} â€¢ {slot.allocatedStudentCount || 60} Candidates
+                            Cap: {slot.hallCapacity || 60} • {slot.allocatedStudentCount || 60} Candidates
                           </p>
                         </td>
                         <td className="px-4 py-3">
@@ -1672,7 +1685,7 @@ export default function ExaminationsPage() {
                       </span>
                       <h4 className="text-sm font-bold text-[#1E293B] mt-1">{hall.name}</h4>
                       <p className="text-xs text-[#64748B]">
-                        {hall.building} â€¢ {hall.floor}
+                        {hall.building} • {hall.floor}
                       </p>
                     </div>
                     <Badge
@@ -1814,10 +1827,10 @@ export default function ExaminationsPage() {
                               >
                                 <div>
                                   <div className="font-semibold text-[#1E293B]">
-                                    {duty.examDate} â€¢ {duty.startTime} - {duty.endTime}
+                                    {duty.examDate} • {duty.startTime} - {duty.endTime}
                                   </div>
                                   <div className="text-[11px] text-[#64748B]">
-                                    {duty.subjectName} ({duty.subjectCode}) â€¢ {duty.hallName || "Hall"}
+                                    {duty.subjectName} ({duty.subjectCode}) • {duty.hallName || "Hall"}
                                   </div>
                                 </div>
                                 <Badge variant="info" size="sm">
@@ -1984,7 +1997,7 @@ export default function ExaminationsPage() {
                         <td className="px-4 py-3 font-bold text-[#1E293B]">
                           {item.studentName}
                           <p className="text-[11px] text-[#64748B] font-mono font-normal">
-                            {item.studentId} â€¢ Roll: {item.rollNumber || "-"}
+                            {item.studentId} • Roll: {item.rollNumber || "-"}
                           </p>
                         </td>
                         <td className="px-4 py-3">
@@ -2857,3 +2870,6 @@ export default function ExaminationsPage() {
   );
 }
 
+async function adminFetch(input: string, init?: RequestInit): Promise<Response> {
+  return fetch(input, { ...init, credentials: init?.credentials ?? "include" });
+}

@@ -182,7 +182,7 @@ export default function AdmissionsPage() {
     try {
       setIsLoading(true);
       setAdmissionsError(null);
-      const res = await fetch("/api/admin/admissions?includeMeta=true&includeHistory=true");
+      const res = await adminFetch("/api/admin/admissions?includeMeta=true&includeHistory=true");
       const json = await res.json();
       if (json.success && Array.isArray(json.data)) {
         setAdmissions(json.data.map(mapApiAdmission));
@@ -335,7 +335,7 @@ export default function AdmissionsPage() {
     if (selectedIds.length === 0) return;
     if (!window.confirm(`Approve ${selectedIds.length} selected application(s)? This cannot be undone.`)) return;
     try {
-      const res = await fetch("/api/admin/admissions/bulk-approve", {
+      const res = await adminFetch("/api/admin/admissions/bulk-approve", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ids: selectedIds }),
@@ -509,7 +509,7 @@ export default function AdmissionsPage() {
         Waitlisted: "WAITLISTED",
       };
       const apiStatus = statusMap[statusToUpdate] || statusToUpdate.toUpperCase();
-      const res = await fetch("/api/admin/admissions", {
+      const res = await adminFetch("/api/admin/admissions", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: selectedApp.id, status: apiStatus, remarks: statusRemarks }),
@@ -557,7 +557,7 @@ export default function AdmissionsPage() {
     if (!selectedApp) return;
 
     try {
-      const res = await fetch("/api/admin/admissions", {
+      const res = await adminFetch("/api/admin/admissions", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -625,7 +625,7 @@ export default function AdmissionsPage() {
 
     try {
       if (editingApp) {
-        const res = await fetch("/api/admin/admissions", {
+        const res = await adminFetch("/api/admin/admissions", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -658,7 +658,7 @@ export default function AdmissionsPage() {
           return;
         }
       } else {
-        const res = await fetch("/api/admin/admissions", {
+        const res = await adminFetch("/api/admin/admissions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -670,6 +670,15 @@ export default function AdmissionsPage() {
             departmentId: showDepartmentField ? selectedDepartmentId : undefined,
             gender: gender.toUpperCase(),
             dob: new Date(dob),
+            addressLine,
+            city,
+            state,
+            postalCode,
+            guardianName: guardianName.trim(),
+            guardianRelationship: guardianRelation,
+            guardianPhone: guardianPhone.trim(),
+            guardianEmail: guardianEmail.trim(),
+            guardianOccupation: guardianOccupation.trim(),
             documents,
           }),
         });
@@ -694,7 +703,7 @@ export default function AdmissionsPage() {
 
   const handleDeleteAdmission = async (id: string) => {
     try {
-      await fetch(`/api/admin/admissions?id=${id}`, { method: "DELETE" });
+      await adminFetch(`/api/admin/admissions?id=${id}`, { method: "DELETE" });
       await loadAdmissions();
       if (selectedApp?.id === id) {
         setIsDetailModalOpen(false);
@@ -1066,7 +1075,7 @@ export default function AdmissionsPage() {
                             variant="outline"
                             onClick={async () => {
                               const nextDocs = app.documents.map((d) => ({ ...d, isSubmitted: true }));
-                              const res = await fetch("/api/admin/admissions", {
+                              const res = await adminFetch("/api/admin/admissions", {
                                 method: "PUT",
                                 headers: { "Content-Type": "application/json" },
                                 body: JSON.stringify({
@@ -1109,7 +1118,7 @@ export default function AdmissionsPage() {
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (!followUpAppId || !followUpNotes.trim()) return;
-                  const res = await fetch("/api/admin/admissions", {
+                  const res = await adminFetch("/api/admin/admissions", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
@@ -1219,7 +1228,7 @@ export default function AdmissionsPage() {
                               size="sm"
                               variant="outline"
                               onClick={async () => {
-                                const res = await fetch("/api/admin/admissions", {
+                                const res = await adminFetch("/api/admin/admissions", {
                                   method: "PUT",
                                   headers: { "Content-Type": "application/json" },
                                   body: JSON.stringify({
@@ -1694,7 +1703,7 @@ export default function AdmissionsPage() {
                         const missingDocs = selectedApp.documents
                           .filter((d) => !d.isSubmitted)
                           .map((d) => d.documentName);
-                        const res = await fetch("/api/admin/admissions", {
+                        const res = await adminFetch("/api/admin/admissions", {
                           method: "PUT",
                           headers: { "Content-Type": "application/json" },
                           body: JSON.stringify({
@@ -1743,7 +1752,7 @@ export default function AdmissionsPage() {
                   size="sm"
                   variant="primary"
                   onClick={async () => {
-                    const res = await fetch("/api/admin/admissions", {
+                    const res = await adminFetch("/api/admin/admissions", {
                       method: "PUT",
                       headers: { "Content-Type": "application/json" },
                       body: JSON.stringify({
@@ -2277,4 +2286,7 @@ export default function AdmissionsPage() {
       </Modal>
     </div>
   );
+}
+async function adminFetch(input: string, init?: RequestInit): Promise<Response> {
+  return fetch(input, { ...init, credentials: init?.credentials ?? "include" });
 }
