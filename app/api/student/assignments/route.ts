@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/session";
 import { assertStudentPasswordChanged, authorizeStudentOrParentAccess } from "@/lib/security/authorize";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
 import db from "@/lib/db";
 
 export async function GET(req: NextRequest) {
@@ -37,6 +38,8 @@ export async function GET(req: NextRequest) {
       take: 200,
     });
 
+    const isSchool = await isSchoolInstitutionId(session.institutionId);
+
     return NextResponse.json({
       success: true,
       data: assignments.map((a) => {
@@ -48,7 +51,7 @@ export async function GET(req: NextRequest) {
           dueDate: a.dueDate,
           totalPoints: a.totalPoints,
           attachmentUrl: a.attachmentUrl,
-          allowResubmission: Boolean(a.allowResubmission),
+          ...(isSchool ? { allowResubmission: Boolean(a.allowResubmission) } : {}),
           subjectId: a.subjectId,
           subjectCode: a.subject.code,
           subjectName: a.subject.name,
@@ -117,7 +120,10 @@ export async function POST(req: NextRequest) {
       select: { id: true, status: true },
     });
 
+    const isSchool = await isSchoolInstitutionId(session.institutionId);
+
     if (
+      isSchool &&
       existingSubmission &&
       existingSubmission.status !== "PENDING" &&
       !assignment.allowResubmission

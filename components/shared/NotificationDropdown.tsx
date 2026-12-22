@@ -25,6 +25,7 @@ interface NotificationDropdownProps {
   buttonClassName?: string;
   initialNotifications?: NotificationDropdownItem[];
   initialUnreadCount?: number;
+  showSchoolAlerts?: boolean;
 }
 
 export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
@@ -32,6 +33,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
   buttonClassName = "",
   initialNotifications,
   initialUnreadCount,
+  showSchoolAlerts = true,
 }) => {
   const router = useRouter();
   const hasInitialData = initialNotifications !== undefined;
@@ -271,18 +273,18 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                       {item.actionUrl ? (
                         <Link
                           href={item.actionUrl}
-onClick={async (e) => {
-                          e.preventDefault();
-                          if (!item.isRead) await markRead(item.id);
-                          setIsOpen(false);
-                          const href = item.actionUrl;
-                          if (href) router.push(href);
-                        }}
+                          onClick={async (e) => {
+                            e.preventDefault();
+                            if (!item.isRead) await markRead(item.id);
+                            setIsOpen(false);
+                            const href = item.actionUrl;
+                            if (href) router.push(href);
+                          }}
                           className="block rounded-[4px] group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A]"
                         >
                           <div className="flex items-center gap-2 mb-1 flex-wrap">
                             {getCategoryBadge(item.category)}
-                            {item.isEmergency && (
+                            {showSchoolAlerts && item.isEmergency && (
                               <Badge variant="error" size="sm">Emergency</Badge>
                             )}
                             <span className="text-[13px] font-semibold text-[#202936] truncate group-hover:text-[#123B5A] group-hover:underline">
@@ -308,7 +310,7 @@ onClick={async (e) => {
                         <>
                           <div className="flex items-center gap-2 mb-1 flex-wrap">
                             {getCategoryBadge(item.category)}
-                            {item.isEmergency && (
+                            {showSchoolAlerts && item.isEmergency && (
                               <Badge variant="error" size="sm">Emergency</Badge>
                             )}
                             <span className="text-[13px] font-semibold text-[#202936] truncate">
@@ -328,7 +330,7 @@ onClick={async (e) => {
                           </span>
                         </>
                       )}
-                      {item.requiresAcknowledgement && (
+                      {showSchoolAlerts && item.requiresAcknowledgement && (
                         <div className="mt-2">
                           {item.acknowledgedAt ? (
                             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">

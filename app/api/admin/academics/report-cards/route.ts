@@ -3,11 +3,13 @@ import { resolveDivisionContext } from "@/lib/security/division-context";
 import { handleAdminApiError } from "@/lib/security/admin-auth";
 import db from "@/lib/db";
 import {
+  calculateGradeLetter,
   resolveGradeFromScales,
   type DbGradingScaleBand,
 } from "@/lib/academics/school-grading";
 import { calculateAttendance, type RawAttendanceRecord } from "@/lib/services/attendance-calculator";
 import { loadInstitutionCalendarExclusions } from "@/lib/services/attendance-calendar-context";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 
 export async function GET(req: NextRequest) {
@@ -15,6 +17,7 @@ export async function GET(req: NextRequest) {
     const context = await resolveDivisionContext(req);
     await requireReadReq(req, context.institutionId);
     const institutionId = context.institutionId;
+    const isSchool = await isSchoolInstitutionId(institutionId);
 
     const { searchParams } = new URL(req.url);
     const studentId = searchParams.get("studentId");
@@ -74,18 +77,22 @@ export async function GET(req: NextRequest) {
               where: { id: academicTermId, institutionId },
             })
           : Promise.resolve(null),
-        db.gradingScale.findMany({
-          where: { institutionId, isActive: true },
-          orderBy: [{ displayOrder: "asc" }, { minPercentage: "desc" }],
-        }),
-        db.schoolPolicy.findFirst({
-          where: {
-            institutionId,
-            ...(context.activeDivisionId ? { divisionId: context.activeDivisionId } : {}),
-          },
-          orderBy: { createdAt: "asc" },
-        }),
-        loadInstitutionCalendarExclusions(institutionId),
+        isSchool
+          ? db.gradingScale.findMany({
+              where: { institutionId, isActive: true },
+              orderBy: [{ displayOrder: "asc" }, { minPercentage: "desc" }],
+            })
+          : Promise.resolve([]),
+        isSchool
+          ? db.schoolPolicy.findFirst({
+              where: {
+                institutionId,
+                ...(context.activeDivisionId ? { divisionId: context.activeDivisionId } : {}),
+              },
+              orderBy: { createdAt: "asc" },
+            })
+          : Promise.resolve(null),
+        isSchool ? loadInstitutionCalendarExclusions(institutionId) : Promise.resolve(null),
         db.assessmentRecord.findMany({
           where: {
             institutionId,
@@ -166,7 +173,14 @@ export async function GET(req: NextRequest) {
       if (records.length > 0) {
         subjectItems = records.map((r) => {
           const pct = r.maxMarks > 0 ? (r.marksObtained / r.maxMarks) * 100 : 0;
-          const match = resolveGradeFromScales(pct, gradingScales, minPassPercentage);
+          const match = isSchool
+            ? resolveGradeFromScales(pct, gradingScales, minPassPercentage)
+            : {
+                grade: calculateGradeLetter(pct),
+                gradePoint: 0,
+                isPassing: pct >= 33,
+                description: null,
+              };
           return {
             subjectId: r.subjectId,
             subjectName: r.subject?.name || "Subject",
@@ -175,7 +189,7 @@ export async function GET(req: NextRequest) {
             marksObtained: r.marksObtained,
             percentage: Math.round(pct * 10) / 10,
             grade: match.grade,
-            gradePoint: match.gradePoint,
+            ...(isSchool ? { gradePoint: match.gradePoint } : {}),
             isPassed: match.isPassing,
             remarks: r.remarks || match.description || (match.isPassing ? "Pass" : "Needs Support"),
           };
@@ -183,7 +197,14 @@ export async function GET(req: NextRequest) {
       } else if (examResults.length > 0) {
         subjectItems = examResults.map((er) => {
           const pct = er.maxMarks > 0 ? (er.totalMarks / er.maxMarks) * 100 : 0;
-          const match = resolveGradeFromScales(pct, gradingScales, minPassPercentage);
+          const match = isSchool
+            ? resolveGradeFromScales(pct, gradingScales, minPassPercentage)
+            : {
+                grade: calculateGradeLetter(pct),
+                gradePoint: 0,
+                isPassing: pct >= 33,
+                description: null,
+              };
           return {
             subjectId: er.subjectId,
             subjectName: er.subject?.name || "Subject",
@@ -192,8 +213,8 @@ export async function GET(req: NextRequest) {
             marksObtained: er.totalMarks,
             percentage: Math.round(pct * 10) / 10,
             grade: er.grade || match.grade,
-            gradePoint: match.gradePoint,
-            isPassed: Boolean(er.isPassed && match.isPassing),
+            ...(isSchool ? { gradePoint: match.gradePoint } : {}),
+            isPassed: isSchool ? Boolean(er.isPassed && match.isPassing) : Boolean(er.isPassed),
             remarks: match.isPassing ? "Pass" : "Needs Review",
           };
         });
@@ -205,7 +226,14 @@ export async function GET(req: NextRequest) {
         totalMax > 0 ? Math.round((totalObtained / totalMax) * 1000) / 10 : 0;
       const overallMatch =
         subjectItems.length > 0
-          ? resolveGradeFromScales(overallPercentage, gradingScales, minPassPercentage)
+          ? isSchool
+            ? resolveGradeFromScales(overallPercentage, gradingScales, minPassPercentage)
+            : {
+                grade: calculateGradeLetter(overallPercentage),
+                gradePoint: 0,
+                isPassing: overallPercentage >= 33,
+                description: null,
+              }
           : null;
 
       const allSubjectsPassed =
@@ -213,14 +241,19 @@ export async function GET(req: NextRequest) {
       const resultStatus =
         subjectItems.length === 0
           ? "PENDING"
-          : overallMatch?.isPassing && allSubjectsPassed
+          : (isSchool ? overallMatch?.isPassing && allSubjectsPassed : overallPercentage >= 33)
             ? "PASSED"
             : "NEEDS_IMPROVEMENT";
 
-      const attCalc = calculateAttendance(attByStudent.get(student.id) || [], {
-        holidayDates: exclusions.holidayDates,
-        weekendDays: exclusions.weekendDays,
-      });
+      const attCalc = calculateAttendance(
+        attByStudent.get(student.id) || [],
+        exclusions
+          ? {
+              holidayDates: exclusions.holidayDates,
+              weekendDays: exclusions.weekendDays,
+            }
+          : undefined
+      );
 
       const primaryClass = student.enrollments[0]?.class;
 
@@ -261,7 +294,7 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    if (showRankOnReportCard) {
+    if (isSchool && showRankOnReportCard) {
       const rankPool = rawCards
         .filter((c) => c.totals.resultStatus === "PASSED")
         .sort((a, b) => b.totals.percentage - a.totals.percentage);
@@ -273,13 +306,17 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       termName: effectiveTermName,
-      policy: {
-        minPassPercentage,
-        showRankOnReportCard,
-        iaWeightage: Number(schoolPolicy?.iaWeightage ?? 20),
-        examWeightage: Number(schoolPolicy?.examWeightage ?? 80),
-        usesCustomScale: gradingScales.length > 0,
-      },
+      ...(isSchool
+        ? {
+            policy: {
+              minPassPercentage,
+              showRankOnReportCard,
+              iaWeightage: Number(schoolPolicy?.iaWeightage ?? 20),
+              examWeightage: Number(schoolPolicy?.examWeightage ?? 80),
+              usesCustomScale: gradingScales.length > 0,
+            },
+          }
+        : {}),
       data: rawCards,
     });
   } catch (error) {

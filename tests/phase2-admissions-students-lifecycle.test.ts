@@ -11,7 +11,7 @@ import { sanitizeStorageSegment } from "../lib/services/portal-file-storage";
 const ROOT = process.cwd();
 
 function readWorkspaceFile(relPath: string): string {
-  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
+  return fs.readFileSync(path.join(ROOT, relPath), "utf8").replace(/\r\n/g, "\n");
 }
 
 test("normalizeStudentStatus supports Phase 2 lifecycle statuses and rejects invalid values", () => {

@@ -4,7 +4,10 @@ import {
   requireActiveSubscription,
   handleAdminApiError,
 } from "@/lib/security/admin-auth";
-import { PERMISSIONS } from "@/lib/security/rbac";
+import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
+import { ForbiddenError } from "@/lib/auth/session";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
 import {
   getLibraryBooks,
   getBookCopies,
@@ -25,6 +28,13 @@ import {
   upsertLibraryPolicy,
   getIssuedBooks,
   getLibraryCirculationReport,
+  getLegacyLibraryBooks,
+  addLegacyLibraryBook,
+  updateLegacyLibraryBook,
+  issueLegacyBook,
+  returnLegacyBook,
+  getLegacyIssuedBooks,
+  getLegacyLibraryCirculationReport,
 } from "@/lib/services/library.service";
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
@@ -51,15 +61,26 @@ function handleLibraryError(error: any) {
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, {
-      requiredPermission: PERMISSIONS.LIBRARY_READ,
-    });
+    const { institutionId, permissions, userRole, institutionType } = await resolveAdminContext(req);
     await requireReadReq(req, institutionId);
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
+    if (isSchool && !hasPermission(permissions, PERMISSIONS.LIBRARY_READ, userRole)) {
+      throw new ForbiddenError("Forbidden: Missing library:read permission.");
+    }
     const view = req.nextUrl.searchParams.get("view") || "books";
     const divisionId = req.nextUrl.searchParams.get("divisionId") || undefined;
 
+    if (!isSchool && ["copies", "lookup", "reservations", "policy"].includes(view)) {
+      throw new ForbiddenError(`Library view '${view}' is only available for School institutions.`);
+    }
+
     if (view === "report") {
-      const report = await getLibraryCirculationReport(institutionId, divisionId);
+      const report = isSchool
+        ? await getLibraryCirculationReport(institutionId, divisionId)
+        : await getLegacyLibraryCirculationReport(institutionId, divisionId);
       return NextResponse.json({ success: true, data: report });
     }
 
@@ -180,11 +201,16 @@ export async function GET(req: NextRequest) {
       const borrowerUserId = req.nextUrl.searchParams.get("borrowerUserId") || undefined;
       const status = req.nextUrl.searchParams.get("status") || undefined;
       const overdueOnly = req.nextUrl.searchParams.get("overdueOnly") === "true";
-      const issues = await getIssuedBooks(institutionId, {
-        borrowerUserId,
-        status,
-        overdueOnly,
-      });
+      const issues = isSchool
+        ? await getIssuedBooks(institutionId, {
+            borrowerUserId,
+            status,
+            overdueOnly,
+          })
+        : await getLegacyIssuedBooks(institutionId, {
+            borrowerUserId,
+            status,
+          });
       return NextResponse.json({ success: true, data: issues });
     }
 
@@ -193,13 +219,19 @@ export async function GET(req: NextRequest) {
     const category = req.nextUrl.searchParams.get("category") || undefined;
     const availableOnly = req.nextUrl.searchParams.get("available") === "true";
 
-    const books = await getLibraryBooks(institutionId, {
-      search,
-      category,
-      availableOnly,
-      divisionId,
-      includeCopies: true,
-    });
+    const books = isSchool
+      ? await getLibraryBooks(institutionId, {
+          search,
+          category,
+          availableOnly,
+          divisionId,
+          includeCopies: true,
+        })
+      : await getLegacyLibraryBooks(institutionId, {
+          search,
+          category,
+          availableOnly,
+        });
     return NextResponse.json({ success: true, data: books });
   } catch (error) {
     return handleLibraryError(error);
@@ -208,13 +240,46 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId } = await requireActiveSubscription(req, {
-      requiredPermission: PERMISSIONS.LIBRARY_WRITE,
-    });
+    const { institutionId, userId, permissions, userRole, institutionType } = await requireActiveSubscription(req);
     await requireWriteReq(req, institutionId);
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
+    if (isSchool && !hasPermission(permissions, PERMISSIONS.LIBRARY_WRITE, userRole)) {
+      throw new ForbiddenError("Forbidden: Missing library:write permission.");
+    }
     const body = await req.json();
 
+    if (!isSchool && ["ADD_COPIES", "RESERVE_BOOK", "CREATE_RESERVATION", "ARCHIVE_BOOK"].includes(body.type)) {
+      throw new ForbiddenError(`Library action '${body.type}' is only available for School institutions.`);
+    }
+
     if (body.type === "ISSUE_BOOK") {
+      if (!isSchool) {
+        if (!body.bookId || !body.borrowerUserId || !body.borrowerName) {
+          return NextResponse.json(
+            { success: false, error: "Book ID, borrower user ID, and borrower name are required." },
+            { status: 400 }
+          );
+        }
+        const issue = await issueLegacyBook(institutionId, {
+          bookId: body.bookId,
+          borrowerUserId: body.borrowerUserId,
+          borrowerRole: body.borrowerRole || "STUDENT",
+          borrowerName: body.borrowerName,
+          borrowerIdentifier: body.borrowerIdentifier,
+          dueDateDays: body.dueDateDays ? parseInt(body.dueDateDays, 10) : undefined,
+          actorUserId: userId,
+          remarks: body.remarks,
+        });
+        return NextResponse.json({
+          success: true,
+          message: `Book '${issue.bookTitle}' issued successfully to ${issue.borrowerName}. Due on ${issue.dueDate.slice(0, 10)}.`,
+          data: issue,
+        });
+      }
+
       if ((!body.bookId && !body.copyId && !body.scanCode) || !body.borrowerUserId || !body.borrowerName) {
         return NextResponse.json(
           {
@@ -300,28 +365,44 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const newBook = await addLibraryBook(
-      institutionId,
-      {
-        title: body.title,
-        isbn: body.isbn,
-        author: body.author,
-        category: body.category || "General",
-        publisher: body.publisher,
-        edition: body.edition,
-        publicationYear: body.publicationYear ? parseInt(body.publicationYear, 10) : null,
-        language: body.language,
-        callNumber: body.callNumber,
-        price: body.price !== undefined && body.price !== "" ? Number(body.price) : null,
-        totalCopies: body.totalCopies ? parseInt(body.totalCopies, 10) : 1,
-        shelfLocation: body.shelfLocation,
-        description: body.description,
-        divisionId: body.divisionId || null,
-        accessionPrefix: body.accessionPrefix,
-        copies: Array.isArray(body.copies) ? body.copies : undefined,
-      },
-      userId
-    );
+    const newBook = isSchool
+      ? await addLibraryBook(
+          institutionId,
+          {
+            title: body.title,
+            isbn: body.isbn,
+            author: body.author,
+            category: body.category || "General",
+            publisher: body.publisher,
+            edition: body.edition,
+            publicationYear: body.publicationYear ? parseInt(body.publicationYear, 10) : null,
+            language: body.language,
+            callNumber: body.callNumber,
+            price: body.price !== undefined && body.price !== "" ? Number(body.price) : null,
+            totalCopies: body.totalCopies ? parseInt(body.totalCopies, 10) : 1,
+            shelfLocation: body.shelfLocation,
+            description: body.description,
+            divisionId: body.divisionId || null,
+            accessionPrefix: body.accessionPrefix,
+            copies: Array.isArray(body.copies) ? body.copies : undefined,
+          },
+          userId
+        )
+      : await addLegacyLibraryBook(
+          institutionId,
+          {
+            title: body.title,
+            isbn: body.isbn,
+            author: body.author,
+            category: body.category || "General",
+            publisher: body.publisher,
+            edition: body.edition,
+            totalCopies: body.totalCopies ? parseInt(body.totalCopies, 10) : 1,
+            shelfLocation: body.shelfLocation,
+            description: body.description,
+          },
+          userId
+        );
 
     return NextResponse.json({
       success: true,
@@ -335,11 +416,32 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId, userId } = await requireActiveSubscription(req, {
-      requiredPermission: PERMISSIONS.LIBRARY_WRITE,
-    });
+    const { institutionId, userId, permissions, userRole, institutionType } = await requireActiveSubscription(req);
     await requireWriteReq(req, institutionId);
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
+    if (isSchool && !hasPermission(permissions, PERMISSIONS.LIBRARY_WRITE, userRole)) {
+      throw new ForbiddenError("Forbidden: Missing library:write permission.");
+    }
     const body = await req.json();
+
+    if (
+      !isSchool &&
+      [
+        "RENEW_BOOK",
+        "RENEW_ISSUE",
+        "MARK_LOST_OR_DAMAGED",
+        "SETTLE_FINE",
+        "CANCEL_RESERVATION",
+        "UPDATE_POLICY",
+        "UPSERT_POLICY",
+        "ARCHIVE_BOOK",
+      ].includes(body.type)
+    ) {
+      throw new ForbiddenError(`Library action '${body.type}' is only available for School institutions.`);
+    }
 
     if (body.type === "RETURN_BOOK") {
       if (!body.issueId) {
@@ -347,6 +449,19 @@ export async function PUT(req: NextRequest) {
           { success: false, error: "Issue ID is required to return a book." },
           { status: 400 }
         );
+      }
+
+      if (!isSchool) {
+        const returned = await returnLegacyBook(institutionId, {
+          issueId: body.issueId,
+          actorUserId: userId,
+          remarks: body.remarks,
+        });
+        return NextResponse.json({
+          success: true,
+          message: `Book '${returned.bookTitle}' returned successfully. Fine assessed: ₹${returned.fineAmount}.`,
+          data: returned,
+        });
       }
 
       const returned = await returnBook(institutionId, {
@@ -453,7 +568,9 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Book ID is required." }, { status: 400 });
     }
 
-    const updated = await updateLibraryBook(institutionId, body.id, body, userId);
+    const updated = isSchool
+      ? await updateLibraryBook(institutionId, body.id, body, userId)
+      : await updateLegacyLibraryBook(institutionId, body.id, body, userId);
     return NextResponse.json({
       success: true,
       message: "Book details updated.",
@@ -468,14 +585,34 @@ export const PATCH = PUT;
 
 export async function DELETE(req: NextRequest) {
   try {
-    const { institutionId, userId } = await requireActiveSubscription(req, {
-      requiredPermission: PERMISSIONS.LIBRARY_WRITE,
-    });
+    const { institutionId, userId, permissions, userRole, institutionType } = await requireActiveSubscription(req);
     await requireWriteReq(req, institutionId);
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
+    if (isSchool && !hasPermission(permissions, PERMISSIONS.LIBRARY_WRITE, userRole)) {
+      throw new ForbiddenError("Forbidden: Missing library:write permission.");
+    }
     const id = req.nextUrl.searchParams.get("id");
+    const action = req.nextUrl.searchParams.get("action");
+
+    if (!isSchool && action === "ARCHIVE_BOOK") {
+      throw new ForbiddenError("Archiving books is only available for School institutions.");
+    }
 
     if (!id) {
       return NextResponse.json({ success: false, error: "Book ID is required." }, { status: 400 });
+    }
+
+    if (!isSchool) {
+      const result = await db.approvalRequest.deleteMany({
+        where: { id, institutionId, requestType: "LIBRARY_BOOK" },
+      });
+      if (result.count === 0) {
+        return NextResponse.json({ success: false, error: "Book not found or access denied." }, { status: 404 });
+      }
+      return NextResponse.json({ success: true, message: "Book archived and removed from catalog." });
     }
 
     await archiveLibraryBook(institutionId, id, userId);

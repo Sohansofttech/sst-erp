@@ -55,11 +55,19 @@ export default function InstitutionSettingsPage() {
     updateTheme,
     resetThemeToDefaults,
     resetToDefaults,
+    institutionKind,
   } = useInstitution();
+  const isSchool = institutionKind === "SCHOOL";
 
   // Active settings tab: "profile" | "address" | "appearance" | "gateways" | "email" | "receipt" | "policies"
   const searchParams = useSearchParams();
   const [activeTab, setActiveTab] = useState<"profile" | "address" | "appearance" | "gateways" | "email" | "receipt" | "policies">("appearance");
+
+  useEffect(() => {
+    if (!isSchool && activeTab === "policies") {
+      setActiveTab("appearance");
+    }
+  }, [isSchool, activeTab]);
 
   useEffect(() => {
     const tab = searchParams?.get("tab");
@@ -70,11 +78,11 @@ export default function InstitutionSettingsPage() {
       tab === "gateways" ||
       tab === "email" ||
       tab === "receipt" ||
-      tab === "policies"
+      (tab === "policies" && isSchool)
     ) {
       setActiveTab(tab);
     }
-  }, [searchParams]);
+  }, [searchParams, isSchool]);
 
   // Authoritative state derived from InstitutionProvider
   const isLoadingSettings = isProfileLoading;
@@ -459,18 +467,20 @@ export default function InstitutionSettingsPage() {
           <span>Fee Receipt Template</span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab("policies")}
-          className={`flex shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2.5 text-xs font-semibold rounded-t-lg transition-colors border-b-2 cursor-pointer ${
-            activeTab === "policies"
-              ? "border-[#F5A000] text-[#F5A000] bg-white"
-              : "border-transparent text-[#64748B] hover:text-[#1E293B] hover:bg-slate-50"
-          }`}
-        >
-          <Sliders className="w-4 h-4" />
-          <span>School Policies</span>
-        </button>
+        {isSchool && (
+          <button
+            type="button"
+            onClick={() => setActiveTab("policies")}
+            className={`flex shrink-0 items-center gap-2 whitespace-nowrap px-4 py-2.5 text-xs font-semibold rounded-t-lg transition-colors border-b-2 cursor-pointer ${
+              activeTab === "policies"
+                ? "border-[#F5A000] text-[#F5A000] bg-white"
+                : "border-transparent text-[#64748B] hover:text-[#1E293B] hover:bg-slate-50"
+            }`}
+          >
+            <Sliders className="w-4 h-4" />
+            <span>School Policies</span>
+          </button>
+        )}
       </div>
 
       {/* TAB 1: APPEARANCE & THEME CUSTOMIZATION */}
@@ -1413,7 +1423,7 @@ export default function InstitutionSettingsPage() {
 
       {activeTab === "receipt" && <ReceiptTemplateSettings />}
 
-      {activeTab === "policies" && <SchoolPoliciesSettings />}
+      {isSchool && activeTab === "policies" && <SchoolPoliciesSettings />}
     </div>
   );
 }

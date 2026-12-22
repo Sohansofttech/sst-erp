@@ -11,7 +11,14 @@ import {
   replaceStaffRoleAssignments,
 } from "@/lib/services/institution-admin.service";
 import db from "@/lib/db";
-import { PERMISSIONS, RESERVED_PRIVILEGED_ROLE_CODES } from "@/lib/security/rbac";
+import { ForbiddenError } from "@/lib/auth/session";
+import {
+  hasPermission,
+  isRoleAllowedForInstitutionType,
+  PERMISSIONS,
+  RESERVED_PRIVILEGED_ROLE_CODES,
+} from "@/lib/security/rbac";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 
 
@@ -33,7 +40,16 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, { requiredPermission: PERMISSIONS.STAFF_READ });
+    const context = await resolveAdminContext(req, { requiredPermission: PERMISSIONS.STAFF_READ });
+    const { institutionId, institutionType } = context;
+    if (
+      !isSchoolInstitution(institutionType) &&
+      !hasPermission(context.permissions, PERMISSIONS.ADMIN_ALL, context.userRole)
+    ) {
+      throw new ForbiddenError(
+        "Forbidden: Accessing staff directory requires Institution Admin privileges."
+      );
+    }
     await requireReadReq(req, institutionId);
     const id = req.nextUrl.searchParams.get("id");
     const checkDependencies = req.nextUrl.searchParams.get("dependencies") === "true";
@@ -60,7 +76,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId: adminUserId } = await resolveAdminContext(req, {
+    const { institutionId, institutionType, userId: adminUserId } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.ADMIN_ALL,
     });
     await requireWriteReq(req, institutionId);
@@ -76,12 +92,15 @@ export async function POST(req: NextRequest) {
     const requestedRole = String(body.role).trim().toUpperCase();
     if (
       RESERVED_PRIVILEGED_ROLE_CODES.has(requestedRole) ||
-      !(ALLOWED_STAFF_ROLES as readonly string[]).includes(requestedRole)
+      !(ALLOWED_STAFF_ROLES as readonly string[]).includes(requestedRole) ||
+      !isRoleAllowedForInstitutionType(requestedRole, institutionType)
     ) {
       return NextResponse.json(
         {
           success: false,
-          error: `Unauthorized role assignment. Permitted roles: ${ALLOWED_STAFF_ROLES.join(", ")}.`,
+          error: !isRoleAllowedForInstitutionType(requestedRole, institutionType)
+            ? `Forbidden: Role '${requestedRole}' is only available for School / Montessori institutions.`
+            : `Unauthorized role assignment. Permitted roles: ${ALLOWED_STAFF_ROLES.filter((r) => isRoleAllowedForInstitutionType(r, institutionType)).join(", ")}.`,
         },
         { status: 403 }
       );
@@ -113,9 +132,15 @@ export async function POST(req: NextRequest) {
           { status: 403 }
         );
       }
-      if (validRoles.some((r) => RESERVED_PRIVILEGED_ROLE_CODES.has((r.code || "").toUpperCase()))) {
+      if (
+        validRoles.some(
+          (r) =>
+            RESERVED_PRIVILEGED_ROLE_CODES.has((r.code || "").toUpperCase()) ||
+            !isRoleAllowedForInstitutionType(r.code, institutionType)
+        )
+      ) {
         return NextResponse.json(
-          { success: false, error: "Forbidden: Cannot assign privileged system roles via departmental provisioning." },
+          { success: false, error: "Forbidden: Selected role cannot be assigned for this institution type." },
           { status: 403 }
         );
       }
@@ -149,7 +174,7 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId, userId: adminUserId } = await resolveAdminContext(req, {
+    const { institutionId, institutionType, userId: adminUserId } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.ADMIN_ALL,
     });
     await requireWriteReq(req, institutionId);
@@ -186,12 +211,15 @@ export async function PUT(req: NextRequest) {
     if (normalizedRole !== undefined) {
       if (
         RESERVED_PRIVILEGED_ROLE_CODES.has(normalizedRole) ||
-        !(ALLOWED_STAFF_ROLES as readonly string[]).includes(normalizedRole)
+        !(ALLOWED_STAFF_ROLES as readonly string[]).includes(normalizedRole) ||
+        !isRoleAllowedForInstitutionType(normalizedRole, institutionType)
       ) {
         return NextResponse.json(
           {
             success: false,
-            error: `Unauthorized role assignment. Permitted roles: ${ALLOWED_STAFF_ROLES.join(", ")}.`,
+            error: !isRoleAllowedForInstitutionType(normalizedRole, institutionType)
+              ? `Forbidden: Role '${normalizedRole}' is only available for School / Montessori institutions.`
+              : `Unauthorized role assignment. Permitted roles: ${ALLOWED_STAFF_ROLES.filter((r) => isRoleAllowedForInstitutionType(r, institutionType)).join(", ")}.`,
           },
           { status: 403 }
         );
@@ -240,9 +268,15 @@ export async function PUT(req: NextRequest) {
             { status: 403 }
           );
         }
-        if (validRoles.some((r) => RESERVED_PRIVILEGED_ROLE_CODES.has((r.code || "").toUpperCase()))) {
+        if (
+          validRoles.some(
+            (r) =>
+              RESERVED_PRIVILEGED_ROLE_CODES.has((r.code || "").toUpperCase()) ||
+              !isRoleAllowedForInstitutionType(r.code, institutionType)
+          )
+        ) {
           return NextResponse.json(
-            { success: false, error: "Forbidden: Cannot assign privileged system roles via departmental provisioning." },
+            { success: false, error: "Forbidden: Selected role cannot be assigned for this institution type." },
             { status: 403 }
           );
         }

@@ -4,7 +4,10 @@ import React, { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useInstitution } from "@/lib/store";
-import { resolveSafeAdminRedirectTarget } from "@/lib/security/rbac";
+import {
+  isRoleAllowedForInstitutionType,
+  resolveSafeAdminRedirectTarget,
+} from "@/lib/security/rbac";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Alert } from "@/components/ui/alert";
@@ -187,9 +190,18 @@ function LoginContent() {
         "SECURITY_GUARD",
         "SECURITY_SUPERVISOR",
       ];
-      if (!allowedAdminRoles.includes(userRole)) {
+      const resolvedInstType =
+        data.data?.user?.institution?.type || tenantType || profile?.type || null;
+      if (
+        !allowedAdminRoles.includes(userRole) ||
+        !isRoleAllowedForInstitutionType(userRole, resolvedInstType)
+      ) {
         setIsLoading(false);
-        setAuthError("Access restricted: This account does not have Institution Admin or Departmental Staff privileges.");
+        setAuthError(
+          !allowedAdminRoles.includes(userRole)
+            ? "Access restricted: This account does not have Institution Admin or Departmental Staff privileges."
+            : "Access restricted: This role is only available for School / Montessori institutions."
+        );
         return;
       }
 
@@ -201,7 +213,8 @@ function LoginContent() {
         fromParam,
         userRole,
         userPermissions,
-        data.data?.redirectUrl || "/admin"
+        data.data?.redirectUrl || "/admin",
+        resolvedInstType
       );
       router.replace(targetUrl);
     } catch (err: unknown) {

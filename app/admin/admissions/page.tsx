@@ -143,6 +143,7 @@ export default function AdmissionsPage() {
   const adminRole = useAdminRole();
   const adminPermissions = useAdminPermissions();
   const { institutionKind } = useInstitution();
+  const isSchool = institutionKind === "SCHOOL";
   const showDepartmentField = isFeatureEnabled(institutionKind, "departments");
   const canImportStudents = hasPermission(adminPermissions, PERMISSIONS.STUDENTS_IMPORT, adminRole);
   const canApproveAdmissions = hasPermission(adminPermissions, PERMISSIONS.ADMISSIONS_APPROVE, adminRole);
@@ -170,13 +171,26 @@ export default function AdmissionsPage() {
   const [followUpNotes, setFollowUpNotes] = useState("");
 
   useEffect(() => {
+    if (!isSchool && activeTab === "enquiries") {
+      setActiveTab("applications");
+    }
+  }, [isSchool, activeTab]);
+
+  useEffect(() => {
     if (typeof window !== "undefined") {
       const tab = new URLSearchParams(window.location.search).get("tab");
-      if (tab === "overview" || tab === "enquiries" || tab === "applications" || tab === "documents" || tab === "followups" || tab === "history") {
+      if (
+        tab === "overview" ||
+        (tab === "enquiries" && isSchool) ||
+        tab === "applications" ||
+        tab === "documents" ||
+        tab === "followups" ||
+        tab === "history"
+      ) {
         setActiveTab(tab);
       }
     }
-  }, []);
+  }, [isSchool]);
 
   const loadAdmissions = useCallback(async () => {
     try {
@@ -800,11 +814,18 @@ export default function AdmissionsPage() {
       )}
 
       {/* Portal Tabs */}
-      <TabParamSync allowedTabs={ADMISSIONS_TABS} onTabChange={(tab) => setActiveTab(tab as any)} />
+      <TabParamSync
+        allowedTabs={
+          isSchool
+            ? ADMISSIONS_TABS
+            : (["overview", "applications", "documents", "followups", "history", "team"] as const)
+        }
+        onTabChange={(tab) => setActiveTab(tab as any)}
+      />
       <div className="inline-flex flex-wrap items-center gap-1.5 rounded-xl bg-[#F1F5F9] p-1.5 border border-[#E2E8F0]">
         {[
           { id: "overview", label: "Overview" },
-          { id: "enquiries", label: "Enquiries & Seats" },
+          ...(isSchool ? [{ id: "enquiries", label: "Enquiries & Seats" }] : []),
           { id: "applications", label: `Applications (${stats.total})` },
           { id: "documents", label: "Document Verification" },
           { id: "followups", label: `Follow-ups (${followUps.filter((f) => f.status === "PENDING").length})` },
@@ -1294,7 +1315,7 @@ export default function AdmissionsPage() {
         </Card>
       )}
 
-      {activeTab === "enquiries" && (
+      {isSchool && activeTab === "enquiries" && (
         <AdmissionEnquiriesPanel
           courses={courses}
           academicYears={academicYears}
@@ -1680,8 +1701,9 @@ export default function AdmissionsPage() {
               </div>
             </div>
 
-            {/* Assessment & Applicant Communication */}
-            <div className="p-4 rounded-xl border border-[#E2E8F0] space-y-3 bg-[#F8FAFC]">
+            {/* Assessment & Applicant Communication (School ERP only) */}
+            {isSchool && (
+              <div className="p-4 rounded-xl border border-[#E2E8F0] space-y-3 bg-[#F8FAFC]">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2">
                 <h5 className="text-xs font-bold text-[#123B5A] uppercase tracking-wider">
                   Assessment / Interview &amp; Applicant Communication
@@ -1774,6 +1796,7 @@ export default function AdmissionsPage() {
                 </Button>
               </div>
             </div>
+            )}
 
             {/* Audit & Status History */}
             <div className="p-4 rounded-xl border border-[#E2E8F0] space-y-2.5">
@@ -1836,9 +1859,9 @@ export default function AdmissionsPage() {
             >
               <option value="Submitted">Submitted (Under Initial Review)</option>
               <option value="Under Review">Under Review (Document Verification)</option>
-              <option value="Assessment / Interview">Assessment / Interview</option>
+              {isSchool && <option value="Assessment / Interview">Assessment / Interview</option>}
               <option value="Approved">Approved (Eligible for Enrollment)</option>
-              <option value="Waitlisted">Waitlisted (Round 2)</option>
+              {isSchool && <option value="Waitlisted">Waitlisted (Round 2)</option>}
               <option value="Rejected">Rejected (Ineligible)</option>
             </select>
           </div>
@@ -1963,7 +1986,9 @@ export default function AdmissionsPage() {
                       {sections
                         .filter((s) => s.classId === selectedClassId)
                         .map((sec) => {
-                          const seat = seatAvailability.find((sa) => sa.sectionId === sec.id);
+                          const seat = isSchool
+                            ? seatAvailability.find((sa) => sa.sectionId === sec.id)
+                            : undefined;
                           const seatLabel = seat
                             ? ` • ${seat.availableSeats}/${seat.capacity} seats free`
                             : "";
@@ -1974,7 +1999,7 @@ export default function AdmissionsPage() {
                           );
                         })}
                     </select>
-                    {(() => {
+                    {isSchool && (() => {
                       const activeSeat = seatAvailability.find((sa) => sa.sectionId === selectedSectionId);
                       if (!activeSeat) return null;
                       return (

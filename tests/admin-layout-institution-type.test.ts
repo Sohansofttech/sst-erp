@@ -7,9 +7,12 @@ import { isAdminPathAllowed, isGatedAdminPath } from "../lib/institution-type-co
 import {
   ADMIN_PORTAL_ROLES,
   FULL_ADMIN_ROLES,
+  SCHOOL_ONLY_ROLES,
   canAccessAdminPage,
+  getRoleLandingRoute,
   isAdminPortalRole,
   isAdminRouteRoleAllowed,
+  isRoleAllowedForInstitutionType,
   PERMISSIONS,
 } from "../lib/security/rbac";
 
@@ -149,4 +152,26 @@ test("admin route role policy allows departmental settings reads and denies depa
 
   assert.match(getSection, /allowedRoles:\s*\[\.\.\.ADMIN_PORTAL_ROLES\]/);
   assert.match(postSection, /allowedRoles:\s*\[\.\.\.FULL_ADMIN_ROLES\]/);
+});
+
+test("School-only ERP roles and paths are gated to SCHOOL and blocked for COLLEGE and ACADEMY", () => {
+  for (const role of SCHOOL_ONLY_ROLES) {
+    assert.equal(isRoleAllowedForInstitutionType(role, "SCHOOL"), true);
+    assert.equal(isRoleAllowedForInstitutionType(role, "COLLEGE"), false);
+    assert.equal(isRoleAllowedForInstitutionType(role, "ACADEMY"), false);
+  }
+  assert.equal(canAccessAdminPage("LIBRARIAN", [PERMISSIONS.LIBRARY_READ], "/admin/library", "COLLEGE"), false);
+  assert.equal(canAccessAdminPage("LIBRARIAN", [PERMISSIONS.LIBRARY_READ], "/admin/library", "SCHOOL"), true);
+  assert.equal(canAccessAdminPage("INVENTORY_STAFF", [PERMISSIONS.INVENTORY_READ], "/admin/inventory", "ACADEMY"), false);
+  assert.equal(canAccessAdminPage("INVENTORY_STAFF", [PERMISSIONS.INVENTORY_READ], "/admin/inventory", "SCHOOL"), true);
+  assert.equal(getRoleLandingRoute("LIBRARIAN", "COLLEGE"), "/admin");
+  assert.equal(getRoleLandingRoute("LIBRARIAN", "SCHOOL"), "/admin/library");
+  assert.equal(getRoleLandingRoute("INVENTORY_STAFF", "ACADEMY"), "/admin");
+  assert.equal(getRoleLandingRoute("INVENTORY_STAFF", "SCHOOL"), "/admin/inventory");
+
+  for (const pathItem of ["/admin/library", "/admin/inventory", "/admin/welfare"]) {
+    assert.equal(isAdminPathAllowed("COLLEGE", pathItem), false);
+    assert.equal(isAdminPathAllowed("ACADEMY", pathItem), false);
+    assert.equal(isAdminPathAllowed("SCHOOL", pathItem), true);
+  }
 });

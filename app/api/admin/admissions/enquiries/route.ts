@@ -7,6 +7,7 @@ import {
   handleAdminApiError,
 } from "@/lib/security/admin-auth";
 import { PERMISSIONS } from "@/lib/security/rbac";
+import { requireSchoolInstitution } from "@/lib/security/school-gate";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { acquireInstitutionAdvisoryLock } from "@/lib/db/concurrency";
 import {
@@ -29,6 +30,7 @@ export async function GET(req: NextRequest) {
     const { institutionId } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.ADMISSIONS_READ,
     });
+    await requireSchoolInstitution(institutionId, "Admission Enquiries");
     await requireReadReq(req, institutionId);
 
     const status = req.nextUrl.searchParams.get("status") || undefined;
@@ -68,6 +70,7 @@ export async function POST(req: NextRequest) {
     const { institutionId, userId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.ADMISSIONS_WRITE,
     });
+    await requireSchoolInstitution(institutionId, "Admission Enquiries");
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
@@ -333,6 +336,7 @@ export async function PUT(req: NextRequest) {
     const { institutionId, userId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.ADMISSIONS_WRITE,
     });
+    await requireSchoolInstitution(institutionId, "Admission Enquiries");
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
@@ -394,6 +398,7 @@ export async function DELETE(req: NextRequest) {
     const { institutionId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.ADMISSIONS_WRITE,
     });
+    await requireSchoolInstitution(institutionId, "Admission Enquiries");
     await requireWriteReq(req, institutionId);
     const id = req.nextUrl.searchParams.get("id");
     if (!id) {

@@ -6,6 +6,7 @@ import {
   handleAdminApiError,
 } from "@/lib/security/admin-auth";
 import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
+import { requireSchoolInstitution } from "@/lib/security/school-gate";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { recordAuditLog } from "@/lib/services/institution-admin.service";
 
@@ -19,6 +20,7 @@ export async function GET(
     const { institutionId } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.STUDENTS_READ,
     });
+    await requireSchoolInstitution(institutionId, "Student Documents");
     await requireReadReq(req, institutionId);
     const { id: studentId } = await context.params;
 
@@ -68,6 +70,7 @@ export async function POST(
     const ctx = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.STUDENTS_READ,
     });
+    await requireSchoolInstitution(ctx.institutionId, "Student Documents");
     if (
       !hasPermission(ctx.permissions, PERMISSIONS.ADMISSIONS_WRITE, ctx.userRole) &&
       !hasPermission(ctx.permissions, PERMISSIONS.ACADEMICS_WRITE, ctx.userRole)
@@ -160,6 +163,7 @@ export async function PATCH(
     const ctx = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.STUDENTS_READ,
     });
+    await requireSchoolInstitution(ctx.institutionId, "Student Documents");
     if (
       !hasPermission(ctx.permissions, PERMISSIONS.ADMISSIONS_WRITE, ctx.userRole) &&
       !hasPermission(ctx.permissions, PERMISSIONS.ACADEMICS_WRITE, ctx.userRole)
@@ -261,6 +265,7 @@ export async function DELETE(
     const ctx = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.STUDENTS_READ,
     });
+    await requireSchoolInstitution(ctx.institutionId, "Student Documents");
     if (
       !hasPermission(ctx.permissions, PERMISSIONS.ADMISSIONS_WRITE, ctx.userRole) &&
       !hasPermission(ctx.permissions, PERMISSIONS.ACADEMICS_WRITE, ctx.userRole)

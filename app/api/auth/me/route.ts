@@ -6,7 +6,14 @@ import { getSecureCookieOptions } from "@/lib/auth/cookies";
 import { TEACHER_AUTH_COOKIE } from "@/lib/auth/teacher-session";
 import { isTemporaryPasswordActive } from "@/lib/services/credential-management.service";
 import { resolveInstitutionBranding } from "@/lib/services/institution-branding.service";
-import { getRoleLandingRoute, isAdminPortalRole } from "@/lib/security/rbac";
+import {
+  filterPermissionsForInstitutionType,
+  getRoleLandingRoute,
+  isAdminPortalRole,
+  isFullAdminRole,
+  isRoleAllowedForInstitutionType,
+} from "@/lib/security/rbac";
+import { getInstitutionTypeById } from "@/lib/security/school-gate";
 import { resolveUserPermissionsFromDb } from "@/lib/security/rbac-server";
 
 export async function GET(req: NextRequest) {
@@ -143,14 +150,25 @@ export async function GET(req: NextRequest) {
         session.role = userRecord.role.toUpperCase() as any;
       }
       if (isAdminPortalRole(session.role) || session.role === "SECURITY_GUARD" || session.role === "SECURITY_SUPERVISOR") {
+        const effectiveInstId = userRecord.institutionId || session.institutionId;
+        const resolvedInstType =
+          instRecord?.type ?? (effectiveInstId ? await getInstitutionTypeById(effectiveInstId) : null);
+        if (!isRoleAllowedForInstitutionType(session.role, resolvedInstType)) {
+          return NextResponse.json(
+            { success: false, error: "Forbidden: This role is only available for School / Montessori institutions." },
+            { status: 403 }
+          );
+        }
         const rbac = await resolveUserPermissionsFromDb(
           userRecord.id,
-          userRecord.institutionId || session.institutionId,
+          effectiveInstId,
           session.role
         );
         session.assignedRoles = rbac.assignedRoles;
-        session.permissions = rbac.permissions;
-        additionalInfo.landingRoute = getRoleLandingRoute(session.role);
+        session.permissions = isFullAdminRole(session.role)
+          ? rbac.permissions
+          : filterPermissionsForInstitutionType(rbac.permissions, resolvedInstType);
+        additionalInfo.landingRoute = getRoleLandingRoute(session.role, resolvedInstType);
       }
 
       session.mustChangePassword = mustChangePwd;
@@ -194,6 +212,7 @@ export async function GET(req: NextRequest) {
               select: {
                 id: true,
                 name: true,
+                type: true,
                 code: true,
                 slug: true,
                 address: true,

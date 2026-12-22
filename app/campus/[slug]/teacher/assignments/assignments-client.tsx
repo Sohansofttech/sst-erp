@@ -122,7 +122,7 @@ export function TeacherAssignmentsClient({
 }: {
   initialData?: AssignmentsInitialData | null
 }) {
-  const { academicYear, slug } = useTeacherRole()
+  const { academicYear, slug, isSchoolMode } = useTeacherRole()
 
   const [loading, setLoading] = React.useState(!initialData)
   const [error, setError] = React.useState<string | null>(null)
@@ -288,7 +288,7 @@ export function TeacherAssignmentsClient({
           dueDate: values.dueDate,
           maxMarks: values.maxMarks,
           allowLateSubmission: values.allowLateSubmission,
-          allowResubmission: values.allowResubmission,
+          ...(isSchoolMode ? { allowResubmission: values.allowResubmission } : {}),
           attachmentName: attachmentName || undefined,
           attachmentUrl: resolvedAttachmentUrl,
           clearAttachment: clearAttachment && !attachmentFile,
@@ -317,7 +317,7 @@ export function TeacherAssignmentsClient({
         dueDate: values.dueDate,
         maxMarks: values.maxMarks,
         allowLateSubmission: values.allowLateSubmission,
-        allowResubmission: values.allowResubmission,
+        ...(isSchoolMode ? { allowResubmission: values.allowResubmission } : {}),
         attachmentName: attachmentName || undefined,
         attachmentUrl: resolvedAttachmentUrl,
         status: targetStatus,
@@ -978,18 +978,20 @@ export function TeacherAssignmentsClient({
                     Allow late submissions after due date
                   </Label>
                 </div>
-                <div className="flex items-center gap-2.5 rounded-lg border p-3">
-                  <Checkbox
-                    id="asg-resubmit"
-                    checked={allowResubmission}
-                    onCheckedChange={(checked) =>
-                      setValue("allowResubmission", checked === true)
-                    }
-                  />
-                  <Label htmlFor="asg-resubmit" className="cursor-pointer">
-                    Allow student resubmissions
-                  </Label>
-                </div>
+                {isSchoolMode && (
+                  <div className="flex items-center gap-2.5 rounded-lg border p-3">
+                    <Checkbox
+                      id="asg-resubmit"
+                      checked={allowResubmission}
+                      onCheckedChange={(checked) =>
+                        setValue("allowResubmission", checked === true)
+                      }
+                    />
+                    <Label htmlFor="asg-resubmit" className="cursor-pointer">
+                      Allow student resubmissions
+                    </Label>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5">

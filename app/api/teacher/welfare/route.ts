@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getSession } from "@/lib/auth/session";
 import { TEACHER_AUTH_COOKIE, verifyTeacherSession } from "@/lib/auth/teacher-session";
 import { isSchoolExecutiveRole, PERMISSIONS } from "@/lib/security/rbac";
+import { requireSchoolInstitution } from "@/lib/security/school-gate";
 import { apiErrorResponse } from "@/lib/api/response";
 import db from "@/lib/db";
 import {
@@ -124,6 +125,7 @@ export async function GET(req: NextRequest) {
     if ("forbidden" in auth) {
       return NextResponse.json({ success: false, error: "Only faculty or authorized welfare staff may access this view." }, { status: 403 });
     }
+    await requireSchoolInstitution(auth.institutionId, "Student Welfare");
 
     const homeroomOnly = req.nextUrl.searchParams.get("scope") === "homeroom";
     const sectionIds = homeroomOnly
@@ -167,6 +169,7 @@ export async function POST(req: NextRequest) {
     if ("forbidden" in auth) {
       return NextResponse.json({ success: false, error: "Only faculty may submit welfare referrals." }, { status: 403 });
     }
+    await requireSchoolInstitution(auth.institutionId, "Student Welfare");
 
     const body = await req.json().catch(() => ({}));
     const parsed = teacherCreateSchema.parse(body);

@@ -9,7 +9,10 @@ import {
   createReservation,
   cancelReservation,
   renewBookIssue,
+  getLegacyLibraryBooks,
+  getLegacyIssuedBooks,
 } from "@/lib/services/library.service";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
 import db from "@/lib/db";
 
 async function resolveMemberIdentity(session: Awaited<ReturnType<typeof requireAuth>>) {
@@ -45,8 +48,16 @@ async function resolveMemberIdentity(session: Awaited<ReturnType<typeof requireA
 export async function GET(req: NextRequest) {
   try {
     const session = await requireAuth(req);
+    const isSchool = await isSchoolInstitutionId(session.institutionId);
     const view = req.nextUrl.searchParams.get("view") || "catalog";
     const roleUpper = (session.role || "").toUpperCase();
+
+    if (!isSchool && view === "reservations") {
+      return NextResponse.json(
+        { success: false, error: "Library reservations are only available for School institutions." },
+        { status: 403 }
+      );
+    }
 
     if (view === "my-books" || view === "summary" || view === "reservations") {
       const targetUserIds = new Set<string>([session.userId]);
@@ -99,6 +110,67 @@ export async function GET(req: NextRequest) {
       }
 
       const idList = Array.from(targetUserIds);
+      if (!isSchool) {
+        const legacyIssues = await getLegacyIssuedBooks(session.institutionId, {
+          borrowerUserId: idList[0],
+        });
+        const now = new Date();
+        const mapped = legacyIssues.map((i) => ({
+          id: i.id,
+          bookTitle: i.bookTitle,
+          isbn: i.isbn,
+          issueDate: i.issueDate,
+          dueDate: i.dueDate,
+          returnDate: i.returnDate,
+          status: i.status,
+          isOverdue: i.status === "ISSUED" && new Date(i.dueDate) < now,
+          fineAmount: i.fineAmount,
+          remarks: i.remarks,
+        }));
+        const activeIssues = mapped.filter((b) => b.status === "ISSUED");
+        const history = mapped.filter((b) => b.status === "RETURNED");
+
+        if (view === "summary") {
+          const search = req.nextUrl.searchParams.get("search") || undefined;
+          const category = req.nextUrl.searchParams.get("category") || undefined;
+          const availableOnly = req.nextUrl.searchParams.get("available") === "true";
+          const books = await getLegacyLibraryBooks(session.institutionId, {
+            search,
+            category,
+            availableOnly,
+          });
+          return NextResponse.json({
+            success: true,
+            data: {
+              catalog: books.map((b) => ({
+                id: b.id,
+                title: b.title,
+                isbn: b.isbn,
+                author: b.author,
+                category: b.category,
+                publisher: b.publisher,
+                edition: b.edition,
+                availableCopies: b.availableCopies,
+                isAvailable: b.availableCopies > 0,
+                shelfLocation: b.shelfLocation,
+                description: b.description,
+              })),
+              activeIssues,
+              history,
+            },
+          });
+        }
+
+        return NextResponse.json({
+          success: true,
+          data: {
+            activeIssues,
+            history,
+            totalBorrowed: mapped.length,
+          },
+        });
+      }
+
       const [issues, reservations, policy] = await Promise.all([
         getIssuedBooks(session.institutionId, { borrowerUserIds: idList }),
         getReservations(session.institutionId, { requesterUserIds: idList }),
@@ -199,11 +271,17 @@ export async function GET(req: NextRequest) {
     const category = req.nextUrl.searchParams.get("category") || undefined;
     const availableOnly = req.nextUrl.searchParams.get("available") === "true";
 
-    const books = await getLibraryBooks(session.institutionId, {
-      search,
-      category,
-      availableOnly,
-    });
+    const books = isSchool
+      ? await getLibraryBooks(session.institutionId, {
+          search,
+          category,
+          availableOnly,
+        })
+      : await getLegacyLibraryBooks(session.institutionId, {
+          search,
+          category,
+          availableOnly,
+        });
 
     return NextResponse.json({
       success: true,
@@ -215,8 +293,12 @@ export async function GET(req: NextRequest) {
         category: b.category,
         publisher: b.publisher,
         edition: b.edition,
-        callNumber: b.callNumber,
-        totalCopies: b.totalCopies,
+        ...(isSchool
+          ? {
+              callNumber: b.callNumber,
+              totalCopies: b.totalCopies,
+            }
+          : {}),
         availableCopies: b.availableCopies,
         isAvailable: b.availableCopies > 0,
         shelfLocation: b.shelfLocation,
@@ -236,6 +318,13 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const session = await requireAuth(req);
+    const isSchool = await isSchoolInstitutionId(session.institutionId);
+    if (!isSchool) {
+      return NextResponse.json(
+        { success: false, error: "Self-service library reservations and renewals are only available for School institutions." },
+        { status: 403 }
+      );
+    }
     const roleUpper = (session.role || "").toUpperCase();
     if (!["STUDENT", "TEACHER", "ADMIN", "INSTITUTION_ADMIN", "SUPER_ADMIN"].includes(roleUpper)) {
       return NextResponse.json(

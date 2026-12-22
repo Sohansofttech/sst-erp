@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/session";
 import { assertStudentPasswordChanged, authorizeStudentOrParentAccess } from "@/lib/security/authorize";
 import { sendNotification } from "@/lib/services/notification.service";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
 import db from "@/lib/db";
 
 export async function GET(req: NextRequest) {
@@ -120,11 +121,15 @@ export async function GET(req: NextRequest) {
       return true;
     });
 
+    const isSchool = await isSchoolInstitutionId(session.institutionId);
+
     return NextResponse.json({
       success: true,
       data: {
         materials: visibleMaterials.map((m) => {
-          const allowDownload = Boolean(m.allowDownload ?? lmsMeta.get(m.id)?.allowDownload ?? true);
+          const allowDownload = isSchool
+            ? Boolean(m.allowDownload ?? lmsMeta.get(m.id)?.allowDownload ?? true)
+            : true;
           return {
             id: m.id,
             title: m.title,
@@ -132,7 +137,7 @@ export async function GET(req: NextRequest) {
             fileUrl: allowDownload ? m.fileUrl : null,
             fileType: m.fileType,
             unitNumber: m.unitNumber,
-            allowDownload,
+            ...(isSchool ? { allowDownload } : {}),
             subjectCode: m.subject.code,
             subjectName: m.subject.name,
             uploadedAt: m.uploadedAt,
@@ -145,7 +150,9 @@ export async function GET(req: NextRequest) {
           dueDate: a.dueDate,
           totalPoints: a.totalPoints,
           attachmentUrl: a.attachmentUrl,
-          allowResubmission: Boolean(a.allowResubmission ?? asgMeta.get(a.id)?.allowResubmission ?? false),
+          ...(isSchool
+            ? { allowResubmission: Boolean(a.allowResubmission ?? asgMeta.get(a.id)?.allowResubmission ?? false) }
+            : {}),
           subjectCode: a.subject.code,
           subjectName: a.subject.name,
           submission: a.submissions[0] || null,
@@ -238,7 +245,8 @@ export async function POST(req: NextRequest) {
         select: { status: true },
       });
 
-      if (existingSub && existingSub.status !== "PENDING" && !assignment.allowResubmission) {
+      const isSchool = await isSchoolInstitutionId(session.institutionId);
+      if (isSchool && existingSub && existingSub.status !== "PENDING" && !assignment.allowResubmission) {
         return NextResponse.json(
           { success: false, error: "Resubmission is disabled for this assignment." },
           { status: 403 }

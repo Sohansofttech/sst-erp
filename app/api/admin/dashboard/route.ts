@@ -31,6 +31,9 @@ export async function GET(req: NextRequest) {
         ? context.activeDivisionId
         : undefined;
     const data = await getDashboardMetrics(institutionId, correlationId, targetDivisionId);
+    if (context.institutionType !== "SCHOOL" && data && typeof data === "object") {
+      (data as any).executiveAnalytics = null;
+    }
 
     const response = NextResponse.json({
       success: true,

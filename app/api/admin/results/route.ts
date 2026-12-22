@@ -8,11 +8,25 @@ import {
 } from "@/lib/services/institution-admin.service";
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId, institutionType } = await resolveAdminContext(req);
     await requireReadReq(req, institutionId);
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
+
+    if (!isSchool) {
+      const batches = await getResultBatches(institutionId);
+      return NextResponse.json({
+        success: true,
+        data: batches,
+      });
+    }
 
     const [batches, marksAudits, resultAudits, genericAudits] = await Promise.all([
       getResultBatches(institutionId),

@@ -2,12 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
 import { requireAuth } from "@/lib/auth/session";
 import { assertStudentPasswordChanged, authorizeStudentOrParentAccess } from "@/lib/security/authorize";
+import { requireSchoolInstitution } from "@/lib/security/school-gate";
 import { acquireInstitutionAdvisoryLock } from "@/lib/db/concurrency";
 import { apiErrorResponse } from "@/lib/api/response";
 
 export async function GET(req: NextRequest) {
   try {
     const session = await requireAuth(req);
+    await requireSchoolInstitution(session.institutionId, "Student Certificates");
     const url = new URL(req.url);
     const requestedStudentId =
       url.searchParams.get("studentId") || session.studentId || session.activeChildId;
@@ -68,6 +70,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const session = await requireAuth(req);
+    await requireSchoolInstitution(session.institutionId, "Student Certificates");
     assertStudentPasswordChanged(session);
 
     if (session.role !== "STUDENT" || !session.studentId) {

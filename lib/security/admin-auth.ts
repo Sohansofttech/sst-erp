@@ -6,7 +6,19 @@ import db from "@/lib/db";
 import { prisma as platformDb } from "@/lib/super-admin/prisma";
 import { getPortalAccessIssue } from "@/lib/super-admin/portal-access-message";
 import { assertActiveSubscription, SubscriptionExpiredError } from "./subscription-guard";
-import { hasPermission, isAdminPortalRole, isAdminRouteRoleAllowed, isFullAdminRole } from "./rbac";
+import {
+  filterPermissionsForInstitutionType,
+  hasPermission,
+  isAdminPortalRole,
+  isAdminRouteRoleAllowed,
+  isFullAdminRole,
+  isRoleAllowedForInstitutionType,
+} from "./rbac";
+import { getInstitutionTypeById } from "./school-gate";
+import {
+  normalizeInstitutionType,
+  type InstitutionTypeKey,
+} from "@/lib/institution-type-config";
 import { resolveUserPermissionsFromDb } from "./rbac-server";
 import { isTemporaryPasswordActive } from "@/lib/services/credential-management.service";
 import { isInternalDatabaseError } from "@/lib/api/response";
@@ -14,6 +26,7 @@ import { isInternalDatabaseError } from "@/lib/api/response";
 export interface ResolvedAdminContext {
   institutionId: string;
   institutionName?: string;
+  institutionType?: InstitutionTypeKey;
   userId?: string;
   actorDisplayName?: string | null;
   userRole: string;
@@ -48,6 +61,8 @@ export interface AdminContextOptions {
   allowedRoles?: string[];
   /** Explicit permission code required for departmental staff */
   requiredPermission?: string;
+  /** When set, restricts access strictly to SCHOOL / Montessori institutions (HTTP 403 otherwise) */
+  requireSchool?: boolean | string;
 }
 
 export async function resolveAdminContext(
@@ -77,15 +92,24 @@ export async function resolveAdminContext(
   if (session.supportSessionId && session.supportInstitutionId) {
     const supportInstitution = await platformDb.platformInstitution.findUnique({
       where: { id: session.supportInstitutionId },
-      select: { id: true, name: true, status: true, archivedAt: true },
+      select: { id: true, name: true, type: true, status: true, archivedAt: true },
     });
     if (!supportInstitution || getPortalAccessIssue(supportInstitution)) {
       throw new ForbiddenError("Super Admin support access is no longer valid.");
     }
 
+    const supportKind = normalizeInstitutionType(supportInstitution.type);
+    if (options?.requireSchool && supportKind !== "SCHOOL") {
+      const label = typeof options.requireSchool === "string" ? options.requireSchool : "This School ERP feature";
+      throw new ForbiddenError(
+        `Forbidden: ${label} is only available for School / Montessori institutions.`
+      );
+    }
+
     const resolvedContext: ResolvedAdminContext = {
       institutionId: supportInstitution.id,
       institutionName: supportInstitution.name,
+      institutionType: supportKind,
       userId: session.userId,
       actorDisplayName: sanitizeServerDisplayName(session.fullName, session.name),
       userRole: "ADMIN",
@@ -198,13 +222,15 @@ export async function resolveAdminContext(
   const subscriptionPromise = enforceSubscription
     ? assertActiveSubscription(institutionId, liveRoleUpper)
     : Promise.resolve();
+  const institutionTypePromise = getInstitutionTypeById(institutionId);
 
-  const [tempPwdOutcome, membershipOutcome, permissionsOutcome, subscriptionOutcome] =
+  const [tempPwdOutcome, membershipOutcome, permissionsOutcome, subscriptionOutcome, institutionTypeOutcome] =
     await Promise.allSettled([
       checkTempPasswordPromise,
       checkMembershipPromise,
       permissionsPromise,
       subscriptionPromise,
+      institutionTypePromise,
     ]);
 
   if (tempPwdOutcome.status === "rejected") {
@@ -223,7 +249,28 @@ export async function resolveAdminContext(
   if (permissionsOutcome.status === "rejected") {
     throw permissionsOutcome.reason;
   }
-  const { assignedRoles, permissions } = permissionsOutcome.value;
+  const institutionType: InstitutionTypeKey =
+    institutionTypeOutcome.status === "fulfilled"
+      ? institutionTypeOutcome.value
+      : "COLLEGE";
+
+  if (!isRoleAllowedForInstitutionType(liveRoleUpper, institutionType)) {
+    throw new ForbiddenError(
+      "Forbidden: This role is only available for School / Montessori institutions."
+    );
+  }
+
+  if (options?.requireSchool && institutionType !== "SCHOOL") {
+    const label = typeof options.requireSchool === "string" ? options.requireSchool : "This School ERP feature";
+    throw new ForbiddenError(
+      `Forbidden: ${label} is only available for School / Montessori institutions.`
+    );
+  }
+
+  const { assignedRoles, permissions: rawPermissions } = permissionsOutcome.value;
+  const permissions = isFullAdminRole(liveRoleUpper)
+    ? rawPermissions
+    : filterPermissionsForInstitutionType(rawPermissions, institutionType);
 
   // Departmental RBAC enforcement: full admins pass; departmental roles require explicit permission or role match
   if (!isFullAdminRole(liveRoleUpper)) {
@@ -246,6 +293,7 @@ export async function resolveAdminContext(
   const resolvedContext: ResolvedAdminContext = {
     institutionId,
     institutionName: session.institutionName,
+    institutionType,
     userId: session.userId,
     actorDisplayName: sanitizeServerDisplayName(
       dbUser.fullName,

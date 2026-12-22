@@ -62,7 +62,8 @@ function formatTransportAccessError(rawError?: string | null, status?: number): 
 
 export default function TransportPage() {
   const searchParams = useSearchParams();
-  const { students } = useInstitution();
+  const { students, institutionKind } = useInstitution();
+  const isSchool = institutionKind === "SCHOOL";
   const [directoryStudents, setDirectoryStudents] = useState<any[]>([]);
   const availableStudents = directoryStudents.length > 0 ? directoryStudents : students;
   const [allocations, setAllocations] = useState<any[]>([]);
@@ -447,7 +448,7 @@ export default function TransportPage() {
       )}
 
       {/* Compliance Alerts Banner */}
-      {expiryAlerts.length > 0 && (
+      {isSchool && expiryAlerts.length > 0 && (
         <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-xs space-y-1.5">
           <div className="font-bold text-rose-800 flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -848,25 +849,27 @@ export default function TransportPage() {
                     .split(",")
                     .map((s) => s.trim())
                     .filter(Boolean);
-                  await fetch("/api/admin/transport", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                      type: "SAVE_VEHICLE",
-                      id: editingVehicleId || undefined,
-                      vehicleNumber: catVehicleNo.trim(),
-                      seatingCapacity: cap,
-                      driverName: catDriverName.trim(),
-                      driverContact: catDriverContact.trim(),
-                      attendantName: catAttendantName.trim() || undefined,
-                      attendantContact: catAttendantContact.trim() || undefined,
-                      insuranceExpiry: catInsuranceExpiry || null,
-                      permitExpiry: catPermitExpiry || null,
-                      fitnessExpiry: catFitnessExpiry || null,
-                      pucExpiry: catPucExpiry || null,
-                      status: catStatus,
-                    }),
-                  });
+                  if (isSchool) {
+                    await fetch("/api/admin/transport", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        type: "SAVE_VEHICLE",
+                        id: editingVehicleId || undefined,
+                        vehicleNumber: catVehicleNo.trim(),
+                        seatingCapacity: cap,
+                        driverName: catDriverName.trim(),
+                        driverContact: catDriverContact.trim(),
+                        attendantName: catAttendantName.trim() || undefined,
+                        attendantContact: catAttendantContact.trim() || undefined,
+                        insuranceExpiry: catInsuranceExpiry || null,
+                        permitExpiry: catPermitExpiry || null,
+                        fitnessExpiry: catFitnessExpiry || null,
+                        pucExpiry: catPucExpiry || null,
+                        status: catStatus,
+                      }),
+                    });
+                  }
                   const res = await fetch("/api/admin/transport", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -879,8 +882,12 @@ export default function TransportPage() {
                       capacity: cap,
                       driverName: catDriverName.trim(),
                       driverContact: catDriverContact.trim(),
-                      attendantName: catAttendantName.trim() || undefined,
-                      attendantContact: catAttendantContact.trim() || undefined,
+                      ...(isSchool
+                        ? {
+                            attendantName: catAttendantName.trim() || undefined,
+                            attendantContact: catAttendantContact.trim() || undefined,
+                          }
+                        : {}),
                       stops: stopsArr,
                       status: catStatus,
                     }),
@@ -932,30 +939,34 @@ export default function TransportPage() {
                   <label className="block text-[11px] font-bold text-[#64748B] mb-1">Driver Contact</label>
                   <Input value={catDriverContact} onChange={(e) => setCatDriverContact(e.target.value)} placeholder="+91 98450 77889" />
                 </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-[#64748B] mb-1">Attendant Name</label>
-                  <Input value={catAttendantName} onChange={(e) => setCatAttendantName(e.target.value)} placeholder="Bus Attendant" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-[#64748B] mb-1">Attendant Contact</label>
-                  <Input value={catAttendantContact} onChange={(e) => setCatAttendantContact(e.target.value)} placeholder="+91 98..." />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-[#64748B] mb-1">Insurance Expiry</label>
-                  <Input type="date" value={catInsuranceExpiry} onChange={(e) => setCatInsuranceExpiry(e.target.value)} />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-[#64748B] mb-1">Permit Expiry</label>
-                  <Input type="date" value={catPermitExpiry} onChange={(e) => setCatPermitExpiry(e.target.value)} />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-[#64748B] mb-1">Fitness Expiry</label>
-                  <Input type="date" value={catFitnessExpiry} onChange={(e) => setCatFitnessExpiry(e.target.value)} />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-[#64748B] mb-1">PUC Expiry</label>
-                  <Input type="date" value={catPucExpiry} onChange={(e) => setCatPucExpiry(e.target.value)} />
-                </div>
+                {isSchool && (
+                  <>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#64748B] mb-1">Attendant Name</label>
+                      <Input value={catAttendantName} onChange={(e) => setCatAttendantName(e.target.value)} placeholder="Bus Attendant" />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#64748B] mb-1">Attendant Contact</label>
+                      <Input value={catAttendantContact} onChange={(e) => setCatAttendantContact(e.target.value)} placeholder="+91 98..." />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#64748B] mb-1">Insurance Expiry</label>
+                      <Input type="date" value={catInsuranceExpiry} onChange={(e) => setCatInsuranceExpiry(e.target.value)} />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#64748B] mb-1">Permit Expiry</label>
+                      <Input type="date" value={catPermitExpiry} onChange={(e) => setCatPermitExpiry(e.target.value)} />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#64748B] mb-1">Fitness Expiry</label>
+                      <Input type="date" value={catFitnessExpiry} onChange={(e) => setCatFitnessExpiry(e.target.value)} />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#64748B] mb-1">PUC Expiry</label>
+                      <Input type="date" value={catPucExpiry} onChange={(e) => setCatPucExpiry(e.target.value)} />
+                    </div>
+                  </>
+                )}
                 <div>
                   <label className="block text-[11px] font-bold text-[#64748B] mb-1">Stops (comma-separated)</label>
                   <Input value={catStops} onChange={(e) => setCatStops(e.target.value)} placeholder="Stop A, Stop B, Campus" />
@@ -1214,22 +1225,26 @@ export default function TransportPage() {
                       <span className="font-mono text-xs text-[#64748B] bg-white border border-[#E2E8F0] px-2.5 py-1 rounded">
                         {r.vehicleNumber} • {r.driverName}
                       </span>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setPrintableRoster(matchedRoster)}
-                      >
-                        <Printer className="w-3.5 h-3.5 mr-1.5" />
-                        Route Roster ({rosterCount})
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => exportRosterCsv(matchedRoster)}
-                      >
-                        <Download className="w-3.5 h-3.5 mr-1.5" />
-                        CSV
-                      </Button>
+                      {isSchool && (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setPrintableRoster(matchedRoster)}
+                          >
+                            <Printer className="w-3.5 h-3.5 mr-1.5" />
+                            Route Roster ({rosterCount})
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => exportRosterCsv(matchedRoster)}
+                          >
+                            <Download className="w-3.5 h-3.5 mr-1.5" />
+                            CSV
+                          </Button>
+                        </>
+                      )}
                     </div>
                   </div>
                 </CardHeader>
@@ -1359,15 +1374,16 @@ export default function TransportPage() {
         </form>
       </Modal>
       {/* Printable Route Roster Modal */}
-      <Modal
-        isOpen={Boolean(printableRoster)}
-        onClose={() => setPrintableRoster(null)}
-        title={
-          printableRoster
-            ? `Route ${printableRoster.routeNumber} — Student Roster (${printableRoster.students?.length || 0})`
-            : "Route Roster"
-        }
-      >
+      {isSchool && (
+        <Modal
+          isOpen={Boolean(printableRoster)}
+          onClose={() => setPrintableRoster(null)}
+          title={
+            printableRoster
+              ? `Route ${printableRoster.routeNumber} — Student Roster (${printableRoster.students?.length || 0})`
+              : "Route Roster"
+          }
+        >
         {printableRoster && (
           <div className="space-y-4 text-xs">
             <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1424,7 +1440,8 @@ export default function TransportPage() {
             </div>
           </div>
         )}
-      </Modal>
+        </Modal>
+      )}
     </div>
   );
 }

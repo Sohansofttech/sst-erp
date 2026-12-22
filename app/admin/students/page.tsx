@@ -75,7 +75,9 @@ export default function StudentsPage() {
     sections,
     academicYears,
     activeAcademicYear,
+    institutionKind,
   } = useInstitution();
+  const isSchool = institutionKind === "SCHOOL";
 
   // Search, Filters & Sorting
   const [searchQuery, setSearchQuery] = useState("");
@@ -108,6 +110,12 @@ export default function StudentsPage() {
   const [selectedStudent, setSelectedStudent] = useState<StudentItem | null>(null);
   const [activeTab, setActiveTab] = useState<"overview" | "academics" | "guardians" | "documents" | "history" | "credentials">("overview");
   const [isWithdrawalModalOpen, setIsWithdrawalModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isSchool && activeTab === "documents") {
+      setActiveTab("overview");
+    }
+  }, [isSchool, activeTab]);
 
   const [isCredentialModalOpen, setIsCredentialModalOpen] = useState(false);
   const [credentialStudent, setCredentialStudent] = useState<StudentItem | null>(null);
@@ -1034,9 +1042,9 @@ export default function StudentsPage() {
                 <option value="Active">Active</option>
                 <option value="Inactive">Inactive</option>
                 <option value="Suspended">Suspended</option>
-                <option value="Transferred">Transferred</option>
-                <option value="Withdrawn">Withdrawn</option>
-                <option value="Graduated">Graduated / Alumni</option>
+                {isSchool && <option value="Transferred">Transferred</option>}
+                {isSchool && <option value="Withdrawn">Withdrawn</option>}
+                {isSchool && <option value="Graduated">Graduated / Alumni</option>}
                 <option value="Alumni">Alumni</option>
             </select>
           </div>
@@ -1430,7 +1438,7 @@ export default function StudentsPage() {
                 >
                   {selectedStudent.status === "Active" ? "Deactivate Student" : "Activate Student"}
                 </Button>
-                {selectedStudent.status !== "Archived" && (
+                {isSchool && selectedStudent.status !== "Archived" && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -1527,16 +1535,18 @@ export default function StudentsPage() {
               >
                 Linked Guardians ({selectedStudent.guardianIds.length})
               </button>
-              <button
-                onClick={() => setActiveTab("documents")}
-                className={`shrink-0 whitespace-nowrap pb-2.5 transition-colors cursor-pointer border-b-2 ${
-                  activeTab === "documents"
-                    ? "border-[#F5A000] text-[#F5A000]"
-                    : "border-transparent text-[#64748B] hover:text-[#1E293B]"
-                }`}
-              >
-                Documents
-              </button>
+              {isSchool && (
+                <button
+                  onClick={() => setActiveTab("documents")}
+                  className={`shrink-0 whitespace-nowrap pb-2.5 transition-colors cursor-pointer border-b-2 ${
+                    activeTab === "documents"
+                      ? "border-[#F5A000] text-[#F5A000]"
+                      : "border-transparent text-[#64748B] hover:text-[#1E293B]"
+                  }`}
+                >
+                  Documents
+                </button>
+              )}
               <button
                 onClick={() => setActiveTab("history")}
                 className={`shrink-0 whitespace-nowrap pb-2.5 transition-colors cursor-pointer border-b-2 ${
@@ -1688,7 +1698,7 @@ export default function StudentsPage() {
             )}
 
             {/* Tab 3B: Student Documents Vault */}
-            {activeTab === "documents" && (
+            {isSchool && activeTab === "documents" && (
               <StudentDocumentsPanel studentId={selectedStudent.id} />
             )}
 
@@ -2159,24 +2169,26 @@ export default function StudentsPage() {
         />
       )}
       {/* 6. STUDENT WITHDRAWAL / TRANSFER / TC MODAL */}
-      <StudentWithdrawalModal
-        isOpen={isWithdrawalModalOpen}
-        onClose={() => setIsWithdrawalModalOpen(false)}
-        student={
-          selectedStudent
-            ? {
-                id: selectedStudent.id,
-                fullName: selectedStudent.fullName,
-                admissionNumber: selectedStudent.admissionNumber,
-              }
-            : null
-        }
-        onCompleted={() => {
-          setIsWithdrawalModalOpen(false);
-          setIsProfileModalOpen(false);
-          void loadStudentsFromApi();
-        }}
-      />
+      {isSchool && (
+        <StudentWithdrawalModal
+          isOpen={isWithdrawalModalOpen}
+          onClose={() => setIsWithdrawalModalOpen(false)}
+          student={
+            selectedStudent
+              ? {
+                  id: selectedStudent.id,
+                  fullName: selectedStudent.fullName,
+                  admissionNumber: selectedStudent.admissionNumber,
+                }
+              : null
+          }
+          onCompleted={() => {
+            setIsWithdrawalModalOpen(false);
+            setIsProfileModalOpen(false);
+            void loadStudentsFromApi();
+          }}
+        />
+      )}
       </>
       ) : (
         <StudentsGuardianManager />

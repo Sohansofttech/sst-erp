@@ -3,7 +3,10 @@ import db from "@/lib/db";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
 import { resolveAuthorizedDivisionFilter } from "@/lib/security/division-context";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
-import { PERMISSIONS } from "@/lib/security/rbac";
+import { ForbiddenError } from "@/lib/auth/session";
+import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
 import {
   getAttendanceRecords,
   markStudentAttendance,
@@ -23,6 +26,13 @@ export async function GET(req: NextRequest) {
     });
     const institutionId = context.institutionId;
     await requireReadReq(req, institutionId);
+    const isSchool =
+      context.institutionType !== undefined
+        ? isSchoolInstitution(context.institutionType)
+        : await isSchoolInstitutionId(institutionId);
+    if (!isSchool && !hasPermission(context.permissions, PERMISSIONS.ADMIN_ALL, context.userRole)) {
+      throw new ForbiddenError("Forbidden: Attendance access requires administrator privileges.");
+    }
     const studentId = req.nextUrl.searchParams.get("studentId") || undefined;
     const subjectId = req.nextUrl.searchParams.get("subjectId") || undefined;
     const academicYearId = req.nextUrl.searchParams.get("academicYearId") || undefined;
@@ -59,11 +69,15 @@ export async function GET(req: NextRequest) {
       recordedAt: r.recordedAt,
     }));
 
-    const exclusions = await loadInstitutionCalendarExclusions(institutionId, academicYearId);
-    const calcOptions = {
-      holidayDates: exclusions.holidayDates,
-      weekendDays: exclusions.weekendDays,
-    };
+    const exclusions = isSchool
+      ? await loadInstitutionCalendarExclusions(institutionId, academicYearId)
+      : undefined;
+    const calcOptions = exclusions
+      ? {
+          holidayDates: exclusions.holidayDates,
+          weekendDays: exclusions.weekendDays,
+        }
+      : undefined;
 
     const metrics = calculateAttendance(rawItems, calcOptions);
     const subjectWise = calculateSubjectWiseAttendance(rawItems, calcOptions);
@@ -76,7 +90,7 @@ export async function GET(req: NextRequest) {
       metrics,
       subjectWise,
       monthly,
-      calendarExclusions: exclusions,
+      ...(exclusions ? { calendarExclusions: exclusions } : {}),
     });
   } catch (error) {
     return handleAdminApiError(error);
@@ -85,10 +99,17 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId } = await resolveAdminContext(req, {
+    const { institutionId, userId, permissions, userRole, institutionType } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.ATTENDANCE_WRITE,
     });
     await requireWriteReq(req, institutionId);
+    const isSchool =
+      institutionType !== undefined
+        ? isSchoolInstitution(institutionType)
+        : await isSchoolInstitutionId(institutionId);
+    if (!isSchool && !hasPermission(permissions, PERMISSIONS.ADMIN_ALL, userRole)) {
+      throw new ForbiddenError("Forbidden: Attendance modification requires administrator privileges.");
+    }
     const body = await req.json();
 
     // 1. Direct Attendance Correction for a single record

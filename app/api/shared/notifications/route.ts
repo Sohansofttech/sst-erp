@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/session";
 import { getUserNotifications, markNotificationAsRead } from "@/lib/services/notification.service";
+import { isSchoolInstitutionId, requireSchoolInstitution } from "@/lib/security/school-gate";
 import { apiErrorResponse } from "@/lib/api/response";
 import db from "@/lib/db";
 import { getRoleLandingRoute } from "@/lib/security/rbac";
@@ -281,6 +282,8 @@ export async function GET(req: NextRequest) {
           )?.slug ?? undefined
         : undefined;
 
+    const isSchool = await isSchoolInstitutionId(session.institutionId);
+
     return NextResponse.json({
       success: true,
       data: (notifications || []).map((n) => {
@@ -295,13 +298,17 @@ export async function GET(req: NextRequest) {
           title: n.notification?.title || "",
           message: n.notification?.message || "",
           category: n.notification?.category || "SYSTEM",
-          isEmergency: Boolean((n.notification as any)?.isEmergency),
-          requiresAcknowledgement: Boolean((n.notification as any)?.requiresAcknowledgement),
+          ...(isSchool
+            ? {
+                isEmergency: Boolean((n.notification as any)?.isEmergency),
+                requiresAcknowledgement: Boolean((n.notification as any)?.requiresAcknowledgement),
+                acknowledgedAt: (n as any).acknowledgedAt || null,
+                acknowledgementNote: (n as any).acknowledgementNote || null,
+              }
+            : {}),
           actionUrl: action.actionUrl,
           actionLabel: action.actionLabel,
           isRead: n.isRead,
-          acknowledgedAt: (n as any).acknowledgedAt || null,
-          acknowledgementNote: (n as any).acknowledgementNote || null,
           createdAt: n.notification?.createdAt,
         };
       }),
@@ -341,6 +348,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (String(action || "").toUpperCase() === "ACKNOWLEDGE") {
+      await requireSchoolInstitution(session.institutionId, "Notice acknowledgement");
       const db = (await import("@/lib/db")).default;
       const now = new Date();
       const res = await db.notificationRecipient.updateMany({

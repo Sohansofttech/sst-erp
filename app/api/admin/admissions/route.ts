@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, requireActiveSubscription, handleAdminApiError } from "@/lib/security/admin-auth";
 import { ForbiddenError } from "@/lib/auth/session";
 import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
+import { isSchoolInstitution } from "@/lib/institution-type-config";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
 import db from "@/lib/db";
 import {
   getAdmissions,
@@ -22,12 +24,19 @@ import {
 import { sendAdmissionLifecycleEmail } from "@/lib/services/notification.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 
+async function isSchoolAdmissionContext(institutionId: string, institutionType?: string | null) {
+  return institutionType !== undefined
+    ? isSchoolInstitution(institutionType)
+    : isSchoolInstitutionId(institutionId);
+}
+
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req, {
+    const { institutionId, institutionType } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.ADMISSIONS_READ,
     });
     await requireReadReq(req, institutionId);
+    const isSchool = await isSchoolAdmissionContext(institutionId, institutionType);
     const status = req.nextUrl.searchParams.get("status") || undefined;
     const includeMeta = req.nextUrl.searchParams.get("includeMeta") === "true";
     const includeHistory = req.nextUrl.searchParams.get("includeHistory") === "true";
@@ -35,7 +44,7 @@ export async function GET(req: NextRequest) {
     const [applications, meta, seatAvailability, followUps, auditLogs] = await Promise.all([
       getAdmissions(institutionId, status),
       includeMeta ? getAdmissionMeta(institutionId) : Promise.resolve(undefined),
-      includeMeta ? getAdmissionSeatAvailability(institutionId) : Promise.resolve(undefined),
+      includeMeta && isSchool ? getAdmissionSeatAvailability(institutionId) : Promise.resolve(undefined),
       includeHistory ? getAdmissionFollowUps(institutionId) : Promise.resolve(undefined),
       includeHistory
         ? getAuditLogs(institutionId, 50).then((logs) =>
@@ -53,7 +62,9 @@ export async function GET(req: NextRequest) {
       total: applications.length,
       submitted: applications.filter((a: any) => a.status === "SUBMITTED").length,
       underReview: applications.filter((a: any) => a.status === "UNDER_REVIEW").length,
-      assessmentInterview: applications.filter((a: any) => a.status === "ASSESSMENT_INTERVIEW").length,
+      ...(isSchool
+        ? { assessmentInterview: applications.filter((a: any) => a.status === "ASSESSMENT_INTERVIEW").length }
+        : {}),
       approved: applications.filter((a: any) => a.status === "APPROVED").length,
       enrolled: applications.filter((a: any) => a.status === "ENROLLED" || a.convertedStudentId).length,
       rejected: applications.filter((a: any) => a.status === "REJECTED").length,
@@ -76,11 +87,16 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId } = await requireActiveSubscription(req, {
+    const { institutionId, userId, institutionType } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.ADMISSIONS_WRITE,
     });
     await requireWriteReq(req, institutionId);
+    const isSchool = await isSchoolAdmissionContext(institutionId, institutionType);
     const body = await req.json();
+
+    if (!isSchool && ["ASSESSMENT_INTERVIEW", "WAITLISTED"].includes(String(body.status || "").toUpperCase())) {
+      throw new ForbiddenError("Assessment/Waitlisted admission statuses are only available for School institutions.");
+    }
 
     if (body.type === "FOLLOWUP" || body.action === "FOLLOWUP") {
       if (!body.applicationId || !body.followUpDate || !body.notes?.trim()) {
@@ -114,7 +130,7 @@ export async function POST(req: NextRequest) {
 
     const application = await createAdmissionApplication(institutionId, body);
     let acknowledgementSent = false;
-    if (body.sendAcknowledgement !== false && body.email) {
+    if (isSchool && body.sendAcknowledgement !== false && body.email) {
       const ack = await sendAdmissionLifecycleEmail({
         institutionId,
         email: String(body.email),
@@ -129,7 +145,7 @@ export async function POST(req: NextRequest) {
       success: true,
       message: "Admission application registered successfully.",
       data: application,
-      acknowledgementSent,
+      ...(isSchool ? { acknowledgementSent } : {}),
     });
   } catch (error) {
     return handleAdminApiError(error);
@@ -138,12 +154,17 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId, userId, permissions, userRole } = await requireActiveSubscription(req, {
+    const { institutionId, userId, permissions, userRole, institutionType } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.ADMISSIONS_WRITE,
     });
     await requireWriteReq(req, institutionId);
+    const isSchool = await isSchoolAdmissionContext(institutionId, institutionType);
     const body = await req.json();
     const { status, remarks, action, classId, sectionId, rollNumber, ...details } = body;
+
+    if (!isSchool && (action === "ASSESSMENT_UPDATE" || action === "SEND_COMMUNICATION")) {
+      throw new ForbiddenError("This admissions feature is only available for School institutions.");
+    }
 
     if (action === "UPDATE_FOLLOWUP" && body.followUpId) {
       const updated = await updateAdmissionFollowUpStatus(
@@ -169,6 +190,9 @@ export async function PUT(req: NextRequest) {
     }
 
     const statusUpper = (status || "").toUpperCase();
+    if (!isSchool && (statusUpper === "ASSESSMENT_INTERVIEW" || statusUpper === "WAITLISTED")) {
+      throw new ForbiddenError("Assessment/Waitlisted admission statuses are only available for School institutions.");
+    }
     const requiresApprovalPermission =
       action === "CONVERT" || action === "APPROVE" || statusUpper === "APPROVED" || statusUpper === "ENROLLED";
     if (requiresApprovalPermission && !hasPermission(permissions, PERMISSIONS.ADMISSIONS_APPROVE, userRole)) {

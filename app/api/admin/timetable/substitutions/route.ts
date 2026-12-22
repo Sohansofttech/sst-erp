@@ -7,6 +7,7 @@ import {
 } from "@/lib/security/admin-auth";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { PERMISSIONS } from "@/lib/security/rbac";
+import { requireSchoolInstitution } from "@/lib/security/school-gate";
 import { recordAuditLog } from "@/lib/services/institution-admin.service";
 import { sendNotification } from "@/lib/services/notification.service";
 import {
@@ -26,6 +27,7 @@ export async function GET(req: NextRequest) {
     const { institutionId } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.TIMETABLE_READ,
     });
+    await requireSchoolInstitution(institutionId, "Timetable Substitutions");
     await requireReadReq(req, institutionId);
 
     const dateStr = req.nextUrl.searchParams.get("date");
@@ -100,6 +102,7 @@ export async function POST(req: NextRequest) {
     const { institutionId, userId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.TIMETABLE_WRITE,
     });
+    await requireSchoolInstitution(institutionId, "Timetable Substitutions");
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
@@ -317,6 +320,7 @@ export async function PATCH(req: NextRequest) {
     const { institutionId, userId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.TIMETABLE_WRITE,
     });
+    await requireSchoolInstitution(institutionId, "Timetable Substitutions");
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
@@ -370,6 +374,7 @@ export async function DELETE(req: NextRequest) {
     const { institutionId, userId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.TIMETABLE_WRITE,
     });
+    await requireSchoolInstitution(institutionId, "Timetable Substitutions");
     await requireWriteReq(req, institutionId);
     const id = req.nextUrl.searchParams.get("id");
     if (!id) {

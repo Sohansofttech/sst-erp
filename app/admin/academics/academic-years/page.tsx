@@ -66,8 +66,8 @@ function mapApiToAY(item: any): AcademicYear {
 }
 
 export default function AcademicYearsPage() {
-  const { refreshAcademicYears } = useInstitution();
-
+  const { institutionKind, refreshAcademicYears } = useInstitution();
+  const isSchool = institutionKind === "SCHOOL";
   // Data fetching state
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
   const [showActiveYearOnly, setShowActiveYearOnly] = useState(false);
@@ -789,7 +789,7 @@ export default function AcademicYearsPage() {
         </div>
       </Modal>
 
-      <AcademicHolidaysPanel academicYears={academicYears} />
+      {isSchool && <AcademicHolidaysPanel academicYears={academicYears} />}
     </div>
   );
 }

@@ -975,7 +975,7 @@ export default function DashboardPage() {
       </Card>
 
       {/* Principal / VP Executive Governance & Academic At-Risk Watchlist */}
-      {dashboardData?.executiveAnalytics && (
+      {institutionKind === "SCHOOL" && dashboardData?.executiveAnalytics && (
         <Card className="shadow-xs border-[#CBD5E1]">
           <CardHeader className="p-4 pb-2 border-b border-[#E2E8F0]">
             <div className="flex flex-wrap items-center justify-between gap-2">

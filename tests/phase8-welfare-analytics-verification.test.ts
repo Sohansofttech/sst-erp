@@ -292,6 +292,9 @@ test("GuardianLink parent isolation permits only verified, portal-enabled same-t
 
 test("Seat capacity enforcement rejects conversion when Section reaches maxCapacity", async () => {
   const dbMock = {
+    institution: {
+      findUnique: async () => ({ type: "SCHOOL" }),
+    },
     $transaction: async (cb: any) => {
       const tx = {
         admissionApplication: {

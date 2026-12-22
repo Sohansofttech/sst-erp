@@ -7,6 +7,7 @@ import {
 } from "@/lib/security/admin-auth";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { PERMISSIONS } from "@/lib/security/rbac";
+import { requireSchoolInstitution } from "@/lib/security/school-gate";
 import { recordAuditLog } from "@/lib/services/institution-admin.service";
 import { sendNotification } from "@/lib/services/notification.service";
 
@@ -39,6 +40,7 @@ export async function GET(req: NextRequest) {
     const { institutionId } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.ATTENDANCE_READ,
     });
+    await requireSchoolInstitution(institutionId, "Faculty Attendance");
     await requireReadReq(req, institutionId);
 
     const dateOnly = parseDateOnly(req.nextUrl.searchParams.get("date"));
@@ -109,6 +111,7 @@ export async function POST(req: NextRequest) {
     const { institutionId, userId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.ATTENDANCE_WRITE,
     });
+    await requireSchoolInstitution(institutionId, "Faculty Attendance");
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
@@ -215,6 +218,7 @@ export async function PATCH(req: NextRequest) {
     const { institutionId, userId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.ATTENDANCE_WRITE,
     });
+    await requireSchoolInstitution(institutionId, "Faculty Attendance");
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 

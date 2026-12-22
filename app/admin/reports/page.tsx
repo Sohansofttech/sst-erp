@@ -228,16 +228,22 @@ export default function AdminReportsPage() {
   const role = useAdminRole();
   const permissions = useAdminPermissions();
   const { activeDivisionId } = useDivision();
-  const { activeAcademicYear } = useInstitution();
+  const { activeAcademicYear, institutionKind } = useInstitution();
+  const isSchool = institutionKind === "SCHOOL";
 
   const canFinance = hasPermission(permissions, PERMISSIONS.REPORTS_FINANCE, role);
   const canExpense = hasPermission(permissions, PERMISSIONS.EXPENSE_REPORT, role);
-  const canLibrary = hasPermission(permissions, PERMISSIONS.LIBRARY_READ, role);
-  const canAcademic = hasPermission(permissions, PERMISSIONS.REPORTS_ACADEMIC, role);
+  const canLibrary = isSchool && hasPermission(permissions, PERMISSIONS.LIBRARY_READ, role);
+  const canAcademic = isSchool && hasPermission(permissions, PERMISSIONS.REPORTS_ACADEMIC, role);
 
   const [reportTab, setReportTab] = useState<ReportTab>(
     canFinance ? "finance" : canExpense ? "expenses" : canLibrary ? "library" : "academics",
   );
+  useEffect(() => {
+    if (!isSchool && (reportTab === "library" || reportTab === "academics")) {
+      setReportTab(canFinance ? "finance" : canExpense ? "expenses" : "finance");
+    }
+  }, [isSchool, reportTab, canFinance, canExpense]);
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [financePage, setFinancePage] = useState(1);
@@ -618,7 +624,7 @@ export default function AdminReportsPage() {
               {exportingCsv ? "Exporting..." : "Export CSV"}
             </Button>
           )}
-          {reportTab === "library" && libraryReport && (
+          {isSchool && reportTab === "library" && libraryReport && (
             <Button type="button" variant="outline" size="sm" onClick={exportLibraryCsv}>
               <Download className="w-4 h-4" />
               Export CSV
@@ -630,7 +636,7 @@ export default function AdminReportsPage() {
               Export CSV
             </Button>
           )}
-          {reportTab === "academics" && academicReport?.executiveAnalytics && (
+          {isSchool && reportTab === "academics" && academicReport?.executiveAnalytics && (
             <Button type="button" variant="outline" size="sm" onClick={exportAcademicsCsv}>
               <Download className="w-4 h-4" />
               Export At-Risk CSV
@@ -1180,7 +1186,7 @@ export default function AdminReportsPage() {
             </Card>
           </div>
         </div>
-      ) : reportTab === "library" && libraryReport ? (
+      ) : isSchool && reportTab === "library" && libraryReport ? (
         <div className="space-y-6">
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
             <Card className="border-[#E2E8F0]">
@@ -1350,7 +1356,7 @@ export default function AdminReportsPage() {
             </CardContent>
           </Card>
         </div>
-      ) : reportTab === "academics" && academicReport ? (
+      ) : isSchool && reportTab === "academics" && academicReport ? (
         <div className="space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <Card>

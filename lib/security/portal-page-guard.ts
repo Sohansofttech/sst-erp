@@ -1,14 +1,20 @@
 import { redirect } from "next/navigation";
+import { headers } from "next/headers";
 import { connection } from "next/server";
+import { isPortalPathAllowedForInstitution } from "@/lib/institution-type-config";
 import db from "@/lib/db";
 import { getSession } from "@/lib/auth/session";
 import { computePasswordSignature } from "@/lib/auth/jwt";
 import { getClientSessionIdentity } from "@/lib/auth/client-session";
+import { getTeacherSession } from "@/lib/auth/teacher-session";
+import { getInstitutionTypeById } from "@/lib/security/school-gate";
 import { resolveInstitutionBranding } from "@/lib/services/institution-branding.service";
 import type { PortalBrandingSnapshot } from "@/components/layout/PortalBrandingProvider";
 import {
   getPortalLoginPath,
   getPortalRedirectTarget,
+  requireSchoolPortalPageWithDeps,
+  requireSchoolTeacherPageWithDeps,
   verifyPortalPageAccessWithDeps,
   type PortalAuthContext,
   type PortalGuardSession,
@@ -20,6 +26,8 @@ import {
 export {
   getPortalLoginPath,
   getPortalRedirectTarget,
+  requireSchoolPortalPageWithDeps,
+  requireSchoolTeacherPageWithDeps,
   verifyPortalPageAccessWithDeps,
   type PortalAuthContext,
   type PortalGuardSession,
@@ -99,7 +107,7 @@ export async function resolveServerPortalBranding(params: {
 export async function verifyPortalPageAccess(
   requiredRole: PortalRole
 ): Promise<PortalAuthContext | null> {
-  return verifyPortalPageAccessWithDeps(requiredRole, {
+  const auth = await verifyPortalPageAccessWithDeps(requiredRole, {
     connection,
     getSession,
     findUserById: (userId) =>
@@ -128,4 +136,69 @@ export async function verifyPortalPageAccess(
     redirect,
     resolveBranding: resolveServerPortalBranding,
   });
+
+  if (auth) {
+    const hdrs = await headers();
+    const pathname = hdrs.get("x-pathname") || "";
+    if (
+      pathname &&
+      !isPortalPathAllowedForInstitution(auth.branding?.institutionType, pathname)
+    ) {
+      redirect(requiredRole === "PARENT" ? "/parent/dashboard" : "/student/dashboard");
+    }
+  }
+
+  return auth;
 }
+
+/**
+ * Server-side guard for School-only /student/* and /parent/* pages.
+ * Runs before page rendering so non-school users redirect on the server.
+ */
+export async function requireSchoolPortalPage(
+  requiredRole: PortalRole
+): Promise<PortalAuthContext> {
+  return requireSchoolPortalPageWithDeps(requiredRole, {
+    connection,
+    getSession,
+    findUserById: (userId) =>
+      db.user.findUnique({
+        where: { id: userId },
+        select: {
+          id: true,
+          email: true,
+          fullName: true,
+          role: true,
+          institutionId: true,
+          isActive: true,
+          status: true,
+          passwordHash: true,
+          avatarUrl: true,
+        },
+      }),
+    findStudentInstitutionByUserId: async (userId) => {
+      const student = await db.student.findUnique({
+        where: { userId },
+        select: { institutionId: true },
+      });
+      return student?.institutionId ?? null;
+    },
+    computePasswordSignature,
+    redirect,
+    resolveBranding: resolveServerPortalBranding,
+    getInstitutionTypeById,
+  });
+}
+
+/**
+ * Server-side guard for School-only /campus/[slug]/teacher/* pages.
+ * Runs before page rendering so non-school teachers redirect on the server.
+ */
+export async function requireSchoolTeacherPage(slug: string) {
+  return requireSchoolTeacherPageWithDeps(slug, {
+    connection,
+    getTeacherSession,
+    redirect,
+  });
+}
+

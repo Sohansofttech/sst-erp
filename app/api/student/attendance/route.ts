@@ -11,6 +11,7 @@ import {
   RawAttendanceRecord,
 } from "@/lib/services/attendance-calculator";
 import { loadInstitutionCalendarExclusions } from "@/lib/services/attendance-calendar-context";
+import { isSchoolInstitutionId } from "@/lib/security/school-gate";
 
 export async function GET(req: NextRequest) {
   try {
@@ -103,14 +104,16 @@ export async function GET(req: NextRequest) {
       recordedAt: r.recordedAt,
     }));
 
-    const exclusions = await loadInstitutionCalendarExclusions(
-      session.institutionId,
-      academicYearId
-    );
-    const calcOptions = {
-      holidayDates: exclusions.holidayDates,
-      weekendDays: exclusions.weekendDays,
-    };
+    const isSchool = await isSchoolInstitutionId(session.institutionId);
+    const exclusions = isSchool
+      ? await loadInstitutionCalendarExclusions(session.institutionId, academicYearId)
+      : undefined;
+    const calcOptions = exclusions
+      ? {
+          holidayDates: exclusions.holidayDates,
+          weekendDays: exclusions.weekendDays,
+        }
+      : undefined;
 
     // Centralized calculations
     const calc = calculateAttendance(rawItems, calcOptions);
