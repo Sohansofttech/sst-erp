@@ -187,7 +187,13 @@ export default function SubjectsPage() {
         const sJson = await staffRes.json();
         if (sJson.success && Array.isArray(sJson.data)) {
           setFaculty(
-            sJson.data.filter((s: any) => s.role === "TEACHER" || s.role === "HOD")
+            sJson.data.filter(
+              (s: any) =>
+                s.isActive !== false &&
+                ["TEACHER", "HOD", "ADMIN", "INSTITUTION_ADMIN"].includes(
+                  String(s.role || "").toUpperCase(),
+                ),
+            ),
           );
         }
       }

@@ -69,24 +69,29 @@ export interface AcademicNavItem {
   iconName: "Calendar" | "Building" | "BookOpen" | "Layers" | "BookMarked";
 }
 
-export function getVisibleAcademicNavItems(divType: string): AcademicNavItem[] {
-  if (divType === "ALL") return [];
+export function getVisibleAcademicNavItems(
+  divType: string,
+  institutionKind?: string | null,
+): AcademicNavItem[] {
+  const effectiveType =
+    divType === "ALL" ? (institutionKind || "COLLEGE").toUpperCase() : divType;
 
   const items: AcademicNavItem[] = [
     { href: "/admin/academics/academic-years", label: "Academic Years", iconName: "Calendar" },
   ];
 
-  if (divType === "COLLEGE" || divType === "ACADEMY") {
+  if (effectiveType === "COLLEGE" || effectiveType === "ACADEMY") {
     items.push({ href: "/admin/academics/departments", label: "Departments", iconName: "Building" });
   }
 
-  if (divType === "COLLEGE") {
+  if (effectiveType === "COLLEGE") {
     items.push({ href: "/admin/academics/courses", label: "Programs & Courses", iconName: "BookOpen" });
+    items.push({ href: "/admin/academics/classes", label: "Department & Sections", iconName: "Layers" });
+  } else {
+    items.push({ href: "/admin/academics/classes", label: "Classes & Sections", iconName: "Layers" });
   }
 
-  items.push({ href: "/admin/academics/classes", label: "Classes & Sections", iconName: "Layers" });
-
-  if (divType !== "MONTESSORI") {
+  if (effectiveType !== "MONTESSORI") {
     items.push({ href: "/admin/academics/subjects", label: "Subject Master", iconName: "BookMarked" });
   }
 
@@ -163,7 +168,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   const showInternalAssessment = isFeatureEnabled(institutionKind, "internalAssessment");
   const showPromotions = isFeatureEnabled(institutionKind, "promotions");
   const showHostel = isFeatureEnabled(institutionKind, "hostel");
-  const visibleAcademicItems = getVisibleAcademicNavItems(divType).filter(
+  const visibleAcademicItems = getVisibleAcademicNavItems(divType, institutionKind).filter(
     (item) => item.href !== "/admin/academics/departments" || showDepartments
   );
 

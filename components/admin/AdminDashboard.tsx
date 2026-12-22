@@ -308,7 +308,8 @@ export default function DashboardPage() {
 
           <Link
             href="/admin/communication"
-            className="inline-flex items-center justify-center rounded-[6px] bg-[#F5A000] hover:bg-[#D98E00] text-white font-semibold text-xs h-8 px-3 shadow-xs transition-colors"
+            data-variant="primary"
+            className="sst-action-button inline-flex items-center justify-center rounded-full bg-[#F5A000] hover:bg-[#D98E00] text-white font-semibold text-xs h-8 px-4 shadow-xs transition-all"
           >
             <MessageSquare className="w-3.5 h-3.5 mr-1.5" /> Broadcast Notice
           </Link>
@@ -548,10 +549,11 @@ export default function DashboardPage() {
 
             <div className="flex flex-wrap items-center gap-2">
               {/* Chart Filter Tabs */}
-              <div className="flex flex-wrap items-center bg-[#F1F5F9] p-1 rounded-lg border border-[#E2E8F0]">
+              <div className="flex flex-wrap items-center bg-[#F1F5F9] p-1 rounded-full border border-[#E2E8F0] gap-1">
                 <button
+                  type="button"
                   onClick={() => setActiveChartTab("enrollment")}
-                  className={`shrink-0 whitespace-nowrap px-3 py-1 text-xs font-bold rounded-md transition-colors cursor-pointer ${
+                  className={`shrink-0 whitespace-nowrap px-3 py-1 text-xs font-bold rounded-full transition-colors cursor-pointer ${
                     activeChartTab === "enrollment"
                       ? "bg-white text-[#F5A000] shadow-xs"
                       : "text-[#64748B] hover:text-[#1E293B]"
@@ -560,8 +562,9 @@ export default function DashboardPage() {
                   Enrollment
                 </button>
                 <button
+                  type="button"
                   onClick={() => setActiveChartTab("finance")}
-                  className={`shrink-0 whitespace-nowrap px-3 py-1 text-xs font-bold rounded-md transition-colors cursor-pointer ${
+                  className={`shrink-0 whitespace-nowrap px-3 py-1 text-xs font-bold rounded-full transition-colors cursor-pointer ${
                     activeChartTab === "finance"
                       ? "bg-white text-[#F5A000] shadow-xs"
                       : "text-[#64748B] hover:text-[#1E293B]"
@@ -570,8 +573,9 @@ export default function DashboardPage() {
                   Fee Realization
                 </button>
                 <button
+                  type="button"
                   onClick={() => setActiveChartTab("attendance")}
-                  className={`shrink-0 whitespace-nowrap px-3 py-1 text-xs font-bold rounded-md transition-colors cursor-pointer ${
+                  className={`shrink-0 whitespace-nowrap px-3 py-1 text-xs font-bold rounded-full transition-colors cursor-pointer ${
                     activeChartTab === "attendance"
                       ? "bg-white text-[#F5A000] shadow-xs"
                       : "text-[#64748B] hover:text-[#1E293B]"
@@ -591,7 +595,7 @@ export default function DashboardPage() {
                       : "/admin/students"
                 }
               >
-                <Button size="sm" className="bg-[#F5A000] hover:bg-[#D98E00] text-white text-xs h-7 px-3 font-semibold shadow-xs">
+                <Button variant="primary" size="sm" className="text-xs h-8 px-4 font-semibold">
                   {activeChartTab === "finance"
                     ? "View Fees"
                     : activeChartTab === "attendance"

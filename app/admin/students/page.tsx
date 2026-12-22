@@ -250,7 +250,16 @@ export default function StudentsPage() {
         s.phone.includes(debouncedSearchQuery);
 
       const matchesAy = ayFilter === "ALL" || s.academicYearId === ayFilter;
-      const matchesDept = deptFilter === "ALL" || s.departmentId === deptFilter;
+      const selectedDept = departments.find((d) => d.id === deptFilter);
+      const studentCourse = s.courseId ? courses.find((c) => c.id === s.courseId) : null;
+      const effectiveDeptId = s.departmentId || studentCourse?.departmentId || "";
+      const matchesDept =
+        deptFilter === "ALL" ||
+        effectiveDeptId === deptFilter ||
+        (selectedDept &&
+          s.departmentName &&
+          (s.departmentName.toLowerCase() === selectedDept.name.toLowerCase() ||
+            s.departmentName.toLowerCase() === selectedDept.code?.toLowerCase()));
       const matchesCourse = courseFilter === "ALL" || s.courseId === courseFilter;
       const matchesClass = classFilter === "ALL" || s.classId === classFilter;
       const matchesSection = sectionFilter === "ALL" || s.sectionId === sectionFilter;

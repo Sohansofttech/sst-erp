@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useMemo } from "react";
+import { useSearchParams } from "next/navigation";
 import { useInstitution } from "@/lib/store";
 import { Card, CardHeader, CardTitle, CardContent, CardFooter } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -57,24 +58,23 @@ export default function InstitutionSettingsPage() {
   } = useInstitution();
 
   // Active settings tab: "profile" | "address" | "appearance" | "gateways" | "email" | "receipt" | "policies"
+  const searchParams = useSearchParams();
   const [activeTab, setActiveTab] = useState<"profile" | "address" | "appearance" | "gateways" | "email" | "receipt" | "policies">("appearance");
 
   useEffect(() => {
-    if (typeof window !== "undefined") {
-      const tab = new URLSearchParams(window.location.search).get("tab");
-      if (
-        tab === "profile" ||
-        tab === "address" ||
-        tab === "appearance" ||
-        tab === "gateways" ||
-        tab === "email" ||
-        tab === "receipt" ||
-        tab === "policies"
-      ) {
-        setActiveTab(tab);
-      }
+    const tab = searchParams?.get("tab");
+    if (
+      tab === "profile" ||
+      tab === "address" ||
+      tab === "appearance" ||
+      tab === "gateways" ||
+      tab === "email" ||
+      tab === "receipt" ||
+      tab === "policies"
+    ) {
+      setActiveTab(tab);
     }
-  }, []);
+  }, [searchParams]);
 
   // Authoritative state derived from InstitutionProvider
   const isLoadingSettings = isProfileLoading;
