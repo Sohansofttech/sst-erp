@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { requireAuth, getAuthErrorStatus } from "@/lib/auth/session";
+import { requireAuth } from "@/lib/auth/session";
 import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
+import { apiErrorResponse } from "@/lib/api/response";
 import db from "@/lib/db";
 
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
@@ -146,10 +147,7 @@ export async function POST(req: NextRequest) {
       data: { avatarUrl },
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { success: false, error: err?.message || "Failed to upload photo." },
-      { status: getAuthErrorStatus(err) ?? 500 },
-    );
+    return apiErrorResponse(err, "Failed to upload photo.");
   }
 }
 
@@ -194,9 +192,6 @@ export async function DELETE(req: NextRequest) {
       data: { avatarUrl: null },
     });
   } catch (err: any) {
-    return NextResponse.json(
-      { success: false, error: err?.message || "Failed to remove photo." },
-      { status: getAuthErrorStatus(err) ?? 500 },
-    );
+    return apiErrorResponse(err, "Failed to remove photo.");
   }
 }

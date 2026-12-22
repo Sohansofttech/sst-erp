@@ -2,19 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, requireActiveSubscription, handleAdminApiError } from "@/lib/security/admin-auth";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import {
+  getTransportVehicleDocument,
   updateTransportVehicleDocument,
   deleteTransportVehicleDocument,
 } from "@/lib/services/transport.service";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { requireInstitutionFeatureAccess } from "@/lib/super-admin/feature-access";
-
-async function dbVehicleDocument(documentId: string) {
-  const { db } = await import("@/lib/db");
-  return db.transportVehicleDocument.findFirst({
-    where: { id: documentId },
-    include: { vehicle: true },
-  });
-}
 
 export async function GET(
   req: NextRequest,
@@ -27,8 +20,8 @@ export async function GET(
     });
     await requireReadReq(req, institutionId);
     await requireInstitutionFeatureAccess(institutionId, "TRANSPORT");
-    const document = await dbVehicleDocument(documentId);
-    if (!document || document.vehicle.institutionId !== institutionId) {
+    const document = await getTransportVehicleDocument(institutionId, documentId);
+    if (!document) {
       return NextResponse.json({ success: false, error: "Document not found." }, { status: 404 });
     }
     return NextResponse.json({ success: true, data: document });

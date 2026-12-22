@@ -209,10 +209,10 @@ export default function ExpensesPage() {
     setError(null);
     try {
       const [listRes, catRes, venRes, repRes] = await Promise.all([
-        fetch(`/api/admin/expenses?${buildQuery().toString()}`),
-        fetch("/api/admin/expenses/categories"),
-        fetch("/api/admin/expenses/vendors"),
-        canReport ? fetch(`/api/admin/reports/expenses?${buildQuery().toString()}`) : Promise.resolve(null),
+        adminFetch(`/api/admin/expenses?${buildQuery().toString()}`),
+        adminFetch("/api/admin/expenses/categories"),
+        adminFetch("/api/admin/expenses/vendors"),
+        canReport ? adminFetch(`/api/admin/reports/expenses?${buildQuery().toString()}`) : Promise.resolve(null),
       ]);
       const listJson = await listRes.json();
       if (!listRes.ok) throw new Error(listJson.error || "Failed to load expenses.");
@@ -290,7 +290,7 @@ export default function ExpensesPage() {
     setSaving(true);
     try {
       const url = editing ? `/api/admin/expenses/${editing.id}` : "/api/admin/expenses";
-      const res = await fetch(url, {
+      const res = await adminFetch(url, {
         method: editing ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
@@ -308,7 +308,7 @@ export default function ExpensesPage() {
 
   const action = async (id: string, path: string, method = "POST") => {
     try {
-      const res = await fetch(`/api/admin/expenses/${id}/${path}`, { method });
+      const res = await adminFetch(`/api/admin/expenses/${id}/${path}`, { method });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Action failed.");
       setDetail(null);
@@ -324,7 +324,7 @@ export default function ExpensesPage() {
     try {
       const isCat = manage === "category";
       const body = isCat ? { name: manageName, code: manageCode } : { name: manageName };
-      const res = await fetch(`/api/admin/expenses/${isCat ? "categories" : "vendors"}`, {
+      const res = await adminFetch(`/api/admin/expenses/${isCat ? "categories" : "vendors"}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -349,7 +349,7 @@ export default function ExpensesPage() {
     try {
       const formData = new FormData();
       formData.append("file", file);
-      const res = await fetch("/api/admin/expenses/import", {
+      const res = await adminFetch("/api/admin/expenses/import", {
         method: "POST",
         credentials: "include",
         body: formData,
@@ -369,7 +369,7 @@ export default function ExpensesPage() {
     setExpenseImportLoading(true);
     setError(null);
     try {
-      const res = await fetch("/api/admin/expenses/import", {
+      const res = await adminFetch("/api/admin/expenses/import", {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
@@ -984,4 +984,7 @@ export default function ExpensesPage() {
       </Modal>
     </div>
   );
+}
+async function adminFetch(input: string, init?: RequestInit): Promise<Response> {
+  return fetch(input, { ...init, credentials: init?.credentials ?? "include" });
 }

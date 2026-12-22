@@ -23,13 +23,7 @@ import {
 } from "lucide-react";
 import { Course, DegreeType } from "@/types/institution";
 
-const DEFAULT_DEPARTMENTS = [
-  { id: "dept-cse", name: "Computer Science & Engineering", code: "CSE" },
-  { id: "dept-ece", name: "Electronics & Communication Engineering", code: "ECE" },
-  { id: "dept-mech", name: "Mechanical Engineering", code: "MECH" },
-  { id: "dept-civil", name: "Civil Engineering", code: "CIVIL" },
-  { id: "dept-mgmt", name: "Management Studies", code: "MBA" },
-];
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function toUiDegreeType(val?: string): DegreeType {
   switch (val?.toUpperCase()) {
@@ -63,11 +57,12 @@ function mapApiToCourse(c: any): Course {
 }
 
 export default function CoursesPage() {
-  const [departments, setDepartments] = useState<any[]>(DEFAULT_DEPARTMENTS);
+  const [departments, setDepartments] = useState<any[]>([]);
   const [courses, setCourses] = useState<Course[]>([]);
   const [courseFilter, setCourseFilter] = useState<"all" | "undergraduate" | "postgraduate">("all");
   const [isLoading, setIsLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [pageFeedback, setPageFeedback] = useState<{ variant: "success" | "error"; title: string; message: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -78,21 +73,33 @@ export default function CoursesPage() {
   const [code, setCode] = useState("");
   const [degreeType, setDegreeType] = useState<DegreeType>("Undergraduate");
   const [departmentId, setDepartmentId] = useState("");
-  const [durationYears, setDurationYears] = useState(4);
-  const [totalSemesters, setTotalSemesters] = useState(8);
-  const [totalCredits, setTotalCredits] = useState(160);
+  const [durationYears, setDurationYears] = useState<number>(4);
+  const [totalSemesters, setTotalSemesters] = useState<number>(8);
+  const [totalCredits, setTotalCredits] = useState<number>(160);
   const [description, setDescription] = useState("");
   const [formError, setFormError] = useState("");
 
-  const effectiveDepts = departments && departments.length > 0 ? departments : DEFAULT_DEPARTMENTS;
+  const activeDepartments = departments.filter(
+    (d) =>
+      d &&
+      typeof d.id === "string" &&
+      UUID_RE.test(d.id) &&
+      String(d.status || "ACTIVE").toUpperCase() !== "ARCHIVED"
+  );
 
   const loadCourses = useCallback(async () => {
     try {
       setIsLoading(true);
       setFetchError(null);
       const [cRes, dRes] = await Promise.all([
-        fetch("/api/admin/academics/courses"),
-        fetch("/api/admin/academics/departments").catch(() => null),
+        fetch("/api/admin/academics/courses", {
+          cache: "no-store",
+          credentials: "include",
+        }),
+        fetch("/api/admin/academics/departments", {
+          cache: "no-store",
+          credentials: "include",
+        }).catch(() => null),
       ]);
       const json = await cRes.json();
       if (!cRes.ok || !json.success) {
@@ -103,7 +110,7 @@ export default function CoursesPage() {
 
       if (dRes && dRes.ok) {
         const dJson = await dRes.json();
-        if (dJson.success && dJson.data?.length > 0) {
+        if (dJson.success && Array.isArray(dJson.data)) {
           setDepartments(dJson.data);
         }
       }
@@ -131,7 +138,7 @@ export default function CoursesPage() {
     setName("");
     setCode("");
     setDegreeType("Undergraduate");
-    setDepartmentId(effectiveDepts[0]?.id || "");
+    setDepartmentId(activeDepartments[0]?.id || "");
     setDurationYears(4);
     setTotalSemesters(8);
     setTotalCredits(160);
@@ -145,7 +152,7 @@ export default function CoursesPage() {
     setName(course.name);
     setCode(course.code);
     setDegreeType(course.degreeType);
-    setDepartmentId(course.departmentId || effectiveDepts[0]?.id || "");
+    setDepartmentId(course.departmentId || "");
     setDurationYears(course.durationYears);
     setTotalSemesters(course.totalSemesters);
     setTotalCredits(course.totalCredits);
@@ -158,54 +165,77 @@ export default function CoursesPage() {
     e.preventDefault();
     setFormError("");
 
-    if (!name.trim() || !code.trim()) {
+    const cleanName = name.trim();
+    const cleanCode = code.trim().toUpperCase();
+    if (!cleanName || !cleanCode) {
       setFormError("Program title and course code are required.");
       return;
     }
-    if (durationYears <= 0 || totalSemesters <= 0) {
-      setFormError("Duration and semesters must be positive numbers.");
+    if (!Number.isInteger(durationYears) || durationYears <= 0 || durationYears > 20) {
+      setFormError("Program duration (years) must be a whole number between 1 and 20.");
+      return;
+    }
+    if (!Number.isInteger(totalSemesters) || totalSemesters <= 0 || totalSemesters > 40) {
+      setFormError("Total semesters must be a whole number between 1 and 40.");
+      return;
+    }
+    if (!Number.isInteger(totalCredits) || totalCredits < 0 || totalCredits > 1000) {
+      setFormError("Total credits must be a whole number between 0 and 1000.");
       return;
     }
 
-    const selectedDept = effectiveDepts.find((d) => d.id === departmentId);
-    const departmentName = selectedDept ? `${selectedDept.name} (${selectedDept.code})` : undefined;
+    const selectedDept = activeDepartments.find((d) => d.id === departmentId)
+      || departments.find((d) => d.id === departmentId);
+    const departmentName = selectedDept
+      ? `${selectedDept.name} (${selectedDept.code})`
+      : editingCourse && editingCourse.departmentId === departmentId && editingCourse.departmentName
+        ? editingCourse.departmentName
+        : "General";
 
     setIsSubmitting(true);
+    setPageFeedback(null);
     try {
       if (editingCourse) {
         const res = await fetch("/api/admin/academics/courses", {
           method: "PUT",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             id: editingCourse.id,
-            name: name.trim(),
-            code: code.trim().toUpperCase(),
+            name: cleanName,
+            code: cleanCode,
             degreeType,
-            departmentId: departmentId || undefined,
+            departmentId: departmentId || null,
             departmentName,
-            durationYears: Number(durationYears),
-            totalSemesters: Number(totalSemesters),
-            totalCredits: Number(totalCredits),
-            description: description.trim() || undefined,
+            durationYears,
+            totalSemesters,
+            totalCredits,
+            description: description.trim() || null,
           }),
         });
         const json = await res.json();
         if (!res.ok || !json.success) {
           throw new Error(json.error || "Failed to update course.");
         }
+        setPageFeedback({
+          variant: "success",
+          title: "Course Updated",
+          message: `Updated "${cleanName}" (${cleanCode}).`,
+        });
       } else {
         const res = await fetch("/api/admin/academics/courses", {
           method: "POST",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            name: name.trim(),
-            code: code.trim().toUpperCase(),
+            name: cleanName,
+            code: cleanCode,
             degreeType,
-            departmentId: departmentId || undefined,
+            departmentId: departmentId || null,
             departmentName,
-            durationYears: Number(durationYears),
-            totalSemesters: Number(totalSemesters),
-            totalCredits: Number(totalCredits),
+            durationYears,
+            totalSemesters,
+            totalCredits,
             description: description.trim() || undefined,
           }),
         });
@@ -213,6 +243,11 @@ export default function CoursesPage() {
         if (!res.ok || !json.success) {
           throw new Error(json.error || "Failed to create course.");
         }
+        setPageFeedback({
+          variant: "success",
+          title: "Course Created",
+          message: `Created "${cleanName}" (${cleanCode}).`,
+        });
       }
 
       await loadCourses();
@@ -230,26 +265,49 @@ export default function CoursesPage() {
     }
 
     setIsSubmitting(true);
+    setPageFeedback(null);
     try {
-      const res = await fetch(`/api/admin/academics/courses?id=${id}`, {
+      const res = await fetch(`/api/admin/academics/courses?id=${encodeURIComponent(id)}`, {
         method: "DELETE",
+        credentials: "include",
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
         throw new Error(json.error || "Failed to delete course.");
       }
+      setPageFeedback({
+        variant: "success",
+        title: "Course Removed",
+        message: `Removed "${courseName}".`,
+      });
       await loadCourses();
     } catch (err: any) {
-      alert(err.message || "Failed to delete course.");
+      setPageFeedback({
+        variant: "error",
+        title: "Failed to Remove Course",
+        message: err.message || "Failed to delete course.",
+      });
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const departmentOptions = effectiveDepts.map((d) => ({
-    value: d.id,
-    label: `${d.name} (${d.code})`,
-  }));
+  const departmentOptions = [
+    { value: "", label: "General (No Specific Department)" },
+    ...activeDepartments.map((d) => ({
+      value: d.id,
+      label: `${d.name} (${d.code})`,
+    })),
+    ...(editingCourse?.departmentId &&
+    !activeDepartments.some((d) => d.id === editingCourse.departmentId)
+      ? [
+          {
+            value: editingCourse.departmentId,
+            label: editingCourse.departmentName || "Assigned Department",
+          },
+        ]
+      : []),
+  ];
 
   const degreeOptions = [
     { value: "Undergraduate", label: "Undergraduate (UG / Bachelor)" },
@@ -293,6 +351,21 @@ export default function CoursesPage() {
         </div>
       </div>
 
+      {pageFeedback && (
+        <Alert variant={pageFeedback.variant} title={pageFeedback.title}>
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-sm">{pageFeedback.message}</span>
+            <button
+              type="button"
+              onClick={() => setPageFeedback(null)}
+              className="text-xs font-semibold underline-offset-2 hover:underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        </Alert>
+      )}
+
       {/* Error Alert */}
       {fetchError && (
         <Alert variant="error" title="Failed to Load Courses">
@@ -331,7 +404,9 @@ export default function CoursesPage() {
           icon={<GraduationCap className="h-5 w-5" />}
           accent="amber"
           selected={courseFilter === "undergraduate"}
-          onClick={() => setCourseFilter("undergraduate")}
+          onClick={() =>
+            setCourseFilter((prev) => (prev === "undergraduate" ? "all" : "undergraduate"))
+          }
           ariaLabel={`Show undergraduate programs (${undergraduateCount})`}
           disabled={isLoading}
         />
@@ -342,7 +417,9 @@ export default function CoursesPage() {
           icon={<Award className="h-5 w-5" />}
           accent="purple"
           selected={courseFilter === "postgraduate"}
-          onClick={() => setCourseFilter("postgraduate")}
+          onClick={() =>
+            setCourseFilter((prev) => (prev === "postgraduate" ? "all" : "postgraduate"))
+          }
           ariaLabel={`Show postgraduate programs (${postgraduateCount})`}
           disabled={isLoading}
         />
@@ -351,21 +428,27 @@ export default function CoursesPage() {
       {/* Courses Table */}
       <Card>
         <CardHeader>
-          <div className="flex items-center justify-between w-full">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between w-full">
             <div className="flex items-center gap-2">
               <BookOpen className="w-5 h-5 text-[#F5A000]" />
               <CardTitle>Configured Academic Programs</CardTitle>
             </div>
-            <div className="flex items-center text-xs text-[#64748B]">
-              <span aria-live="polite">Showing {visibleCourses.length} of {courses.length} Courses</span>
+            <div className="flex items-center gap-3 text-xs text-[#64748B]">
+              <span aria-live="polite">
+                {courseFilter !== "all"
+                  ? `Showing ${visibleCourses.length} ${courseFilter} of ${courses.length} courses`
+                  : `Total: ${courses.length} Courses`}
+              </span>
               {courseFilter !== "all" && (
-                <button
+                <Button
                   type="button"
+                  variant="outline"
+                  size="sm"
                   onClick={() => setCourseFilter("all")}
-                  className="ml-3 rounded-sm font-semibold text-[#123B5A] underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A]"
+                  className="rounded-md border-slate-300 bg-white px-3 font-medium text-[#123B5A] hover:border-slate-400 hover:bg-slate-50 hover:text-[#0D2B42] active:bg-slate-100 focus-visible:ring-2 focus-visible:ring-[#123B5A] focus-visible:ring-offset-2"
                 >
                   Show all
-                </button>
+                </Button>
               )}
             </div>
           </div>
@@ -547,11 +630,10 @@ export default function CoursesPage() {
             <div className="sm:col-span-2">
               <Select
                 label="Associated Department"
-                required
                 value={departmentId}
                 options={departmentOptions}
                 onChange={(e) => setDepartmentId(e.target.value)}
-                helperText="Primary academic department administering this curriculum"
+                helperText="Primary academic department administering this curriculum (optional)"
               />
             </div>
 

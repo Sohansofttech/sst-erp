@@ -181,7 +181,7 @@ export default function FeesFinancePage() {
         searchParams.set("date", dateParam);
       }
       const query = searchParams.toString() ? `?${searchParams.toString()}` : "";
-      const res = await fetch(`/api/admin/fees${query}`);
+      const res = await adminFetch(`/api/admin/fees${query}`);
       const json = await res.json();
       if (!res.ok || !json.success) {
         // Surface the backend failure instead of showing a silent zeroed dashboard.
@@ -307,7 +307,7 @@ export default function FeesFinancePage() {
       setCollectionView(view === "counter" ? "counter" : "workspace");
     }
     fetchFeeData(activeDivisionId);
-    fetch("/api/admin/students/directory?take=200")
+    adminFetch("/api/admin/students/directory?take=200")
       .then((r) => r.json())
       .then((j) => {
         if (j.success && Array.isArray(j.data)) setDirectoryStudents(j.data);
@@ -320,7 +320,7 @@ export default function FeesFinancePage() {
     if (!invoiceStudentId || !invoiceTitle || !invoiceAmount) return;
 
     try {
-      const res = await fetch("/api/admin/fees", {
+      const res = await adminFetch("/api/admin/fees", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -406,7 +406,7 @@ export default function FeesFinancePage() {
       if (!paymentIdempotencyKeyRef.current) {
         paymentIdempotencyKeyRef.current = globalThis.crypto.randomUUID();
       }
-      const res = await fetch("/api/admin/fees/collection", {
+      const res = await adminFetch("/api/admin/fees/collection", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -693,7 +693,7 @@ export default function FeesFinancePage() {
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (!concessionInvoiceId || !concessionAmount || !concessionReason.trim()) return;
-                const res = await fetch("/api/admin/fees", {
+                const res = await adminFetch("/api/admin/fees", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
@@ -771,7 +771,7 @@ export default function FeesFinancePage() {
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (!refundPaymentId || !refundAmount || !refundReason.trim()) return;
-                  const res = await fetch("/api/admin/fees", {
+                  const res = await adminFetch("/api/admin/fees", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
@@ -1062,7 +1062,7 @@ export default function FeesFinancePage() {
                             { label: "Instalment 3", percentage: 30, dueDate: new Date(baseDate.getTime() + 120 * 86400000).toISOString().slice(0, 10) },
                           ]
                         : [];
-                  const res = await fetch("/api/admin/fees", {
+                  const res = await adminFetch("/api/admin/fees", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
@@ -1285,7 +1285,7 @@ export default function FeesFinancePage() {
                         variant="primary"
                         onClick={async () => {
                           const dueDate = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
-                          const res = await fetch("/api/admin/fees", {
+                          const res = await adminFetch("/api/admin/fees", {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
@@ -1482,7 +1482,7 @@ export default function FeesFinancePage() {
                         leftIcon={<Download className="w-4 h-4" />}
                         onClick={() => {
                           if (isSchool) {
-                            void fetch("/api/admin/fees/operations", {
+                            void adminFetch("/api/admin/fees/operations", {
                               method: "POST",
                               headers: { "Content-Type": "application/json" },
                               body: JSON.stringify({
@@ -1510,7 +1510,7 @@ export default function FeesFinancePage() {
                         leftIcon={<Printer className="w-4 h-4" />}
                         onClick={() => {
                           if (isSchool) {
-                            void fetch("/api/admin/fees/operations", {
+                            void adminFetch("/api/admin/fees/operations", {
                               method: "POST",
                               headers: { "Content-Type": "application/json" },
                               body: JSON.stringify({
@@ -1791,4 +1791,7 @@ export default function FeesFinancePage() {
       </Modal>
     </div>
   );
+}
+async function adminFetch(input: string, init?: RequestInit): Promise<Response> {
+  return fetch(input, { ...init, credentials: init?.credentials ?? "include" });
 }

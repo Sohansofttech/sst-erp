@@ -8,6 +8,7 @@ import {
 } from "@/lib/services/teacher.service"
 import { getStudentPublishedReportCards } from "@/lib/services/section-results.service"
 import { renderReportCardPdf } from "@/lib/services/report-card-pdf.service"
+import { apiErrorResponse } from "@/lib/api/response"
 import db from "@/lib/db"
 import type { StudentReportCard } from "@/types/teacher"
 
@@ -152,15 +153,6 @@ export async function GET(req: NextRequest) {
       },
     })
   } catch (err: any) {
-    const status =
-      err?.name === "UnauthorizedError" || err?.status === 401
-        ? 401
-        : err?.name === "ForbiddenError" || err?.status === 403
-          ? 403
-          : 500
-    return NextResponse.json(
-      { success: false, error: err?.message || "Failed to generate report card PDF" },
-      { status }
-    )
+    return apiErrorResponse(err, "Failed to generate report card PDF.")
   }
 }

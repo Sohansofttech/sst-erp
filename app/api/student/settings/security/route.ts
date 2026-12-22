@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireRole, UnauthorizedError, ForbiddenError } from "@/lib/auth/session";
+import { requireRole } from "@/lib/auth/session";
 import { assertStudentPasswordChanged } from "@/lib/security/authorize";
+import { apiErrorResponse } from "@/lib/api/response";
 import db from "@/lib/db";
 import {
   normalizeUserSessionStore,
@@ -86,12 +87,7 @@ export async function GET(req: NextRequest) {
       },
     );
   } catch (err: any) {
-    const status =
-      err instanceof UnauthorizedError ? 401 : err instanceof ForbiddenError ? 403 : 500;
-    return NextResponse.json(
-      { success: false, error: err?.message || "Failed to load security settings." },
-      { status },
-    );
+    return apiErrorResponse(err, "Failed to load security settings.");
   }
 }
 
@@ -143,11 +139,6 @@ export async function POST(req: NextRequest) {
       revokedCount,
     });
   } catch (err: any) {
-    const status =
-      err instanceof UnauthorizedError ? 401 : err instanceof ForbiddenError ? 403 : 500;
-    return NextResponse.json(
-      { success: false, error: err?.message || "Failed to update security sessions." },
-      { status },
-    );
+    return apiErrorResponse(err, "Failed to update security sessions.");
   }
 }
