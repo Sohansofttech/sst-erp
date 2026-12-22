@@ -137,11 +137,11 @@ export default function ExaminationsPage() {
             code: e.code || `EX-${e.id.slice(0, 6).toUpperCase()}`,
             type: e.type || "Semester Examination",
             academicYearId: e.academicYearId || "",
-            academicYearName: e.academicYear?.name || "—",
+            academicYearName: e.academicYear?.name || "ï¿½",
             courseId: e.courseId || "",
-            courseName: e.course?.name || "—",
+            courseName: e.course?.name || "ï¿½",
             classId: e.classId || "",
-            className: e.class?.name || "—",
+            className: e.class?.name || "ï¿½",
             startDate: e.startDate ? new Date(e.startDate).toISOString().split("T")[0] : new Date().toISOString().split("T")[0],
             endDate: e.endDate ? new Date(e.endDate).toISOString().split("T")[0] : new Date().toISOString().split("T")[0],
             status: normalizeExamStatus(e.status),
@@ -1166,11 +1166,11 @@ export default function ExaminationsPage() {
                       </div>
                       <div className="flex items-center justify-between">
                         <span>Course:</span>
-                          <span className="font-semibold text-[#1E293B]">{exam.courseName || "—"}</span>
+                          <span className="font-semibold text-[#1E293B]">{exam.courseName || "ï¿½"}</span>
                       </div>
                       <div className="flex items-center justify-between">
                         <span>Cohort:</span>
-                          <span className="font-semibold text-[#1E293B]">{exam.className || "—"}</span>
+                          <span className="font-semibold text-[#1E293B]">{exam.className || "ï¿½"}</span>
                       </div>
                       <div className="flex items-center justify-between">
                         <span>Duration:</span>
@@ -1377,9 +1377,9 @@ export default function ExaminationsPage() {
                           <p className="font-semibold text-[#1E293B]">{exam.type}</p>
                         </td>
                         <td className="px-4 py-3">
-                          <p className="font-semibold text-[#1E293B]">{exam.courseName || "—"}</p>
+                          <p className="font-semibold text-[#1E293B]">{exam.courseName || "ï¿½"}</p>
                           <p className="text-[11px] text-[#64748B]">
-                            {exam.className || "—"}
+                            {exam.className || "ï¿½"}
                           </p>
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
@@ -1483,10 +1483,10 @@ export default function ExaminationsPage() {
                 {selectedExam && (
                   <div className="sm:border-l border-[#CBD5E1] sm:pl-3 space-y-0.5 text-xs text-[#64748B]">
                     <p>
-                      <strong className="text-[#1E293B]">Course:</strong> {selectedExam.courseName || "—"}
+                      <strong className="text-[#1E293B]">Course:</strong> {selectedExam.courseName || "ï¿½"}
                     </p>
                     <p>
-                      <strong className="text-[#1E293B]">Cohort:</strong> {selectedExam.className || "—"}
+                      <strong className="text-[#1E293B]">Cohort:</strong> {selectedExam.className || "ï¿½"}
                     </p>
                     <p>
                       <strong className="text-[#1E293B]">Dates:</strong> {selectedExam.startDate}{" "}
