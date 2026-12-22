@@ -103,7 +103,8 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
             </div>
             <Link
               href="/admin/subscriptions"
-              className="inline-flex items-center justify-center rounded-[6px] bg-red-700 hover:bg-red-800 text-white font-semibold text-xs h-9 px-4 transition-colors"
+              data-variant="danger"
+              className="sst-action-button inline-flex items-center justify-center rounded-full bg-red-700 hover:bg-red-800 text-white font-semibold text-xs h-9 px-4 transition-all"
             >
               <CreditCard className="w-4 h-4 mr-1.5" /> Review Subscription
             </Link>
@@ -229,7 +230,8 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
             <div className="flex flex-wrap items-center gap-2.5 shrink-0 self-start lg:self-center">
               <Link
                 href="/admin/subscriptions"
-                className="inline-flex items-center justify-center rounded-[6px] bg-[#F5A000] hover:bg-[#D98E00] text-white font-bold text-xs h-9 px-4 shadow-sm transition-colors"
+                data-variant="primary"
+                className="sst-action-button inline-flex items-center justify-center rounded-full bg-[#F5A000] hover:bg-[#D98E00] text-white font-bold text-xs h-9 px-4 shadow-sm transition-all"
               >
                 View Subscription & Upgrade <ArrowRight className="w-3.5 h-3.5 ml-1.5" />
               </Link>

@@ -671,7 +671,7 @@ function mapDbStudentToItem(s: any): StudentItem {
     postalCode: s.postalCode || "",
     academicYearId: s.currentAcademicYearId || s.academicYearId || "",
     academicYearName: s.currentAcademicYear?.name || s.academicYearName || "Current",
-    departmentId: s.currentDepartmentId || s.departmentId || "",
+    departmentId: s.currentDepartmentId || s.departmentId || s.currentCourse?.departmentId || "",
     departmentName: s.currentDepartment?.name || s.departmentName || s.currentCourse?.department || "General",
     courseId: s.currentCourseId || s.courseId || "",
     courseName: s.currentCourse?.name || s.courseName || "Course",

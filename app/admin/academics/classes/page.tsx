@@ -62,7 +62,10 @@ export default function ClassesSectionsPage() {
   const [classes, setClasses] = useState<ClassItem[]>([]);
   const [sections, setSections] = useState<SectionItem[]>([]);
   const [courses, setCourses] = useState<any[]>([]);
+  const [departments, setDepartments] = useState<any[]>([]);
   const [academicYears, setAcademicYears] = useState<any[]>([]);
+  const [departmentFilter, setDepartmentFilter] = useState<string>("ALL");
+  const [academicYearFilter, setAcademicYearFilter] = useState<string>("ALL");
   const [isLoading, setIsLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [pageFeedback, setPageFeedback] = useState<{ variant: "success" | "error"; title: string; message: string } | null>(null);
@@ -72,10 +75,11 @@ export default function ClassesSectionsPage() {
     try {
       setIsLoading(true);
       setFetchError(null);
-      const [clsHttp, crsHttp, ayHttp] = await Promise.all([
+      const [clsHttp, crsHttp, ayHttp, deptHttp] = await Promise.all([
         fetch("/api/admin/academics/classes", { cache: "no-store", credentials: "include" }),
         fetch("/api/admin/academics/courses", { cache: "no-store", credentials: "include" }).catch(() => null),
         fetch("/api/admin/academics/academic-years", { cache: "no-store", credentials: "include" }).catch(() => null),
+        fetch("/api/admin/academics/departments", { cache: "no-store", credentials: "include" }).catch(() => null),
       ]);
       const clsRes = await clsHttp.json().catch(() => ({}));
       if (!clsHttp.ok || !clsRes.success) {
@@ -96,6 +100,12 @@ export default function ClassesSectionsPage() {
         const ayRes = await ayHttp.json().catch(() => ({}));
         if (ayRes.success) {
           setAcademicYears(ayRes.data || []);
+        }
+      }
+      if (deptHttp && deptHttp.ok) {
+        const deptRes = await deptHttp.json().catch(() => ({}));
+        if (deptRes.success) {
+          setDepartments(deptRes.data || []);
         }
       }
     } catch (err: any) {
@@ -378,16 +388,49 @@ export default function ClassesSectionsPage() {
     label: `${c.name} [${c.code}]`,
   }));
 
+  const getClassDepartment = (cls?: ClassItem) => {
+    if (!cls) return null;
+    const course = courses.find((c) => c.id === cls.courseId);
+    if (!course?.departmentId) return null;
+    return departments.find((d) => d.id === course.departmentId) || null;
+  };
+
+  const filteredClasses = classes.filter((cls) => {
+    if (isCollege && departmentFilter !== "ALL") {
+      const dept = getClassDepartment(cls);
+      if (dept?.id !== departmentFilter) return false;
+    }
+    if (isCollege && academicYearFilter !== "ALL") {
+      if (cls.academicYearId !== academicYearFilter) return false;
+    }
+    return true;
+  });
+
+  const filteredSections = sections.filter((sec) => {
+    if (!isCollege) return true;
+    const parentClass = classes.find((c) => c.id === sec.classId);
+    if (departmentFilter !== "ALL") {
+      const dept = getClassDepartment(parentClass);
+      if (dept?.id !== departmentFilter) return false;
+    }
+    if (academicYearFilter !== "ALL") {
+      if (parentClass?.academicYearId !== academicYearFilter) return false;
+    }
+    return true;
+  });
+
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
         <div>
           <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B]">
-            Classes & Sections
+            {isCollege ? "Department & Sections" : "Classes & Sections"}
           </h1>
           <p className="text-sm text-[#64748B] mt-1">
-            Manage classes, academic streams, and section allocations.
+            {isCollege
+              ? "Manage department sections, academic batches, and room allocations."
+              : "Manage classes, academic streams, and section allocations."}
           </p>
         </div>
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
@@ -407,7 +450,7 @@ export default function ClassesSectionsPage() {
             leftIcon={<Plus className="w-4 h-4" />}
             className="w-full shrink-0 sm:w-auto"
           >
-            Create Class
+            {isCollege ? "Create Cohort" : "Create Class"}
           </Button>
         </div>
       </div>
@@ -439,33 +482,66 @@ export default function ClassesSectionsPage() {
       )}
 
       {/* Tab Switcher */}
-      <div className="flex gap-1 overflow-x-auto border-b border-[#E2E8F0]" role="tablist" aria-label="Classes and sections views">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "classes"}
-          onClick={() => setActiveTab("classes")}
-          className={`shrink-0 whitespace-nowrap rounded-t-md border-b-2 px-5 py-2.5 text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#F5A000] ${
-            activeTab === "classes"
-              ? "border-[#F5A000] bg-white text-[#123B5A]"
-              : "border-transparent text-[#64748B] hover:bg-slate-50 hover:text-[#1E293B]"
-          }`}
-        >
-          Classes Master ({classes.length})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "sections"}
-          onClick={() => setActiveTab("sections")}
-          className={`shrink-0 whitespace-nowrap rounded-t-md border-b-2 px-5 py-2.5 text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#F5A000] ${
-            activeTab === "sections"
-              ? "border-[#F5A000] bg-white text-[#123B5A]"
-              : "border-transparent text-[#64748B] hover:bg-slate-50 hover:text-[#1E293B]"
-          }`}
-        >
-          Sections & Batches ({sections.length})
-        </button>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-[#E2E8F0] pb-2">
+        <div className="flex gap-1 overflow-x-auto" role="tablist" aria-label={isCollege ? "Department and sections views" : "Classes and sections views"}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "classes"}
+            onClick={() => setActiveTab("classes")}
+            className={`shrink-0 whitespace-nowrap rounded-t-md border-b-2 px-5 py-2.5 text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#F5A000] ${
+              activeTab === "classes"
+                ? "border-[#F5A000] bg-white text-[#123B5A]"
+                : "border-transparent text-[#64748B] hover:bg-slate-50 hover:text-[#1E293B]"
+            }`}
+          >
+            {isCollege ? `Department Cohorts (${filteredClasses.length})` : `Classes Master (${filteredClasses.length})`}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "sections"}
+            onClick={() => setActiveTab("sections")}
+            className={`shrink-0 whitespace-nowrap rounded-t-md border-b-2 px-5 py-2.5 text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#F5A000] ${
+              activeTab === "sections"
+                ? "border-[#F5A000] bg-white text-[#123B5A]"
+                : "border-transparent text-[#64748B] hover:bg-slate-50 hover:text-[#1E293B]"
+            }`}
+          >
+            {isCollege ? `Department Sections (${filteredSections.length})` : `Sections & Batches (${filteredSections.length})`}
+          </button>
+        </div>
+
+        {isCollege && (
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter by Department"
+              value={departmentFilter}
+              onChange={(e) => setDepartmentFilter(e.target.value)}
+              className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-medium text-[#1E293B] outline-none focus:border-[#123B5A]"
+            >
+              <option value="ALL">All Departments</option>
+              {departments.map((dept) => (
+                <option key={dept.id} value={dept.id}>
+                  {dept.name} ({dept.code})
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by Academic Year"
+              value={academicYearFilter}
+              onChange={(e) => setAcademicYearFilter(e.target.value)}
+              className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-medium text-[#1E293B] outline-none focus:border-[#123B5A]"
+            >
+              <option value="ALL">All Academic Years</option>
+              {academicYears.map((ay) => (
+                <option key={ay.id} value={ay.id}>
+                  AY {ay.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       {/* View 1: Classes Table */}
@@ -474,7 +550,7 @@ export default function ClassesSectionsPage() {
           <CardHeader>
             <div className="flex items-center gap-2">
               <Layers className="w-5 h-5 text-[#F5A000]" />
-              <CardTitle>Configured Classes</CardTitle>
+              <CardTitle>{isCollege ? "Configured Department Cohorts" : "Configured Classes"}</CardTitle>
             </div>
           </CardHeader>
           <CardContent className="p-0">
@@ -490,9 +566,9 @@ export default function ClassesSectionsPage() {
               </colgroup>
               <TableHeader>
                 <TableRow className="h-11">
-                  <TableHead>Class Code</TableHead>
-                  <TableHead>Class Name</TableHead>
-                  <TableHead>{isCollege ? "Program / Course" : (isMontessori ? "Stage / Group" : "Grade Standard")}</TableHead>
+                  <TableHead>{isCollege ? "Cohort Code" : "Class Code"}</TableHead>
+                  <TableHead>{isCollege ? "Cohort Name" : "Class Name"}</TableHead>
+                  <TableHead>{isCollege ? "Department / Course" : (isMontessori ? "Stage / Group" : "Grade Standard")}</TableHead>
                   <TableHead>Stream / Track</TableHead>
                   <TableHead>Semester / Term</TableHead>
                   <TableHead>Academic Year</TableHead>
@@ -511,9 +587,10 @@ export default function ClassesSectionsPage() {
                   </TableRow>
                 ) : (
                   <>
-                    {classes.map((cls) => {
+                    {filteredClasses.map((cls) => {
                   const classSections = sections.filter((s) => s.classId === cls.id);
                   const isSynthetic = String(cls.id).startsWith("cls_");
+                  const dept = isCollege ? getClassDepartment(cls) : null;
                   return (
                     <TableRow key={cls.id}>
                       <TableCell className="align-middle">
@@ -531,7 +608,9 @@ export default function ClassesSectionsPage() {
                       </TableCell>
                       <TableCell className="align-middle">
                         <span className="break-words text-xs font-medium text-[#F5A000]">
-                          {(cls as any).gradeLevel || cls.courseName || ((cls as any).course?.name) || "General"}
+                          {dept
+                            ? `${dept.name} • ${cls.courseName || (cls as any).course?.name || ""}`
+                            : ((cls as any).gradeLevel || cls.courseName || ((cls as any).course?.name) || "General")}
                         </span>
                       </TableCell>
                       <TableCell className="align-middle">
@@ -582,8 +661,8 @@ export default function ClassesSectionsPage() {
                     </TableRow>
                   );
                 })}
-                {classes.length === 0 && (
-                  <TableEmpty colSpan={7} message="No classes created yet." />
+                {filteredClasses.length === 0 && (
+                  <TableEmpty colSpan={7} message={isCollege ? "No department cohorts found." : "No classes created yet."} />
                 )}
                   </>
                 )}
@@ -606,7 +685,7 @@ export default function ClassesSectionsPage() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>Parent Class</TableHead>
+                  <TableHead>{isCollege ? "Department / Cohort" : "Parent Class"}</TableHead>
                   <TableHead>Section Name</TableHead>
                   <TableHead>Batch Cycle</TableHead>
                   <TableHead>Lecture Room</TableHead>
@@ -616,14 +695,22 @@ export default function ClassesSectionsPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {sections.map((sec) => {
+                {filteredSections.map((sec) => {
                   const parentClass = classes.find((c) => c.id === sec.classId);
+                  const dept = isCollege ? getClassDepartment(parentClass) : null;
                   return (
                     <TableRow key={sec.id}>
                       <TableCell>
-                        <span className="font-semibold text-xs text-[#123B5A]">
-                          {parentClass?.name || "Unassigned"}
-                        </span>
+                        <div className="flex flex-col">
+                          <span className="font-semibold text-xs text-[#123B5A]">
+                            {parentClass?.name || "Unassigned"}
+                          </span>
+                          {dept && (
+                            <span className="text-[11px] text-[#64748B]">
+                              {dept.name} ({dept.code})
+                            </span>
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell>
                         <span className="font-bold text-xs bg-[#EFF6FF] text-[#F5A000] px-2 py-1 rounded border border-[#BFDBFE]">
@@ -899,7 +986,7 @@ export default function ClassesSectionsPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="sm:col-span-2">
               <Select
-                label="Target Parent Class"
+                label={isCollege ? "Target Department Cohort" : "Target Parent Class"}
                 required
                 value={selectedClassId}
                 options={classOptions}
