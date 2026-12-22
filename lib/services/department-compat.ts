@@ -10,7 +10,7 @@ export class AdmissionDepartmentMigrationPendingError extends Error {
   code = "SCHEMA_MIGRATION_PENDING";
 
   constructor(
-    message = "Application department assignment requires pending database migration 20261217_admission_application_department to be deployed.",
+    message = "Application department assignment requires pending database migration 20261221_admission_application_department_fk_repair (repairing 20261217_admission_application_department) to be deployed.",
   ) {
     super(message);
     this.name = "AdmissionDepartmentMigrationPendingError";
@@ -53,18 +53,21 @@ export const LEGACY_ADMISSION_APPLICATION_SELECT = {
   academicYear: true,
 } as const satisfies Prisma.AdmissionApplicationSelect;
 
-let cachedHasDepartmentColumn: boolean | null = null;
+let cachedHasDepartmentColumn = false;
+let testDepartmentColumnOverride: boolean | null = null;
 let pendingDepartmentColumnProbe: Promise<boolean> | null = null;
 
 export function resetAdmissionDepartmentCapabilityForTests(override?: boolean | null) {
-  cachedHasDepartmentColumn = override ?? null;
+  testDepartmentColumnOverride = override ?? null;
+  cachedHasDepartmentColumn = false;
   pendingDepartmentColumnProbe = null;
 }
 
 export async function hasAdmissionApplicationDepartmentColumn(
   client: any = db,
 ): Promise<boolean> {
-  if (cachedHasDepartmentColumn !== null) return cachedHasDepartmentColumn;
+  if (testDepartmentColumnOverride !== null) return testDepartmentColumnOverride;
+  if (cachedHasDepartmentColumn) return true;
   if (pendingDepartmentColumnProbe) return pendingDepartmentColumnProbe;
 
   if (typeof client?.$queryRaw !== "function") {
@@ -83,7 +86,9 @@ export async function hasAdmissionApplicationDepartmentColumn(
         ) AS "exists"
       `;
       const result = Boolean(rows?.[0]?.exists);
-      cachedHasDepartmentColumn = result;
+      if (result) {
+        cachedHasDepartmentColumn = true;
+      }
       return result;
     } catch {
       return false;
