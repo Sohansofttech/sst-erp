@@ -5206,9 +5206,15 @@ export async function updateDepartment(
 
   const nextName = data.name?.trim() || existing.name;
   const nextCode = data.code?.trim().toUpperCase() || existing.code;
+  const cleanHodName = data.hodName !== undefined ? data.hodName.trim() : undefined;
   const cleanHodEmail = data.hodEmail !== undefined ? data.hodEmail.trim().toLowerCase() : undefined;
   const cleanHodPhone = data.hodPhone !== undefined ? data.hodPhone.trim() : undefined;
 
+  if (cleanHodName !== undefined && !cleanHodName) {
+    const err: any = new Error("Head of Department (HOD) is required.");
+    err.statusCode = 400;
+    throw err;
+  }
   if (cleanHodEmail !== undefined && (!cleanHodEmail || !isValidEmail(cleanHodEmail))) {
     const err: any = new Error("A valid Official Department Email is required.");
     err.statusCode = 400;
