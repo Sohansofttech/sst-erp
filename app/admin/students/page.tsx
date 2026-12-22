@@ -582,7 +582,7 @@ export default function StudentsPage() {
       const ayObj = academicYears.find((ay) => ay.id === selectedAYId);
 
       if (editingStudent) {
-        const response = await fetch("/api/admin/students", {
+        const response = await adminFetch("/api/admin/students", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -592,6 +592,21 @@ export default function StudentsPage() {
             phone: phone.trim(),
             gender,
             status,
+            bloodGroup,
+            category,
+            addressLine: addressLine.trim(),
+            city: city.trim(),
+            state: state.trim(),
+            postalCode: postalCode.trim(),
+            academicYearId: selectedAYId || undefined,
+            departmentId: selectedDeptId || undefined,
+            courseId: selectedCourseId || undefined,
+            classId: selectedClassId || undefined,
+            sectionId: selectedSectionId || undefined,
+            batch,
+            rollNumber: rollNumber.trim() || editingStudent.rollNumber,
+            admissionNumber: admissionNumber.trim() || editingStudent.admissionNumber,
+            admissionDate,
           }),
         });
         const result = await response.json().catch(() => null);
@@ -635,7 +650,7 @@ export default function StudentsPage() {
         const genRoll = rollNumber.trim() || `26${deptPrefix}${String(nextIdx).padStart(3, "0")}`;
         const genAdm = admissionNumber.trim() || `ADM-2026-${String(nextIdx + 100).padStart(4, "0")}`;
 
-        const res = await fetch("/api/admin/students", {
+        const res = await adminFetch("/api/admin/students", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "include",
@@ -750,7 +765,7 @@ export default function StudentsPage() {
 
   const refreshBatchStatus = useCallback(async () => {
     try {
-      const res = await fetch("/api/admin/credentials?type=batch&entityType=STUDENT");
+      const res = await adminFetch("/api/admin/credentials?type=batch&entityType=STUDENT");
       if (!res.ok) return;
       const json = await res.json();
       if (json.success && json.data) {
@@ -2168,4 +2183,7 @@ export default function StudentsPage() {
       )}
     </div>
   );
+}
+async function adminFetch(input: string, init?: RequestInit): Promise<Response> {
+  return fetch(input, { ...init, credentials: init?.credentials ?? "include" });
 }

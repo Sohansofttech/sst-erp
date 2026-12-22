@@ -185,9 +185,6 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
     ...(hasPermission(userPermissions, PERMISSIONS.INVENTORY_READ, userRole)
       ? [{ href: "/admin/inventory", label: "Inventory & Assets", icon: Key }]
       : []),
-    ...(hasPermission(userPermissions, PERMISSIONS.TRANSPORT_READ, userRole)
-      ? [{ href: "/admin/transport", label: "Transport", icon: Bus }]
-      : []),
     { href: "/admin/events", label: "Events & Resources", icon: CalendarDays },
     { href: "/admin/communication", label: "Communication", icon: MessageSquare },
     ...(hasPermission(userPermissions, PERMISSIONS.WELFARE_READ, userRole)

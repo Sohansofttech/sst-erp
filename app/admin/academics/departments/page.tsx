@@ -26,9 +26,9 @@ export default function DepartmentsPage() {
     try {
       setIsLoading(true);
       const [dRes, cRes, sRes] = await Promise.all([
-        fetch("/api/admin/academics/departments").then((r) => r.json()).catch(() => ({})),
-        fetch("/api/admin/academics/courses").then((r) => r.json()).catch(() => ({})),
-        fetch("/api/admin/staff").then((r) => r.json()).catch(() => ({})),
+        adminFetch("/api/admin/academics/departments").then((r) => r.json()).catch(() => ({})),
+        adminFetch("/api/admin/academics/courses").then((r) => r.json()).catch(() => ({})),
+        adminFetch("/api/admin/staff").then((r) => r.json()).catch(() => ({})),
       ]);
       if (dRes.success) {
         setDepartments(dRes.data || []);
@@ -159,7 +159,7 @@ export default function DepartmentsPage() {
 
     try {
       if (editingDept) {
-        const res = await fetch("/api/admin/academics/departments", {
+        const res = await adminFetch("/api/admin/academics/departments", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -170,7 +170,7 @@ export default function DepartmentsPage() {
         const data = await res.json();
         if (!res.ok || !data.success) throw new Error(data.error || "Failed to update department.");
       } else {
-        const res = await fetch("/api/admin/academics/departments", {
+        const res = await adminFetch("/api/admin/academics/departments", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
@@ -196,7 +196,7 @@ export default function DepartmentsPage() {
     }
     if (confirm(`Are you sure you want to delete department "${deptName}"?`)) {
       try {
-        const res = await fetch(`/api/admin/academics/departments?id=${encodeURIComponent(id)}`, {
+        const res = await adminFetch(`/api/admin/academics/departments?id=${encodeURIComponent(id)}`, {
           method: "DELETE",
         });
         const data = await res.json();
@@ -432,4 +432,7 @@ export default function DepartmentsPage() {
       </Modal>
     </div>
   );
+}
+async function adminFetch(input: string, init?: RequestInit): Promise<Response> {
+  return fetch(input, { ...init, credentials: init?.credentials ?? "include" });
 }

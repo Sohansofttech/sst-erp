@@ -242,10 +242,10 @@ export async function PUT(req: NextRequest) {
       });
     }
 
-    return NextResponse.json({
-      success: true,
-      message: `Result batch action ${action} completed.`,
-    });
+    return NextResponse.json(
+      { success: false, error: `Unsupported result batch action: ${action || "(none)"}. Supported actions: PUBLISH, UNPUBLISH/Draft.` },
+      { status: 400 }
+    );
   } catch (error) {
     return handleAdminApiError(error);
   }
@@ -259,9 +259,23 @@ export async function DELETE(req: NextRequest) {
     if (!id) {
       return NextResponse.json({ success: false, error: "Result batch ID required." }, { status: 400 });
     }
-    await db.examSchedule.deleteMany({
-      where: { id, institutionId, isPublished: false },
+    const existing = await db.examSchedule.findFirst({
+      where: { id, institutionId },
+      select: { id: true, isPublished: true, title: true },
     });
+    if (!existing) {
+      return NextResponse.json({ success: false, error: "Result batch not found or access denied." }, { status: 404 });
+    }
+    if (existing.isPublished) {
+      return NextResponse.json(
+        { success: false, error: "Cannot delete a published result batch. Unpublish it first." },
+        { status: 409 }
+      );
+    }
+    const res = await db.examSchedule.deleteMany({ where: { id, institutionId } });
+    if (res.count === 0) {
+      return NextResponse.json({ success: false, error: "Result batch not found or access denied." }, { status: 404 });
+    }
     return NextResponse.json({ success: true, message: "Draft result batch deleted." });
   } catch (error) {
     return handleAdminApiError(error);

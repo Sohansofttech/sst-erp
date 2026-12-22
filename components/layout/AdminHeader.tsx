@@ -163,26 +163,31 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
           <Menu className="w-5 h-5" />
         </button>
 
-        <div className="flex items-center gap-2.5">
-          <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-[var(--admin-sidebar-bg,#123B5A)] text-[var(--admin-sidebar-text,#FFFFFF)] font-bold shadow-xs overflow-hidden">
-            <InstitutionLogo
-              logoUrl={profile.logoUrl}
-              institutionName={profile.name || "Institution"}
-              className="w-full h-full rounded-lg object-contain p-1"
-              fallback={<Building2 className="w-5 h-5" />}
-            />
+        <Link href={portalHomeHref}>
+          <div className="flex items-center gap-2.5">
+            <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-[var(--admin-sidebar-bg,#123B5A)] text-[var(--admin-sidebar-text,#FFFFFF)] font-bold shadow-xs overflow-hidden">
+              <InstitutionLogo
+                logoUrl={profile.logoUrl}
+                institutionName={profile.name || "Institution"}
+                className="w-full h-full rounded-lg object-contain p-1"
+                fallback={<Building2 className="w-5 h-5" />}
+              />
+            </div>
+            <div>
+              <div className="flex items-center gap-1">
+                <h1 className="text-sm md:text-base font-bold text-[#1E293B] leading-tight truncate max-w-[200px] sm:max-w-xs md:max-w-md">
+                  {profile.name}
+                </h1>
+                <LayoutDashboard className="w-3 h-3 text-[#1E293B]" />
+              </div>
+              <p className="text-[11px] text-[#64748B] font-medium hidden sm:block">
+                {isAccountantRole
+                  ? `${profile.code ? `${profile.code} • ` : ""}${erpSubtitle}`
+                  : `${profile.code} • ${profile.type}`}
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-sm md:text-base font-bold text-[#1E293B] leading-tight truncate max-w-[200px] sm:max-w-xs md:max-w-md">
-              {profile.name}
-            </h1>
-            <p className="text-[11px] text-[#64748B] font-medium hidden sm:block">
-              {isAccountantRole
-                ? `${profile.code ? `${profile.code} • ` : ""}${erpSubtitle}`
-                : `${profile.code} • ${profile.type}`}
-            </p>
-          </div>
-        </div>
+        </Link>
       </div>
 
       {/* Right Controls */}
