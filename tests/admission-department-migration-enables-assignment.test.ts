@@ -168,6 +168,7 @@ test("Follow-up repair migration enables college department assignment and block
         err instanceof AdmissionDepartmentMigrationPendingError &&
         err.statusCode === 503 &&
         err.code === "SCHEMA_MIGRATION_PENDING" &&
+        /20261221_admission_application_department_fk_repair/.test(err.message) &&
         /20261217_admission_application_department/.test(err.message)
     );
 
@@ -189,8 +190,8 @@ test("Follow-up repair migration enables college department assignment and block
     );
     assert.ok(Number(idx.rows[0]?.count) >= 1, "follow-up must add the (departmentId, institutionId) index");
 
-    // 6. POST-follow-up: assignment works with the correct department.
-    resetAdmissionDepartmentCapabilityForTests(null);
+    // 6. POST-follow-up: assignment works immediately WITHOUT resetting the capability cache
+    // because false pre-migration probes must not stick after 20261221 is deployed.
     const created = await svc.createAdmissionApplication(college, {
       applicantName: "Migration Applicant",
       email: "mig@example.com",
