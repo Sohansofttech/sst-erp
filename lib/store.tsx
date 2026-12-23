@@ -2270,9 +2270,6 @@ export function InstitutionProvider({
         };
       } catch (err: any) {
         console.warn("Archive student error:", err);
-        setStudents((prev) =>
-          prev.map((s) => (s.id === id ? { ...s, status: "Archived" as any } : s))
-        );
         return {
           success: false,
           message: err?.message || "Failed to archive student.",

@@ -1408,36 +1408,7 @@ export default function StudentsPage() {
         footer={
           selectedStudent ? (
             <div className="flex items-center justify-between w-full">
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setIsProfileModalOpen(false);
-                    handleOpenEditModal(selectedStudent);
-                  }}
-                  leftIcon={<Edit2 className="w-3.5 h-3.5" />}
-                >
-                  Edit Profile
-                </Button>
-                <Button
-                  variant={selectedStudent.status === "Active" ? "outline" : "primary"}
-                  size="sm"
-                  onClick={() => {
-                    deactivateStudent(selectedStudent.id);
-                    setSelectedStudent((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            status: prev.status === "Active" ? "Inactive" : "Active",
-                          }
-                        : null
-                    );
-                  }}
-                  className={selectedStudent.status === "Active" ? "text-[#DC2626] border-[#DC2626]/30 hover:bg-[#FEE2E2]" : ""}
-                >
-                  {selectedStudent.status === "Active" ? "Deactivate Student" : "Activate Student"}
-                </Button>
+            <div className="flex items-center gap-2">
                 {isSchool && selectedStudent.status !== "Archived" && (
                   <Button
                     variant="outline"
