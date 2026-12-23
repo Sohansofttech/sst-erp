@@ -11,10 +11,19 @@ export interface CreateNotificationParams {
   institutionId: string;
   title: string;
   message: string;
-  category: "ACADEMIC" | "EXAMINATION" | "FEE" | "ANNOUNCEMENT" | "SYSTEM" | "EVENT" | "GENERAL";
+  category:
+    | "ACADEMIC"
+    | "EXAMINATION"
+    | "FEE"
+    | "ANNOUNCEMENT"
+    | "SYSTEM"
+    | "EVENT"
+    | "GENERAL"
+    | "ADMISSION_FOLLOWUP";
   audienceRole?: "ALL" | "STUDENT" | "PARENT" | "TEACHER";
   recipientUserIds?: string[];
   mandatory?: boolean;
+  suppressExternalEmail?: boolean;
 }
 
 /** Keeps platform notices tied to the real app/platform registry mapping and current publish state. */
@@ -166,7 +175,7 @@ export async function sendNotification(params: CreateNotificationParams) {
       .filter((u) => emailAllowedIds.has(u.id) && Boolean(u.email) && !u.email!.endsWith(".internal"))
       .map((u) => ({ email: u.email!, name: u.name || undefined }));
 
-    if (emailRecipients.length > 0) {
+    if (emailRecipients.length > 0 && !params.suppressExternalEmail) {
       db.institution
         .findUnique({
           where: { id: params.institutionId },

@@ -81,15 +81,14 @@ export function getVisibleAcademicNavItems(
   ];
 
   if (effectiveType === "COLLEGE" || effectiveType === "ACADEMY") {
-    items.push({ href: "/admin/academics/departments", label: "Departments", iconName: "Building" });
+    items.push({ href: "/admin/academics/departments", label: "Department & Sections", iconName: "Building" });
   }
 
   if (effectiveType === "COLLEGE") {
     items.push({ href: "/admin/academics/courses", label: "Programs & Courses", iconName: "BookOpen" });
-    items.push({ href: "/admin/academics/classes", label: "Department & Sections", iconName: "Layers" });
-  } else {
-    items.push({ href: "/admin/academics/classes", label: "Classes & Sections", iconName: "Layers" });
   }
+
+  items.push({ href: "/admin/academics/classes", label: "Classes & Sections", iconName: "Layers" });
 
   if (effectiveType !== "MONTESSORI") {
     items.push({ href: "/admin/academics/subjects", label: "Subject Master", iconName: "BookMarked" });
@@ -163,7 +162,13 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   }, [profile?.name]);
 
   const isAcademicsActive = pathname.startsWith("/admin/academics");
-  const terms = getTerminology(institutionKind);
+  const effectiveSidebarKind =
+    divType === "MONTESSORI" || divType === "SCHOOL" || divType === "HIGHER_SECONDARY"
+      ? "SCHOOL"
+      : divType === "COLLEGE"
+      ? "COLLEGE"
+      : institutionKind;
+  const terms = getTerminology(effectiveSidebarKind);
   const showDepartments = isFeatureEnabled(institutionKind, "departments");
   const showInternalAssessment = isFeatureEnabled(institutionKind, "internalAssessment");
   const showPromotions = isFeatureEnabled(institutionKind, "promotions");

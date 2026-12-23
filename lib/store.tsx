@@ -1098,8 +1098,11 @@ export function InstitutionProvider({
   const [issuedCertificates, setIssuedCertificates] = useState<IssuedCertificateItem[]>([]);
   const [certificateAudits, setCertificateAudits] = useState<CertificateAuditLog[]>([]);
 
-  const [isProfileLoading, setIsProfileLoading] = useState(true);
-  const [profileStatus, setProfileStatus] = useState<InstitutionProfileLoadStatus>("loading");
+  const hasInitialInstitutionType = Boolean(initialProfile?.institutionType);
+  const [isProfileLoading, setIsProfileLoading] = useState(!hasInitialInstitutionType);
+  const [profileStatus, setProfileStatus] = useState<InstitutionProfileLoadStatus>(
+    hasInitialInstitutionType ? "ready" : "loading"
+  );
   const [profileError, setProfileError] = useState<string | null>(null);
   const [profileErrorStatus, setProfileErrorStatus] = useState<number | null>(null);
   const institutionKind: InstitutionTypeKey | null =
@@ -1109,7 +1112,7 @@ export function InstitutionProvider({
 
   const pathname = usePathname() || "";
   const hasAttemptedProfileRefresh = useRef(false);
-  const hasResolvedProfileRef = useRef(false);
+  const hasResolvedProfileRef = useRef(hasInitialInstitutionType);
   const profileFetchInFlightRef = useRef<Promise<void> | null>(null);
   const lastProfileFetchAtRef = useRef(0);
   const PROFILE_REFRESH_COOLDOWN_MS = 15_000;
@@ -2267,9 +2270,6 @@ export function InstitutionProvider({
         };
       } catch (err: any) {
         console.warn("Archive student error:", err);
-        setStudents((prev) =>
-          prev.map((s) => (s.id === id ? { ...s, status: "Archived" as any } : s))
-        );
         return {
           success: false,
           message: err?.message || "Failed to archive student.",

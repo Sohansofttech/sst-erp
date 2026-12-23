@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, requireActiveSubscription, handleAdminApiError } from "@/lib/security/admin-auth";
+import { resolveDivisionContext } from "@/lib/security/division-context";
 import { ForbiddenError } from "@/lib/auth/session";
 import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
 import { isSchoolInstitution } from "@/lib/institution-type-config";
@@ -41,10 +42,15 @@ export async function GET(req: NextRequest) {
     const includeMeta = req.nextUrl.searchParams.get("includeMeta") === "true";
     const includeHistory = req.nextUrl.searchParams.get("includeHistory") === "true";
 
+    const divCtx = await resolveDivisionContext(req, undefined, {
+      allowUnscoped: true,
+      allowInstitutionWideDepartmental: true,
+    }).catch(() => ({ activeDivisionId: undefined, activeDivisionType: undefined } as any));
+    const hasDivisionContext = Boolean(divCtx?.activeDivisionId);
     const [applications, meta, seatAvailability, followUps, auditLogs] = await Promise.all([
       getAdmissions(institutionId, status),
       includeMeta ? getAdmissionMeta(institutionId) : Promise.resolve(undefined),
-      includeMeta && isSchool ? getAdmissionSeatAvailability(institutionId) : Promise.resolve(undefined),
+      includeMeta && (isSchool || hasDivisionContext) ? getAdmissionSeatAvailability(institutionId) : Promise.resolve(undefined),
       includeHistory ? getAdmissionFollowUps(institutionId) : Promise.resolve(undefined),
       includeHistory
         ? getAuditLogs(institutionId, 50).then((logs) =>
@@ -98,6 +104,11 @@ export async function POST(req: NextRequest) {
       throw new ForbiddenError("Assessment/Waitlisted admission statuses are only available for School institutions.");
     }
 
+    const divCtx = await resolveDivisionContext(req, undefined, {
+      allowUnscoped: true,
+      allowInstitutionWideDepartmental: true,
+    }).catch(() => ({ activeDivisionId: undefined, activeDivisionType: undefined } as any));
+
     if (body.type === "FOLLOWUP" || body.action === "FOLLOWUP") {
       if (!body.applicationId || !body.followUpDate || !body.notes?.trim()) {
         return NextResponse.json(
@@ -108,10 +119,12 @@ export async function POST(req: NextRequest) {
       const followUp = await createAdmissionFollowUp(institutionId, {
         applicationId: body.applicationId,
         followUpDate: body.followUpDate,
+        nextFollowUpDate: body.nextFollowUpDate || null,
         channel: body.channel || "PHONE",
         notes: body.notes,
         status: body.status || "PENDING",
         actorUserId: userId,
+        activeDivisionId: divCtx?.activeDivisionId || undefined,
       });
       return NextResponse.json({
         success: true,
@@ -121,16 +134,21 @@ export async function POST(req: NextRequest) {
     }
 
     const name = body.applicantName || `${body.applicantFirstName || ""} ${body.applicantLastName || ""}`.trim();
-    if (!name || !body.email || !body.phone || !body.courseId || !body.academicYearId) {
+    if (!name || !body.email || !body.phone || !body.academicYearId) {
       return NextResponse.json(
         { success: false, error: "Missing required applicant details." },
         { status: 400 }
       );
     }
 
-    const application = await createAdmissionApplication(institutionId, body);
+    const application = await createAdmissionApplication(institutionId, {
+      ...body,
+      headerDivisionId: divCtx?.activeDivisionId || null,
+      headerDivisionType: divCtx?.activeDivisionType || null,
+      requireDivisionProgramOrClass: true,
+    });
     let acknowledgementSent = false;
-    if (isSchool && body.sendAcknowledgement !== false && body.email) {
+    if ((isSchool || application.divisionType !== "COLLEGE") && body.sendAcknowledgement !== false && body.email) {
       const ack = await sendAdmissionLifecycleEmail({
         institutionId,
         email: String(body.email),
@@ -154,13 +172,27 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId, userId, permissions, userRole, institutionType } = await requireActiveSubscription(req, {
+    const { institutionId, userId, permissions, userRole, institutionType, actorDisplayName } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.ADMISSIONS_WRITE,
     });
     await requireWriteReq(req, institutionId);
+    const divCtx = await resolveDivisionContext(req, undefined, {
+      allowUnscoped: true,
+      allowInstitutionWideDepartmental: true,
+    }).catch(() => ({ activeDivisionId: undefined, activeDivisionType: undefined } as any));
     const isSchool = await isSchoolAdmissionContext(institutionId, institutionType);
     const body = await req.json();
-    const { status, remarks, action, classId, sectionId, rollNumber, ...details } = body;
+    const {
+      id: _bodyId,
+      applicationId: _bodyApplicationId,
+      status,
+      remarks,
+      action,
+      classId,
+      sectionId,
+      rollNumber,
+      ...details
+    } = body;
 
     if (!isSchool && (action === "ASSESSMENT_UPDATE" || action === "SEND_COMMUNICATION")) {
       throw new ForbiddenError("This admissions feature is only available for School institutions.");
@@ -171,7 +203,15 @@ export async function PUT(req: NextRequest) {
         institutionId,
         body.followUpId,
         body.followUpStatus || "COMPLETED",
-        userId
+        userId,
+        {
+          followUpDate: body.followUpDate,
+          nextFollowUpDate: body.nextFollowUpDate,
+          outcomeNotes: body.outcomeNotes,
+          notes: body.notes,
+          channel: body.channel,
+          activeDivisionId: divCtx?.activeDivisionId || undefined,
+        }
       );
       return NextResponse.json({
         success: true,
@@ -250,7 +290,8 @@ export async function PUT(req: NextRequest) {
         targetId,
         Array.isArray(body.documents) ? body.documents : [],
         remarks,
-        userId
+        userId,
+        actorDisplayName || undefined
       );
       return NextResponse.json({
         success: true,
@@ -273,8 +314,9 @@ export async function PUT(req: NextRequest) {
       });
     }
 
-    // If only status change is requested
-    if (status && Object.keys(details).length === 0) {
+    // If only status change (plus optional remarks) is requested, preserve audit log, reviewer metadata, and email notifications
+    const hasEditableDetails = Object.values(details).some((value) => value !== undefined);
+    if (status && !hasEditableDetails) {
       const updated = await updateAdmissionStatus(institutionId, targetId, status, remarks, userId);
       return NextResponse.json({
         success: true,
@@ -286,6 +328,8 @@ export async function PUT(req: NextRequest) {
     // Full application edit / update
     const updated = await updateAdmissionApplication(institutionId, targetId, {
       ...details,
+      headerDivisionId: divCtx?.activeDivisionId || null,
+      headerDivisionType: divCtx?.activeDivisionType || null,
       ...(status ? { status } : {}),
       ...(remarks !== undefined ? { remarks } : {}),
     });
@@ -301,9 +345,11 @@ export async function PUT(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
-  const { institutionId } = await resolveAdminContext(req);
-  await requireWriteReq(req, institutionId);
-  return PUT(req);
+  try {
+    return await PUT(req);
+  } catch (error) {
+    return handleAdminApiError(error);
+  }
 }
 
 export async function DELETE(req: NextRequest) {

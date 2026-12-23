@@ -395,15 +395,16 @@ export const AdminLayout: React.FC<{
       <InstitutionProvider
         key={initialAuth?.sessionIdentity || "anonymous"}
         initialProfile={
-          initialAuth?.branding
+          initialAuth?.branding || initialAuth?.institutionType
             ? {
-                id: initialAuth.branding.institutionId,
-                name: initialAuth.branding.displayName,
-                code: initialAuth.branding.code || "",
-                logoUrl: initialAuth.branding.logoUrl || "",
-                primaryColor: initialAuth.branding.primaryColor,
-                accentColor: initialAuth.branding.secondaryColor,
-                themeConfig: initialAuth.branding.themeConfig,
+                id: initialAuth.branding?.institutionId || "",
+                name: initialAuth.branding?.displayName || initialAuth.institutionName || "Campus Portal",
+                code: initialAuth.branding?.code || "",
+                logoUrl: initialAuth.branding?.logoUrl || "",
+                primaryColor: initialAuth.branding?.primaryColor,
+                accentColor: initialAuth.branding?.secondaryColor,
+                themeConfig: initialAuth.branding?.themeConfig,
+                institutionType: initialAuth.institutionType,
               }
             : undefined
         }

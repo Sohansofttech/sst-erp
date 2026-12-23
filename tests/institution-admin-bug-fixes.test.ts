@@ -29,15 +29,20 @@ test("Task 1: TrialSubscriptionBanner and AdminDashboard use glassy sst-action-b
   assert.equal(dashboard.includes("sst-action-button"), true);
 });
 
-test("Tasks 4 & 6: AdminSidebar keeps Academic Years visible on ALL divisions and uses Department & Sections for college", () => {
+test("Tasks 4 & 6: AdminSidebar keeps Academic Years visible on ALL divisions and places Department & Sections on departments module", () => {
   const sidebar = readRepoFile("components/layout/AdminSidebar.tsx");
   assert.equal(sidebar.includes('divType === "ALL"'), true);
-  assert.equal(sidebar.includes("Department & Sections"), true);
+  assert.equal(sidebar.includes('{ href: "/admin/academics/departments", label: "Department & Sections"'), true);
+  assert.equal(sidebar.includes('{ href: "/admin/academics/classes", label: "Classes & Sections"'), true);
   assert.equal(sidebar.includes("Academic Years"), true);
 
+  const departmentsPage = readRepoFile("app/admin/academics/departments/page.tsx");
+  assert.equal(departmentsPage.includes("Department &amp; Sections"), true);
+  assert.equal(departmentsPage.includes("/api/admin/academics/classes"), true);
+
   const classesPage = readRepoFile("app/admin/academics/classes/page.tsx");
-  assert.equal(classesPage.includes('isCollege ? "Department & Sections" : "Classes & Sections"'), true);
-  assert.equal(classesPage.includes("/api/admin/academics/departments"), true);
+  assert.equal(classesPage.includes("Classes & Sections"), true);
+  assert.equal(classesPage.includes("Department & Sections"), false);
 });
 
 test("Task 4: Department DELETE checks all dependent relations and returns 409 conflict", () => {

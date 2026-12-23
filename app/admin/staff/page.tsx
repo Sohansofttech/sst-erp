@@ -45,6 +45,7 @@ import {
 import { StaffItem, StaffEmploymentType, StaffStatus } from "@/types/institution";
 import { CredentialManagementModal } from "@/components/admin/CredentialManagementModal";
 import { EmailDispatchModal } from "@/components/admin/EmailDispatchModal";
+import { TeacherDivisionProfileFields } from "@/components/admin/TeacherDivisionProfileFields";
 import { isTeachingFacultyTitle, PortalAccountStatus } from "@/lib/utils/credential-helpers";
 import { InteractiveSummaryCard } from "@/components/shared/InteractiveSummaryCard";
 import {
@@ -324,6 +325,7 @@ export default function StaffPage() {
     assignedRoleId: roles[0]?.id || "role-faculty",
     status: "Active" as StaffStatus,
     addressLine: "",
+    divisionProfile: {} as Record<string, any>,
   };
 
   const [formData, setFormData] = useState(initialFormData);
@@ -355,6 +357,7 @@ export default function StaffPage() {
       assignedRoleId: st.assignedRoleId,
       status: st.status,
       addressLine: st.addressLine || "",
+      divisionProfile: (st as any).divisionProfile || {},
     });
     setFormErrors({});
     setIsFormModalOpen(true);
@@ -437,6 +440,7 @@ export default function StaffPage() {
             departmentId: formData.departmentId,
             department: deptName,
             employeeId: formData.employeeId.trim(),
+            ...formData.divisionProfile,
           }),
         });
       } catch (err) {
@@ -481,6 +485,7 @@ export default function StaffPage() {
             designation: formData.designation.trim(),
             departmentId: formData.departmentId,
             employeeId: formData.employeeId.trim(),
+            ...formData.divisionProfile,
           }),
         });
         const json = await res.json();
@@ -1279,6 +1284,14 @@ export default function StaffPage() {
                 onChange={(e) => setFormData({ ...formData, specialization: e.target.value })}
               />
             </div>
+          </div>
+
+          <div className="border rounded p-3 bg-slate-50">
+            <TeacherDivisionProfileFields
+              divisionType={isSchool ? "SCHOOL" : "COLLEGE"}
+              value={formData.divisionProfile || {}}
+              onChange={(next) => setFormData({ ...formData, divisionProfile: next })}
+            />
           </div>
 
           <div>
