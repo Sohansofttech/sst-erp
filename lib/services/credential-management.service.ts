@@ -495,6 +495,20 @@ export async function issueTeacherCredentials(
       message: "A valid faculty email address is required to create a portal account.",
     };
   }
+
+  // Prevent duplicate portal accounts for the same email within the institution.
+  const normalizedEmail = email.trim().toLowerCase();
+  const existingUserForEmail = await db.user.findFirst({
+    where: { institutionId, email: normalizedEmail },
+    select: { id: true, role: true },
+  });
+  if (existingUserForEmail) {
+    return {
+      success: false,
+      code: "ACCOUNT_EXISTS",
+      message: "A portal account already exists for this faculty email.",
+    };
+  }
   let existingTeacher: any = null;
   const teacherOrFilters: any[] = [];
   if (teacherId && isValidUuid(teacherId)) {
