@@ -20,6 +20,12 @@ import {
 } from "@/lib/security/rbac";
 import { isSchoolInstitution } from "@/lib/institution-type-config";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
+import {
+  getStoredTeacherDivisionProfile,
+  resolveAndValidateTeacherDivisionProfile,
+  saveTeacherDivisionProfile,
+  syncTeacherRelationalProfile,
+} from "@/lib/services/teacher-division-profile.service";
 
 
 const ALLOWED_STAFF_ROLES = [
@@ -62,8 +68,12 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const includeArchived = req.nextUrl.searchParams.get("includeArchived") === "true";
-    const staff = await getStaff(institutionId, { includeArchived });
+    const includeArchived = req.nextUrl?.searchParams?.get("includeArchived") === "true";
+    const divisionIdParam = req.nextUrl?.searchParams?.get("divisionId") || undefined;
+    const staff = await getStaff(institutionId, {
+      includeArchived,
+      divisionId: divisionIdParam,
+    });
 
     return NextResponse.json({
       success: true,
@@ -147,8 +157,18 @@ export async function POST(req: NextRequest) {
       validatedRoleIds = validRoles.map((r) => r.id);
     }
 
+    const rawHeaderDiv = req?.headers?.get?.("x-division-id") || req?.headers?.get?.("x-active-division");
+    const rawCookieDiv = req?.cookies?.get?.("sst_active_division")?.value;
+    const headerDivisionId =
+      rawHeaderDiv && rawHeaderDiv !== "__ALL__"
+        ? rawHeaderDiv
+        : !body.divisionId && rawCookieDiv && rawCookieDiv !== "__ALL__"
+          ? rawCookieDiv
+          : undefined;
+
     const staffMember = await createStaff(institutionId, {
       ...body,
+      headerDivisionId,
       role: requestedRole,
       roleIds: validatedRoleIds,
       actorUserId: adminUserId,
@@ -178,7 +198,39 @@ export async function PUT(req: NextRequest) {
       requiredPermission: PERMISSIONS.ADMIN_ALL,
     });
     await requireWriteReq(req, institutionId);
-    const { id, fullName, phone, role, roleIds, isActive, designation, departmentId, department, employeeId } = await req.json();
+    const body = await req.json();
+    const {
+      id,
+      fullName,
+      phone,
+      role,
+      roleIds,
+      isActive,
+      designation,
+      departmentId,
+      department,
+      employeeId,
+      divisionId,
+      divisionType,
+      qualification,
+      specialization,
+      experienceYears,
+      courseIds,
+      classIds,
+      sectionIds,
+      subjectIds,
+      classTeacherSectionId,
+      stream,
+      montessoriQualification,
+      montessoriLevel,
+      ageGroupSpecialization,
+      classroomSectionId,
+      employmentType,
+      joiningDate,
+      gender,
+      dob,
+      addressLine,
+    } = body;
 
     if (!id) {
       return NextResponse.json({ success: false, error: "User ID is required." }, { status: 400 });
@@ -284,6 +336,119 @@ export async function PUT(req: NextRequest) {
       }
     }
 
+    const existingDivisionProfile = await getStoredTeacherDivisionProfile(institutionId, id);
+    const hasDivisionProfilePayload =
+      divisionId !== undefined ||
+      divisionType !== undefined ||
+      departmentId !== undefined ||
+      qualification !== undefined ||
+      specialization !== undefined ||
+      experienceYears !== undefined ||
+      courseIds !== undefined ||
+      classIds !== undefined ||
+      sectionIds !== undefined ||
+      subjectIds !== undefined ||
+      classTeacherSectionId !== undefined ||
+      stream !== undefined ||
+      montessoriQualification !== undefined ||
+      montessoriLevel !== undefined ||
+      ageGroupSpecialization !== undefined ||
+      classroomSectionId !== undefined ||
+      employmentType !== undefined ||
+      joiningDate !== undefined ||
+      gender !== undefined ||
+      dob !== undefined ||
+      addressLine !== undefined;
+
+    const rawHeaderDiv = req?.headers?.get?.("x-division-id") || req?.headers?.get?.("x-active-division");
+    const explicitHeaderDiv =
+      rawHeaderDiv && rawHeaderDiv !== "__ALL__" ? rawHeaderDiv : undefined;
+
+    const validatedDivisionProfile =
+      isFaculty || hasDivisionProfilePayload
+        ? await resolveAndValidateTeacherDivisionProfile({
+            institutionId,
+            institutionType,
+            headerDivisionId: explicitHeaderDiv,
+            bodyDivisionId: divisionId ?? existingDivisionProfile?.divisionId ?? undefined,
+            bodyDivisionType: divisionType ?? existingDivisionProfile?.divisionType ?? undefined,
+            existingProfile: existingDivisionProfile,
+            role: effectiveRole,
+            designation,
+            departmentId,
+            department,
+            qualification:
+              qualification !== undefined ? qualification : existingDivisionProfile?.qualification,
+            specialization:
+              specialization !== undefined
+                ? specialization
+                : existingDivisionProfile?.specialization,
+            experienceYears:
+              experienceYears !== undefined
+                ? experienceYears
+                : existingDivisionProfile?.experienceYears,
+            courseIds:
+              courseIds !== undefined ? courseIds : existingDivisionProfile?.courseIds,
+            classIds:
+              classIds !== undefined ? classIds : existingDivisionProfile?.classIds,
+            sectionIds:
+              sectionIds !== undefined ? sectionIds : existingDivisionProfile?.sectionIds,
+            subjectIds:
+              subjectIds !== undefined ? subjectIds : existingDivisionProfile?.subjectIds,
+            classTeacherSectionId:
+              classTeacherSectionId !== undefined
+                ? classTeacherSectionId
+                : existingDivisionProfile?.classTeacherSectionId,
+            stream: stream !== undefined ? stream : existingDivisionProfile?.stream,
+            montessoriQualification:
+              montessoriQualification !== undefined
+                ? montessoriQualification
+                : existingDivisionProfile?.montessoriQualification,
+            montessoriLevel:
+              montessoriLevel !== undefined
+                ? montessoriLevel
+                : existingDivisionProfile?.montessoriLevel,
+            ageGroupSpecialization:
+              ageGroupSpecialization !== undefined
+                ? ageGroupSpecialization
+                : existingDivisionProfile?.ageGroupSpecialization,
+            classroomSectionId:
+              classroomSectionId !== undefined
+                ? classroomSectionId
+                : existingDivisionProfile?.classroomSectionId,
+            employmentType:
+              employmentType !== undefined
+                ? employmentType
+                : existingDivisionProfile?.employmentType,
+            joiningDate:
+              joiningDate !== undefined ? joiningDate : existingDivisionProfile?.joiningDate,
+            gender: gender !== undefined ? gender : existingDivisionProfile?.gender,
+            dob: dob !== undefined ? dob : existingDivisionProfile?.dob,
+            addressLine:
+              addressLine !== undefined ? addressLine : existingDivisionProfile?.addressLine,
+          })
+        : null;
+
+    if (employeeId?.trim() && (isFaculty || targetUser.teacherProfile)) {
+      const dupEmployee = await db.teacher.findFirst({
+        where: {
+          institutionId,
+          employeeId: employeeId.trim(),
+          userId: { not: id },
+        },
+        select: { id: true },
+      });
+      if (dupEmployee) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Employee ID "${employeeId.trim()}" is already in use within this institution.`,
+          },
+          { status: 409 }
+        );
+      }
+    }
+
     const updatedCount = await db.$transaction(async (tx) => {
       const result = await tx.user.updateMany({
         where: {
@@ -338,24 +503,33 @@ export async function PUT(req: NextRequest) {
     }
 
     // Synchronize or create Teacher profile if faculty role or designation/department is provided
-    if (isFaculty || designation || departmentId || department) {
+    if (isFaculty || designation || departmentId || department || validatedDivisionProfile) {
       const existingTeacher = targetUser.teacherProfile || await db.teacher.findFirst({
         where: { userId: id, institutionId },
       });
 
-      const effectiveDepartment = department?.trim() || departmentId?.trim() || "Computer Science and Engineering";
-      const effectiveDesignation = designation?.trim() || "Assistant Professor";
-      const effectiveEmployeeId = employeeId?.trim() || `EMP-${id.slice(0, 8)}`;
+      const effectiveDepartment =
+        validatedDivisionProfile?.teacherDepartmentText ||
+        department?.trim() ||
+        departmentId?.trim() ||
+        existingTeacher?.department ||
+        "General Academics";
+      const effectiveDesignation =
+        designation?.trim() || existingTeacher?.designation || "Assistant Professor";
+      const effectiveEmployeeId =
+        employeeId?.trim() || existingTeacher?.employeeId || `EMP-${id.slice(0, 8)}`;
 
       if (existingTeacher) {
         await db.teacher.update({
           where: { id: existingTeacher.id },
           data: {
             ...(designation ? { designation: effectiveDesignation } : {}),
-            ...(department || departmentId ? { department: effectiveDepartment } : {}),
+            ...(validatedDivisionProfile || department || departmentId
+              ? { department: effectiveDepartment }
+              : {}),
             ...(employeeId ? { employeeId: effectiveEmployeeId } : {}),
           },
-        }).catch((err) => console.warn("[PUT /api/admin/staff] Non-fatal teacher update error:", err.message));
+        });
       } else if (isFaculty) {
         await db.teacher.create({
           data: {
@@ -365,8 +539,18 @@ export async function PUT(req: NextRequest) {
             designation: effectiveDesignation,
             department: effectiveDepartment,
           },
-        }).catch((err) => console.warn("[PUT /api/admin/staff] Non-fatal teacher create error:", err.message));
+        });
       }
+    }
+
+    if (validatedDivisionProfile) {
+      await saveTeacherDivisionProfile(institutionId, id, validatedDivisionProfile.meta);
+      await syncTeacherRelationalProfile({
+        institutionId,
+        userId: id,
+        profile: validatedDivisionProfile.meta,
+        designation: designation || targetUser.teacherProfile?.designation || null,
+      });
     }
 
     const updated = await db.user.findFirst({
@@ -377,9 +561,20 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json({
       success: true,
       message: "Staff member details updated.",
-      data: updated,
+      data: updated
+        ? {
+            ...updated,
+            divisionProfile: validatedDivisionProfile?.meta ?? existingDivisionProfile ?? null,
+          }
+        : updated,
     });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.code === "P2002") {
+      return NextResponse.json(
+        { success: false, error: "A staff member with the same employee ID or email already exists." },
+        { status: 409 }
+      );
+    }
     return apiErrorResponse(error, "Failed to process staff request.");
   }
 }

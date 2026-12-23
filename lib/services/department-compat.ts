@@ -17,7 +17,7 @@ export class AdmissionDepartmentMigrationPendingError extends Error {
   }
 }
 
-export const LEGACY_ADMISSION_APPLICATION_SELECT = {
+export const LEGACY_ADMISSION_APPLICATION_SCALAR_SELECT = {
   id: true,
   institutionId: true,
   academicYearId: true,
@@ -49,6 +49,10 @@ export const LEGACY_ADMISSION_APPLICATION_SELECT = {
   preferredSectionId: true,
   createdAt: true,
   updatedAt: true,
+} as const satisfies Prisma.AdmissionApplicationSelect;
+
+export const LEGACY_ADMISSION_APPLICATION_SELECT = {
+  ...LEGACY_ADMISSION_APPLICATION_SCALAR_SELECT,
   course: true,
   academicYear: true,
 } as const satisfies Prisma.AdmissionApplicationSelect;

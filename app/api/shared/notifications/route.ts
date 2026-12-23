@@ -37,6 +37,9 @@ function resolveDepartmentalNotificationAction(
       }
       return { actionUrl: "/admin/fees", actionLabel: "Open Finance Portal" };
     case "ADMISSIONS_OFFICER":
+      if (normCategory === "ADMISSION_FOLLOWUP" || normTitle.includes("follow-up") || normTitle.includes("followup")) {
+        return { actionUrl: "/admin/admissions?tab=followups", actionLabel: "Open Follow-ups Queue" };
+      }
       return { actionUrl: "/admin/admissions", actionLabel: "View Admissions" };
     case "TRANSPORT_OFFICER":
       return { actionUrl: "/admin/transport", actionLabel: "View Transport" };
@@ -233,6 +236,13 @@ function resolveNotificationAction(
     }
     if (normCategory === "EVENT" || normTitle.includes("event") || normTitle.includes("booking")) {
       return { actionUrl: "/admin/events", actionLabel: "View Events & Resources" };
+    }
+    if (
+      normCategory === "ADMISSION_FOLLOWUP" ||
+      normTitle.includes("follow-up") ||
+      normTitle.includes("followup")
+    ) {
+      return { actionUrl: "/admin/admissions?tab=followups", actionLabel: "Open Follow-ups Queue" };
     }
     if (normTitle.includes("admission") || normTitle.includes("application") || normTitle.includes("enquiry")) {
       return { actionUrl: "/admin/admissions", actionLabel: "View Admissions" };

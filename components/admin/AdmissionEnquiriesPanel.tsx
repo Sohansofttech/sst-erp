@@ -33,23 +33,51 @@ export interface SeatAvailabilityItem {
   classId: string;
   className: string;
   classCode: string;
+  divisionId?: string | null;
   capacity: number;
   enrolledCount: number;
   availableSeats: number;
   isFull: boolean;
 }
 
+export interface EnquiryClassOption {
+  id: string;
+  name: string;
+  code?: string;
+  courseId?: string | null;
+  divisionId?: string | null;
+  gradeLevel?: string | null;
+  stream?: string | null;
+}
+
 export function AdmissionEnquiriesPanel({
   courses,
+  classes = [],
   academicYears,
   seatAvailability = [],
+  activeDivisionId,
+  activeDivisionType,
+  divisionName,
+  institutionKind,
   onConverted,
 }: {
-  courses: Array<{ id: string; name: string }>;
+  courses: Array<{ id: string; name: string; code?: string; degreeType?: string | null; divisionId?: string | null }>;
+  classes?: EnquiryClassOption[];
   academicYears: Array<{ id: string; name: string; isActive?: boolean; isCurrent?: boolean }>;
   seatAvailability?: SeatAvailabilityItem[];
+  activeDivisionId?: string;
+  activeDivisionType?: "MONTESSORI" | "SCHOOL" | "HIGHER_SECONDARY" | "COLLEGE" | null;
+  divisionName?: string;
+  institutionKind?: string | null;
   onConverted?: () => void;
 }) {
+  const effectiveDivisionType =
+    activeDivisionType || (institutionKind === "SCHOOL" ? "SCHOOL" : "COLLEGE");
+  const isCollegeDivision = effectiveDivisionType === "COLLEGE";
+  const isHigherSecondaryDivision = effectiveDivisionType === "HIGHER_SECONDARY";
+  const isMontessoriDivision = effectiveDivisionType === "MONTESSORI";
+  const isNonCollegeDivision = !isCollegeDivision;
+
   const [enquiries, setEnquiries] = useState<EnquiryRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
@@ -63,12 +91,20 @@ export function AdmissionEnquiriesPanel({
   const [parentName, setParentName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
+  const [selectedClassId, setSelectedClassId] = useState("");
   const [classAppliedFor, setClassAppliedFor] = useState("");
   const [courseId, setCourseId] = useState("");
   const [source, setSource] = useState("WALK_IN");
   const [followUpDate, setFollowUpDate] = useState("");
   const [assignedStaffName, setAssignedStaffName] = useState("");
   const [notes, setNotes] = useState("");
+
+  useEffect(() => {
+    setSelectedClassId("");
+    setClassAppliedFor("");
+    setCourseId("");
+    setError(null);
+  }, [activeDivisionId, effectiveDivisionType]);
 
   const loadEnquiries = useCallback(async () => {
     try {
@@ -77,8 +113,12 @@ export function AdmissionEnquiriesPanel({
       const params = new URLSearchParams();
       if (statusFilter !== "ALL") params.set("status", statusFilter);
       if (search.trim()) params.set("search", search.trim());
+      if (activeDivisionId && activeDivisionId !== "__ALL__") {
+        params.set("divisionId", activeDivisionId);
+      }
       const res = await fetch(`/api/admin/admissions/enquiries?${params.toString()}`, {
         cache: "no-store",
+        credentials: "include",
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
@@ -90,7 +130,7 @@ export function AdmissionEnquiriesPanel({
     } finally {
       setLoading(false);
     }
-  }, [search, statusFilter]);
+  }, [search, statusFilter, activeDivisionId]);
 
   useEffect(() => {
     void loadEnquiries();
@@ -103,16 +143,25 @@ export function AdmissionEnquiriesPanel({
     setNotice(null);
     try {
       const activeAy = academicYears.find((y) => y.isActive || y.isCurrent) || academicYears[0];
+      const matchedClass = classes.find((c) => c.id === selectedClassId);
+      const resolvedClassAppliedFor =
+        matchedClass?.name ||
+        classAppliedFor.trim() ||
+        courses.find((c) => c.id === courseId)?.name ||
+        "";
       const res = await fetch("/api/admin/admissions/enquiries", {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           studentName,
           parentName,
           phone,
           email: email || undefined,
-          classAppliedFor: classAppliedFor || courses.find((c) => c.id === courseId)?.name || "Grade 1",
-          courseId: courseId || undefined,
+          classId: selectedClassId || undefined,
+          classAppliedFor: resolvedClassAppliedFor,
+          courseId: courseId || matchedClass?.courseId || undefined,
+          divisionId: activeDivisionId && activeDivisionId !== "__ALL__" ? activeDivisionId : undefined,
           academicYearId: activeAy?.id,
           source,
           followUpDate: followUpDate || undefined,
@@ -130,7 +179,9 @@ export function AdmissionEnquiriesPanel({
       setParentName("");
       setPhone("");
       setEmail("");
+      setSelectedClassId("");
       setClassAppliedFor("");
+      setCourseId("");
       setNotes("");
       await loadEnquiries();
     } catch (err: unknown) {
@@ -147,11 +198,13 @@ export function AdmissionEnquiriesPanel({
       const activeAy = academicYears.find((y) => y.isActive || y.isCurrent) || academicYears[0];
       const res = await fetch("/api/admin/admissions/enquiries", {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "CONVERT_TO_APPLICATION",
           enquiryId: enquiry.id,
           courseId: enquiry.courseId || courses[0]?.id,
+          divisionId: activeDivisionId && activeDivisionId !== "__ALL__" ? activeDivisionId : undefined,
           academicYearId: activeAy?.id,
         }),
       });
@@ -329,10 +382,23 @@ export function AdmissionEnquiriesPanel({
       <Modal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        title="Capture Admission Enquiry"
+        title={
+          isMontessoriDivision
+            ? "Capture Montessori Admission Enquiry"
+            : isHigherSecondaryDivision
+              ? "Capture Higher Secondary Admission Enquiry"
+              : isNonCollegeDivision
+                ? "Capture School Admission Enquiry"
+                : "Capture Admission Enquiry"
+        }
         maxWidth="lg"
       >
         <form onSubmit={handleCreateEnquiry} className="space-y-4">
+          {divisionName && (
+            <div className="text-[11px] font-semibold text-[#123B5A] bg-[#F8FAFC] border border-[#E2E8F0] rounded-md px-3 py-1.5">
+              Active Division: {divisionName} ({effectiveDivisionType.replace(/_/g, " ")})
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Input
               label="Student Name *"
@@ -358,30 +424,125 @@ export function AdmissionEnquiriesPanel({
               value={email}
               onChange={(e) => setEmail(e.target.value)}
             />
-            <Input
-              label="Class / Grade Applied For *"
-              placeholder="e.g. Grade 5 / Class 10"
-              value={classAppliedFor}
-              onChange={(e) => setClassAppliedFor(e.target.value)}
-              required
-            />
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Program / Grade Track
-              </label>
-              <select
-                value={courseId}
-                onChange={(e) => setCourseId(e.target.value)}
-                className="w-full h-10 px-3 text-xs bg-white border border-slate-300 rounded-md"
-              >
-                <option value="">-- Optional --</option>
-                {courses.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {isNonCollegeDivision ? (
+              <>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    {isMontessoriDivision
+                      ? "Montessori Level / Group *"
+                      : isHigherSecondaryDivision
+                        ? "Class / Grade Applied For *"
+                        : "Class / Grade Applied For *"}
+                  </label>
+                  {classes.length > 0 ? (
+                    <select
+                      aria-label={
+                        isMontessoriDivision
+                          ? "Montessori Level / Group"
+                          : "Class / Grade Applied For"
+                      }
+                      value={selectedClassId}
+                      onChange={(e) => {
+                        const clsId = e.target.value;
+                        setSelectedClassId(clsId);
+                        const chosen = classes.find((c) => c.id === clsId);
+                        setClassAppliedFor(chosen ? chosen.name : "");
+                        if (chosen?.courseId && courses.some((cr) => cr.id === chosen.courseId)) {
+                          setCourseId(chosen.courseId);
+                        }
+                      }}
+                      required
+                      className="w-full h-10 px-3 text-xs bg-white border border-slate-300 rounded-md"
+                    >
+                      <option value="">
+                        {isMontessoriDivision
+                          ? "-- Select Montessori Level --"
+                          : isHigherSecondaryDivision
+                            ? "-- Select +1 / +2 Class --"
+                            : "-- Select Class / Grade --"}
+                      </option>
+                      {classes.map((cls) => (
+                        <option key={cls.id} value={cls.id}>
+                          {cls.name}
+                          {cls.stream ? ` (${cls.stream})` : cls.gradeLevel && cls.gradeLevel !== cls.name ? ` (${cls.gradeLevel})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <Input
+                      value={classAppliedFor}
+                      onChange={(e) => setClassAppliedFor(e.target.value)}
+                      placeholder={
+                        isMontessoriDivision
+                          ? "e.g. Montessori Casa 1"
+                          : isHigherSecondaryDivision
+                            ? "e.g. Class 11 Science"
+                            : "e.g. Grade 5"
+                      }
+                      required
+                    />
+                  )}
+                </div>
+                {courses.length > 0 && (
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      {isMontessoriDivision
+                        ? "Montessori Track / Group"
+                        : isHigherSecondaryDivision
+                          ? "Academic Stream / Track"
+                          : "School Curriculum / Track"}
+                    </label>
+                    <select
+                      aria-label={
+                        isMontessoriDivision
+                          ? "Montessori Track / Group"
+                          : isHigherSecondaryDivision
+                            ? "Academic Stream / Track"
+                            : "School Curriculum / Track"
+                      }
+                      value={courseId}
+                      onChange={(e) => setCourseId(e.target.value)}
+                      className="w-full h-10 px-3 text-xs bg-white border border-slate-300 rounded-md"
+                    >
+                      <option value="">-- Optional --</option>
+                      {courses.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                <Input
+                  label="Class / Cohort Applied For *"
+                  placeholder="e.g. Year 1 / Sem 1"
+                  value={classAppliedFor}
+                  onChange={(e) => setClassAppliedFor(e.target.value)}
+                  required
+                />
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Degree Program / Course
+                  </label>
+                  <select
+                    aria-label="Degree Program / Course"
+                    value={courseId}
+                    onChange={(e) => setCourseId(e.target.value)}
+                    className="w-full h-10 px-3 text-xs bg-white border border-slate-300 rounded-md"
+                  >
+                    <option value="">-- Optional --</option>
+                    {courses.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </>
+            )}
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Source</label>
               <select

@@ -29,7 +29,6 @@ import {
   School,
   GraduationCap,
   BookOpen,
-  Award,
   Sparkles,
   ShieldCheck,
   AlertTriangle,
@@ -38,7 +37,7 @@ import {
   Palette,
 } from "lucide-react";
 
-export type DivisionType = "MONTESSORI" | "SCHOOL" | "HIGHER_SECONDARY" | "COLLEGE" | "ACADEMY";
+export type DivisionType = "MONTESSORI" | "SCHOOL" | "HIGHER_SECONDARY" | "COLLEGE";
 export type DivisionStatus = "ACTIVE" | "INACTIVE" | "ARCHIVED";
 
 export interface DivisionRecord {
@@ -81,7 +80,6 @@ const TYPE_CONFIG: Record<DivisionType, { label: string; icon: React.ComponentTy
   SCHOOL: { label: "K-10 School", icon: School, color: "bg-blue-100 text-blue-800 border-blue-200" },
   HIGHER_SECONDARY: { label: "Higher Secondary (+1/+2)", icon: BookOpen, color: "bg-teal-100 text-teal-800 border-teal-200" },
   COLLEGE: { label: "Higher Education / College", icon: GraduationCap, color: "bg-indigo-100 text-indigo-800 border-indigo-200" },
-  ACADEMY: { label: "Vocational Academy", icon: Award, color: "bg-amber-100 text-amber-800 border-amber-200" },
 };
 
 export default function DivisionsManagementPage() {

@@ -26,7 +26,6 @@ import {
   School,
   GraduationCap,
   BookOpen,
-  Award,
   Sparkles,
   Loader2,
   CheckCircle2,
@@ -38,7 +37,7 @@ import { cn } from "@/lib/utils";
 
 export { ALL_DIVISIONS_ID };
 
-export type DivisionType = "MONTESSORI" | "SCHOOL" | "HIGHER_SECONDARY" | "COLLEGE" | "ACADEMY";
+export type DivisionType = "MONTESSORI" | "SCHOOL" | "HIGHER_SECONDARY" | "COLLEGE";
 
 export interface DivisionOption {
   id: string;
@@ -56,7 +55,6 @@ const TYPE_CONFIG: Record<DivisionType, { label: string; icon: React.ComponentTy
   SCHOOL:           { label: "School",             icon: School,       color: "text-blue-600" },
   HIGHER_SECONDARY: { label: "Higher Secondary",   icon: BookOpen,     color: "text-teal-600" },
   COLLEGE:          { label: "College",            icon: GraduationCap, color: "text-indigo-600" },
-  ACADEMY:          { label: "Academy",            icon: Award,        color: "text-amber-600" },
 };
 
 function DivisionIcon({ type, className }: { type: DivisionType; className?: string }) {
