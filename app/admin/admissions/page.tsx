@@ -1635,7 +1635,6 @@ export default function AdmissionsPage() {
           { id: "overview", label: "Overview" },
           ...(showEnquiriesTab ? [{ id: "enquiries", label: "Enquiries & Seats" }] : []),
           { id: "applications", label: `Applications (${stats.total})` },
-          { id: "documents", label: "Document Verification" },
           { id: "followups", label: `Follow-ups (${followUps.filter((f) => f.status === "PENDING").length})` },
           { id: "history", label: "Admission History" },
           { id: "team", label: "Department Team" },
@@ -1881,96 +1880,6 @@ export default function AdmissionsPage() {
             </Button>
           </div>
         </Alert>
-      )}
-
-      {activeTab === "documents" && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-sm font-bold text-[#1E293B]">Document Verification Queue</CardTitle>
-          </CardHeader>
-          <CardContent className="p-0">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Application ID</TableHead>
-                  <TableHead>Applicant</TableHead>
-                  <TableHead>Checklist</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Action</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {admissions.length === 0 ? (
-                  <TableEmpty colSpan={5} message="No applications available for document verification." />
-                ) : (
-                  admissions.map((app) => {
-                    const submittedCount = app.documents.filter((d) => d.isSubmitted).length;
-                    const verifiedCount = app.documents.filter(
-                      (d) => d.isSubmitted && d.verificationStatus === "VERIFIED"
-                    ).length;
-                    const hasVerifiablePending = app.documents.some(
-                      (d) => d.isSubmitted && d.verificationStatus !== "VERIFIED"
-                    );
-                    const isExpanded = expandedDocAppId === app.id;
-                    return (
-                      <React.Fragment key={app.id}>
-                        <TableRow>
-                          <TableCell className="font-mono text-xs font-bold">{app.applicationNumber}</TableCell>
-                          <TableCell className="text-xs font-semibold">{app.applicantFullName}</TableCell>
-                          <TableCell className="text-xs">
-                            <span className="font-semibold text-[#123B5A]">{verifiedCount}/{app.documents.length} Verified</span>
-                            <span className="block text-[11px] text-[#64748B]">
-                              {submittedCount}/{app.documents.length} Submitted
-                            </span>
-                          </TableCell>
-                          <TableCell>{getDocumentStatusBadge(app.documentStatus)}</TableCell>
-                          <TableCell className="text-right space-x-2 whitespace-nowrap">
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => setExpandedDocAppId(isExpanded ? null : app.id)}
-                            >
-                              {isExpanded ? "Hide Docs" : "Verify Docs"}
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={submittedCount === 0 || !hasVerifiablePending || isMarkingAllVerified}
-                              title={
-                                submittedCount === 0
-                                  ? "No submitted documents available to verify"
-                                  : !hasVerifiablePending
-                                    ? "All submitted documents are already verified"
-                                    : "Verify all submitted documents"
-                              }
-                              onClick={() => {
-                                setDocActionError(null);
-                                setMarkAllConfirmApp(app);
-                              }}
-                            >
-                              {submittedCount === 0
-                                ? "No Docs"
-                                : !hasVerifiablePending
-                                  ? "Verified"
-                                  : "Mark All Verified"}
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                        {isExpanded && (
-                          <TableRow>
-                            <TableCell colSpan={5} className="bg-white p-4 border-b border-[#E2E8F0]">
-                              {renderDocumentChecklistPanel(app)}
-                            </TableCell>
-                          </TableRow>
-                        )}
-                      </React.Fragment>
-                    );
-                  })
-                )}
-              </TableBody>
-            </Table>
-          </CardContent>
-        </Card>
       )}
 
       {activeTab === "followups" && (
