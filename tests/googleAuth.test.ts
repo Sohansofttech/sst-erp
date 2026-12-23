@@ -215,7 +215,10 @@ test("Google login proofs are short-lived signed proofs bound to a portal role",
     role: "SUPER_ADMIN",
   });
 
-  const tampered = `${proof.slice(0, -1)}${proof.endsWith("a") ? "b" : "a"}`;
+  const [header, payload, signature] = proof.split(".");
+  assert.ok(header && payload && signature);
+  const tamperedSignature = `${signature[0] === "a" ? "b" : "a"}${signature.slice(1)}`;
+  const tampered = `${header}.${payload}.${tamperedSignature}`;
   assert.equal(await verifyGoogleLoginProof(tampered), null);
 });
 
@@ -223,6 +226,6 @@ test("auth token signing fails closed when JWT_SECRET is missing", async () => {
   delete process.env.JWT_SECRET;
   await assert.rejects(
     signGoogleLoginProof({ email: "person@example.test", role: "STUDENT" }),
-    /JWT_SECRET must be configured/,
+    /JWT_SECRET is missing or empty/,
   );
 });

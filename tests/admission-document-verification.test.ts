@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { NextRequest } from "next/server";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
@@ -13,7 +14,6 @@ const PG_PORT = 55453;
 function extractSqlStatements(): string[] {
   const schemaPath = path.join(REPO_ROOT, "prisma", "schema.prisma");
   const prismaCli = path.join(REPO_ROOT, "node_modules", "prisma", "build", "index.js");
-  const { execFileSync } = require("node:child_process") as typeof import("node:child_process");
   const rawSql = execFileSync(
     process.execPath,
     [prismaCli, "migrate", "diff", "--from-empty", "--to-schema", schemaPath, "--script"],
@@ -82,6 +82,12 @@ test("Admission document verification workflow: UI safeguards, individual verify
     POST: postDocRoute,
     PUT: putDocRoute,
   } = await import("../app/api/admin/admissions/documents/route");
+  const {
+    buildAdmissionDocsSettingKey,
+    getStoredAdmissionDocumentsMap,
+    getStoredApplicationDocuments,
+    syncApplicationChecklistFromSubmission,
+  } = await import("../lib/services/admission-documents.service");
 
   const instA = crypto.randomUUID();
   const instB = crypto.randomUUID();
@@ -447,6 +453,55 @@ test("Admission document verification workflow: UI safeguards, individual verify
     assert.ok(persistedPartial.documents.every((d: any) => d.isSubmitted && d.verificationStatus === "VERIFIED"));
     assert.equal(persistedPartial.documents.find((d: any) => d.id === "10th-grade-marksheet").hasFile, true);
     assert.equal(persistedPartial.documents.find((d: any) => d.id === "transfer-certificate-tc").hasFile, true);
+
+    const legacyColumnCheck = await db.$queryRaw<Array<{ present: boolean }>>`
+      SELECT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'admission_applications'
+          AND column_name = 'documentsJson'
+      ) AS present
+    `;
+    assert.equal(legacyColumnCheck[0]?.present, false, "fresh Prisma schema has no legacy documentsJson column");
+
+    // Confirm the legacy read/write fallback remains compatible when an older
+    // schema has the column. The ALTER and fixture are limited to this PGlite DB.
+    await pg.exec(`ALTER TABLE public.admission_applications ADD COLUMN "documentsJson" TEXT`);
+    const legacyPayload = [
+      {
+        id: "legacy-transcript",
+        documentName: "Legacy Transcript",
+        isSubmitted: true,
+        verificationStatus: "VERIFIED",
+        fileKey: "legacy/legacy-transcript.pdf",
+      },
+    ];
+    await db.$executeRaw`
+      UPDATE public.admission_applications
+      SET "documentsJson" = ${JSON.stringify(legacyPayload)}
+      WHERE id = ${partialApp.id} AND "institutionId" = ${instA}
+    `;
+    await db.platformSetting.deleteMany({
+      where: { key: buildAdmissionDocsSettingKey(instA, partialApp.id) },
+    });
+    const legacyRead = await getStoredApplicationDocuments(instA, partialApp.id);
+    assert.equal(legacyRead[0]?.id, "legacy-transcript", "legacy payload remains readable when the old column exists");
+    const legacyMap = await getStoredAdmissionDocumentsMap(instA);
+    assert.equal(legacyMap.get(partialApp.id)?.[0]?.id, "legacy-transcript", "admission list fallback reads legacy payloads");
+
+    await syncApplicationChecklistFromSubmission(instA, partialApp.id, [
+      { id: "legacy-transcript", documentName: "Legacy Transcript", isSubmitted: true },
+    ]);
+    const legacyWrite = await db.$queryRaw<Array<{ documentsJson: string }>>`
+      SELECT "documentsJson" FROM public.admission_applications
+      WHERE id = ${partialApp.id} AND "institutionId" = ${instA}
+    `;
+    assert.equal(
+      JSON.parse(legacyWrite[0].documentsJson)[0]?.id,
+      "legacy-transcript",
+      "legacy compatibility write preserves document metadata"
+    );
 
     // 9. Cross-institution isolation & RBAC enforcement
     const crossTenantGet = await getDocRoute(

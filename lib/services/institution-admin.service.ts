@@ -713,7 +713,13 @@ export async function getAdmissions(institutionId: string, status?: string) {
         const [rawRows, storedDocsMap, storedProfilesMap] = await Promise.all([
           db
             .$queryRaw<any[]>`
-              SELECT id, "documentsJson", "documentStatus", remarks, "guardianOccupation" FROM admission_applications WHERE "institutionId" = ${institutionId}
+              SELECT
+                a.id,
+                a."documentStatus",
+                to_jsonb(a)->>'remarks' AS remarks,
+                to_jsonb(a)->>'guardianOccupation' AS "guardianOccupation"
+              FROM public.admission_applications AS a
+              WHERE a."institutionId" = ${institutionId}
             `
             .catch(() => []),
           getStoredAdmissionDocumentsMap(institutionId).catch(() => new Map()),
@@ -763,12 +769,6 @@ export async function getAdmissions(institutionId: string, status?: string) {
           const profile = storedProfilesMap.get(app.id);
           const storedDocs = storedDocsMap.get(app.id);
           let resolvedStoredDocs = storedDocs || null;
-          if (!resolvedStoredDocs && extra?.documentsJson) {
-            try {
-              const legacyParsed = typeof extra.documentsJson === "string" ? JSON.parse(extra.documentsJson) : extra.documentsJson;
-              resolvedStoredDocs = normalizeStoredDocumentList(legacyParsed);
-            } catch {}
-          }
           if (!resolvedStoredDocs) {
             resolvedStoredDocs = normalizeStoredDocumentList(null);
           }
@@ -798,7 +798,7 @@ export async function getAdmissions(institutionId: string, status?: string) {
             passingYear: profile?.passingYear ?? null,
             qualificationDetails: profile?.qualificationDetails ?? null,
             documents: clientDocs,
-            documentsJson: extra?.documentsJson || null,
+            documentsJson: JSON.stringify(clientDocs),
             documentStatus: computedStatus,
             remarks: extra?.remarks || (app as any).remarks || null,
             guardianOccupation: extra?.guardianOccupation || null,
@@ -13060,11 +13060,20 @@ export async function getApprovalRequests(institutionId: string, status?: string
           orderBy: { createdAt: "desc" },
         });
 
+    const storedDocsMap =
+      admissions.length > 0
+        ? await getStoredAdmissionDocumentsMap(institutionId)
+        : new Map<string, any[]>();
     let extraMap = new Map<string, any>();
     if (admissions.length > 0) {
       try {
         const extraRows: any[] = await db.$queryRaw`
-          SELECT id, "documentsJson", remarks, "guardianOccupation" FROM admission_applications WHERE "institutionId" = ${institutionId}
+          SELECT
+            a.id,
+            to_jsonb(a)->>'remarks' AS remarks,
+            to_jsonb(a)->>'guardianOccupation' AS "guardianOccupation"
+          FROM public.admission_applications AS a
+          WHERE a."institutionId" = ${institutionId}
         `;
         for (const row of extraRows) {
           extraMap.set(row.id, row);
@@ -13074,12 +13083,8 @@ export async function getApprovalRequests(institutionId: string, status?: string
 
     const admissionApprovalItems = admissions.map((app) => {
       const extra = extraMap.get(app.id);
-      let parsedDocs = null;
-      if (extra?.documentsJson) {
-        try {
-          parsedDocs = typeof extra.documentsJson === "string" ? JSON.parse(extra.documentsJson) : extra.documentsJson;
-        } catch {}
-      }
+      const storedDocs = storedDocsMap.get(app.id);
+      const parsedDocs = storedDocs ? toClientAdmissionDocumentList(storedDocs, app.id) : null;
 
       return {
         id: app.id,
@@ -13159,12 +13164,15 @@ export async function processApprovalRequest(
   if (admissionApp) {
     try {
       const extraRows: any[] = await db.$queryRaw`
-        SELECT "documentsJson", remarks, "guardianOccupation" FROM admission_applications WHERE id = ${admissionApp.id}
+        SELECT
+          to_jsonb(a)->>'remarks' AS remarks,
+          to_jsonb(a)->>'guardianOccupation' AS "guardianOccupation"
+        FROM public.admission_applications AS a
+        WHERE a.id = ${admissionApp.id} AND a."institutionId" = ${institutionId}
       `;
       if (extraRows && extraRows.length > 0) {
         (admissionApp as any).guardianOccupation = extraRows[0].guardianOccupation;
         (admissionApp as any).remarks = extraRows[0].remarks;
-        (admissionApp as any).documentsJson = extraRows[0].documentsJson;
       }
     } catch {}
 

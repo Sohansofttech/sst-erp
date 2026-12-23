@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
@@ -13,12 +14,14 @@ test("Support Management KPIs use a responsive five-card grid and keep table scr
   assert.match(css, /@media\(max-width:1200px\) \{ \.sa-support-kpi-grid \{ grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/);
   assert.match(css, /@media\(max-width:760px\) \{ \.sa-support-kpi-grid \{ grid-template-columns:repeat\(2,minmax\(0,1fr\)/);
   assert.match(css, /@media\(max-width:420px\) \{ \.sa-support-kpi-grid \{ grid-template-columns:minmax\(0,1fr\)/);
-  assert.match(css, /\.sa-table-wrap \{ width:100%; overflow-x:auto; \}/);
+  assert.match(css, /\.sa-table-wrap \{[^}]*\bwidth:100%;[^}]*\boverflow-x:auto;/);
 });
 
 test("support dashboard filters categories before pagination and keeps global counts", async () => {
   const previousClients = globalThis.rolePrismaClients;
+  const previousFingerprints = globalThis.roleDbConfigFingerprints;
   const previousUrl = process.env.SUPER_ADMIN_DATABASE_URL;
+  const mockUrl = "postgresql://localhost/test";
   const tickets = Array.from({ length: 550 }, (_, index) => ({
     id: `ticket-${index}`,
     ticketNumber: `TKT-${index}`,
@@ -84,7 +87,12 @@ test("support dashboard filters categories before pagination and keeps global co
     },
   };
   Object.defineProperty(globalThis, "rolePrismaClients", { configurable: true, writable: true, value: { SUPER_ADMIN: client } });
-  process.env.SUPER_ADMIN_DATABASE_URL = "postgresql://localhost/test";
+  Object.defineProperty(globalThis, "roleDbConfigFingerprints", {
+    configurable: true,
+    writable: true,
+    value: { SUPER_ADMIN: createHash("sha256").update(mockUrl).digest("hex") },
+  });
+  process.env.SUPER_ADMIN_DATABASE_URL = mockUrl;
   try {
     const result = await getSupportDashboard({ search: "", category: "Timetable", page: 2 });
     assert.equal(result.total, 274);
@@ -132,6 +140,7 @@ test("support dashboard filters categories before pagination and keeps global co
     await assert.rejects(getSupportDashboard({ search: "", page: 1 }), /database unavailable/);
   } finally {
     globalThis.rolePrismaClients = previousClients;
+    globalThis.roleDbConfigFingerprints = previousFingerprints;
     if (previousUrl === undefined) delete process.env.SUPER_ADMIN_DATABASE_URL;
     else process.env.SUPER_ADMIN_DATABASE_URL = previousUrl;
   }

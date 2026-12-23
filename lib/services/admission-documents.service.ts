@@ -54,6 +54,21 @@ export function buildAdmissionDocsSettingKey(institutionId: string, applicationI
   return `admission_documents:${institutionId}:${applicationId}`;
 }
 
+async function getLegacyAdmissionApplicationColumns(client: any = db): Promise<Set<string>> {
+  try {
+    const rows: Array<{ columnName: string }> = await client.$queryRaw`
+      SELECT column_name AS "columnName"
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = 'admission_applications'
+        AND column_name IN ('documentsJson', 'reviewedByUserId', 'reviewedAt', 'remarks')
+    `;
+    return new Set(rows.map((row) => row.columnName));
+  } catch {
+    return new Set();
+  }
+}
+
 export function slugifyAdmissionDocumentId(nameOrId: string, fallbackIndex = 0): string {
   const cleaned = String(nameOrId || "")
     .trim()
@@ -305,6 +320,35 @@ export async function getStoredAdmissionDocumentsMap(
       // Ignore corrupt payload safely
     }
   }
+
+  // Older schemas stored document metadata on admission_applications. Keep
+  // that fallback only when the column is actually present; current schemas
+  // use PlatformSetting and should not issue invalid-column SQL.
+  const legacyColumns = await getLegacyAdmissionApplicationColumns();
+  if (legacyColumns.has("documentsJson")) {
+    try {
+      const legacyRows = await db.$queryRaw<Array<{ id: string; documentsJson: unknown }>>`
+        SELECT id, "documentsJson"
+        FROM public.admission_applications
+        WHERE "institutionId" = ${institutionId}
+      `;
+      for (const row of legacyRows) {
+        if (!row.id || row.documentsJson == null || map.has(row.id)) continue;
+        try {
+          const parsed =
+            typeof row.documentsJson === "string"
+              ? JSON.parse(row.documentsJson)
+              : row.documentsJson;
+          map.set(row.id, normalizeStoredDocumentList(parsed));
+        } catch {
+          // Ignore corrupt legacy payloads without affecting canonical settings.
+        }
+      }
+    } catch {
+      // Legacy reads are best-effort; PlatformSetting remains canonical.
+    }
+  }
+
   return map;
 }
 
@@ -329,20 +373,24 @@ export async function getStoredApplicationDocuments(
     }
   }
 
-  // Fallback to legacy optional documentsJson column if available
-  try {
-    const rawRows = await txClient.$queryRaw<any[]>`
-      SELECT "documentsJson" FROM admission_applications
-      WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
-      LIMIT 1
-    `;
-    const rawJson = rawRows?.[0]?.documentsJson;
-    if (rawJson) {
-      const parsed = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
-      return normalizeStoredDocumentList(parsed);
+  // Fallback to legacy optional documentsJson only when the physical column
+  // exists. This preserves old payloads without querying a missing column.
+  const legacyColumns = await getLegacyAdmissionApplicationColumns(txClient);
+  if (legacyColumns.has("documentsJson")) {
+    try {
+      const rawRows = await txClient.$queryRaw<any[]>`
+        SELECT "documentsJson" FROM public.admission_applications
+        WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+        LIMIT 1
+      `;
+      const rawJson = rawRows?.[0]?.documentsJson;
+      if (rawJson) {
+        const parsed = typeof rawJson === "string" ? JSON.parse(rawJson) : rawJson;
+        return normalizeStoredDocumentList(parsed);
+      }
+    } catch {
+      // Ignore malformed or inaccessible legacy payloads.
     }
-  } catch {
-    // Ignore when documentsJson column is absent (PGlite / pre-migration)
   }
 
   return normalizeStoredDocumentList(null);
@@ -377,27 +425,44 @@ async function bestEffortSyncLegacyDocumentsColumns(
   institutionId: string,
   applicationId: string,
   docs: StoredAdmissionDocument[],
-  documentStatus: AdmissionApplicationDocumentStatus,
   actorUserId?: string,
   remarks?: string
 ) {
   const clientSafeJson = JSON.stringify(toClientAdmissionDocumentList(docs, applicationId));
   try {
-    if (remarks !== undefined) {
+    const columns = await getLegacyAdmissionApplicationColumns();
+
+    if (columns.has("documentsJson")) {
       await db.$executeRaw`
-        UPDATE admission_applications
-        SET "documentsJson" = ${clientSafeJson}, "documentStatus" = ${documentStatus}, "reviewedByUserId" = ${actorUserId || null}, "reviewedAt" = NOW(), remarks = ${remarks}
+        UPDATE public.admission_applications
+        SET "documentsJson" = ${clientSafeJson}
         WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
       `;
-    } else {
+    }
+    if (columns.has("reviewedByUserId")) {
       await db.$executeRaw`
-        UPDATE admission_applications
-        SET "documentsJson" = ${clientSafeJson}, "documentStatus" = ${documentStatus}, "reviewedByUserId" = ${actorUserId || null}, "reviewedAt" = NOW()
+        UPDATE public.admission_applications
+        SET "reviewedByUserId" = ${actorUserId || null}
+        WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+      `;
+    }
+    if (columns.has("reviewedAt")) {
+      await db.$executeRaw`
+        UPDATE public.admission_applications
+        SET "reviewedAt" = NOW()
+        WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
+      `;
+    }
+    if (remarks !== undefined && columns.has("remarks")) {
+      await db.$executeRaw`
+        UPDATE public.admission_applications
+        SET remarks = ${remarks}
         WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
       `;
     }
   } catch {
-    // Optional legacy columns may not exist in all schemas; PlatformSetting + Prisma documentStatus are canonical.
+    // Legacy metadata is best-effort. PlatformSetting and Prisma documentStatus
+    // are canonical and have already been saved transactionally.
   }
 }
 
@@ -471,7 +536,7 @@ export async function syncApplicationChecklistFromSubmission(
   await db.$transaction(async (tx) => {
     await persistDocumentsTransactional(tx, institutionId, applicationId, merged, documentStatus);
   });
-  await bestEffortSyncLegacyDocumentsColumns(institutionId, applicationId, merged, documentStatus);
+  await bestEffortSyncLegacyDocumentsColumns(institutionId, applicationId, merged);
 
   return {
     documentStatus,
@@ -611,7 +676,6 @@ export async function uploadAdmissionDocumentFile(params: {
     params.institutionId,
     app.id,
     result.nextDocs,
-    result.documentStatus,
     params.actorUserId
   );
 
@@ -758,7 +822,6 @@ export async function verifySingleAdmissionDocument(params: {
     params.institutionId,
     app.id,
     result.nextDocs,
-    result.documentStatus,
     params.actorUserId
   );
 
@@ -884,7 +947,6 @@ export async function markAllAdmissionDocumentsVerified(params: {
       params.institutionId,
       app.id,
       txResult.nextDocs,
-      txResult.documentStatus,
       params.actorUserId,
       params.remarks
     );
@@ -1052,7 +1114,6 @@ export async function verifyAdmissionDocumentsBatch(params: {
       params.institutionId,
       params.applicationId,
       txResult.nextDocs,
-      txResult.documentStatus,
       actorUserId,
       params.remarks
     );
