@@ -75,6 +75,7 @@ test("admission docs: individual verification and rejection with reason persist"
   assert.equal(after.find((d) => d.id === pending.id)?.verificationStatus, "VERIFIED", "verification persisted");
 
   const submitted = docs.find((d) => d.isSubmitted);
+  assert.ok(submitted, "has a submitted document");
   await verifySingleAdmissionDocument({
     institutionId: instId,
     applicationId: appId,

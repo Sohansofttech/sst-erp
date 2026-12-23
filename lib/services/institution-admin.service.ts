@@ -2164,7 +2164,7 @@ export async function getStudents(
                ay.name as "academicYearName"
         FROM students s
         LEFT JOIN courses c ON s."currentCourseId"::text = c.id::text
-        LEFT JOIN departments d ON s."currentDepartmentId"::text = d.id::text
+        LEFT JOIN "Department" d ON s."currentDepartmentId"::text = d.id::text
         LEFT JOIN academic_years ay ON s."currentAcademicYearId"::text = ay.id::text
         WHERE s."institutionId" = ${institutionId}
         ORDER BY s."createdAt" DESC, s.id DESC
