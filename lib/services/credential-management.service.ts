@@ -479,7 +479,22 @@ export async function issueTeacherCredentials(
     };
   }
 
-  // 1. Locate teacher record if teacherId or userId provided
+  // Validate faculty email format before provisioning a portal account.
+  if (!email || !email.trim()) {
+    return {
+      success: false,
+      code: "VALIDATION_ERROR",
+      message: "Faculty email is required to create a portal account.",
+    };
+  }
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    return {
+      success: false,
+      code: "VALIDATION_ERROR",
+      message: "A valid faculty email address is required to create a portal account.",
+    };
+  }
   let existingTeacher: any = null;
   const teacherOrFilters: any[] = [];
   if (teacherId && isValidUuid(teacherId)) {
