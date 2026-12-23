@@ -70,11 +70,11 @@ export async function GET(req: NextRequest) {
     const q = (searchParams.get("q") || "").trim().toLowerCase();
 
     // Determine target roles
-    let roleFilterClause: any = { role: { in: ["STUDENT", "TEACHER", "STAFF", "PARENT", "GUARDIAN"] } };
+    let roleFilterClause: any = { role: { in: ["STUDENT", "TEACHER", "HOD", "STAFF", "PARENT", "GUARDIAN"] } };
     if (roleParam === "STUDENT") {
       roleFilterClause = { role: "STUDENT" };
     } else if (roleParam === "TEACHER") {
-      roleFilterClause = { role: "TEACHER" };
+      roleFilterClause = { role: { in: ["TEACHER", "HOD"] } };
     } else if (roleParam === "PARENT" || roleParam === "GUARDIAN") {
       roleFilterClause = { role: { in: ["PARENT", "GUARDIAN"] } };
     } else if (roleParam === "STAFF") {
@@ -258,7 +258,7 @@ export async function GET(req: NextRequest) {
       let identifier: string = u.role || "Member";
       if (u.role === "STUDENT") {
         identifier = u.studentProfile?.rollNumber || u.studentProfile?.admissionNumber || "Student";
-      } else if (u.role === "TEACHER") {
+      } else if (u.role === "TEACHER" || u.role === "HOD") {
         identifier = u.teacherProfile?.employeeId || "Faculty";
       } else if (u.role === "PARENT" || u.role === "GUARDIAN") {
         const studentNames = (u.guardianAccount?.guardianLinks || [])
@@ -308,6 +308,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const uniqueRecipientIds = Array.from(
+      new Set(
+        recipientIds
+          .map((id: unknown) => (typeof id === "string" ? id.trim() : ""))
+          .filter(Boolean)
+      )
+    );
+    if (uniqueRecipientIds.length === 0) {
+      return NextResponse.json(
+        { success: false, error: "Action and non-empty recipientIds array are required." },
+        { status: 400 }
+      );
+    }
+
     // Parse and validate CC recipients (allows outside / external recipients)
     let validatedCc: string[] = [];
     if (cc) {
@@ -341,9 +355,10 @@ export async function POST(req: NextRequest) {
     }
 
     // 2. Strict Tenant Scoping: Resolve all recipient IDs (supports User.id, Student.id, Teacher.id, GuardianAccount.id)
+    const foundSourceIds = new Set<string>();
     let targetUsers = await db.user.findMany({
       where: {
-        id: { in: recipientIds },
+        id: { in: uniqueRecipientIds },
         institutionId,
       },
       select: {
@@ -355,16 +370,18 @@ export async function POST(req: NextRequest) {
         passwordHash: true,
       },
     });
+    targetUsers.forEach((u) => foundSourceIds.add(u.id));
 
     // If some IDs were not matched directly in User table, check if they are Student, Teacher, or Guardian IDs
-    if (targetUsers.length < recipientIds.length) {
+    if (foundSourceIds.size < uniqueRecipientIds.length) {
       const foundUserIds = new Set(targetUsers.map((u) => u.id));
-      const unresolvedIds = recipientIds.filter((id) => !foundUserIds.has(id));
+      const unresolvedIds = uniqueRecipientIds.filter((id) => !foundSourceIds.has(id));
 
       // Check Students
       const studentUsers = await db.student.findMany({
         where: { id: { in: unresolvedIds }, institutionId, userId: { not: null } },
         select: {
+          id: true,
           user: {
             select: {
               id: true,
@@ -378,17 +395,21 @@ export async function POST(req: NextRequest) {
         },
       });
       studentUsers.forEach((s) => {
-        if (s.user && !foundUserIds.has(s.user.id)) {
-          targetUsers.push(s.user);
-          foundUserIds.add(s.user.id);
+        if (s.user) {
+          foundSourceIds.add(s.id);
+          if (!foundUserIds.has(s.user.id)) {
+            targetUsers.push(s.user);
+            foundUserIds.add(s.user.id);
+          }
         }
       });
 
       // Check Teachers
       const teachers = await db.teacher.findMany({
         where: { id: { in: unresolvedIds }, institutionId },
-        select: { userId: true },
+        select: { id: true, userId: true },
       });
+      teachers.forEach((t) => foundSourceIds.add(t.id));
       const teacherUserIds = teachers.map((t) => t.userId).filter((id) => !foundUserIds.has(id));
       if (teacherUserIds.length > 0) {
         const users = await db.user.findMany({
@@ -411,8 +432,9 @@ export async function POST(req: NextRequest) {
       // Check Guardian Accounts
       const guardians = await db.guardianAccount.findMany({
         where: { id: { in: unresolvedIds }, institutionId },
-        select: { userId: true },
+        select: { id: true, userId: true },
       });
+      guardians.forEach((g) => foundSourceIds.add(g.id));
       const guardianUserIds = guardians.map((g) => g.userId).filter((id) => !foundUserIds.has(id));
       if (guardianUserIds.length > 0) {
         const users = await db.user.findMany({
@@ -433,11 +455,11 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    if (targetUsers.length === 0) {
+    if (targetUsers.length === 0 || foundSourceIds.size < uniqueRecipientIds.length) {
       return NextResponse.json(
         {
           success: false,
-          error: "Selected recipients do not belong to your institution or are deactivated.",
+          error: "One or more selected recipients do not belong to your institution or are deactivated.",
         },
         { status: 403 }
       );
