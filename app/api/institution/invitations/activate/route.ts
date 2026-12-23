@@ -40,7 +40,7 @@ export async function POST(request: NextRequest) {
   const tokenHash = hashInvitationToken(token);
   const invitation = await prisma.institutionAdminInvitation.findUnique({
     where: { tokenHash },
-    include: { institution: { select: { id: true, name: true, status: true, archivedAt: true } } },
+    include: { institution: { select: { id: true, name: true, code: true, slug: true, status: true, archivedAt: true } } },
   });
   if (!invitation) return NextResponse.json({ success: false, error: "Invalid or already used activation link." }, { status: 400 });
   if (invitation.status === "ACCEPTED") return NextResponse.json({ success: false, error: "This activation link has already been used." }, { status: 400 });
@@ -117,6 +117,6 @@ export async function POST(request: NextRequest) {
   return NextResponse.json({
     success: true,
     message: "Account activated successfully.",
-    redirectUrl: "/admin/login",
+    redirectUrl: `/login?${new URLSearchParams({ role: "admin", institutionCode: invitation.institution.code || invitation.institution.slug }).toString()}`,
   });
 }

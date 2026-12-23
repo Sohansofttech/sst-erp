@@ -670,23 +670,11 @@ export async function saveInstitutionBranding(
       });
     }
 
-    if (existingInst) {
+    if (existingInst && input.logoUrl !== undefined) {
       await tx.institution.update({
         where: { id: institutionId },
-        data: {
-          ...(input.displayName !== undefined ? { name: nextDisplayName } : {}),
-          ...(input.logoUrl !== undefined ? { logoUrl: nextLogoUrl } : {}),
-        },
+        data: { logoUrl: nextLogoUrl },
       });
-    }
-
-    if (input.displayName !== undefined) {
-      if (existingPlatformInst) {
-        await tx.platformInstitution.update({
-          where: { id: institutionId },
-          data: { name: nextDisplayName },
-        });
-      }
     }
 
     if (input.themeConfig || input.primaryColor || input.secondaryColor) {

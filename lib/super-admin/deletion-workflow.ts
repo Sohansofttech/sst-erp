@@ -2,7 +2,7 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 import type { RolePrismaClient } from "@/lib/db/role-pools";
 import { assertInstitutionIsNotProtected } from "@/lib/super-admin/protected-institutions";
-import { inspectInstitutionForeignKeys, inspectRecordForeignKeys } from "@/lib/super-admin/deletion-foreign-keys";
+import { inspectFilteredRecordForeignKeys, inspectInstitutionForeignKeys, inspectRecordForeignKeys } from "@/lib/super-admin/deletion-foreign-keys";
 
 type DeletionTransaction = Prisma.TransactionClient & RolePrismaClient;
 
@@ -52,6 +52,15 @@ async function assertNoRecordReferences(transaction: DeletionTransaction, table:
   }
 }
 
+async function assertNoFilteredRecordReferences(transaction: DeletionTransaction, table: string, filterColumn: string, values: string[]) {
+  const references = await inspectFilteredRecordForeignKeys(transaction, table, filterColumn, values);
+  if (references.length) {
+    const actions: Record<string, string> = { a: "NO ACTION", r: "RESTRICT", c: "CASCADE", n: "SET NULL", d: "SET DEFAULT" };
+    const summary = references.map(({ table: childTable, constraint, rows, deleteAction }) => `${childTable} (${constraint}): ${rows} row(s) reference selected ${table} rows; ON DELETE ${actions[deleteAction] ?? `UNKNOWN (${deleteAction})`}`).join("; ");
+    throw new Error(`Cannot safely remove institution-owned ${table} records while downstream references remain: ${summary}. No records were deleted.`);
+  }
+}
+
 async function cleanVerifiedInstitutionRecords(transaction: DeletionTransaction, institutionId: string, institutionSnapshot: { id: string; name: string; code: string | null; status: string }) {
   const cleaned: CleanedRecordSet[] = [];
   const preserved: CleanedRecordSet[] = [];
@@ -67,6 +76,7 @@ async function cleanVerifiedInstitutionRecords(transaction: DeletionTransaction,
   const memberships = await transaction.institutionMembership.findMany({ where: { institutionId }, select: { id: true, userId: true } });
   if (memberships.length) {
     const membershipRoles = await transaction.membershipRole.findMany({ where: { institutionId }, select: { membershipId: true, roleId: true } });
+    await assertNoFilteredRecordReferences(transaction, "MembershipRole", "institutionId", [institutionId]);
     await transaction.membershipRole.deleteMany({ where: { institutionId } });
     if (membershipRoles.length) cleaned.push({ table: 'public."MembershipRole" (institution membership-role links)', ids: membershipRoles.map(({ membershipId, roleId }) => `${membershipId}:${roleId}`) });
     await assertNoRecordReferences(transaction, "InstitutionMembership", memberships.map(({ id }) => id));
@@ -177,14 +187,17 @@ async function cleanVerifiedInstitutionRecords(transaction: DeletionTransaction,
       transaction.rolePermission.findMany({ where: { roleId: { in: roleIds } }, select: { roleId: true, permissionId: true } }),
     ]);
     if (divisionMemberships.length) {
+      await assertNoFilteredRecordReferences(transaction, "division_memberships", "institutionId", [institutionId]);
       await transaction.divisionMembership.deleteMany({ where: { institutionId, roleId: { in: roleIds } } });
       cleaned.push({ table: "public.division_memberships", ids: divisionMemberships.map(({ id }) => id) });
     }
     if (userAssignments.length) {
+      await assertNoFilteredRecordReferences(transaction, "user_role_assignments", "institutionId", [institutionId]);
       await transaction.userRoleAssignment.deleteMany({ where: { institutionId, roleId: { in: roleIds } } });
       cleaned.push({ table: "public.user_role_assignments", ids: userAssignments.map(({ id }) => id) });
     }
     if (rolePermissions.length) {
+      await assertNoFilteredRecordReferences(transaction, "RolePermission", "roleId", roleIds);
       await transaction.rolePermission.deleteMany({ where: { roleId: { in: roleIds } } });
       cleaned.push({ table: "public.RolePermission (role-to-shared-permission links)", ids: rolePermissions.map(({ roleId, permissionId }) => `${roleId}:${permissionId}`) });
     }

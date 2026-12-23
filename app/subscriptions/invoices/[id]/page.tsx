@@ -56,7 +56,7 @@ export default async function SubscriptionInvoicePage({ params }: { params: Prom
     <div className="sc-page-heading sc-document-controls">
       <div><div className="sc-eyebrow">Billing documents</div><h2>Invoice</h2></div>
       <div className="sc-document-actions">
-        <Link className="sc-button" href="/subscriptions/invoices">Back to invoices</Link>
+        <Link className="sc-button sc-document-action-link" href="/subscriptions/invoices">Back to invoices</Link>
         {scope.role === "SUPER_ADMIN" && <a className="sc-button sc-button-primary" href={`/api/super-admin/invoices/${invoice.id}/pdf`}>Download PDF</a>}
         <PrintDocumentButton />
       </div>

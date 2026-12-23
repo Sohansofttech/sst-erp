@@ -6,6 +6,7 @@ import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/super-admin/prisma";
 import { getInstitutionDeletionUserMessage, permanentlyDeleteInstitution } from "@/lib/super-admin/deletion-workflow";
+import { previewApplicationOnlyInstitutionCleanup } from "@/lib/super-admin/institution-cleanup-batch";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import { assertInstitutionIsNotProtected } from "@/lib/super-admin/protected-institutions";
 import {
@@ -407,6 +408,7 @@ export async function setSubscriptionStatus(formData: FormData) {
   if (input.data.status !== "EXPIRED") {
     const subscription = await prisma.institutionSubscription.findUnique({ where: { id: input.data.id }, select: { institutionId: true } });
     if (!subscription) throw new Error("Subscription not found.");
+    if (!subscription.institutionId) throw new Error("This subscription is retained as historical billing data and cannot be changed.");
     const action = input.data.status === "ACTIVE" ? "activate" : input.data.status === "SUSPENDED" ? "suspend" : "cancel";
     const result = await manageInstitutionSubscription({ institutionId: subscription.institutionId, subscriptionId: input.data.id, action });
     if (!result.success) throw new Error(result.message);
@@ -416,12 +418,14 @@ export async function setSubscriptionStatus(formData: FormData) {
   await prisma.$transaction(async (tx) => {
     const lookup = await tx.institutionSubscription.findUnique({ where: { id: input.data.id }, select: { institutionId: true } });
     if (!lookup) throw new Error("Subscription not found.");
+    if (!lookup.institutionId) throw new Error("This subscription is retained as historical billing data and cannot be changed.");
     await tx.$queryRaw`SELECT id FROM "Institution" WHERE id = ${lookup.institutionId}::uuid FOR UPDATE`;
     const existing = await tx.institutionSubscription.findUnique({
       where: { id: input.data.id },
       select: { id: true, institutionId: true, status: true },
     });
     if (!existing) throw new Error("Subscription not found.");
+    if (!existing.institutionId) throw new Error("This subscription is retained as historical billing data and cannot be changed.");
     await tx.institutionSubscription.update({
       where: { id: input.data.id },
       data: { status: input.data.status, cancelledAt: null },
@@ -935,6 +939,11 @@ export async function issueInvoice(formData: FormData) {
   revalidatePath("/super-admin/billing");
 }
 
+export async function previewInstitutionCleanupBatch() {
+  await requireSuperAdmin();
+  return previewApplicationOnlyInstitutionCleanup(prisma);
+}
+
 export async function deleteInstitution(formData: FormData) {
   const actor = await requireSuperAdmin();
   if (!actor.id) throw new Error("Permanent deletion requires an identified Super Admin.");
@@ -963,6 +972,7 @@ export async function deleteInstitution(formData: FormData) {
   }
   revalidatePath("/super-admin/deletion");
   revalidatePath("/super-admin/institutions");
+  revalidatePath("/subscriptions");
   revalidatePath("/super-admin/audit-logs");
   revalidatePath("/super-admin");
   return result;

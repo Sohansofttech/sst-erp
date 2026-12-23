@@ -1,3 +1,5 @@
+import { resolveAppBaseUrl } from "@/lib/security/canonical-domain";
+
 export interface InstitutionPortalRecord {
   id: string;
   name: string;
@@ -16,15 +18,8 @@ export function getInstitutionPortalIdentifier(institution: Pick<InstitutionPort
 }
 
 export function getInstitutionPortalUrl(institution: InstitutionPortalRecord): string {
-  const configuredBase =
-    process.env.NEXT_PUBLIC_APP_URL ||
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    process.env.APP_BASE_URL;
-  const baseUrl = configuredBase?.trim()
-    ? configuredBase.trim().replace(/\/$/, "")
-    : process.env.NODE_ENV === "production"
-      ? "https://ssterp.in"
-      : "http://localhost:3000";
+  const baseUrl = resolveAppBaseUrl();
+  if (!baseUrl) return "";
   const identifier = getInstitutionPortalIdentifier(institution);
   return `${baseUrl}/login?${new URLSearchParams({ role: "admin", institutionCode: identifier }).toString()}`;
 }

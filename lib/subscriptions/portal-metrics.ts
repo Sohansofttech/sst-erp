@@ -1,22 +1,9 @@
 import type { Prisma } from "@prisma/client";
 import type { SubscriptionPortalScope } from "@/lib/subscriptions/portal-data";
 
-export const ACTIVE_PLATFORM_INSTITUTION_IDS = [
-  "0772a46b-05dd-4ee7-beaa-f39e423bbf23",
-  "9b16966d-b271-4578-a26b-ecd6a1be51b9",
-  "afd8a38e-2aae-416d-986c-b15105179f4b",
-] as const;
-
-const activePlatformInstitutionIdSet = new Set<string>(ACTIVE_PLATFORM_INSTITUTION_IDS);
-
-export function isActivePlatformInstitutionId(id: string | null | undefined): boolean {
-  return typeof id === "string" && activePlatformInstitutionIdSet.has(id);
-}
-
 export const managedPlatformInstitutionWhere = {
   archivedAt: null,
   status: { not: "ARCHIVED" },
-  id: { in: [...ACTIVE_PLATFORM_INSTITUTION_IDS] },
 } satisfies Prisma.PlatformInstitutionWhereInput;
 
 export async function countManagedPlatformInstitutions(institutions: {
@@ -31,8 +18,7 @@ export function isManagedPlatformInstitution(institution: {
   archived: boolean;
 }) {
   return institution.recordSource === "PLATFORM"
-    && !institution.archived
-    && isActivePlatformInstitutionId(institution.id);
+    && !institution.archived;
 }
 
 export function expiredSubscriptionWhere(now: Date) {

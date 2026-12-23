@@ -15,6 +15,8 @@ import type { ManagedPlan, PlanCatalogue } from "@/lib/subscriptions/management-
 import type { PortalInstitutionRecord } from "@/lib/subscriptions/portal-data";
 import { getInstitutionSubscriptionActionAvailability } from "@/lib/subscriptions/institution-subscription-actions";
 import { describeInstitutionType, isPlanCompatible } from "@/lib/institution-type-config";
+import { DEFAULT_TRIAL_DURATION_DAYS, isTrialPlanCode } from "@/lib/billing/plan-catalog";
+import { getSubscriptionEnd, getTrialEnd } from "@/lib/billing/subscription-period";
 import {
   formatPlanCategoryLabel,
   normalizePlanDisplayName,
@@ -24,6 +26,35 @@ import {
 
 function money(amount: number, currency: string) {
   return new Intl.NumberFormat("en-IN", { style: "currency", currency }).format(amount);
+}
+
+function addCalendarDays(value: string | null, days: number) {
+  const base = value ? new Date(`${value.slice(0, 10)}T00:00:00.000Z`) : new Date();
+  if (Number.isNaN(base.getTime())) return "";
+  if (!value) base.setUTCHours(0, 0, 0, 0);
+  base.setUTCDate(base.getUTCDate() + days);
+  return base.toISOString().slice(0, 10);
+}
+
+function calendarDaysBetween(start: string | null, end: string) {
+  if (!start || !/^\d{4}-\d{2}-\d{2}$/.test(end)) return null;
+  const startDate = new Date(`${start.slice(0, 10)}T00:00:00.000Z`);
+  const endDate = new Date(`${end}T00:00:00.000Z`);
+  if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) return null;
+  return Math.round((endDate.getTime() - startDate.getTime()) / 86400000);
+}
+
+function expectedPlanEnd(plan: ManagedPlan, startsAt: string) {
+  const start = new Date(`${startsAt}T00:00:00.000Z`);
+  if (Number.isNaN(start.getTime())) return null;
+  try {
+    return (isTrialPlanCode(plan.code) || plan.planCategory === "TRIAL"
+      ? getTrialEnd(start, plan.trialDurationDays ?? plan.customCycleDays ?? DEFAULT_TRIAL_DURATION_DAYS)
+      : getSubscriptionEnd(start, { billingCycle: plan.billingCycle, customCycleDays: plan.customCycleDays }))
+      .toISOString().slice(0, 10);
+  } catch {
+    return null;
+  }
 }
 
 function Dialog({ title, children, close }: { title: string; children: React.ReactNode; close: () => void }) {
@@ -418,7 +449,6 @@ export function InstitutionActions({ institution, catalogue, onView }: { institu
   const [mode, setMode] = useState<"assign" | "change" | "extend" | "history" | null>(null);
   const [changeKind, setChangeKind] = useState<"upgrade" | "downgrade" | "convert_trial">("upgrade");
   const [planId, setPlanId] = useState("");
-  const [days, setDays] = useState("30");
   const [startsAt, setStartsAt] = useState("");
   const [endsAt, setEndsAt] = useState("");
   const [message, setMessage] = useState("");
@@ -450,7 +480,7 @@ export function InstitutionActions({ institution, catalogue, onView }: { institu
         ...(action === "assign" || action === "upgrade" || action === "downgrade" || action === "convert_trial"
           ? { planId, startsAt: startsAt || null, endsAt: endsAt || null }
           : {}),
-        ...(action === "extend" ? { days: Number(days) } : {}),
+        ...(action === "extend" ? { endsAt: endsAt || null } : {}),
       });
       setMessage(result.message);
       if (result.success) {
@@ -486,11 +516,11 @@ export function InstitutionActions({ institution, catalogue, onView }: { institu
         <summary className="sc-button" aria-label={`Manage subscription for ${institution.institution}`}>Actions</summary>
         <div className="sc-row-actions-menu">
           {onView && <button disabled={pending} type="button" onClick={onView}>View</button>}
-          {canAssign && <button disabled={pending || institution.archived} type="button" onClick={() => { setMessage(""); setPlanId(""); setMode("assign"); }}>Assign plan</button>}
-          {canConvertTrial && <button disabled={pending} type="button" onClick={() => { setMessage(""); setPlanId(""); setChangeKind("convert_trial"); setMode("change"); }}>Convert trial</button>}
-          {canChangePlan && <><button disabled={pending} type="button" onClick={() => { setMessage(""); setPlanId(""); setChangeKind("upgrade"); setMode("change"); }}>Upgrade plan</button><button disabled={pending} type="button" onClick={() => { setMessage(""); setPlanId(""); setChangeKind("downgrade"); setMode("change"); }}>Downgrade plan</button></>}
+          {canAssign && <button disabled={pending || institution.archived} type="button" onClick={() => { setMessage(""); setPlanId(""); setStartsAt(new Date().toISOString().slice(0, 10)); setEndsAt(""); setMode("assign"); }}>Assign plan</button>}
+          {canConvertTrial && <button disabled={pending} type="button" onClick={() => { setMessage(""); setPlanId(""); setStartsAt(new Date().toISOString().slice(0, 10)); setEndsAt(""); setChangeKind("convert_trial"); setMode("change"); }}>Convert trial</button>}
+          {canChangePlan && <><button disabled={pending} type="button" onClick={() => { setMessage(""); setPlanId(""); setStartsAt(new Date().toISOString().slice(0, 10)); setEndsAt(""); setChangeKind("upgrade"); setMode("change"); }}>Upgrade plan</button><button disabled={pending} type="button" onClick={() => { setMessage(""); setPlanId(""); setStartsAt(new Date().toISOString().slice(0, 10)); setEndsAt(""); setChangeKind("downgrade"); setMode("change"); }}>Downgrade plan</button></>}
           {canRenew && <button disabled={pending} type="button" onClick={() => run("renew")}>Renew</button>}
-          {canExtend && <button disabled={pending} type="button" onClick={() => { setMessage(""); setMode("extend"); }}>Extend</button>}
+          {canExtend && <button disabled={pending} type="button" onClick={() => { setMessage(""); setEndsAt(addCalendarDays(institution.expiresAt, 30)); setMode("extend"); }}>Extend</button>}
           {canActivate && <button disabled={pending} type="button" onClick={() => run("activate")}>Activate</button>}
           {canSuspend && <button disabled={pending} type="button" onClick={() => run("suspend")}>Suspend</button>}
           {canExpire && <button disabled={pending} type="button" onClick={() => run("expire")}>Mark expired</button>}
@@ -507,12 +537,12 @@ export function InstitutionActions({ institution, catalogue, onView }: { institu
         <Dialog
           title={
             mode === "assign"
-              ? `Assign plan · ${institution.institution}`
+              ? `Assign plan · ${institution.institution} (${institution.code})`
               : changeKind === "convert_trial"
-                ? `Convert Trial · ${institution.institution}`
+                ? `Convert Trial · ${institution.institution} (${institution.code})`
                 : changeKind === "upgrade"
-                  ? `Upgrade plan · ${institution.institution}`
-                  : `Downgrade plan · ${institution.institution}`
+                  ? `Upgrade plan · ${institution.institution} (${institution.code})`
+                  : `Downgrade plan · ${institution.institution} (${institution.code})`
           }
           close={() => setMode(null)}
         >
@@ -563,6 +593,7 @@ export function InstitutionActions({ institution, catalogue, onView }: { institu
                 <br />
                 Students: {catalogue.studentLimitAvailable ? selected.studentLimit ?? "Unlimited" : "Unavailable"} · Storage (MB):{" "}
                 {selected.storageLimitMb ?? "Unlimited"}
+                {startsAt && <><br />Calculated period: {startsAt} to {endsAt || expectedPlanEnd(selected, startsAt) || "Set an expiry date"} · {calendarDaysBetween(startsAt, endsAt || expectedPlanEnd(selected, startsAt) || "") ?? "Set a valid expiry"} calendar day(s)</>}
               </p>
             )}
             <p className="sc-data-notice">
@@ -583,17 +614,20 @@ export function InstitutionActions({ institution, catalogue, onView }: { institu
         </Dialog>
       )}
       {mode === "extend" && (
-        <Dialog title={`Extend subscription · ${institution.institution}`} close={() => setMode(null)}>
+        <Dialog title={`Extend subscription · ${institution.institution} (${institution.code})`} close={() => setMode(null)}>
           <div className="sc-modal-body">
+            <p>Current plan: <strong>{institution.plan}</strong> · Current status: <strong>{institution.subscriptionStatus}</strong></p>
+            <p>Current expiry: <strong>{institution.expiresAt?.slice(0, 10) ?? "No expiry recorded"}</strong></p>
             <label className="sc-form-field">
-              Additional days (complimentary)
-              <input className="sc-input" type="number" min="1" max="3650" value={days} onChange={(event) => setDays(event.target.value)} />
+              New expiry date (complimentary extension)
+              <input className="sc-input" type="date" min={addCalendarDays(institution.expiresAt, 1)} value={endsAt} onChange={(event) => setEndsAt(event.target.value)} />
             </label>
+            <p>Extension duration: <strong>{calendarDaysBetween(institution.expiresAt, endsAt) ?? "Choose a valid date"} {endsAt ? "calendar day(s)" : ""}</strong></p>
             <p>No payment is created by this action.</p>
             {message && <p role="alert">{message}</p>}
           </div>
           <footer className="sc-modal-footer">
-            <button className="sc-button sc-button-primary" disabled={pending} onClick={() => run("extend")} type="button">
+            <button className="sc-button sc-button-primary" disabled={pending || !endsAt || (calendarDaysBetween(institution.expiresAt, endsAt) ?? 0) <= 0} onClick={() => run("extend")} type="button">
               Extend validity
             </button>
           </footer>

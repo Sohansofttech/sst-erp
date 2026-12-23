@@ -85,10 +85,18 @@ async function createIsolatedDb() {
     { table_name: '"InstitutionSubscription"', not_null: false, data_type: "uuid", delete_action: "n" },
     { table_name: '"Invoice"', not_null: false, data_type: "uuid", delete_action: "n" },
   ], "billing institution references remain UUID nullable columns with ON DELETE SET NULL");
+  // Exercise the proposed production contract: nullable references with the
+  // existing RESTRICT FKs still require explicit snapshot-before-detach logic.
+  await pg.exec(`ALTER TABLE public."InstitutionSubscription" DROP CONSTRAINT "InstitutionSubscription_institutionId_fkey"; ALTER TABLE public."InstitutionSubscription" ADD CONSTRAINT "InstitutionSubscription_institutionId_fkey" FOREIGN KEY ("institutionId") REFERENCES public."Institution"("id") ON DELETE RESTRICT ON UPDATE CASCADE; ALTER TABLE public."Invoice" DROP CONSTRAINT "Invoice_institutionId_fkey"; ALTER TABLE public."Invoice" ADD CONSTRAINT "Invoice_institutionId_fkey" FOREIGN KEY ("institutionId") REFERENCES public."Institution"("id") ON DELETE RESTRICT ON UPDATE CASCADE;`);
+  const proposedRetentionShape = await pg.query<{ table_name: string; not_null: boolean; delete_action: string }>(`SELECT c.conrelid::regclass::text AS table_name, a.attnotnull AS not_null, c.confdeltype::text AS delete_action FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attname = 'institutionId' WHERE c.contype = 'f' AND c.conname IN ('InstitutionSubscription_institutionId_fkey', 'Invoice_institutionId_fkey') ORDER BY table_name`);
+  assert.deepEqual(proposedRetentionShape.rows, [
+    { table_name: '"InstitutionSubscription"', not_null: false, delete_action: "r" },
+    { table_name: '"Invoice"', not_null: false, delete_action: "r" },
+  ], "the deletion path is verified with nullable institution IDs and retained RESTRICT foreign keys");
   const retainedBilling = await pg.query<{ subscriptions: number; events: number; invoices: number; payments: number }>(`SELECT (SELECT count(*)::int FROM public."InstitutionSubscription" WHERE "id"='d4000000-0000-4000-8000-000000000001') AS subscriptions, (SELECT count(*)::int FROM public."SubscriptionEvent" WHERE "id"='d5000000-0000-4000-8000-000000000001') AS events, (SELECT count(*)::int FROM public."Invoice" WHERE "id"='d6000000-0000-4000-8000-000000000001') AS invoices, (SELECT count(*)::int FROM public."Payment" WHERE "id"='d7000000-0000-4000-8000-000000000001') AS payments`);
   assert.deepEqual(retainedBilling.rows[0], { subscriptions: 1, events: 1, invoices: 1, payments: 1 }, "billing retention migration preserves all fixture records");
   await pg.exec(`DELETE FROM public."Payment" WHERE "id"='d7000000-0000-4000-8000-000000000001'; DELETE FROM public."Invoice" WHERE "id"='d6000000-0000-4000-8000-000000000001'; DELETE FROM public."SubscriptionEvent" WHERE "id"='d5000000-0000-4000-8000-000000000001'; DELETE FROM public."InstitutionSubscription" WHERE "id"='d4000000-0000-4000-8000-000000000001'; DELETE FROM public."SubscriptionPlan" WHERE "id"='d3000000-0000-4000-8000-000000000001'; DELETE FROM public."Institution" WHERE "id"='d1000000-0000-4000-8000-000000000001'; DELETE FROM public.institutions WHERE "id"='d1000000-0000-4000-8000-000000000001'`);
-  await pg.exec(`CREATE TABLE public."SafeDeletionUnmodelledDependency" ("id" uuid PRIMARY KEY, "institution_id" uuid NOT NULL REFERENCES public."Institution"("id") ON DELETE CASCADE)`);
+  await pg.exec(`CREATE TABLE public."SafeDeletionUnmodelledDependency" ("id" uuid PRIMARY KEY, "institution_id" uuid NOT NULL REFERENCES public."Institution"("id") ON DELETE CASCADE); CREATE TABLE public."SafeDeletionMembershipRoleChild" ("id" uuid PRIMARY KEY, "membershipId" uuid NOT NULL, "roleId" uuid NOT NULL, FOREIGN KEY ("membershipId", "roleId") REFERENCES public."MembershipRole"("membershipId", "roleId") ON DELETE CASCADE); CREATE TABLE public."SafeDeletionRolePermissionChild" ("id" uuid PRIMARY KEY, "roleId" uuid NOT NULL, "permissionId" uuid NOT NULL, FOREIGN KEY ("roleId", "permissionId") REFERENCES public."RolePermission"("roleId", "permissionId") ON DELETE CASCADE)`);
   await pg.exec(`CREATE ROLE erp_super_admin; CREATE ROLE safe_deletion_test_login LOGIN PASSWORD 'isolated-test-password'; GRANT erp_super_admin TO safe_deletion_test_login; GRANT USAGE ON SCHEMA public TO erp_super_admin; GRANT SELECT ON ALL TABLES IN SCHEMA public TO erp_super_admin; GRANT INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO erp_super_admin; GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO erp_super_admin;`);
   const server = new PGLiteSocketServer({ db: pg, host: "127.0.0.1", port, idleTimeout: 0, maxConnections: 10 });
   await server.start();
@@ -127,6 +135,9 @@ test("Safe Deletion retains Chaituuu history, rolls back blockers and directly d
     const deletionPanelSource = readFileSync(path.join(repo, "components", "super-admin", "safe-deletion-panel.tsx"), "utf8");
     assert.doesNotMatch(deletionPanelSource, /Pending independent approvals|Requester cannot approve|Approve and delete/);
     assert.match(deletionPanelSource, /Institution deleted successfully\./, "the client uses the requested concise success message");
+    assert.match(deletionPanelSource, /role="dialog" aria-modal="true"/, "deletion requires an accessible final confirmation dialog");
+    assert.match(deletionPanelSource, /Type <strong>\{selected\.name\}<\/strong> exactly to confirm/, "confirmation displays the exact canonical institution name");
+    assert.match(deletionPanelSource, /setShowConfirmation\(true\)/, "the initial delete action opens the confirmation dialog before submitting");
     assert.doesNotMatch(deletionPanelSource, /public\.SubscriptionEvent|Deletion is blocked when retained records/, "routine UI feedback does not expose dependency table details");
     await pg.query(`INSERT INTO "students" ("id", "institutionId", "rollNumber", "admissionNumber", "firstName", "lastName", "updatedAt") VALUES ('student-safe-1', $1, 'R-1', 'A-1', 'Historical', 'Student', NOW())`, [appIds[3]]);
     const guardianAccountId = "e0666e66-6666-4666-8666-666666666666";
@@ -235,6 +246,18 @@ test("Safe Deletion retains Chaituuu history, rolls back blockers and directly d
     await db.institution.update({ where: { id: rollbackId }, data: { name: "Mismatched Registry Fixture" } });
     await assert.rejects(() => permanentlyDeleteInstitution(db, deletionInput), /registries do not match/);
     await db.institution.update({ where: { id: rollbackId }, data: { name: labels[5] } });
+    await pg.query(`INSERT INTO public."SafeDeletionMembershipRoleChild" ("id", "membershipId", "roleId") VALUES ('a5700000-0000-4000-8000-000000000001', $1, $2)`, [targetMembershipId, targetRoleId]);
+    await assert.rejects(() => permanentlyDeleteInstitution(db, deletionInput), /downstream references remain.*SafeDeletionMembershipRoleChild/);
+    assert.equal(await db.institutionAdminInvitation.count({ where: { institutionId: rollbackId } }), 1, "a downstream membership-role reference rolls back earlier invitation cleanup");
+    assert.equal((await db.institutionMembership.findUnique({ where: { id: targetMembershipId }, select: { institutionId: true } }))?.institutionId, rollbackId, "membership survives a blocked downstream deletion");
+    await pg.query(`DELETE FROM public."SafeDeletionMembershipRoleChild" WHERE "id"='a5700000-0000-4000-8000-000000000001'`);
+
+    await pg.query(`INSERT INTO public."SafeDeletionRolePermissionChild" ("id", "roleId", "permissionId") VALUES ('a5800000-0000-4000-8000-000000000001', $1, $2)`, [targetRoleId, permissionId]);
+    await assert.rejects(() => permanentlyDeleteInstitution(db, deletionInput), /downstream references remain.*SafeDeletionRolePermissionChild/);
+    assert.equal(await db.institutionAdminInvitation.count({ where: { institutionId: rollbackId } }), 1, "a downstream role-permission reference rolls back all prior cleanup");
+    assert.equal((await db.rolePermission.findUnique({ where: { roleId_permissionId: { roleId: targetRoleId, permissionId } }, select: { roleId: true } }))?.roleId, targetRoleId, "role-permission link survives a blocked downstream deletion");
+    await pg.query(`DELETE FROM public."SafeDeletionRolePermissionChild" WHERE "id"='a5800000-0000-4000-8000-000000000001'`);
+
     const checkoutInvoiceId = "a5500000-0000-4000-8000-000000000001";
     await pg.query(`INSERT INTO public."Invoice" ("id", "invoiceNumber", "institutionId", "description", "subtotal", "tax", "total", "status", "createdAt", "updatedAt") VALUES ($1, 'CHECKOUT-BLOCK-1', $2, 'Checkout blocker fixture', 0, 0, 0, 'DRAFT', NOW(), NOW())`, [checkoutInvoiceId, rollbackId]);
     await pg.query(`INSERT INTO public."SubscriptionCheckoutRequest" ("id", "institutionId", "requestedByUserId", "idempotencyKeyHash", "requestHash", "intentHash", "invoiceId", "updatedAt") VALUES ('a5600000-0000-4000-8000-000000000001', $1, $2, repeat('a', 64), repeat('b', 64), repeat('c', 64), $3, NOW())`, [rollbackId, chaituuuAppUserId, checkoutInvoiceId]);

@@ -23,6 +23,9 @@ import { describeInstitutionType } from "@/lib/institution-type-config";
 import { randomUUID } from "node:crypto";
 import { scheduleSuperAdminPageTiming, startSuperAdminTimer } from "@/lib/super-admin/performance";
 import { OpenInstitutionPortalButton } from "@/components/super-admin/open-institution-portal-button";
+import { z } from "zod";
+import { ResendInstitutionInvitationButton } from "@/components/super-admin/resend-institution-invitation-button";
+import { ArrowLeft } from "lucide-react";
 
 export const instant = false;
 
@@ -30,16 +33,86 @@ export default async function InstitutionDetailsPage({ params }: { params: Promi
   await connection();
   scheduleSuperAdminPageTiming(randomUUID(), "institution_detail", startSuperAdminTimer());
   await requireSuperAdmin();
-  const { id } = await params;
-  const institution = await prisma.platformInstitution.findUnique({ where: { id }, include: {
-    invitations: { take: 10, orderBy: { createdAt: "desc" } },
-    memberships: { take: 20, orderBy: { createdAt: "desc" }, include: { user: { select: { id: true, name: true, email: true, status: true } } } },
-    subscriptions: { take: 10, orderBy: { createdAt: "desc" }, include: { plan: { select: { name: true, code: true } } } },
-    usageMetrics: { take: 10, orderBy: { measuredAt: "desc" } },
-    featureOverrides: { include: { feature: { select: { name: true, code: true } } } },
-    auditLogs: { take: 10, orderBy: { createdAt: "desc" }, select: { id: true, action: true, createdAt: true, result: true } },
-    domains: { where: { status: { not: "REMOVED" } }, orderBy: { createdAt: "desc" }, take: 5, select: { id: true, domain: true, status: true } },
-  } });
+  const rawId = (await params).id;
+  const parsedId = z.uuid().safeParse(rawId);
+  if (!parsedId.success) notFound();
+  const id = parsedId.data;
+  const institution = await prisma.platformInstitution.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      name: true,
+      code: true,
+      category: true,
+      slug: true,
+      type: true,
+      status: true,
+      email: true,
+      phone: true,
+      address: true,
+      city: true,
+      state: true,
+      postalCode: true,
+      country: true,
+      website: true,
+      provisioningStatus: true,
+      primaryAdminUserId: true,
+      archivedAt: true,
+      createdAt: true,
+      invitations: {
+        take: 10,
+        orderBy: { createdAt: "desc" },
+        select: { id: true, email: true, status: true, expiresAt: true, sentAt: true, acceptedAt: true },
+      },
+      memberships: {
+        take: 20,
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          status: true,
+          user: { select: { id: true, name: true, email: true, status: true, emailVerifiedAt: true } },
+        },
+      },
+      subscriptions: {
+        take: 10,
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          status: true,
+          startsAt: true,
+          plan: { select: { name: true } },
+        },
+      },
+      usageMetrics: {
+        take: 10,
+        orderBy: { measuredAt: "desc" },
+        select: { id: true, metric: true, value: true, unit: true, measuredAt: true, source: true },
+      },
+      featureOverrides: {
+        select: {
+          featureId: true,
+          enabled: true,
+          reason: true,
+          expiresAt: true,
+          feature: { select: { name: true } },
+        },
+      },
+      auditLogs: {
+        take: 10,
+        orderBy: { createdAt: "desc" },
+        select: { id: true, action: true, createdAt: true, result: true },
+      },
+      domains: {
+        where: { status: { not: "REMOVED" } },
+        orderBy: { createdAt: "desc" },
+        take: 5,
+        select: { id: true, domain: true, status: true },
+      },
+      branding: {
+        select: { displayName: true, logoUrl: true, primaryColor: true, secondaryColor: true },
+      },
+    },
+  });
   if (!institution) notFound();
   const [featuresResult, primarySettingResult, divisionsResult] = await Promise.allSettled([
     prisma.platformFeature.findMany({ where: { isAvailable: true }, orderBy: { name: "asc" }, select: { id: true, name: true }, take: 200 }),
@@ -91,8 +164,19 @@ export default async function InstitutionDetailsPage({ params }: { params: Promi
     slug: institution.slug,
     type: institution.type,
   });
+  const primaryAdmin = institution.memberships.find(({ user }) => user.id === institution.primaryAdminUserId);
+  const activationComplete = institution.provisioningStatus === "ACTIVATED" || institution.invitations.some(({ status, acceptedAt }) => status === "ACCEPTED" || Boolean(acceptedAt)) || Boolean(primaryAdmin?.user.emailVerifiedAt);
+  const invitationResendDisabledReason = activationComplete
+    ? "The institution administrator is already activated."
+    : institution.archivedAt
+      ? "Archived institutions cannot receive administrator invitations."
+      : institution.status === "SUSPENDED"
+        ? "Reactivate this institution before resending its administrator invitation."
+        : !primaryAdmin?.user.email
+          ? "Configure a primary administrator with a valid email before resending."
+          : undefined;
   return <div className="sa-module-page sa-institution-details-page">
-    <Link href="/super-admin/institutions" className="sa-small-link">Back to institutions</Link>
+    <Link href="/super-admin/institutions" className="sa-button sa-button-secondary sa-institution-back-link"><ArrowLeft size={15} aria-hidden="true" />Back to Institutions</Link>
     <header className="sa-card sa-institution-hero">
       <div className="sa-institution-hero-copy">
         <p className="sa-institution-eyebrow">Institution overview</p>
@@ -109,6 +193,7 @@ export default async function InstitutionDetailsPage({ params }: { params: Promi
       </div>
       <div className="sa-institution-hero-actions">
         {isPrimary && <span className="sa-institution-default-badge" role="status">Default Portal Institution</span>}
+        {!institution.archivedAt && <ResendInstitutionInvitationButton compact institutionId={institution.id} disabled={Boolean(invitationResendDisabledReason)} disabledReason={invitationResendDisabledReason} />}
         {!institution.archivedAt && (
           <>
             {!isPrimary && (
@@ -203,6 +288,18 @@ export default async function InstitutionDetailsPage({ params }: { params: Promi
           </div>
         </div>
       </div>
+    </section>
+    <section className="sa-card sa-module-panel" aria-labelledby="institution-branding-title">
+      <h3 id="institution-branding-title">Institution branding</h3>
+      {institution.branding ? (
+        <div className="sa-detail-row">
+          <strong>{institution.branding.displayName || institution.name}</strong>
+          <span>
+            {institution.branding.logoUrl ? `Logo configured · ` : "No logo configured · "}
+            Primary {institution.branding.primaryColor} · Secondary {institution.branding.secondaryColor}
+          </span>
+        </div>
+      ) : <p className="sa-muted-copy">No branding configuration is stored.</p>}
     </section>
     <section className="sa-institution-edit-section" aria-labelledby="institution-details-title">
       <div className="sa-institution-card-heading">
@@ -362,7 +459,16 @@ export default async function InstitutionDetailsPage({ params }: { params: Promi
           </div>
         </form>
       </section>
-      <section className="sa-card sa-module-panel"><h3>Institution administrators & invitations</h3><div className="sa-detail-row"><strong>Provisioning status</strong><span>{institution.provisioningStatus}</span></div>{institution.memberships.length ? institution.memberships.map((membership) => <div className="sa-detail-row" key={membership.id}><strong>{membership.user.name}</strong><span>{membership.user.email} · {membership.status}</span></div>) : <p className="sa-muted-copy">No members are associated with this institution.</p>}{institution.invitations.map((invitation) => <div className="sa-detail-row" key={invitation.id}><strong>{invitation.email}</strong><span>{invitation.status} · expires {invitation.expiresAt.toLocaleString("en-IN")} {invitation.sentAt ? `· sent ${invitation.sentAt.toLocaleString("en-IN")}` : ""}</span></div>)}<ProvisionAdminForm institutionId={institution.id} name={institution.memberships.find((membership) => membership.user.id === institution.primaryAdminUserId)?.user.name || `${institution.name} Administrator`} email={institution.invitations[0]?.email || institution.email || ""} /><form action={revokeInstitutionInvitation} style={{ marginTop: ".75rem" }}><input type="hidden" name="institutionId" value={institution.id} /><button className="sa-button sa-button-danger">Revoke active invitation</button></form></section>
+      <section className="sa-card sa-module-panel sa-institution-admin-access">
+        <h3>Institution administrators &amp; invitations</h3>
+        <div className="sa-detail-row"><strong>Provisioning status</strong><span>{institution.provisioningStatus}</span></div>
+        {institution.memberships.length
+          ? institution.memberships.map((membership) => <div className="sa-detail-row" key={membership.id}><strong>{membership.user.name}</strong><span>{membership.user.email} · {membership.status}</span></div>)
+          : <p className="sa-muted-copy">No members are associated with this institution.</p>}
+        {institution.invitations.map((invitation) => <div className="sa-detail-row" key={invitation.id}><strong>{invitation.email}</strong><span>{invitation.status} · expires {invitation.expiresAt.toLocaleString("en-IN")} {invitation.sentAt ? `· sent ${invitation.sentAt.toLocaleString("en-IN")}` : ""}</span></div>)}
+        <ProvisionAdminForm institutionId={institution.id} name={primaryAdmin?.user.name || `${institution.name} Administrator`} email={primaryAdmin?.user.email || institution.email || ""} />
+        <form action={revokeInstitutionInvitation} className="sa-institution-revoke-invitation"><input type="hidden" name="institutionId" value={institution.id} /><button className="sa-button sa-button-danger">Revoke active invitation</button></form>
+      </section>
     <section className="sa-card sa-module-panel"><h3>Subscriptions</h3>{institution.subscriptions.length ? institution.subscriptions.map((subscription) => <div className="sa-detail-row" key={subscription.id}><strong>{subscription.plan.name}</strong><span>{subscription.status} · started {subscription.startsAt.toLocaleDateString("en-IN")}</span></div>) : <p className="sa-muted-copy">No subscription records are available.</p>}</section>
     <section className="sa-card sa-module-panel"><h3>Recorded usage</h3>{institution.usageMetrics.length ? institution.usageMetrics.map((metric) => <div className="sa-detail-row" key={metric.id}><strong>{metric.metric}: {metric.value.toString()} {metric.unit}</strong><span>Measured {metric.measuredAt.toLocaleString("en-IN")} · {metric.source}</span></div>) : <p className="sa-muted-copy">No usage measurements have been recorded.</p>}</section>
     <section className="sa-card sa-module-panel"><h3>Institution activity</h3>{institution.auditLogs.length ? institution.auditLogs.map((entry) => <div className="sa-detail-row" key={entry.id}><strong>{entry.action}</strong><span>{entry.result ?? "Recorded"} · {entry.createdAt.toLocaleString("en-IN")}</span></div>) : <p className="sa-muted-copy">No activity has been recorded.</p>}</section>

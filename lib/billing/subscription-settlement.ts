@@ -44,6 +44,7 @@ export async function applySubscriptionPurchase(
     endsAt: Date;
     eventAction: string;
   } | null = null;
+  let requestedEndsAt: Date | null = null;
   if (input.renewalSubscriptionId) {
     if (isTrial) {
       throw new BillingIntegrationError("The trial plan cannot be renewed.", 409, "FREE_TRIAL_NOT_RENEWABLE");
@@ -120,15 +121,6 @@ export async function applySubscriptionPurchase(
       (latest, item) => item.endsAt && item.endsAt > latest ? item.endsAt : latest,
       input.paidAt,
     );
-    let endsAt: Date;
-    try {
-      endsAt = calculateEnd(startsAt);
-    } catch (error) {
-      if (error instanceof InvalidBillingCycleError) {
-        throw new BillingIntegrationError(error.message, 409, "INVALID_BILLING_CYCLE");
-      }
-      throw error;
-    }
     const pending = await tx.institutionSubscription.findMany({
       where: { institutionId: input.institutionId, planId: input.planId, status: "PAST_DUE", endsAt: null },
       select: { id: true },
@@ -136,6 +128,29 @@ export async function applySubscriptionPurchase(
     });
     if (pending.length > 1) {
       throw new BillingIntegrationError("Multiple pending assignments require administrator review.", 409, "DUPLICATE_PENDING_SUBSCRIPTIONS");
+    }
+    if (pending.length === 1) {
+      const assignmentEvent = await tx.subscriptionEvent.findFirst({
+        where: { subscriptionId: pending[0].id },
+        orderBy: { createdAt: "desc" },
+        select: { details: true },
+      });
+      const requestedEndText = readMetadataObject(assignmentEvent?.details).requestedEndsAt;
+      if (typeof requestedEndText === "string") {
+        const parsedEnd = new Date(requestedEndText);
+        if (!Number.isNaN(parsedEnd.getTime())) requestedEndsAt = parsedEnd;
+      }
+    }
+    let endsAt: Date;
+    try {
+      endsAt = requestedEndsAt && requestedEndsAt > startsAt && requestedEndsAt > input.paidAt
+        ? requestedEndsAt
+        : calculateEnd(startsAt);
+    } catch (error) {
+      if (error instanceof InvalidBillingCycleError) {
+        throw new BillingIntegrationError(error.message, 409, "INVALID_BILLING_CYCLE");
+      }
+      throw error;
     }
     let subscription: { id: string };
     if (pending.length === 1) {
@@ -180,6 +195,7 @@ export async function applySubscriptionPurchase(
         paymentId: input.paymentId,
         startsAt: startsAt.toISOString(),
         endsAt: endsAt.toISOString(),
+        requestedEndsAt: requestedEndsAt?.toISOString() ?? null,
       },
     },
   });

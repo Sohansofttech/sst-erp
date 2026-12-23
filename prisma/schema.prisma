@@ -4780,7 +4780,7 @@ model InstitutionSubscription {
   createdAt     DateTime           @default(now())
   updatedAt     DateTime           @updatedAt
 
-  institution PlatformInstitution?         @relation(fields: [institutionId], references: [id], onDelete: SetNull)
+  institution PlatformInstitution?         @relation(fields: [institutionId], references: [id], onDelete: Restrict)
   plan        SubscriptionPlan     @relation(fields: [planId], references: [id], onDelete: Restrict)
   createdBy   PlatformUser?                 @relation("SubscriptionCreator", fields: [createdById], references: [id], onDelete: SetNull)
   events      SubscriptionEvent[]
@@ -4824,7 +4824,7 @@ model Invoice {
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
-  institution  PlatformInstitution?             @relation(fields: [institutionId], references: [id], onDelete: SetNull)
+  institution  PlatformInstitution?             @relation(fields: [institutionId], references: [id], onDelete: Restrict)
   subscription InstitutionSubscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
   payments     Payment[]
   checkoutRequest SubscriptionCheckoutRequest?

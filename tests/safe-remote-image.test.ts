@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import Module from "node:module";
 import { test } from "node:test";
 import {
@@ -88,6 +89,18 @@ test("remote image response validation rejects redirects and oversized content",
   assert.equal(isAllowedRemoteImageResponse(200, "text/html", "64", 2048), false);
   assert.equal(isAllowedRemoteImageResponse(200, "image/png", "4096", 2048), false);
   assert.equal(isAllowedRemoteImageResponse(200, "image/png", "64", 2048), true);
+});
+
+test("institution display-name branding writes do not replace canonical registry names", () => {
+  const source = readFileSync("lib/services/institution-branding.service.ts", "utf8");
+  const save = source.slice(source.indexOf("export async function saveInstitutionBranding("), source.indexOf("export async function resetInstitutionBrandingTheme("));
+  const modulePage = readFileSync("app/super-admin/(protected)/[section]/page.tsx", "utf8");
+  const form = readFileSync("components/super-admin/institution-branding-form.tsx", "utf8");
+  assert.match(save, /institutionBranding\.upsert\([\s\S]*displayName: nextDisplayName/);
+  assert.doesNotMatch(save, /platformInstitution\.update\(/);
+  assert.doesNotMatch(save, /name:\s*nextDisplayName/);
+  assert.match(modulePage, /displayName:\s*record\.branding\?\.displayName/);
+  assert.match(form, /\{ id, name \}\) => <option value=\{id\} key=\{id\}>\{name\}<\/option>/);
 });
 
 async function withDatabaseStub<T>(database: unknown, run: () => Promise<T>): Promise<T> {

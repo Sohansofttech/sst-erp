@@ -6,6 +6,7 @@ import Link from "next/link";
 import { InlineBrandSpinner } from "@/components/shared/BrandLoadingScreen";
 import { createInstitution, type InstitutionFormState } from "@/app/super-admin/(protected)/institutions/actions";
 import { CopyPortalUrlButton } from "@/components/super-admin/copy-portal-url";
+import { getInstitutionPhoneInputError, isValidInstitutionContactPhone } from "@/lib/institution-phone";
 
 const initial: InstitutionFormState = { error: null, success: null };
 
@@ -30,6 +31,8 @@ export function CreateInstitutionForm({
   const [isOpen, setIsOpen] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [password, setPassword] = useState("");
+  const [institutionPhone, setInstitutionPhone] = useState("");
+  const [phoneError, setPhoneError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
 
   // Keep disclosure open whenever validation errors or success feedback is present
@@ -40,6 +43,8 @@ export function CreateInstitutionForm({
     if (state.success && formRef.current) {
       formRef.current.reset();
       setPassword("");
+      setInstitutionPhone("");
+      setPhoneError(null);
     }
   }, [state]);
 
@@ -82,7 +87,13 @@ export function CreateInstitutionForm({
           style={{ transform: isOpen ? "rotate(180deg)" : "none", transition: "transform .2s ease" }}
         />
       </summary>
-      <form ref={formRef} className="sa-card sa-form-card sa-form-grid sa-create-institution-form" action={action}>
+      <form ref={formRef} className="sa-card sa-form-card sa-form-grid sa-create-institution-form" action={action} onSubmit={(event) => {
+        if (phoneError !== null || !isValidInstitutionContactPhone(institutionPhone)) {
+          event.preventDefault();
+          setPhoneError(getInstitutionPhoneInputError(institutionPhone));
+          formRef.current?.querySelector<HTMLInputElement>('input[name="phone"]')?.focus();
+        }
+      }}>
         <label>Subscription plan
           <select name="planId" required defaultValue="" disabled={plansUnavailable || plans.length === 0}>
             <option value="" disabled>Select an active plan</option>
@@ -112,7 +123,46 @@ export function CreateInstitutionForm({
         {institutionType === "ACADEMY" && <label>Academy / course category<input name="category" maxLength={160} placeholder="e.g. Competitive Exams, Professional Training" /></label>}
         <label>Slug<input name="slug" required pattern="[a-z0-9]+(-[a-z0-9]+)*" maxLength={80} /></label>
         <label>Contact email<input name="email" type="email" /></label>
-        <label>Phone<input name="phone" maxLength={40} /></label>
+        <label>
+          Phone
+          <input
+            name="phone"
+            type="tel"
+            inputMode="numeric"
+            autoComplete="tel-national"
+            required
+            maxLength={10}
+            pattern="[0-9]{10}"
+            value={institutionPhone}
+            aria-invalid={phoneError !== null}
+            aria-describedby="institution-phone-help"
+            onChange={(event) => {
+              const next = event.currentTarget.value;
+              if (!/^[0-9]*$/.test(next) || next.length > 10) {
+                setPhoneError(getInstitutionPhoneInputError(next));
+                return;
+              }
+              setInstitutionPhone(next);
+              setPhoneError(next.length === 10 ? null : getInstitutionPhoneInputError(next));
+            }}
+            onPaste={(event) => {
+              const pasted = event.clipboardData.getData("text");
+              event.preventDefault();
+              if (!isValidInstitutionContactPhone(pasted)) {
+                setPhoneError(getInstitutionPhoneInputError(pasted));
+                return;
+              }
+              setInstitutionPhone(pasted);
+              setPhoneError(null);
+            }}
+            onBlur={() => {
+              if (!isValidInstitutionContactPhone(institutionPhone)) setPhoneError(getInstitutionPhoneInputError(institutionPhone));
+            }}
+          />
+          <span id="institution-phone-help" className={phoneError ? "sa-form-message sa-form-error sa-institution-phone-feedback" : "sa-muted-copy sa-institution-phone-feedback"} role={phoneError ? "alert" : undefined}>
+            {phoneError ?? "Enter exactly 10 digits, without spaces or a country code."}
+          </span>
+        </label>
         <label>Street address<input name="address" maxLength={300} /></label>
         <label>City<input name="city" maxLength={100} /></label>
         <label>State<input name="state" maxLength={100} /></label>
