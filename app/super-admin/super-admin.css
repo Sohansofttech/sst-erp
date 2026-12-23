@@ -556,6 +556,32 @@
 .sa-invoice-grid span { color:var(--sa-muted); font-size:12px; }
 .sa-invoice-grid strong { font-size:13px; font-weight:600; }
 .sa-invoice-table { margin-top:4px; }
+.sa-billing-document-header { align-items:center!important; gap:20px; }
+.sa-billing-brand { display:flex; min-width:0; align-items:center; gap:12px; }
+.sa-billing-brand img { flex:none; object-fit:contain; }
+.sa-billing-brand div { display:grid; gap:3px; }
+.sa-billing-brand strong { color:var(--sa-navy); font-size:13px; letter-spacing:.06em; }
+.sa-billing-brand span { color:var(--sa-muted); font-size:11px; }
+.sa-billing-document-title { display:grid; justify-items:end; gap:4px; }
+.sa-billing-document-title h1 { margin:0; }
+.sa-receipt-total { display:grid; justify-items:end; gap:5px; margin:22px 0; border-radius:10px; background:#123b5a; padding:18px 20px; color:#fff; }
+.sa-receipt-total span,.sa-receipt-total small { color:#d8e5ef; font-size:12px; }
+.sa-receipt-total strong { font-size:25px; }
+.sa-module-panel:has(.sa-subsection-title) table a.sa-small-link { display:inline-flex; min-height:30px; align-items:center; gap:6px; white-space:nowrap; }
+.sa-module-panel .sa-row-action-form { align-items:center; justify-content:flex-start; gap:7px; }
+.sa-module-panel .sa-row-action-form > form { display:flex; min-width:0; align-items:center; gap:6px; margin:0; }
+.sa-module-panel .sa-row-action-form select { min-width:112px; }
+.sa-module-panel .sa-row-action-form button { white-space:nowrap; }
+.sa-approved-trial-reactivation { display:grid; gap:4px; min-width:0; }
+.sa-subscription-renewal-action { display:grid; gap:4px; min-width:0; }
+.sa-billing-action-note { max-width:240px; color:var(--sa-muted); font-size:11px; line-height:1.35; }
+.sa-approved-trial-success,.sa-approved-trial-error { margin:0; max-width:260px; font-size:11px; line-height:1.35; }
+.sa-approved-trial-success { color:#166534; }
+.sa-approved-trial-error { color:#b91c1c; }
+.dark .sa-approved-trial-success { color:#86efac; }
+.dark .sa-approved-trial-error { color:#fca5a5; }
+.sa-billing-document .sa-document-note { margin-top:18px; color:var(--sa-muted); font-size:11px; line-height:1.5; }
+@media(max-width:600px) { .sa-billing-document-header { align-items:flex-start!important; flex-direction:column; } .sa-billing-document-title { justify-items:start; } .sa-invoice-grid { grid-template-columns:1fr; gap:13px; } .sa-invoice-document { padding:20px; } .sa-receipt-total { justify-items:start; } }
 @media print { .sa-sidebar,.sa-header,.sa-invoice-controls,.sa-mobile-menu { display:none!important; } .sa-main { margin:0!important; } .sa-content { padding:0!important; } .sa-invoice-page { max-width:none; } .sa-invoice-document { border:0; padding:0; } body { background:#fff; } }
 @media(max-width:760px) { .sa-form-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .sa-module-grid { grid-template-columns:1fr; } }
 @media(max-width:520px) { .sa-form-grid { grid-template-columns:1fr; } .sa-pagination,.sa-page-intro { align-items:flex-start; flex-direction:column; } }

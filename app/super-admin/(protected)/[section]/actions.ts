@@ -436,24 +436,219 @@ export async function setSubscriptionStatus(formData: FormData) {
   revalidatePath("/subscriptions/institutions");
 }
 
-export async function renewSubscription(formData: FormData) {
-  await requireSuperAdmin();
+class SubscriptionRenewalActionError extends Error {}
+
+async function performSubscriptionRenewal(formData: FormData) {
   const id = z.uuid().safeParse(formData.get("id"));
-  if (!id.success) throw new Error("Invalid subscription.");
+  if (!id.success) throw new SubscriptionRenewalActionError("Select a valid subscription to renew.");
   const current = await prisma.institutionSubscription.findUnique({
     where: { id: id.data },
     select: { institutionId: true, status: true, plan: { select: { code: true } } },
   });
-  if (!current) throw new Error("This subscription cannot be renewed because it no longer exists.");
+  if (!current) throw new SubscriptionRenewalActionError("This subscription no longer exists. Refresh the Billing page.");
+  if (!current.institutionId) throw new SubscriptionRenewalActionError("Historical billing records cannot be renewed.");
   if (isTrialPlanCode(current.plan.code) || current.status === "TRIALING") {
-    throw new Error("Trial subscriptions cannot be renewed or extended. Convert to a Standard or Premium plan instead.");
+    throw new SubscriptionRenewalActionError("Trial subscriptions use the dedicated Trial reactivation workflow.");
   }
   const result = await manageInstitutionSubscription({ institutionId: current.institutionId, subscriptionId: id.data, action: "renew" });
-  if (!result.success) throw new Error(result.message);
+  if (!result.success) throw new SubscriptionRenewalActionError(result.message);
   revalidatePath("/super-admin/billing");
   revalidatePath("/super-admin");
   revalidatePath("/subscriptions");
   revalidatePath("/subscriptions/institutions");
+  return { success: true, message: "Subscription renewed." } as const;
+}
+
+export async function renewSubscription(formData: FormData) {
+  await requireSuperAdmin();
+  const result = await performSubscriptionRenewal(formData);
+  if (!result.success) throw new Error(result.message);
+}
+
+export async function renewSubscriptionWithFeedback(
+  _previousState: { success: boolean; message: string },
+  formData: FormData,
+): Promise<{ success: boolean; message: string }> {
+  await requireSuperAdmin();
+  try {
+    return await performSubscriptionRenewal(formData);
+  } catch (error) {
+    if (error instanceof SubscriptionRenewalActionError) return { success: false, message: error.message };
+    const errorName = error && typeof error === "object" && "name" in error && typeof error.name === "string"
+      ? error.name
+      : "Unknown error";
+    console.error("[SuperAdmin] Subscription renewal failed", errorName);
+    return { success: false, message: "Renewal could not be completed. Please retry or contact an administrator." };
+  }
+}
+
+const APPROVED_TRIAL_REACTIVATION = {
+  institutionId: "9b16966d-b271-4578-a26b-ecd6a1be51b9",
+  institutionCode: "PR101",
+  subscriptionId: "3892b497-9961-48ee-b948-9cb2151d107e",
+  reason: "Project owner approved complimentary trial extension through 31 January 2027.",
+} as const;
+
+class TrialReactivationError extends Error {}
+
+/**
+ * One-time, owner-approved complimentary trial extension for SCA (PR101).
+ * The exact target IDs are checked again in the transaction; paid plans and
+ * billing documents are never queried for update or written by this action.
+ */
+export async function reactivateApprovedComplimentaryTrial(
+  _previousState: { success: boolean; message: string },
+  formData: FormData,
+): Promise<{ success: boolean; message: string }> {
+  const actor = await requireSuperAdmin();
+  if (!actor.id) {
+    return { success: false, message: "An authenticated Super Admin actor could not be verified." };
+  }
+
+  const parsed = z.object({ institutionId: z.uuid(), subscriptionId: z.uuid() }).safeParse({
+    institutionId: formData.get("institutionId"),
+    subscriptionId: formData.get("subscriptionId"),
+  });
+  if (!parsed.success) {
+    return { success: false, message: "The selected institution or trial subscription is invalid." };
+  }
+  if (
+    parsed.data.institutionId !== APPROVED_TRIAL_REACTIVATION.institutionId ||
+    parsed.data.subscriptionId !== APPROVED_TRIAL_REACTIVATION.subscriptionId
+  ) {
+    return { success: false, message: "This approved reactivation is restricted to SCA (PR101) and its selected Trial subscription." };
+  }
+
+  // SST ERP institution dates use India business time. 23:59:59.999 IST on
+  // 31 January 2027 is 18:29:59.999Z, keeping access within the approved day.
+  const newExpiry = new Date("2027-01-31T18:29:59.999Z");
+  const actionAt = new Date();
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      const institutionRows = await tx.$queryRaw<Array<{ id: string; code: string | null; archivedAt: Date | null }>>`
+        SELECT id, code, "archivedAt"
+        FROM "Institution"
+        WHERE id = ${APPROVED_TRIAL_REACTIVATION.institutionId}::uuid
+        FOR UPDATE
+      `;
+      const institution = institutionRows[0];
+      if (!institution || institution.code !== APPROVED_TRIAL_REACTIVATION.institutionCode || institution.archivedAt) {
+        throw new TrialReactivationError("SCA (PR101) was not found as an active platform institution. No changes were made.");
+      }
+
+      await tx.$queryRaw`
+        SELECT id
+        FROM "InstitutionSubscription"
+        WHERE id = ${APPROVED_TRIAL_REACTIVATION.subscriptionId}::uuid
+          AND "institutionId" = ${APPROVED_TRIAL_REACTIVATION.institutionId}::uuid
+        FOR UPDATE
+      `;
+      const subscription = await tx.institutionSubscription.findFirst({
+        where: {
+          id: APPROVED_TRIAL_REACTIVATION.subscriptionId,
+          institutionId: APPROVED_TRIAL_REACTIVATION.institutionId,
+        },
+        select: {
+          id: true,
+          institutionId: true,
+          status: true,
+          startsAt: true,
+          endsAt: true,
+          cancelledAt: true,
+          plan: { select: { code: true, price: true, isActive: true, archivedAt: true } },
+        },
+      });
+      if (!subscription || subscription.institutionId !== institution.id) {
+        throw new TrialReactivationError("The selected Trial subscription does not belong to SCA (PR101). No changes were made.");
+      }
+      if (
+        subscription.status !== "EXPIRED" ||
+        !subscription.endsAt ||
+        subscription.endsAt > actionAt ||
+        subscription.startsAt > actionAt ||
+        subscription.cancelledAt ||
+        !isTrialPlanCode(subscription.plan.code) ||
+        Number(subscription.plan.price) !== 0 ||
+        !subscription.plan.isActive ||
+        subscription.plan.archivedAt
+      ) {
+        throw new TrialReactivationError("The selected subscription is not an eligible expired complimentary Trial. No changes were made.");
+      }
+      if (newExpiry <= actionAt) {
+        throw new TrialReactivationError("The approved trial expiry is no longer in the future. No changes were made.");
+      }
+
+      const overlap = await tx.institutionSubscription.findFirst({
+        where: {
+          institutionId: APPROVED_TRIAL_REACTIVATION.institutionId,
+          id: { not: subscription.id },
+          status: { in: ["ACTIVE", "TRIALING"] },
+          startsAt: { lt: newExpiry },
+          OR: [{ endsAt: null }, { endsAt: { gt: subscription.startsAt } }],
+        },
+        select: { id: true },
+      });
+      if (overlap) {
+        throw new TrialReactivationError("Another active subscription overlaps the approved Trial period. No changes were made.");
+      }
+
+      const previousStatus = subscription.status;
+      const previousExpiry = subscription.endsAt.toISOString();
+      const newExpiryIso = newExpiry.toISOString();
+      await tx.institutionSubscription.update({
+        where: { id: subscription.id },
+        data: { status: "TRIALING", endsAt: newExpiry, renewsAt: newExpiry, cancelledAt: null },
+        select: { id: true },
+      });
+      const auditDetails = {
+        institutionId: institution.id,
+        institutionCode: institution.code,
+        previousStatus,
+        newStatus: "TRIALING",
+        previousExpiry,
+        newExpiry: newExpiryIso,
+        actorId: actor.id,
+        actionAt: actionAt.toISOString(),
+        reason: APPROVED_TRIAL_REACTIVATION.reason,
+      };
+      await tx.subscriptionEvent.create({
+        data: {
+          subscriptionId: subscription.id,
+          actorId: actor.id,
+          action: "COMPLIMENTARY_TRIAL_REACTIVATED",
+          details: auditDetails,
+          createdAt: actionAt,
+        },
+      });
+      await tx.platformAuditLog.create({
+        data: {
+          userId: actor.id,
+          institutionId: institution.id,
+          action: "COMPLIMENTARY_TRIAL_REACTIVATED",
+          entity: "InstitutionSubscription",
+          entityId: subscription.id,
+          result: "SUCCESS",
+          metadata: auditDetails,
+          createdAt: actionAt,
+        },
+      });
+    });
+  } catch (error) {
+    if (error instanceof TrialReactivationError) return { success: false, message: error.message };
+    const errorName = error && typeof error === "object" && "name" in error && typeof error.name === "string"
+      ? error.name
+      : "Unknown error";
+    console.error("[SuperAdmin] Complimentary trial reactivation failed", errorName);
+    return { success: false, message: "The complimentary Trial could not be reactivated. No changes were confirmed; review the Super Admin server log." };
+  }
+
+  revalidatePath("/super-admin/billing");
+  revalidatePath("/super-admin");
+  revalidatePath("/subscriptions");
+  revalidatePath("/subscriptions/institutions");
+  revalidatePath("/admin", "layout");
+  return { success: true, message: "The complimentary Trial is active through 31 January 2027. The unpaid Test plan and billing records were left unchanged." };
 }
 
 export async function updateTicket(formData: FormData) {
