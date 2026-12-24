@@ -9,7 +9,6 @@ import {
   Calendar,
   Building2,
   ChevronDown,
-  User,
   ShieldCheck,
   LogOut,
   Sparkles,
@@ -315,14 +314,6 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
               <div className="p-1.5 space-y-1">
                 {isFullAdminRole(resolvedRole) && !hideAdminProfileOptions && (
                   <>
-                    <Link
-                      role="menuitem"
-                      href="/admin/settings?tab=profile"
-                      onClick={() => setShowProfileMenu(false)}
-                      className="sst-btn-glass flex w-full items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium text-[#1E293B] transition-all"
-                    >
-                      <User className="w-3.5 h-3.5 text-[#64748B]" /> Institution Profile
-                    </Link>
                     {!isInstitutionAdminRole && (
                       <Link
                         role="menuitem"

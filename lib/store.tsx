@@ -8,6 +8,7 @@ import {
 } from "@/lib/theme-utils";
 import type { InstitutionTypeKey } from "@/lib/institution-type-config";
 import type { InstitutionProfileLoadStatus } from "@/lib/admin/admin-layout-state";
+import { mapDbStudentLifecycleStatus } from "@/lib/student-lifecycle";
 import {
   InstitutionProfile,
   AcademicYear,
@@ -191,9 +192,8 @@ interface InstitutionContextType {
   refreshStudents: (tenantId?: string) => Promise<StudentItem[]>;
   addStudent: (data: Omit<StudentItem, "id" | "enrollmentHistory"> & { id?: string }) => StudentItem;
   updateStudent: (id: string, data: Partial<StudentItem>) => void;
-  deactivateStudent: (id: string) => void;
-  archiveStudent: (id: string, mode?: "ARCHIVE" | "DELETE") => Promise<{ success: boolean; message: string }>;
-  restoreStudent: (id: string) => Promise<{ success: boolean; message: string }>;
+  deactivateStudent: (id: string) => Promise<{ success: boolean; message: string }>;
+  reactivateStudent: (id: string) => Promise<{ success: boolean; message: string }>;
   linkGuardianToStudent: (studentId: string, guardianId: string) => boolean;
   unlinkGuardianFromStudent: (studentId: string, guardianId: string) => void;
 
@@ -682,7 +682,7 @@ function mapDbStudentToItem(s: any): StudentItem {
     currentSemester: typeof s.currentSemester === "number" ? s.currentSemester : undefined,
     batch: s.batch || "2026-2030",
     admissionDate: s.admissionDate ? String(s.admissionDate).split("T")[0] : (s.createdAt ? String(s.createdAt).split("T")[0] : "2026-01-01"),
-    status: (s.isArchived ? "Archived" : s.status === "ACTIVE" ? "Active" : s.status === "INACTIVE" ? "Inactive" : s.status === "SUSPENDED" ? "Suspended" : s.status === "ALUMNI" ? "Alumni" : "Active") as StudentStatus,
+    status: mapDbStudentLifecycleStatus(s.status),
     guardianIds: Array.isArray(s.guardianLinks) ? s.guardianLinks.map((g: any) => g.guardianAccountId || g.guardianId) : [],
     enrollmentHistory: [],
     portalUserId: s.user?.id || s.userId,
@@ -2237,74 +2237,61 @@ export function InstitutionProvider({
     });
   };
 
-  const deactivateStudent = (id: string) => {
-    // Preserve academic records - toggle Active <-> Inactive
-    setStudents((prev) => {
-      const updated = prev.map((s) => {
-        if (s.id === id) {
-          const nextStatus: StudentStatus = s.status === "Active" ? "Inactive" : "Active";
-          return { ...s, status: nextStatus };
-        }
-        return s;
+  const deactivateStudent = async (id: string) => {
+    try {
+      const res = await fetch("/api/admin/students", {
+        method: "PATCH",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ id, action: "DEACTIVATE" }),
       });
-      saveState("students", updated);
-      return updated;
-    });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to deactivate student on server.");
+      }
+      await refreshStudents();
+      return {
+        success: true,
+        message: json.message || "Student deactivated successfully.",
+      };
+    } catch (err: any) {
+      console.warn("Deactivate student error:", err);
+      return {
+        success: false,
+        message: err?.message || "Failed to deactivate student.",
+      };
+    }
   };
 
-  const archiveStudent = useCallback(
-    async (id: string, mode: "ARCHIVE" | "DELETE" = "ARCHIVE") => {
-      try {
-        const res = await fetch(
-          `/api/admin/students?id=${encodeURIComponent(id)}&mode=${mode}`,
-          { method: "DELETE", credentials: "include" }
-        );
-        const json = await res.json();
-        if (!res.ok || !json.success) {
-          throw new Error(json.error || "Failed to archive student on server.");
-        }
-        await refreshStudents();
-        return {
-          success: true,
-          message: json.message || "Student archived successfully.",
-        };
-      } catch (err: any) {
-        console.warn("Archive student error:", err);
-        return {
-          success: false,
-          message: err?.message || "Failed to archive student.",
-        };
+  const reactivateStudent = async (id: string) => {
+    try {
+      const res = await fetch("/api/admin/students", {
+        method: "PATCH",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ id, action: "REACTIVATE" }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to reactivate student on server.");
       }
-    },
-    [refreshStudents]
-  );
-
-  const restoreStudent = useCallback(
-    async (id: string) => {
-      try {
-        const res = await fetch(
-          `/api/admin/students?id=${encodeURIComponent(id)}&mode=RESTORE`,
-          { method: "DELETE", credentials: "include" }
-        );
-        const json = await res.json();
-        if (!res.ok || !json.success) {
-          throw new Error(json.error || "Failed to restore student on server.");
-        }
-        await refreshStudents();
-        return {
-          success: true,
-          message: json.message || "Student restored successfully.",
-        };
-      } catch (err: any) {
-        console.warn("Restore student error:", err);
-        return {
-          success: false,
-          message: err?.message || "Failed to restore student.",
-        };
-      }
-    },
-    [refreshStudents]
-  );
+      await refreshStudents();
+      return {
+        success: true,
+        message: json.message || "Student reactivated successfully.",
+      };
+    } catch (err: any) {
+      console.warn("Reactivate student error:", err);
+      return {
+        success: false,
+        message: err?.message || "Failed to reactivate student.",
+      };
+    }
+  };
 
   const linkGuardianToStudent = (studentId: string, guardianId: string): boolean => {
     let studentUpdated = false;
@@ -7349,8 +7336,7 @@ export function InstitutionProvider({
     addStudent,
     updateStudent,
     deactivateStudent,
-    archiveStudent,
-    restoreStudent,
+    reactivateStudent,
     linkGuardianToStudent,
     unlinkGuardianFromStudent,
 

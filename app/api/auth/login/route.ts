@@ -362,7 +362,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    if (user.institutionId) {
+    if (user.institutionId && (user.role || "").toUpperCase() !== "STUDENT") {
       try {
         const archivedKey = user.role === "TEACHER" 
           ? `archived_staff:${user.institutionId}` 

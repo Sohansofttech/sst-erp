@@ -100,7 +100,7 @@ export async function resolvePreTenantLoginIdentity(
   }
 
   // Archived account check
-  if (user.institutionId) {
+  if (user.institutionId && (user.role || "").toUpperCase() !== "STUDENT") {
     const roleUpper = (user.role || "").toUpperCase();
     const archivedKey =
       roleUpper === "TEACHER"

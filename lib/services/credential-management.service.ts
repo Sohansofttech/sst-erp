@@ -1536,26 +1536,28 @@ export async function getUserCredentialStatus(
     (user.status as string) === "ARCHIVED";
 
   let isArchivedInSettings = false;
-  try {
-    const archivedKey =
-      entityType === "TEACHER"
-        ? `archived_staff:${institutionId}`
-        : entityType === "PARENT"
-        ? `archived_guardians:${institutionId}`
-        : `archived_students:${institutionId}`;
-    const setting = await db.platformSetting.findUnique({ where: { key: archivedKey } }).catch(() => null);
-    if (Array.isArray(setting?.value)) {
-      const ids = new Set((setting.value as any[]).map((r) => r.id));
-      if (
-        (resolvedEntity?.id && ids.has(resolvedEntity.id)) ||
-        (resolvedEntity?.userId && ids.has(resolvedEntity.userId)) ||
-        (user?.id && ids.has(user.id))
-      ) {
-        isArchivedInSettings = true;
+  if (entityType !== "STUDENT") {
+    try {
+      const archivedKey =
+        entityType === "TEACHER"
+          ? `archived_staff:${institutionId}`
+          : entityType === "PARENT"
+            ? `archived_guardians:${institutionId}`
+            : `archived_students:${institutionId}`;
+      const setting = await db.platformSetting.findUnique({ where: { key: archivedKey } }).catch(() => null);
+      if (Array.isArray(setting?.value)) {
+        const ids = new Set((setting.value as any[]).map((r) => r.id));
+        if (
+          (resolvedEntity?.id && ids.has(resolvedEntity.id)) ||
+          (resolvedEntity?.userId && ids.has(resolvedEntity.userId)) ||
+          (user?.id && ids.has(user.id))
+        ) {
+          isArchivedInSettings = true;
+        }
       }
+    } catch {
+      // Non-blocking
     }
-  } catch {
-    // Non-blocking
   }
 
   const isRestrictedAccount = isSuspendedOrLocked || isArchivedInSettings;
@@ -1647,24 +1649,39 @@ export async function resendInvitation(options: {
     };
   }
 
-  // Check archived platform settings
-  try {
-    const archivedKey = entityType === "TEACHER" 
-      ? `archived_staff:${institutionId}` 
-      : entityType === "PARENT" 
-      ? `archived_guardians:${institutionId}` 
-      : `archived_students:${institutionId}`;
-    const archivedSetting = await db.platformSetting.findUnique({ where: { key: archivedKey } }).catch(() => null);
-    if (archivedSetting?.value && Array.isArray(archivedSetting.value)) {
-      const isArchived = (archivedSetting.value as any[]).some((a: any) => a.id === statusRes.userId || a.userId === statusRes.userId || (statusRes.entityId && a.id === statusRes.entityId));
-      if (isArchived) {
-        return {
-          success: false,
-          message: `Cannot resend invitation: This ${entityType.toLowerCase()} profile is currently archived. Restore the profile first.`,
-        };
-      }
+  if (entityType === "STUDENT") {
+    const student = await db.student.findFirst({
+      where: { id: entityId, institutionId, userId: statusRes.userId },
+      select: { status: true },
+    });
+    if (student?.status?.toUpperCase() !== "ACTIVE") {
+      return {
+        success: false,
+        message: "Cannot resend invitation: This student is inactive. Reactivate the student first.",
+      };
     }
-  } catch {}
+  }
+
+  // Check archived platform settings
+  if (entityType !== "STUDENT") {
+    try {
+      const archivedKey = entityType === "TEACHER"
+        ? `archived_staff:${institutionId}`
+        : entityType === "PARENT"
+          ? `archived_guardians:${institutionId}`
+          : `archived_students:${institutionId}`;
+      const archivedSetting = await db.platformSetting.findUnique({ where: { key: archivedKey } }).catch(() => null);
+      if (archivedSetting?.value && Array.isArray(archivedSetting.value)) {
+        const isArchived = (archivedSetting.value as any[]).some((a: any) => a.id === statusRes.userId || a.userId === statusRes.userId || (statusRes.entityId && a.id === statusRes.entityId));
+        if (isArchived) {
+          return {
+            success: false,
+            message: `Cannot resend invitation: This ${entityType.toLowerCase()} profile is currently archived. Restore the profile first.`,
+          };
+        }
+      }
+    } catch {}
+  }
 
   // 3. Security: Invalidate previous setup token by cycling the setup marker on the user record
   const freshMarker = `INVITED_${Date.now()}_${crypto.randomUUID()}`;

@@ -6,18 +6,16 @@ import {
   getStudentsCount,
   createStudent,
   updateStudent,
-  archiveOrDeleteStudent,
-  restoreStudent,
+  deactivateStudent as svcDeactivateStudent,
+  reactivateStudent as svcReactivateStudent,
   projectStudentDirectoryItem,
 } from "@/lib/services/institution-admin.service";
-import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import {
   buildPaginationMeta,
   PaginationValidationError,
   parsePaginationParams,
 } from "@/lib/pagination";
-
 
 export async function GET(req: NextRequest) {
   try {
@@ -27,8 +25,6 @@ export async function GET(req: NextRequest) {
     await requireReadReq(req, institutionId);
     const search = req.nextUrl.searchParams.get("search") || undefined;
     const status = req.nextUrl.searchParams.get("status") || undefined;
-    const includeArchived =
-      isFullAdminRole(userRole) && req.nextUrl.searchParams.get("includeArchived") === "true";
     const { page, take, skip } = parsePaginationParams(req.nextUrl.searchParams, {
       defaultTake: 100,
       maxTake: 100,
@@ -36,8 +32,8 @@ export async function GET(req: NextRequest) {
     const scope = req.nextUrl.searchParams.get("scope");
 
     const [students, total] = await Promise.all([
-      getStudents(institutionId, { search, status, includeArchived, take, skip }),
-      getStudentsCount(institutionId, { search, status, includeArchived }),
+      getStudents(institutionId, { search, status, take, skip }),
+      getStudentsCount(institutionId, { search, status }),
     ]);
     const pagination = buildPaginationMeta(page, take, total);
 
@@ -139,38 +135,6 @@ export async function PUT(req: NextRequest) {
   }
 }
 
-export async function DELETE(req: NextRequest) {
-  try {
-    const { institutionId, userId: actorUserId } = await requireActiveSubscription(req);
-    await requireWriteReq(req, institutionId);
-    const id = req.nextUrl.searchParams.get("id");
-    const mode = (req.nextUrl.searchParams.get("mode") || "ARCHIVE").toUpperCase() as "ARCHIVE" | "DELETE" | "RESTORE";
-
-    if (!id) {
-      return NextResponse.json({ success: false, error: "Student ID required." }, { status: 400 });
-    }
-
-    if (mode === "RESTORE") {
-      const result = await restoreStudent(institutionId, id, actorUserId);
-      return NextResponse.json({
-        success: true,
-        message: result.message,
-        data: (result as any).data,
-      });
-    }
-
-    const updated = await archiveOrDeleteStudent(institutionId, id, mode);
-
-    return NextResponse.json({
-      success: true,
-      message: `Student status transitioned to ${updated.status}. Historical records safely preserved.`,
-      data: updated,
-    });
-  } catch (error) {
-    return handleAdminApiError(error);
-  }
-}
-
 export async function PATCH(req: NextRequest) {
   try {
     const { institutionId, userId: actorUserId } = await requireActiveSubscription(req);
@@ -182,17 +146,26 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Student ID required." }, { status: 400 });
     }
 
-    if (action === "RESTORE") {
-      const result = await restoreStudent(institutionId, id, actorUserId);
+    if (action === "DEACTIVATE") {
+      const result = await svcDeactivateStudent(institutionId, id, actorUserId);
       return NextResponse.json({
         success: true,
         message: result.message,
-        data: (result as any).data,
+        data: result.data,
+      });
+    }
+
+    if (action === "REACTIVATE") {
+      const result = await svcReactivateStudent(institutionId, id, actorUserId);
+      return NextResponse.json({
+        success: true,
+        message: result.message,
+        data: result.data,
       });
     }
 
     return NextResponse.json(
-      { success: false, error: `Invalid action: ${action}. Expected RESTORE.` },
+      { success: false, error: `Invalid action: ${action}. Expected DEACTIVATE or REACTIVATE.` },
       { status: 400 }
     );
   } catch (error) {

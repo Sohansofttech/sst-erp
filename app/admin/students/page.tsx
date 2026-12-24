@@ -33,9 +33,9 @@ import {
   MapPin,
   HeartHandshake,
   History,
+  Download,
   ArrowUpDown,
   KeyRound,
-  Archive,
 } from "lucide-react";
 import { StudentItem, StudentStatus } from "@/types/institution";
 import { PortalAccountStatus } from "@/lib/utils/credential-helpers";
@@ -65,7 +65,7 @@ export default function StudentsPage() {
     addStudent,
     updateStudent,
     deactivateStudent,
-    archiveStudent,
+    reactivateStudent,
     guardians,
     linkGuardianToStudent,
     unlinkGuardianFromStudent,
@@ -321,13 +321,12 @@ export default function StudentsPage() {
 
   // Summary cards intentionally take precedence over the two directory tabs so their
   // result sets are not accidentally narrowed by whichever tab was previously selected.
-  // Archived remains a separate lifecycle state and is excluded from enrolled totals.
   const filteredStudents = useMemo(() => {
     const result = studentsMatchingFilters.filter((student) => {
-      if (summaryFilter === "all") return student.status !== "Archived";
+      if (summaryFilter === "all") return true;
       if (summaryFilter === "active") return student.status === "Active";
       if (summaryFilter === "inactive") return student.status === "Inactive" || student.status === "Suspended";
-      if (summaryFilter === "newAdmissions") return student.status !== "Archived" && isNewAdmission(student);
+      if (summaryFilter === "newAdmissions") return isNewAdmission(student);
       if (directoryView === "active") return student.status === "Active";
       return student.status === "Inactive";
     });
@@ -356,19 +355,16 @@ export default function StudentsPage() {
   const stats = useMemo(() => {
     let active = 0;
     let inactive = 0;
-    let archived = 0;
     let newlyAdmitted = 0;
     for (const s of studentsMatchingFilters) {
       if (s.status === "Active") active += 1;
       else if (s.status === "Inactive" || s.status === "Suspended") inactive += 1;
-      else if (s.status === "Archived") archived += 1;
       if (isNewAdmission(s)) newlyAdmitted += 1;
     }
     return {
-      total: studentsMatchingFilters.filter((student) => student.status !== "Archived").length,
+      total: studentsMatchingFilters.length,
       active,
       inactive,
-      archived,
       newlyAdmitted,
     };
   }, [studentsMatchingFilters, isNewAdmission]);
@@ -732,8 +728,6 @@ export default function StudentsPage() {
         return <Badge variant="error">Suspended</Badge>;
       case "ALUMNI":
         return <Badge variant="navy">Alumni</Badge>;
-      case "ARCHIVED":
-        return <Badge variant="neutral">Archived</Badge>;
       case "TRANSFERRED":
         return <Badge variant="warning">Transferred</Badge>;
       case "WITHDRAWN":
@@ -1092,6 +1086,7 @@ export default function StudentsPage() {
                 </Button>
               )}
               <Button variant="outline" size="sm" disabled={exporting} onClick={handleExport} className="h-10 rounded-md px-4 text-sm">
+                <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 {exporting ? "Exporting…" : "Export CSV"}
               </Button>
             </div>
@@ -1322,18 +1317,34 @@ export default function StudentsPage() {
 
                           <button data-icon-only="true"
                             type="button"
-                            onClick={() => {
-                              const actionLabel = stu.status === "Active" ? "Deactivate" : "Activate";
-                              if (confirm(`${actionLabel} student ${stu.fullName} (${stu.studentId})? Academic records will be safely preserved.`)) {
-                                deactivateStudent(stu.id);
+                            onClick={async () => {
+                              if (stu.status === "Active") {
+                                if (!confirm(`Deactivate student ${stu.fullName} (${stu.studentId})? Academic records will be safely preserved.`)) return;
+                                const result = await deactivateStudent(stu.id);
+                                if (!result.success) {
+                                  alert(result.message || "Failed to deactivate student.");
+                                }
+                              } else if (stu.status === "Inactive") {
+                                if (!confirm(`Reactivate student ${stu.fullName} (${stu.studentId})? This will restore portal login access.`)) return;
+                                const result = await reactivateStudent(stu.id);
+                                if (!result.success) {
+                                  alert(result.message || "Failed to reactivate student.");
+                                }
                               }
                             }}
-                            className={`inline-flex shrink-0 items-center justify-center transition-colors cursor-pointer ${
+                            disabled={stu.status !== "Active" && stu.status !== "Inactive"}
+                            className={`inline-flex shrink-0 items-center justify-center transition-colors ${
                               stu.status === "Active"
-                                ? "text-[#DC2626] hover:bg-[#FEE2E2]"
-                                : "text-[#16A34A] hover:bg-[#DCFCE7]"
+                                ? "text-[#DC2626] hover:bg-[#FEE2E2] cursor-pointer"
+                                : stu.status === "Inactive"
+                                  ? "text-[#16A34A] hover:bg-[#DCFCE7] cursor-pointer"
+                                  : "text-slate-300 cursor-not-allowed"
                             }`}
-                            title={stu.status === "Active" ? "Deactivate Student (Preserve Records)" : "Activate Student"}
+                            title={
+                              stu.status === "Active"
+                                ? "Deactivate Student (Preserve Records)"
+                                : stu.status === "Inactive" ? "Reactivate Student (Restore Portal Access)" : "No lifecycle action available"
+                            }
                           >
                             {stu.status === "Active" ? <UserX className="w-4 h-4" /> : <UserCheck className="w-4 h-4" />}
                           </button>
@@ -1408,7 +1419,62 @@ export default function StudentsPage() {
         footer={
           selectedStudent ? (
             <div className="flex items-center justify-between w-full">
-            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setIsProfileModalOpen(false);
+                    handleOpenEditModal(selectedStudent);
+                  }}
+                  leftIcon={<Edit2 className="w-3.5 h-3.5" />}
+                >
+                  Edit Profile
+                </Button>
+                <Button
+                  variant={selectedStudent.status === "Active" ? "outline" : "primary"}
+                  size="sm"
+                  onClick={async () => {
+                    if (selectedStudent.status === "Active") {
+                      if (
+                        !confirm(
+                          `Deactivate student ${selectedStudent.fullName} (${selectedStudent.studentId})? Academic records will be safely preserved.`
+                        )
+                      )
+                        return;
+                      const result = await deactivateStudent(selectedStudent.id);
+                      if (!result.success) {
+                        alert(result.message || "Failed to deactivate student.");
+                        return;
+                      }
+                    } else if (selectedStudent.status === "Inactive") {
+                      if (
+                        !confirm(
+                          `Reactivate student ${selectedStudent.fullName} (${selectedStudent.studentId})? This will restore portal login access.`
+                        )
+                      )
+                        return;
+                      const result = await reactivateStudent(selectedStudent.id);
+                      if (!result.success) {
+                        alert(result.message || "Failed to reactivate student.");
+                        return;
+                      }
+                    } else {
+                      return;
+                    }
+                    setIsProfileModalOpen(false);
+                  }}
+                  disabled={selectedStudent.status !== "Active" && selectedStudent.status !== "Inactive"}
+                  className={
+                    selectedStudent.status === "Active"
+                      ? "text-[#DC2626] border-[#DC2626]/30 hover:bg-[#FEE2E2]"
+                      : "text-[#16A34A] border-[#16A34A]/30 hover:bg-[#DCFCE7]"
+                  }
+                >
+                  {selectedStudent.status === "Active"
+                    ? "Deactivate Student"
+                    : "Reactivate Student"}
+                </Button>
                 {isSchool && selectedStudent.status !== "Archived" && (
                   <Button
                     variant="outline"
@@ -1416,33 +1482,6 @@ export default function StudentsPage() {
                     onClick={() => setIsWithdrawalModalOpen(true)}
                   >
                     Transfer / Withdrawal &amp; TC
-                  </Button>
-                )}
-                {selectedStudent.status !== "Archived" && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={async () => {
-                      if (
-                        confirm(
-                          `Archive student ${selectedStudent.fullName} (${selectedStudent.studentId})?\n\nAll historical academic, fee, and exam records remain safely archived.`
-                        )
-                      ) {
-                        const res = await archiveStudent(selectedStudent.id, "ARCHIVE");
-                        if (res.success) {
-                          setSelectedStudent((prev) =>
-                            prev ? { ...prev, status: "Archived" as any } : null
-                          );
-                          setIsProfileModalOpen(false);
-                        } else {
-                          alert(res.message);
-                        }
-                      }
-                    }}
-                    className="text-[#DC2626] border-[#DC2626]/30 hover:bg-[#FEE2E2]"
-                    leftIcon={<Archive className="w-3.5 h-3.5" />}
-                  >
-                    Archive
                   </Button>
                 )}
               </div>

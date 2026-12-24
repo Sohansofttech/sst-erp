@@ -14,7 +14,6 @@ async function runTests() {
   assert.equal(typeof adminService.createAcademicYear, "function", "createAcademicYear must be exported");
   assert.equal(typeof adminService.createTimetableSlot, "function", "createTimetableSlot must be exported");
   assert.equal(typeof adminService.vacateHostelBed, "function", "vacateHostelBed must be exported");
-  assert.equal(typeof adminService.archiveOrDeleteStudent, "function", "archiveOrDeleteStudent must be exported");
   console.log("  PASSED: All service methods exported properly");
 
   // Test 2: Verify source code has 0 occurrences of unsafe raw SQL
