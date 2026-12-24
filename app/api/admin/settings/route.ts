@@ -4,7 +4,11 @@ import { ADMIN_PORTAL_ROLES, FULL_ADMIN_ROLES } from "@/lib/security/rbac";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { DEFAULT_INSTITUTION_THEME } from "@/lib/theme-utils";
 import { InstitutionProfile, InstitutionType } from "@/types/institution";
-import { applyDatabaseAuthority, normalizeInstitutionType } from "@/lib/institution-type-config";
+import {
+  applyDatabaseAuthority,
+  resolvePortalKindFromConfig,
+} from "@/lib/institution-type-config";
+import { getDefaultInstitutionDivisionSummary } from "@/lib/super-admin/institution-division";
 import db from "@/lib/db";
 import {
   getCachedAdminSettingsProfile,
@@ -75,11 +79,12 @@ function createDefaultInstitutionProfile(id: string, name: string, code: string 
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId, institutionName } = await resolveAdminContext(req, {
+    const { institutionId, institutionName, institutionType: resolvedContextType } = await resolveAdminContext(req, {
       allowedRoles: [...ADMIN_PORTAL_ROLES],
     });
     await requireReadReq(req, institutionId);
     const branding = await resolveInstitutionBranding(institutionId, institutionName);
+    const defaultDivision = await getDefaultInstitutionDivisionSummary(institutionId);
 
     // 1. Try finding in table "institutions"
     try {
@@ -87,13 +92,14 @@ export async function GET(req: NextRequest) {
         where: { id: institutionId },
       });
       if (inst) {
+        const resolvedKind = resolvePortalKindFromConfig(inst.type, defaultDivision?.type);
         const base = createDefaultInstitutionProfile(inst.id, inst.name, inst.code || "INST");
         const profile: InstitutionProfile = {
           ...base,
           name: inst.name || base.name,
           code: inst.code || base.code,
-          type: mapToInstitutionType(inst.type),
-          institutionType: normalizeInstitutionType(inst.type),
+          type: mapToInstitutionType(defaultDivision?.type || inst.type),
+          institutionType: resolvedKind,
           institutionCategory: inst.category || undefined,
           email: inst.email || "",
           phone: inst.phone || "",
@@ -116,6 +122,8 @@ export async function GET(req: NextRequest) {
           {
             success: true,
             institutionId,
+            institutionType: merged.institutionType,
+            defaultDivision,
             data: merged,
           },
           { headers: { "Cache-Control": "no-store, max-age=0" } }
@@ -135,13 +143,14 @@ export async function GET(req: NextRequest) {
       `;
       if (platformRows && platformRows.length > 0) {
         const row = platformRows[0];
+        const resolvedKind = resolvePortalKindFromConfig(row.type, defaultDivision?.type);
         const base = createDefaultInstitutionProfile(row.id, row.name || institutionName || "Educational Institution", row.code || row.slug || "INST");
         const mappedProfile: InstitutionProfile = {
           ...base,
           name: row.name || base.name,
           code: row.code || row.slug || "INST",
-          type: mapToInstitutionType(row.type),
-          institutionType: normalizeInstitutionType(row.type),
+          type: mapToInstitutionType(defaultDivision?.type || row.type),
+          institutionType: resolvedKind,
           institutionCategory: row.category || undefined,
           email: row.email || "",
           phone: row.phone || "",
@@ -166,6 +175,8 @@ export async function GET(req: NextRequest) {
           {
             success: true,
             institutionId,
+            institutionType: merged.institutionType,
+            defaultDivision,
             data: merged,
           },
           { headers: { "Cache-Control": "no-store, max-age=0" } }
@@ -179,6 +190,7 @@ export async function GET(req: NextRequest) {
       institutionId,
       institutionName || "Educational Institution"
     );
+    cached.institutionType = resolvedContextType || cached.institutionType;
     cached.name = branding.displayName;
     cached.logoUrl = branding.logoUrl || "";
     cached.themeConfig = branding.themeConfig;

@@ -5,13 +5,20 @@ import {
   getCertificateTemplates,
   getIssuedCertificates,
 } from "@/lib/services/institution-admin.service";
+import {
+  CertificateServiceError,
+  createCertificateApplication,
+  createCertificateTemplate,
+  getCertificateAuditLogs,
+  getCertificateNumberConfigs,
+  issueDirectCertificate,
+  saveCertificateNumberConfig,
+  transitionCertificateApplication,
+  updateCertificateTemplate,
+  updateIssuedCertificateStatus,
+} from "@/lib/services/certificate.service";
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
-import { acquireInstitutionAdvisoryLock, generateSecureHexCode } from "@/lib/db/concurrency";
-import {
-  resolveCertificateTypeForDb,
-  resolveIssuedCertificateStatusForDb,
-} from "@/lib/db/enum-capabilities";
 
 function isMissingCertificateApplicationsTable(error: unknown) {
   if (!error || typeof error !== "object") return false;
@@ -23,12 +30,23 @@ function isMissingCertificateApplicationsTable(error: unknown) {
   );
 }
 
+function handleCertificateApiError(error: unknown) {
+  if (error instanceof CertificateServiceError) {
+    return NextResponse.json(
+      { success: false, error: error.message, code: error.code },
+      { status: error.statusCode }
+    );
+  }
+  return handleAdminApiError(error);
+}
+
 export async function GET(req: NextRequest) {
   try {
     const { institutionId } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.ADMIN_ALL,
     });
     await requireReadReq(req, institutionId);
+
     const query =
       req.nextUrl.searchParams.get("query") ||
       req.nextUrl.searchParams.get("code") ||
@@ -69,7 +87,9 @@ export async function GET(req: NextRequest) {
             certificateType: cert.certificateType,
             title: cert.title,
             studentId: cert.studentId,
-            studentName: cert.student ? `${cert.student.firstName} ${cert.student.lastName}`.trim() : "Student",
+            studentName: cert.student
+              ? `${cert.student.firstName} ${cert.student.lastName}`.trim()
+              : "Student",
             studentRoll: cert.student?.rollNumber || "",
             issuedDate: cert.issuedAt ? cert.issuedAt.toISOString() : new Date().toISOString(),
             status: cert.status,
@@ -80,43 +100,128 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const [templates, issued] = await Promise.all([
-      getCertificateTemplates(institutionId),
-      getIssuedCertificates(institutionId),
-    ]);
+    const templates = await getCertificateTemplates(institutionId);
+    const issued = await getIssuedCertificates(institutionId);
+    const numberConfigs = await getCertificateNumberConfigs(institutionId);
+    const auditLogs = await getCertificateAuditLogs(institutionId);
 
     let applications: any[] | null = null;
     let applicationsError: string | null = null;
     try {
-      applications = await db.certificateApplication.findMany({
+      const rawApplications = await db.certificateApplication.findMany({
         where: { institutionId },
         include: {
-          template: { select: { type: true } },
-          student: {
-            select: {
-              currentCourseId: true,
-              currentDepartmentId: true,
-              currentAcademicYearId: true,
-              currentClassId: true,
-              firstName: true,
-              lastName: true,
-              fullName: true,
-              studentUniqueId: true,
-              rollNumber: true,
-              gender: true,
-              dob: true,
-              batch: true,
-              status: true,
-              currentCourse: { select: { name: true } },
-              currentDepartment: { select: { name: true } },
-              currentAcademicYear: { select: { name: true } },
-              currentClass: { select: { name: true } },
-              currentSectionRel: { select: { name: true } },
-            },
-          },
+          template: { select: { id: true, name: true, code: true, type: true, isActive: true } },
         },
         orderBy: { submittedAt: "desc" },
       });
+
+      if (rawApplications.length === 0) {
+        applications = [];
+      } else {
+        const applicationIds = rawApplications.map((a) => a.id);
+        const studentIds = Array.from(new Set(rawApplications.map((a) => a.studentId).filter(Boolean)));
+
+        const activeCerts = await db.issuedCertificate.findMany({
+          where: { institutionId, applicationId: { in: applicationIds }, isRevoked: false },
+          select: { id: true, applicationId: true, certificateNumber: true, status: true, issuedAt: true },
+          orderBy: { issuedAt: "desc" },
+        });
+        const certByAppId = new Map<string, { id: string; certificateNumber: string; status: string }>();
+        for (const c of activeCerts) {
+          if (c.applicationId && !certByAppId.has(c.applicationId)) {
+            certByAppId.set(c.applicationId, {
+              id: c.id,
+              certificateNumber: c.certificateNumber,
+              status: c.status,
+            });
+          }
+        }
+
+        const students =
+          studentIds.length > 0
+            ? await db.student.findMany({
+                where: { institutionId, id: { in: studentIds } },
+                select: {
+                  id: true,
+                  currentCourseId: true,
+                  currentDepartmentId: true,
+                  currentAcademicYearId: true,
+                  currentClassId: true,
+                  currentSectionId: true,
+                  firstName: true,
+                  lastName: true,
+                  fullName: true,
+                  studentUniqueId: true,
+                  rollNumber: true,
+                  gender: true,
+                  dob: true,
+                  batch: true,
+                  status: true,
+                },
+              })
+            : [];
+
+        const courseIds = Array.from(new Set(students.map((s) => s.currentCourseId).filter(Boolean))) as string[];
+        const deptIds = Array.from(new Set(students.map((s) => s.currentDepartmentId).filter(Boolean))) as string[];
+        const ayIds = Array.from(new Set(students.map((s) => s.currentAcademicYearId).filter(Boolean))) as string[];
+        const classIds = Array.from(new Set(students.map((s) => s.currentClassId).filter(Boolean))) as string[];
+        const sectionIds = Array.from(new Set(students.map((s) => s.currentSectionId).filter(Boolean))) as string[];
+
+        const courseNameById = new Map(
+          (courseIds.length > 0
+            ? await db.course.findMany({ where: { id: { in: courseIds } }, select: { id: true, name: true } })
+            : []
+          ).map((r) => [r.id, r.name])
+        );
+        const deptNameById = new Map(
+          (deptIds.length > 0
+            ? await db.department.findMany({ where: { id: { in: deptIds } }, select: { id: true, name: true } })
+            : []
+          ).map((r) => [r.id, r.name])
+        );
+        const ayNameById = new Map(
+          (ayIds.length > 0
+            ? await db.academicYear.findMany({ where: { id: { in: ayIds } }, select: { id: true, name: true } })
+            : []
+          ).map((r) => [r.id, r.name])
+        );
+        const classNameById = new Map(
+          (classIds.length > 0
+            ? await db.class.findMany({ where: { id: { in: classIds } }, select: { id: true, name: true } })
+            : []
+          ).map((r) => [r.id, r.name])
+        );
+        const sectionNameById = new Map(
+          (sectionIds.length > 0
+            ? await db.section.findMany({ where: { id: { in: sectionIds } }, select: { id: true, name: true } })
+            : []
+          ).map((r) => [r.id, r.name])
+        );
+
+        const studentById = new Map(
+          students.map((s) => [
+            s.id,
+            {
+              ...s,
+              currentCourse: s.currentCourseId ? { name: courseNameById.get(s.currentCourseId) || "" } : null,
+              currentDepartment: s.currentDepartmentId ? { name: deptNameById.get(s.currentDepartmentId) || "" } : null,
+              currentAcademicYear: s.currentAcademicYearId ? { name: ayNameById.get(s.currentAcademicYearId) || "" } : null,
+              currentClass: s.currentClassId ? { name: classNameById.get(s.currentClassId) || "" } : null,
+              currentSectionRel: s.currentSectionId ? { name: sectionNameById.get(s.currentSectionId) || "" } : null,
+            },
+          ])
+        );
+
+        applications = rawApplications.map((app) => {
+          const latestCert = certByAppId.get(app.id);
+          return {
+            ...app,
+            issuedCertificates: latestCert ? [latestCert] : [],
+            student: studentById.get(app.studentId) || null,
+          };
+        });
+      }
     } catch (error) {
       if (!isMissingCertificateApplicationsTable(error)) throw error;
       applicationsError =
@@ -126,10 +231,17 @@ export async function GET(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      data: { templates, issued, applications, applicationsError },
+      data: {
+        templates,
+        issued,
+        applications,
+        applicationsError,
+        numberConfigs,
+        auditLogs,
+      },
     });
   } catch (error) {
-    return handleAdminApiError(error);
+    return handleCertificateApiError(error);
   }
 }
 
@@ -141,131 +253,88 @@ export async function POST(req: NextRequest) {
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
-    if (body.type === "TEMPLATE") {
-      if (!body.name || !body.certificateType) {
-        return NextResponse.json(
-          { success: false, error: "Template name and certificate type required." },
-          { status: 400 }
-        );
-      }
-      const resolvedTemplateType = await resolveCertificateTypeForDb(String(body.certificateType || "BONAFIDE"));
-      const template = await db.certificateTemplate.create({
-        data: {
-          institutionId,
-          name: body.name,
-          code: body.code || `TMPL-${Date.now().toString().slice(-4)}`,
-          type: resolvedTemplateType as any,
-          templateBody: body.templateBody || "This is to certify that {{studentName}} has successfully completed...",
-          isActive: true,
-        },
-      });
+    if (body?.type === "TEMPLATE") {
+      const template = await createCertificateTemplate(institutionId, userId, body);
       return NextResponse.json({
         success: true,
-        message: "Certificate template created.",
+        message: `Certificate template "${template.name}" created.`,
         data: template,
       });
     }
 
-    // Direct Issuance
-    if (!body.studentId) {
-      return NextResponse.json(
-        { success: false, error: "Student ID is required." },
-        { status: 400 }
-      );
+    if (body?.type === "NUMBER_CONFIG") {
+      const config = await saveCertificateNumberConfig(institutionId, userId, body);
+      return NextResponse.json({
+        success: true,
+        message: "Certificate numbering configuration saved.",
+        data: config,
+      });
     }
 
-    const resolvedCertificateType = await resolveCertificateTypeForDb(
-      String(body.certificateType || "BONAFIDE")
-    );
-
-    let templateId = body.templateId;
-    if (!templateId) {
-      let tmpl = await db.certificateTemplate.findFirst({
-        where: { institutionId, isActive: true },
+    if (body?.type === "APPLICATION") {
+      const application = await createCertificateApplication(institutionId, userId, body);
+      return NextResponse.json({
+        success: true,
+        message: `Certificate request ${application.applicationNumber} created.`,
+        data: application,
       });
-      if (!tmpl) {
-        tmpl = await db.certificateTemplate.create({
-          data: {
-            institutionId,
-            name: `${body.certificateType || "General"} Certificate Template`,
-            code: `TMPL-${Date.now().toString().slice(-4)}`,
-            type: resolvedCertificateType as any,
-            templateBody: "This is to certify that {{studentName}} has...",
-            isActive: true,
-          },
-        });
-      }
-      templateId = tmpl.id;
     }
 
-    const issued = await db.$transaction(async (tx) => {
-      await acquireInstitutionAdvisoryLock(tx, institutionId, "cert_number");
-      const count = await tx.issuedCertificate.count({ where: { institutionId } });
-      const certNumber = `CERT-${new Date().getFullYear()}-${String(count + 1).padStart(5, "0")}`;
-
-      return tx.issuedCertificate.create({
-        data: {
-          institutionId,
-          templateId,
-          studentId: body.studentId,
-          certificateNumber: certNumber,
-          verificationCode: `VER-${Date.now()}-${generateSecureHexCode(4)}`,
-          title: body.title || "Bonafide Certificate",
-          certificateType: resolvedCertificateType as any,
-          contentSnapshot: typeof body.contentSnapshot === "string" ? body.contentSnapshot : JSON.stringify(body.certificateData || {}),
-          issuedByUserId: userId || "system",
-          status: "ACTIVE",
-        },
-        include: { template: true },
-      });
-    });
-
+    const issued = await issueDirectCertificate(institutionId, userId, body);
     return NextResponse.json({
       success: true,
       message: `Certificate ${issued.certificateNumber} issued successfully.`,
       data: issued,
     });
   } catch (error) {
-    return handleAdminApiError(error);
+    return handleCertificateApiError(error);
   }
 }
 
 export async function PUT(req: NextRequest) {
-    try {
-      const { institutionId } = await resolveAdminContext(req, {
-        requiredPermission: PERMISSIONS.ADMIN_ALL,
-      });
-      await requireWriteReq(req, institutionId);
-      const body = await req.json();
-      const { id, status, remarks } = body;
+  try {
+    const { institutionId, userId } = await resolveAdminContext(req, {
+      requiredPermission: PERMISSIONS.ADMIN_ALL,
+    });
+    await requireWriteReq(req, institutionId);
+    const body = await req.json();
 
-      if (!id || !status) {
-        return NextResponse.json(
-          { success: false, error: "Certificate ID and status are required." },
-          { status: 400 }
-        );
-      }
-
-      const resolvedStatus = await resolveIssuedCertificateStatusForDb(String(status));
-      const updated = await db.issuedCertificate.updateMany({
-        where: { id, institutionId },
-        data: {
-          status: resolvedStatus as any,
-        },
-      });
-
-      if (updated.count === 0) {
-        return NextResponse.json(
-          { success: false, error: "Certificate not found or access denied." },
-          { status: 404 }
-        );
-      }
-
+    if (body?.type === "TEMPLATE") {
+      const template = await updateCertificateTemplate(institutionId, userId, body);
       return NextResponse.json({
         success: true,
-        message: `Certificate status updated to ${status}.`,
+        message: `Certificate template "${template?.name || ""}" updated.`,
+        data: template,
       });
-    } catch (error) {
-      return handleAdminApiError(error);
     }
+
+    if (body?.type === "NUMBER_CONFIG") {
+      const config = await saveCertificateNumberConfig(institutionId, userId, body);
+      return NextResponse.json({
+        success: true,
+        message: "Certificate numbering configuration updated.",
+        data: config,
+      });
+    }
+
+    if (body?.type === "APPLICATION_TRANSITION") {
+      const result = await transitionCertificateApplication(institutionId, userId, body);
+      return NextResponse.json({
+        success: true,
+        message: result.issuedCertificate
+          ? `Certificate ${result.issuedCertificate.certificateNumber} issued successfully.`
+          : `Application ${result.application.applicationNumber} updated to ${result.application.status}.`,
+        data: result,
+      });
+    }
+
+    const updated = await updateIssuedCertificateStatus(institutionId, userId, body);
+    return NextResponse.json({
+      success: true,
+      message: `Certificate status updated to ${updated.status}.`,
+      data: updated,
+    });
+  } catch (error) {
+    return handleCertificateApiError(error);
   }
+}

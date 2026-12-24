@@ -4,6 +4,7 @@ import { ForbiddenError, getSession, UnauthorizedError } from "@/lib/auth/sessio
 import { requireInstitutionAdminSession } from "@/lib/security/admin-auth";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
 import { SubscriptionPortalShell } from "@/components/subscriptions/SubscriptionPortalShell";
+import db from "@/lib/db";
 import type { Metadata } from "next";
 import "./subscriptions.css";
 
@@ -50,14 +51,21 @@ export default async function SubscriptionsLayout({
       return <SubscriptionPortalShell role="SUPER_ADMIN">{children}</SubscriptionPortalShell>;
     }
 
+    let adminSession;
     try {
-      await requireInstitutionAdminSession();
+      adminSession = await requireInstitutionAdminSession();
     } catch (error) {
       if (error instanceof UnauthorizedError || error instanceof ForbiddenError) redirect("/login");
       throw error;
     }
 
-    return <SubscriptionPortalShell role="INSTITUTION_ADMIN" institutionName={session.institutionName}>{children}</SubscriptionPortalShell>;
+    const inst = await db.platformInstitution.findUnique({
+      where: { id: adminSession.institutionId },
+      select: { name: true },
+    });
+    const institutionName = inst?.name || session.institutionName;
+
+    return <SubscriptionPortalShell role="INSTITUTION_ADMIN" institutionName={institutionName}>{children}</SubscriptionPortalShell>;
   }
 
   // Supabase fallback or another authenticated identity is handled by the

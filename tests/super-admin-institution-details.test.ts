@@ -10,6 +10,7 @@ import {
 import { assertInstitutionIsNotProtected, isProtectedApplicationInstitutionId } from "../lib/super-admin/protected-institutions";
 import { DeletionDependencyQueryError, getDeletionDependencyDiagnostic, getDeletionDependencyFailure, reconcileInstitutionRegistries } from "../lib/super-admin/deletion-dependencies";
 import { buildPlatformInstitutionManagementWhere } from "../lib/super-admin/institution-management-filter";
+import * as institutionTypeConfig from "../lib/institution-type-config";
 
 test("institution management lists every active platform identity and filters name, code, and slug", () => {
   const allInstitutions = buildPlatformInstitutionManagementWhere({});
@@ -403,7 +404,7 @@ test("institution edit form retains its save action and field groups", async () 
     }
     if (request === "@/components/shared/BrandLoadingScreen") return { InlineBrandSpinner: () => null };
     if (request === "@/app/super-admin/(protected)/institutions/actions") return { editInstitution: submittedAction };
-    if (request === "@/lib/institution-type-config") return { schoolCategories: ["Primary", "Secondary"] };
+    if (request === "@/lib/institution-type-config") return { ...institutionTypeConfig, schoolCategories: ["Primary", "Secondary"] };
     return Reflect.apply(originalLoad, this, [request, ...args]);
   });
 

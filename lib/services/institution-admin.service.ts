@@ -82,6 +82,14 @@ import {
   saveAdmissionApplicationProfile,
 } from "./admission-profile.service";
 import {
+  getExaminations as getExaminationsImpl,
+  createExamination as createExaminationImpl,
+  createExamSlot as createExamSlotImpl,
+  updateExamination as updateExaminationImpl,
+  getExamHalls as getExamHallsImpl,
+  createExamHall as createExamHallImpl,
+} from "@/lib/services/examination.service";
+import {
   createAdmissionFollowUpWithNotification,
   listAdmissionFollowUps,
   updateAdmissionFollowUpWithNotification,
@@ -5218,46 +5226,44 @@ export async function getDepartments(institutionId: string) {
     return cached.data;
   }
   try {
-    const [persistedDepts, courseDepts, teacherDepts] = await Promise.all([
-      db.department.findMany({
-        where: { institutionId },
-        include: {
-          division: { select: { id: true, name: true, code: true, status: true } },
-          hodStaff: {
-            select: {
-              id: true,
-              userId: true,
-              fullName: true,
-              email: true,
-              phone: true,
-              user: { select: { id: true, fullName: true, email: true, phone: true } },
-            },
-          },
-          courses: { select: { id: true, name: true, code: true, department: true, departmentId: true, divisionId: true } },
-        },
-        orderBy: { name: "asc" },
-      }),
-      db.course.findMany({
-        where: { institutionId },
-        select: { id: true, name: true, code: true, department: true, departmentId: true, divisionId: true },
-      }),
-      db.teacher.findMany({
-        where: { institutionId },
-        select: {
-          id: true,
-          department: true,
-          designation: true,
-          employeeId: true,
-          user: {
-            select: {
-              fullName: true,
-              email: true,
-              phone: true,
-            },
+    const persistedDepts = await db.department.findMany({
+      where: { institutionId },
+      include: {
+        division: { select: { id: true, name: true, code: true, status: true } },
+        hodStaff: {
+          select: {
+            id: true,
+            userId: true,
+            fullName: true,
+            email: true,
+            phone: true,
+            user: { select: { id: true, fullName: true, email: true, phone: true } },
           },
         },
-      }),
-    ]);
+        courses: { select: { id: true, name: true, code: true, department: true, departmentId: true, divisionId: true } },
+      },
+      orderBy: { name: "asc" },
+    });
+    const courseDepts = await db.course.findMany({
+      where: { institutionId },
+      select: { id: true, name: true, code: true, department: true, departmentId: true, divisionId: true },
+    });
+    const teacherDepts = await db.teacher.findMany({
+      where: { institutionId },
+      select: {
+        id: true,
+        department: true,
+        designation: true,
+        employeeId: true,
+        user: {
+          select: {
+            fullName: true,
+            email: true,
+            phone: true,
+          },
+        },
+      },
+    });
 
     const result: any[] = [];
     const seenKeys = new Set<string>();
@@ -7204,224 +7210,11 @@ export async function markStudentAttendance(
 }
 
 // ----------------------------------------------------------------------------
-// 12. EXAMINATIONS & EXAM HALLS
+// 12. EXAMINATIONS & EXAM HALLS (Delegated to modular examination.service.ts)
 // ----------------------------------------------------------------------------
-export async function getExaminations(institutionId: string) {
-  try {
-    const exams = await db.examination.findMany({
-      where: { institutionId },
-      include: {
-        academicYear: true,
-        academicTerm: true,
-        examSubjectSlots: {
-          include: { subject: true, examHall: true },
-        },
-      },
-      orderBy: { startDate: "desc" },
-    });
-    if (exams && exams.length > 0) return exams;
-  } catch {
-    // If Examination table does not exist, query live exam_schedules & exam_slots
-  }
-
-  try {
-    const schedules = await db.examSchedule.findMany({
-      where: { institutionId },
-      orderBy: { startDate: "desc" },
-    });
-
-    const scheduleIds = schedules.map((s) => s.id);
-    const slots = scheduleIds.length > 0
-      ? await db.examSlot.findMany({
-          where: { examScheduleId: { in: scheduleIds } },
-        })
-      : [];
-
-    const slotsBySchedule = new Map<string, typeof slots>();
-    for (const slot of slots) {
-      const list = slotsBySchedule.get(slot.examScheduleId) || [];
-      list.push(slot);
-      slotsBySchedule.set(slot.examScheduleId, list);
-    }
-
-    return schedules.map((s) => {
-      const scheduleSlots = slotsBySchedule.get(s.id) || [];
-      return {
-        id: s.id,
-        institutionId: s.institutionId,
-        name: s.title,
-        code: `EX-${s.semester}-${s.examType}`,
-        type: s.examType,
-        status: s.isPublished ? "PUBLISHED" : "SCHEDULED",
-        startDate: s.startDate,
-        endDate: s.endDate,
-        semester: s.semester,
-        academicYearId: s.academicYearId,
-        examSubjectSlots: scheduleSlots.map((slot) => ({
-          id: slot.id,
-          subjectCode: slot.subjectCode,
-          subjectName: slot.subjectName,
-          examDate: slot.examDate,
-          startTime: slot.startTime,
-          endTime: slot.endTime,
-          roomNumber: slot.roomNumber,
-        })),
-      };
-    });
-  } catch (err: any) {
-    console.warn("getExaminations fallback error:", err.message);
-    return [];
-  }
-}
-
-export async function createExamination(
-  institutionId: string,
-  data: {
-    name: string;
-    code?: string;
-    academicYearId: string;
-    academicTermId?: string;
-    semester?: number;
-    type: any;
-    startDate: Date;
-    endDate: Date;
-  }
-) {
-  let academicYearId = data.academicYearId;
-  if (!academicYearId) {
-    const ay = await db.academicYear.findFirst({
-      where: { institutionId },
-      orderBy: { startDate: "desc" },
-    });
-    academicYearId = ay?.id || "";
-  }
-
-  const created = await db.examSchedule.create({
-    data: {
-      institutionId,
-      academicYearId,
-      semester: data.semester || 1,
-      title: data.name,
-      examType: String(data.type || "FINAL"),
-      startDate: new Date(data.startDate),
-      endDate: new Date(data.endDate),
-      isPublished: false,
-    },
-    include: { slots: true },
-  });
-
-  await recordAuditLog(db, {
-    institutionId,
-    action: "CREATE_EXAMINATION_SCHEDULE",
-    entityType: "EXAM_SCHEDULE",
-    entityId: created.id,
-    newValuesJson: JSON.stringify({
-      title: data.name,
-      semester: data.semester || 1,
-      startDate: data.startDate,
-      endDate: data.endDate,
-    }),
-  });
-
-  return {
-    id: created.id,
-    institutionId: created.institutionId,
-    name: created.title,
-    title: created.title,
-    code: `EX-${created.semester}-${created.examType}`,
-    type: created.examType,
-    status: created.isPublished ? "PUBLISHED" : "SCHEDULED",
-    startDate: created.startDate,
-    endDate: created.endDate,
-    semester: created.semester,
-    academicYearId: created.academicYearId,
-    examSubjectSlots: [],
-  };
-}
-
-export async function createExamSlot(
-  institutionId: string,
-  data: {
-    examScheduleId: string;
-    subjectCode: string;
-    subjectName: string;
-    examDate: Date | string;
-    startTime: string;
-    endTime: string;
-    roomNumber: string;
-  }
-) {
-  const schedule = await db.examSchedule.findFirst({
-    where: { id: data.examScheduleId, institutionId },
-  });
-  if (!schedule) {
-    throw new Error("Examination schedule not found or does not belong to this institution.");
-  }
-
-  const examDate = new Date(data.examDate);
-  const dateStr = examDate.toISOString().slice(0, 10);
-
-  const toMinutes = (timeStr: string) => {
-    const parts = (timeStr || "00:00").split(":");
-    return (parseInt(parts[0], 10) || 0) * 60 + (parseInt(parts[1], 10) || 0);
-  };
-
-  const newStart = toMinutes(data.startTime);
-  const newEnd = toMinutes(data.endTime);
-
-  if (newStart >= newEnd) {
-    throw new Error("Slot start time must be strictly before end time.");
-  }
-
-  // Conflict Check across all examination slots in this institution on the same date
-  const existingSlots = await db.examSlot.findMany({
-    where: {
-      examSchedule: { institutionId },
-    },
-    include: { examSchedule: true },
-  });
-
-  for (const existing of existingSlots) {
-    const existingDateStr = new Date(existing.examDate).toISOString().slice(0, 10);
-    if (existingDateStr === dateStr) {
-      const existStart = toMinutes(existing.startTime);
-      const existEnd = toMinutes(existing.endTime);
-      const hasOverlap = Math.max(newStart, existStart) < Math.min(newEnd, existEnd);
-
-      if (hasOverlap) {
-        // Room conflict
-        if (existing.roomNumber.trim().toLowerCase() === data.roomNumber.trim().toLowerCase()) {
-          throw new Error(
-            `Timetable conflict: Room "${data.roomNumber}" is already booked on ${dateStr} for ${existing.subjectName} (${existing.startTime} - ${existing.endTime}).`
-          );
-        }
-        // Subject conflict in same schedule
-        if (
-          existing.examScheduleId === data.examScheduleId &&
-          existing.subjectCode.trim().toLowerCase() === data.subjectCode.trim().toLowerCase()
-        ) {
-          throw new Error(
-            `Timetable conflict: Subject "${data.subjectName}" is already scheduled on ${dateStr} at ${existing.startTime} - ${existing.endTime}.`
-          );
-        }
-      }
-    }
-  }
-
-  const slot = await db.examSlot.create({
-    data: {
-      examScheduleId: data.examScheduleId,
-      subjectCode: data.subjectCode,
-      subjectName: data.subjectName,
-      examDate,
-      startTime: data.startTime,
-      endTime: data.endTime,
-      roomNumber: data.roomNumber,
-    },
-  });
-
-  return slot;
-}
+export const getExaminations = getExaminationsImpl;
+export const createExamination = createExaminationImpl;
+export const createExamSlot = createExamSlotImpl;
 
 export async function updateExaminationStatus(
   institutionId: string,
@@ -7478,169 +7271,9 @@ export async function updateExaminationStatus(
   return schedule;
 }
 
-export async function updateExamination(
-  institutionId: string,
-  scheduleId: string,
-  data: {
-    name?: string;
-    type?: string;
-    academicYearId?: string;
-    startDate?: string | Date;
-    endDate?: string | Date;
-    status?: string;
-  }
-) {
-  if (!isUuid(scheduleId)) {
-    const err: any = new Error("Examination ID is required.");
-    err.statusCode = 400;
-    throw err;
-  }
-  const existing = await db.examSchedule.findFirst({
-    where: { id: scheduleId, institutionId },
-    select: { id: true, academicYearId: true },
-  });
-  if (!existing) {
-    const err: any = new Error("Examination schedule not found or access denied.");
-    err.statusCode = 404;
-    throw err;
-  }
-
-  let academicYearId = existing.academicYearId;
-  if (data.academicYearId !== undefined && data.academicYearId) {
-    const ay = await db.academicYear.findFirst({
-      where: { id: data.academicYearId, institutionId },
-      select: { id: true },
-    });
-    if (!ay) {
-      const err: any = new Error("Academic year does not belong to this institution.");
-      err.statusCode = 400;
-      throw err;
-    }
-    academicYearId = ay.id;
-  }
-
-  let startDate: Date | undefined;
-  let endDate: Date | undefined;
-  if (data.startDate !== undefined) {
-    startDate = new Date(data.startDate);
-    if (Number.isNaN(startDate.getTime())) {
-      const err: any = new Error("Invalid start date.");
-      err.statusCode = 400;
-      throw err;
-    }
-  }
-  if (data.endDate !== undefined) {
-    endDate = new Date(data.endDate);
-    if (Number.isNaN(endDate.getTime())) {
-      const err: any = new Error("Invalid end date.");
-      err.statusCode = 400;
-      throw err;
-    }
-  }
-  if (startDate && endDate && startDate.getTime() > endDate.getTime()) {
-    const err: any = new Error("Examination start date cannot be after end date.");
-    err.statusCode = 400;
-    throw err;
-  }
-
-  const isPublished = data.status !== undefined ? String(data.status).toUpperCase() === "PUBLISHED" : undefined;
-
-  const updated = await db.examSchedule.updateMany({
-    where: { id: scheduleId, institutionId },
-    data: {
-      ...(data.name !== undefined ? { title: data.name.trim() } : {}),
-      ...(data.type !== undefined ? { examType: data.type } : {}),
-      ...(data.academicYearId !== undefined ? { academicYearId } : {}),
-      ...(startDate !== undefined ? { startDate } : {}),
-      ...(endDate !== undefined ? { endDate } : {}),
-      ...(isPublished !== undefined ? { isPublished } : {}),
-    },
-  });
-
-  if (updated.count === 0) {
-    const err: any = new Error("Examination schedule not found or access denied.");
-    err.statusCode = 404;
-    throw err;
-  }
-
-  await recordAuditLog(db, {
-    institutionId,
-    action: "EXAMINATION_UPDATED",
-    entityType: "EXAM_SCHEDULE",
-    entityId: scheduleId,
-    newValuesJson: JSON.stringify({
-      name: data.name,
-      type: data.type,
-      academicYearId,
-      startDate,
-      endDate,
-      status: data.status,
-      isPublished,
-    }),
-  });
-
-  return db.examSchedule.findFirst({
-    where: { id: scheduleId, institutionId },
-    include: { slots: true },
-  });
-}
-
-export async function getExamHalls(institutionId: string) {
-  try {
-    const halls = await db.examHall.findMany({
-      where: { institutionId },
-      orderBy: { name: "asc" },
-    });
-    if (halls && halls.length > 0) return halls;
-  } catch {}
-
-  try {
-    const rooms = await db.timetableSlot.findMany({
-      where: { institutionId },
-      select: { roomNumber: true },
-      distinct: ["roomNumber"],
-    });
-    return rooms.map((r, i) => ({
-      id: `hall_${i + 1}`,
-      institutionId,
-      code: `HALL-${r.roomNumber}`,
-      name: `Exam Hall ${r.roomNumber}`,
-      capacity: 60,
-      building: "Main Academic Complex",
-      floor: "1",
-    }));
-  } catch {
-    return [];
-  }
-}
-
-export async function createExamHall(
-  institutionId: string,
-  data: { code?: string; name: string; capacity: number; building?: string; floor?: string }
-) {
-  try {
-    return await db.examHall.create({
-      data: {
-        institutionId,
-        code: data.code || `HALL-${Date.now().toString().slice(-3)}`,
-        name: data.name,
-        capacity: data.capacity,
-        building: data.building || "Main Academic Complex",
-        floor: data.floor || "1",
-      },
-    });
-  } catch {
-    return {
-      id: crypto.randomUUID(),
-      institutionId,
-      code: data.code || `HALL-${Date.now().toString().slice(-3)}`,
-      name: data.name,
-      capacity: data.capacity,
-      building: data.building || "Main Academic Complex",
-      floor: data.floor || "1",
-    };
-  }
-}
+export const updateExamination = updateExaminationImpl;
+export const getExamHalls = getExamHallsImpl;
+export const createExamHall = createExamHallImpl;
 
 // ----------------------------------------------------------------------------
 // 13 & 14. INTERNAL ASSESSMENTS & MARKS ENTRY

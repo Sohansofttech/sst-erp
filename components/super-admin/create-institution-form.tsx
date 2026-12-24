@@ -7,6 +7,12 @@ import { InlineBrandSpinner } from "@/components/shared/BrandLoadingScreen";
 import { createInstitution, type InstitutionFormState } from "@/app/super-admin/(protected)/institutions/actions";
 import { CopyPortalUrlButton } from "@/components/super-admin/copy-portal-url";
 import { getInstitutionPhoneInputError, isValidInstitutionContactPhone } from "@/lib/institution-phone";
+import {
+  DIVISION_TYPE_LABELS,
+  getAllowedDivisionTypesForInstitution,
+  getDefaultDivisionTypeForInstitution,
+  type AuthoritativeDivisionType,
+} from "@/lib/institution-type-config";
 
 const initial: InstitutionFormState = { error: null, success: null };
 
@@ -28,6 +34,7 @@ export function CreateInstitutionForm({
 }) {
   const [state, action, pending] = useActionState(createInstitution, initial);
   const [institutionType, setInstitutionType] = useState("COLLEGE");
+  const [divisionType, setDivisionType] = useState<AuthoritativeDivisionType>("COLLEGE");
   const [isOpen, setIsOpen] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [password, setPassword] = useState("");
@@ -45,6 +52,8 @@ export function CreateInstitutionForm({
       setPassword("");
       setInstitutionPhone("");
       setPhoneError(null);
+      setInstitutionType("COLLEGE");
+      setDivisionType("COLLEGE");
     }
   }, [state]);
 
@@ -110,10 +119,31 @@ export function CreateInstitutionForm({
             ? <p className="sa-form-help">Create an active subscription plan before registering an institution.</p>
             : <p className="sa-form-help">Free plans activate immediately. Paid plans remain PAST_DUE until Razorpay confirms payment; student registration requires an active plan.</p>}
         <label>Institution type
-          <select name="type" value={institutionType} onChange={(event) => setInstitutionType(event.target.value)}>
+          <select
+            name="type"
+            value={institutionType}
+            onChange={(event) => {
+              const nextType = event.target.value;
+              setInstitutionType(nextType);
+              setDivisionType(getDefaultDivisionTypeForInstitution(nextType));
+            }}
+          >
             <option value="COLLEGE">College</option>
             <option value="SCHOOL">School / Montessori</option>
             <option value="ACADEMY">Academy</option>
+          </select>
+        </label>
+        <label>Educational division
+          <select
+            name="divisionType"
+            value={divisionType}
+            onChange={(event) => setDivisionType(event.target.value as AuthoritativeDivisionType)}
+          >
+            {getAllowedDivisionTypesForInstitution(institutionType).map((div) => (
+              <option key={div} value={div}>
+                {DIVISION_TYPE_LABELS[div]}
+              </option>
+            ))}
           </select>
         </label>
         <label>{institutionType === "SCHOOL" ? "School name" : institutionType === "ACADEMY" ? "Academy name" : "College name"}<input name="name" required minLength={2} maxLength={160} /></label>

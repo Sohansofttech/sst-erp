@@ -18,6 +18,12 @@ import { Alert } from "@/components/ui/alert";
 import { Modal } from "@/components/ui/modal";
 import { AdminSectionTabs } from "@/components/shared/AdminSectionTabs";
 import {
+  computeDurationMinutes,
+  countSlotsWithConflicts,
+  detectExamSlotConflicts,
+  type ComparableExamSlot,
+} from "@/lib/examinations/conflicts";
+import {
   FileSpreadsheet,
   Calendar,
   Clock,
@@ -136,6 +142,9 @@ export default function ExaminationsPage() {
             name: e.name || e.title,
             code: e.code || `EX-${e.id.slice(0, 6).toUpperCase()}`,
             type: e.type || "Semester Examination",
+            divisionId: e.divisionId || e.course?.divisionId || "",
+            sectionId: e.sectionId || "",
+            description: e.description || "",
             academicYearId: e.academicYearId || "",
             academicYearName: e.academicYear?.name || "�",
             courseId: e.courseId || "",
@@ -148,18 +157,33 @@ export default function ExaminationsPage() {
             slots: (Array.isArray(e.examSubjectSlots) ? e.examSubjectSlots : e.slots || []).map((s: any) => ({
               id: s.id,
               examinationId: e.id,
-              subjectId: s.subjectId || s.subject?.id || s.subjectCode || "",
+              subjectId: s.subjectId || s.subject?.id || "",
               subjectName: s.subjectName || s.subject?.name || "Subject",
               subjectCode: s.subjectCode || s.subject?.code || "SUBJ",
               examDate: s.examDate ? new Date(s.examDate).toISOString().split("T")[0] : new Date().toISOString().split("T")[0],
               startTime: s.startTime || "10:00",
               endTime: s.endTime || "13:00",
-              durationMinutes: Number(s.durationMinutes) || 180,
-              hallId: s.examHallId || s.examHall?.id || s.roomNumber || "",
-              hallName: s.examHall?.name || s.roomNumber || "Unassigned Hall",
+              durationMinutes:
+                Number(s.durationMinutes) ||
+                computeDurationMinutes(s.startTime || "10:00", s.endTime || "13:00"),
+              hallId: s.examHallId || s.hallId || s.examHall?.id || "",
+              hallName: s.hallName || s.examHall?.name || s.roomNumber || "Unassigned Hall",
+              hallCapacity:
+                s.hallCapacity != null
+                  ? Number(s.hallCapacity)
+                  : s.examHall?.capacity != null
+                  ? Number(s.examHall.capacity)
+                  : undefined,
+              allocatedStudentCount:
+                s.allocatedStudentCount != null ? Number(s.allocatedStudentCount) : undefined,
+              invigilatorId: s.invigilatorId || "",
+              invigilatorName: s.invigilatorName || "",
+              invigilatorEmployeeId: s.invigilatorEmployeeId || "",
+              invigilatorDepartment: s.invigilatorDepartment || "",
+              instructions: s.instructions || "",
               maxMarks: Number(s.maxMarks) || 100,
               passingMarks: Number(s.passingMarks) || 40,
-              mode: s.mode || "Theory",
+              mode: (s.mode as ExamMode) || "Theory",
               status: normalizeExamSlotStatus(s.status),
             })),
           }))
@@ -270,6 +294,45 @@ export default function ExaminationsPage() {
     });
   }, [examinations, selectedAYId, selectedCourseId, selectedStatus, selectedUpcomingOnly, searchKeyword, todayDateKey]);
 
+  const allComparableSlots = useMemo<ComparableExamSlot[]>(() => {
+    const list: ComparableExamSlot[] = [];
+    for (const exam of examinations) {
+      for (const slot of exam.slots) {
+        list.push({
+          id: slot.id,
+          examinationId: exam.id,
+          subjectId: slot.subjectId,
+          subjectCode: slot.subjectCode,
+          subjectName: slot.subjectName,
+          examDate: slot.examDate,
+          startTime: slot.startTime,
+          endTime: slot.endTime,
+          hallId: slot.hallId,
+          hallName: slot.hallName,
+          invigilatorId: slot.invigilatorId,
+          invigilatorName: slot.invigilatorName,
+          classId: exam.classId,
+          courseId: exam.courseId,
+        });
+      }
+    }
+    return list;
+  }, [examinations]);
+
+  const selectedExamConflictCount = useMemo(() => {
+    if (!selectedExam) return 0;
+    const selectedSlots = allComparableSlots.filter((s) => s.examinationId === selectedExam.id);
+    let count = 0;
+    for (const slot of selectedSlots) {
+      const conflicts = detectExamSlotConflicts(
+        { ...slot, excludeSlotId: slot.id },
+        allComparableSlots
+      );
+      if (conflicts.length > 0) count += 1;
+    }
+    return count;
+  }, [selectedExam, allComparableSlots]);
+
   // Overall metrics
   const metrics = useMemo(() => {
     const totalExams = examinations.length;
@@ -281,6 +344,7 @@ export default function ExaminationsPage() {
       (acc, e) => acc + e.slots.filter((slot) => slot.status === "Scheduled").length,
       0
     );
+    const conflictCount = countSlotsWithConflicts(allComparableSlots);
     return {
       totalExams,
       totalExaminations: totalExams,
@@ -294,9 +358,9 @@ export default function ExaminationsPage() {
       availableHalls: totalHalls,
       totalPaperSlots: totalSlots,
       scheduledSubjects: totalSlots,
-      conflictCount: 0,
+      conflictCount,
     };
-  }, [examinations, examHalls, todayDateKey]);
+  }, [examinations, examHalls, todayDateKey, allComparableSlots]);
 
   const dashboardExaminations = useMemo(
     () => examinations
@@ -409,17 +473,17 @@ export default function ExaminationsPage() {
 
     try {
       if (editingExamId) {
-        await adminFetch("/api/admin/examinations", {
+        const res = await adminFetch("/api/admin/examinations", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             id: editingExamId,
-            name: examFormData.name,
-            code: examFormData.code,
+            name: examFormData.name.trim(),
+            code: examFormData.code.trim(),
             type: examFormData.type,
             academicYearId: examFormData.academicYearId,
-            courseId: examFormData.courseId,
-            classId: examFormData.classId,
+            courseId: examFormData.courseId || null,
+            classId: examFormData.classId || null,
             sectionId: examFormData.sectionId,
             startDate: examFormData.startDate,
             endDate: examFormData.endDate,
@@ -427,6 +491,11 @@ export default function ExaminationsPage() {
             status: examFormData.status,
           }),
         });
+        const json = await res.json();
+        if (!res.ok || !json.success) {
+          showFeedback("error", json.error || "Failed to update examination.");
+          return;
+        }
         showFeedback("success", `Examination "${examFormData.name}" updated successfully.`);
       } else {
         const res = await adminFetch("/api/admin/examinations", {
@@ -434,24 +503,32 @@ export default function ExaminationsPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             name: examFormData.name.trim(),
+            code: examFormData.code.trim(),
             academicYearId: examFormData.academicYearId || academicYears[0]?.id,
+            courseId: examFormData.courseId || null,
+            classId: examFormData.classId || null,
+            sectionId: examFormData.sectionId,
             startDate: examFormData.startDate,
             endDate: examFormData.endDate,
             examType: examFormData.type,
+            description: examFormData.description,
+            status: examFormData.status,
             semester: 1,
           }),
         });
         const json = await res.json();
-        if (json.success) {
+        if (res.ok && json.success) {
           if (json.data?.id) setActiveExamId(json.data.id);
           showFeedback("success", `Examination cycle "${examFormData.name}" created successfully.`);
         } else {
           showFeedback("error", json.error || "Failed to create examination.");
+          return;
         }
       }
       await loadExamData();
     } catch (err: any) {
       showFeedback("error", err.message || "Error saving examination.");
+      return;
     }
     setIsExamModalOpen(false);
   };
@@ -506,18 +583,80 @@ export default function ExaminationsPage() {
   });
 
   // Clashes live check state inside modal
-  const [slotConflicts, setSlotConflicts] = useState<ExamConflict[]>([]);
+  const [serverSlotConflicts, setServerSlotConflicts] = useState<ExamConflict[]>([]);
+  const [isSavingSlot, setIsSavingSlot] = useState(false);
 
-  // Filter available subjects for the active examination's course/classes
+  // Filter available subjects for the active examination's course/division without leaking unrelated courses
   const availableSubjectsForExam = useMemo(() => {
     if (!selectedExam) return subjects;
-    return subjects.filter((s) => s.courseId === selectedExam.courseId);
-  }, [subjects, selectedExam]);
+    if (selectedExam.courseId) {
+      return subjects.filter((s) => s.courseId === selectedExam.courseId);
+    }
+    const examDivisionId =
+      (selectedExam as { divisionId?: string }).divisionId ||
+      classes.find((c) => c.id === selectedExam.classId)?.divisionId ||
+      "";
+    if (examDivisionId) {
+      return subjects.filter((s) => (s.course?.divisionId || "") === examDivisionId);
+    }
+    return subjects;
+  }, [subjects, selectedExam, classes]);
 
-  // Faculty staff (teachers)
+  // Faculty staff (teachers) - handle uppercase ACTIVE and non-archived records consistently
   const facultyStaff = useMemo(() => {
-    return staff.filter((st) => st.status === "Active");
+    return staff.filter(
+      (st) => String(st.status || "").toUpperCase() === "ACTIVE" && !st.isArchived
+    );
   }, [staff]);
+
+  const liveSlotConflicts = useMemo<ExamConflict[]>(() => {
+    if (!isSlotModalOpen || !selectedExam) return [];
+    const targetSubject = availableSubjectsForExam.find((s) => s.id === slotFormData.subjectId);
+    const targetHall = examHalls.find((h) => h.id === slotFormData.hallId);
+    const targetInvigilator = facultyStaff.find((f) => f.id === slotFormData.invigilatorId);
+
+    const detected = detectExamSlotConflicts(
+      {
+        excludeSlotId: editingSlotId,
+        examinationId: selectedExam.id,
+        subjectId: targetSubject?.id || slotFormData.subjectId,
+        subjectCode: targetSubject?.code || "",
+        subjectName: targetSubject?.name || "",
+        examDate: slotFormData.examDate,
+        startTime: slotFormData.startTime,
+        endTime: slotFormData.endTime,
+        hallId: targetHall?.id || null,
+        hallName: targetHall?.name || null,
+        invigilatorId: targetInvigilator?.id || null,
+        invigilatorName: targetInvigilator?.fullName || targetInvigilator?.name || null,
+        classId: selectedExam.classId || null,
+        courseId: selectedExam.courseId || null,
+      },
+      allComparableSlots
+    );
+
+    if (Number(slotFormData.passingMarks) > Number(slotFormData.maxMarks)) {
+      detected.push({
+        type: "INVALID_TIME",
+        severity: "error",
+        message: "Passing marks cannot exceed maximum marks.",
+      });
+    }
+
+    return detected;
+  }, [
+    isSlotModalOpen,
+    selectedExam,
+    editingSlotId,
+    slotFormData,
+    availableSubjectsForExam,
+    examHalls,
+    facultyStaff,
+    allComparableSlots,
+  ]);
+
+  const displayedSlotConflicts = serverSlotConflicts.length > 0 ? serverSlotConflicts : liveSlotConflicts;
+  const hasBlockingSlotConflict = displayedSlotConflicts.some((c) => c.severity === "error");
 
   const openCreateSlotModal = () => {
     if (!selectedExam) {
@@ -525,7 +664,7 @@ export default function ExaminationsPage() {
       return;
     }
     setEditingSlotId(null);
-    const defaultSubject = availableSubjectsForExam[0] || subjects[0];
+    const defaultSubject = availableSubjectsForExam[0];
 
     setSlotFormData({
       subjectId: defaultSubject?.id || "",
@@ -539,7 +678,7 @@ export default function ExaminationsPage() {
       passingMarks: 40,
       instructions: "",
     });
-    setSlotConflicts([]);
+    setServerSlotConflicts([]);
     setIsSlotModalOpen(true);
   };
 
@@ -551,67 +690,112 @@ export default function ExaminationsPage() {
       startTime: slot.startTime,
       endTime: slot.endTime,
       mode: slot.mode,
-      hallId: slot.hallId || examHalls[0]?.id || "",
-      invigilatorId: slot.invigilatorId || facultyStaff[0]?.id || "",
+      hallId: slot.hallId || "",
+      invigilatorId: slot.invigilatorId || "",
       maxMarks: slot.maxMarks,
       passingMarks: slot.passingMarks,
       instructions: slot.instructions || "",
     });
-    setSlotConflicts([]);
+    setServerSlotConflicts([]);
     setIsSlotModalOpen(true);
-  };
-
-  // Run live conflict preview whenever slot timings/hall/invigilator change
-  const triggerConflictCheck = () => {
-    return [];
   };
 
   const handleSaveSlot = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedExam) return;
 
-    if (slotFormData.startTime >= slotFormData.endTime) {
-      showFeedback("error", "End time must be after Start time.");
+    const targetSubject = availableSubjectsForExam.find((s) => s.id === slotFormData.subjectId);
+    if (!targetSubject) {
+      showFeedback("error", "Please select a valid subject configured for this examination's course.");
       return;
     }
 
-    const targetSubject = subjects.find((s) => s.id === slotFormData.subjectId);
-    const targetHall = examHalls.find((h) => h.id === slotFormData.hallId);
+    if (slotFormData.startTime >= slotFormData.endTime) {
+      showFeedback("error", "End time must be strictly after Start time.");
+      return;
+    }
 
+    if (Number(slotFormData.passingMarks) > Number(slotFormData.maxMarks)) {
+      showFeedback("error", "Passing marks cannot exceed maximum marks.");
+      return;
+    }
+
+    if (liveSlotConflicts.some((c) => c.severity === "error")) {
+      showFeedback("error", "Resolve scheduling conflict(s) before saving this examination paper.");
+      return;
+    }
+
+    const targetHall = examHalls.find((h) => h.id === slotFormData.hallId);
+    const targetInvigilator = facultyStaff.find((f) => f.id === slotFormData.invigilatorId);
+
+    setIsSavingSlot(true);
     try {
       const res = await adminFetch("/api/admin/examinations", {
-        method: "POST",
+        method: editingSlotId ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           type: "SLOT",
+          id: editingSlotId || undefined,
           examScheduleId: selectedExam.id,
-          subjectCode: targetSubject?.code || "SUB-001",
-          subjectName: targetSubject?.name || "Subject",
+          subjectId: targetSubject.id,
+          subjectCode: targetSubject.code,
+          subjectName: targetSubject.name,
           examDate: slotFormData.examDate,
           startTime: slotFormData.startTime,
           endTime: slotFormData.endTime,
-          roomNumber: targetHall?.name || "Main Examination Hall",
+          mode: slotFormData.mode,
+          examHallId: targetHall?.id || null,
+          hallId: targetHall?.id || null,
+          roomNumber: targetHall?.name || null,
+          invigilatorId: targetInvigilator?.id || null,
+          maxMarks: Number(slotFormData.maxMarks),
+          passingMarks: Number(slotFormData.passingMarks),
+          instructions: slotFormData.instructions,
         }),
       });
 
       const json = await res.json();
-      if (json.success) {
-        showFeedback("success", `Paper "${targetSubject?.name || "Subject"}" scheduled on ${slotFormData.examDate}.`);
+      if (res.ok && json.success) {
+        showFeedback(
+          "success",
+          editingSlotId
+            ? `Paper "${targetSubject.name}" updated for ${slotFormData.examDate}.`
+            : `Paper "${targetSubject.name}" scheduled on ${slotFormData.examDate}.`
+        );
+        setServerSlotConflicts([]);
         await loadExamData();
         setIsSlotModalOpen(false);
       } else {
-        showFeedback("error", json.error || "Could not schedule slot.");
+        if (Array.isArray(json.conflicts)) {
+          setServerSlotConflicts(json.conflicts);
+        }
+        showFeedback("error", json.error || "Could not save exam paper slot.");
       }
     } catch (err: any) {
       showFeedback("error", err.message || "Failed to save slot.");
+    } finally {
+      setIsSavingSlot(false);
     }
   };
 
   const handleDeleteSlot = async (slot: ExamSubjectSlot) => {
     if (!selectedExam) return;
-    if (confirm(`Remove paper "${slot.subjectName}" scheduled on ${slot.examDate}?`)) {
-      showFeedback("info", `Paper "${slot.subjectName}" removed from examination schedule.`);
-      await loadExamData();
+    if (confirm(`Remove paper "${slot.subjectName}" (${slot.subjectCode}) scheduled on ${slot.examDate}?`)) {
+      try {
+        const res = await adminFetch(
+          `/api/admin/examinations?type=SLOT&id=${encodeURIComponent(slot.id)}`,
+          { method: "DELETE" }
+        );
+        const json = await res.json();
+        if (res.ok && json.success) {
+          showFeedback("info", `Paper "${slot.subjectName}" removed from examination schedule.`);
+          await loadExamData();
+        } else {
+          showFeedback("error", json.error || "Could not delete paper slot.");
+        }
+      } catch (err: any) {
+        showFeedback("error", err.message || "Failed to delete paper slot.");
+      }
     }
   };
 
@@ -1526,8 +1710,10 @@ export default function ExaminationsPage() {
                 <Clock className="w-4 h-4 text-[#F5A000]" />
                 Scheduled Examination Papers ({visibleExamSlots.length})
               </CardTitle>
-              <Badge variant="teal" size="sm">
-                No Timing Clashes Detected
+              <Badge variant={selectedExamConflictCount > 0 ? "error" : "teal"} size="sm">
+                {selectedExamConflictCount > 0
+                  ? `${selectedExamConflictCount} Slot Clash${selectedExamConflictCount === 1 ? "" : "es"} Detected`
+                  : "No Timing Clashes Detected"}
               </Badge>
             </CardHeader>
 
@@ -2445,22 +2631,43 @@ export default function ExaminationsPage() {
             >
               Cancel
             </Button>
-            <Button variant="primary" size="sm" onClick={handleSaveSlot}>
-              {editingSlotId ? "Update Paper" : "Schedule Paper"}
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={handleSaveSlot}
+              disabled={!slotFormData.subjectId || hasBlockingSlotConflict || isSavingSlot}
+            >
+              {isSavingSlot ? "Saving..." : editingSlotId ? "Update Paper" : "Schedule Paper"}
             </Button>
           </div>
         }
       >
         <form onSubmit={handleSaveSlot} className="space-y-4">
           {/* Conflict warnings banner inside modal */}
-          {slotConflicts.length > 0 && (
-            <div className="space-y-1.5 p-3 rounded-lg bg-[#FEF2F2] border border-[#FECACA]">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-[#DC2626]">
+          {displayedSlotConflicts.length > 0 && (
+            <div
+              className={`space-y-1.5 p-3 rounded-lg border ${
+                hasBlockingSlotConflict
+                  ? "bg-[#FEF2F2] border-[#FECACA]"
+                  : "bg-[#FFFBEB] border-[#FDE68A]"
+              }`}
+            >
+              <div
+                className={`flex items-center gap-1.5 text-xs font-bold ${
+                  hasBlockingSlotConflict ? "text-[#DC2626]" : "text-[#B45309]"
+                }`}
+              >
                 <AlertTriangle className="w-4 h-4" />
-                Scheduling Conflict(s) Detected:
+                {hasBlockingSlotConflict
+                  ? "Scheduling Conflict(s) Detected:"
+                  : "Schedule Overlap Warning(s):"}
               </div>
-              <ul className="list-disc pl-5 text-[11px] text-[#B91C1C] space-y-0.5">
-                {slotConflicts.map((c, i) => (
+              <ul
+                className={`list-disc pl-5 text-[11px] space-y-0.5 ${
+                  hasBlockingSlotConflict ? "text-[#B91C1C]" : "text-[#92400E]"
+                }`}
+              >
+                {displayedSlotConflicts.map((c, i) => (
                   <li key={i}>{c.message}</li>
                 ))}
               </ul>
@@ -2474,18 +2681,28 @@ export default function ExaminationsPage() {
               </label>
               <select
                 value={slotFormData.subjectId}
+                disabled={availableSubjectsForExam.length === 0}
                 onChange={(e) => {
+                  setServerSlotConflicts([]);
                   setSlotFormData({ ...slotFormData, subjectId: e.target.value });
-                  setTimeout(triggerConflictCheck, 50);
                 }}
-                className="w-full text-xs p-2 border border-[#CBD5E1] rounded-md text-[#1E293B]"
+                className="w-full text-xs p-2 border border-[#CBD5E1] rounded-md text-[#1E293B] disabled:bg-[#F8FAFC] disabled:text-[#94A3B8]"
               >
-                {availableSubjectsForExam.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.code}) - {s.type}
-                  </option>
-                ))}
+                {availableSubjectsForExam.length === 0 ? (
+                  <option value="">No subjects available for this course or division</option>
+                ) : (
+                  availableSubjectsForExam.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.code}){s.type ? ` - ${s.type}` : ""}
+                    </option>
+                  ))
+                )}
               </select>
+              {availableSubjectsForExam.length === 0 && (
+                <p className="mt-1.5 text-[11px] text-[#B45309] bg-[#FFFBEB] border border-[#FDE68A] rounded px-2.5 py-1.5">
+                  No valid subjects are configured for this examination&apos;s course/division. Please add or link subjects under Academics &rarr; Subjects before scheduling papers.
+                </p>
+              )}
             </div>
 
             <div>
@@ -2497,8 +2714,8 @@ export default function ExaminationsPage() {
                 required
                 value={slotFormData.examDate}
                 onChange={(e) => {
+                  setServerSlotConflicts([]);
                   setSlotFormData({ ...slotFormData, examDate: e.target.value });
-                  setTimeout(triggerConflictCheck, 50);
                 }}
                 className="w-full text-xs p-2 border border-[#CBD5E1] rounded-md text-[#1E293B]"
               />
@@ -2535,8 +2752,8 @@ export default function ExaminationsPage() {
                 required
                 value={slotFormData.startTime}
                 onChange={(e) => {
+                  setServerSlotConflicts([]);
                   setSlotFormData({ ...slotFormData, startTime: e.target.value });
-                  setTimeout(triggerConflictCheck, 50);
                 }}
                 className="w-full text-xs p-2 border border-[#CBD5E1] rounded-md text-[#1E293B]"
               />
@@ -2551,8 +2768,8 @@ export default function ExaminationsPage() {
                 required
                 value={slotFormData.endTime}
                 onChange={(e) => {
+                  setServerSlotConflicts([]);
                   setSlotFormData({ ...slotFormData, endTime: e.target.value });
-                  setTimeout(triggerConflictCheck, 50);
                 }}
                 className="w-full text-xs p-2 border border-[#CBD5E1] rounded-md text-[#1E293B]"
               />
@@ -2560,16 +2777,17 @@ export default function ExaminationsPage() {
 
             <div>
               <label className="text-xs font-bold text-[#1E293B] block mb-1">
-                Examination Hall / Venue *
+                Examination Hall / Venue
               </label>
               <select
                 value={slotFormData.hallId}
                 onChange={(e) => {
+                  setServerSlotConflicts([]);
                   setSlotFormData({ ...slotFormData, hallId: e.target.value });
-                  setTimeout(triggerConflictCheck, 50);
                 }}
                 className="w-full text-xs p-2 border border-[#CBD5E1] rounded-md text-[#1E293B]"
               >
+                <option value="">Unassigned Hall</option>
                 {examHalls.map((h) => (
                   <option key={h.id} value={h.id}>
                     {h.name} ({h.code}) - Cap: {h.capacity}
@@ -2580,19 +2798,20 @@ export default function ExaminationsPage() {
 
             <div>
               <label className="text-xs font-bold text-[#1E293B] block mb-1">
-                Assigned Invigilator *
+                Assigned Invigilator
               </label>
               <select
                 value={slotFormData.invigilatorId}
                 onChange={(e) => {
+                  setServerSlotConflicts([]);
                   setSlotFormData({ ...slotFormData, invigilatorId: e.target.value });
-                  setTimeout(triggerConflictCheck, 50);
                 }}
                 className="w-full text-xs p-2 border border-[#CBD5E1] rounded-md text-[#1E293B]"
               >
+                <option value="">Unassigned Invigilator</option>
                 {facultyStaff.map((f) => (
                   <option key={f.id} value={f.id}>
-                    {f.fullName} ({f.designation})
+                    {f.fullName || f.name} ({f.designation || "Faculty"})
                   </option>
                 ))}
               </select>

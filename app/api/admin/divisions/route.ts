@@ -25,6 +25,22 @@ import {
 } from "@/lib/billing/division-entitlements";
 import { DivisionType, DivisionStatus } from "@prisma/client";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
+import { validateInstitutionDivisionCombination } from "@/lib/institution-type-config";
+
+function assertSuperAdminDivisionControl(role?: string | null) {
+  if ((role || "").trim().toUpperCase() !== "SUPER_ADMIN") {
+    return NextResponse.json(
+      {
+        success: false,
+        error:
+          "Forbidden: Educational divisions are centrally managed by Super Admin and cannot be modified by Institution Admin.",
+        code: "DIVISION_SUPER_ADMIN_ONLY",
+      },
+      { status: 403 }
+    );
+  }
+  return null;
+}
 
 
 export async function GET(req: NextRequest) {
@@ -37,22 +53,28 @@ export async function GET(req: NextRequest) {
     const typeParam = searchParams.get("type") as DivisionType | null;
     const searchParam = searchParams.get("search") || undefined;
 
-    const [divisions, entitlements] = await Promise.all([
-      listDivisions(context.institutionId, {
-        status: statusParam && Object.values(DivisionStatus).includes(statusParam) ? statusParam : undefined,
-        type: typeParam && Object.values(DivisionType).includes(typeParam) ? typeParam : undefined,
-        search: searchParam,
-        includeCounts: true,
-      }),
-      getDivisionSubscriptionEntitlements(context.institutionId),
-    ]);
+    const divisions = await listDivisions(context.institutionId, {
+      status: statusParam && Object.values(DivisionStatus).includes(statusParam) ? statusParam : undefined,
+      type: typeParam && Object.values(DivisionType).includes(typeParam) ? typeParam : undefined,
+      search: searchParam,
+      includeCounts: true,
+    });
+    const entitlements = await getDivisionSubscriptionEntitlements(context.institutionId);
+
+    const authoritativeDivision =
+      divisions.find((d) => d.status === "ACTIVE" && d.isDefault) ||
+      divisions.find((d) => d.status === "ACTIVE") ||
+      divisions[0];
 
     const response = NextResponse.json({
       success: true,
       data: divisions,
       entitlements,
-      activeDivisionId: context.activeDivisionId,
+      institutionType: context.institutionType,
+      authoritativeDivisionId: context.defaultDivisionId || authoritativeDivision?.id,
+      activeDivisionId: context.activeDivisionId || context.defaultDivisionId || authoritativeDivision?.id,
       isInstitutionWideAdmin: context.isInstitutionWideAdmin,
+      managedBy: "SUPER_ADMIN",
     });
 
     // Clear stale division cookie if it no longer points to an active division for this institution
@@ -74,6 +96,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const context = await resolveDivisionContext(req, undefined, { allowUnscoped: true });
+    const denied = assertSuperAdminDivisionControl(context.userRole);
+    if (denied) return denied;
     await requireWriteReq(req, context.institutionId);
     const body = await req.json();
 
@@ -102,6 +126,14 @@ export async function POST(req: NextRequest) {
           success: false,
           error: `Invalid division type "${type}". Allowed types: ${Object.values(DivisionType).join(", ")}`,
         },
+        { status: 400 }
+      );
+    }
+
+    const comboCheck = validateInstitutionDivisionCombination(context.institutionType, type);
+    if (!comboCheck.valid) {
+      return NextResponse.json(
+        { success: false, error: comboCheck.error },
         { status: 400 }
       );
     }
@@ -146,9 +178,18 @@ export async function POST(req: NextRequest) {
 export async function PATCH(req: NextRequest) {
   try {
     const context = await resolveDivisionContext(req, undefined, { allowUnscoped: true });
+    const denied = assertSuperAdminDivisionControl(context.userRole);
+    if (denied) return denied;
     await requireWriteReq(req, context.institutionId);
     const { searchParams } = new URL(req.url);
     const body = await req.json();
+
+    if (body?.type !== undefined) {
+      const comboCheck = validateInstitutionDivisionCombination(context.institutionType, body.type);
+      if (!comboCheck.valid) {
+        return NextResponse.json({ success: false, error: comboCheck.error }, { status: 400 });
+      }
+    }
 
     const divisionId = searchParams.get("id") || body.id;
     if (!divisionId) {
@@ -195,6 +236,8 @@ export async function PATCH(req: NextRequest) {
 export async function DELETE(req: NextRequest) {
   try {
     const context = await resolveDivisionContext(req, undefined, { allowUnscoped: true });
+    const denied = assertSuperAdminDivisionControl(context.userRole);
+    if (denied) return denied;
     await requireWriteReq(req, context.institutionId);
     const { searchParams } = new URL(req.url);
 

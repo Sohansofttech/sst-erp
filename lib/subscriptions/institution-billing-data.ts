@@ -21,13 +21,11 @@ async function timedQuery<T>(correlationId: string, operation: string, query: ()
 }
 
 export async function getInstitutionBillingData(institutionId: string, correlationId = randomUUID()) {
-  const [institution, studentLimitAvailable] = await Promise.all([
-    timedQuery(correlationId, "institution.lookup", () => db.platformInstitution.findFirst({
-      where: { id: institutionId, archivedAt: null },
-      select: { id: true, name: true, type: true },
-    })),
-    timedQuery(correlationId, "schema.student_limit_capability", hasStudentLimitColumn),
-  ]);
+  const institution = await timedQuery(correlationId, "institution.lookup", () => db.platformInstitution.findFirst({
+    where: { id: institutionId, archivedAt: null },
+    select: { id: true, name: true, type: true },
+  }));
+  const studentLimitAvailable = await timedQuery(correlationId, "schema.student_limit_capability", () => hasStudentLimitColumn(db));
   if (!institution) return null;
 
   const now = new Date();
@@ -40,52 +38,50 @@ export async function getInstitutionBillingData(institutionId: string, correlati
     storageLimitMb: true,
     ...(studentLimitAvailable ? { studentLimit: true } : {}),
   } as const;
-  const [plans, subscriptions, registeredStudents, currentSubscription] = await Promise.all([
-    timedQuery(correlationId, "plans.available", () => db.subscriptionPlan.findMany({
-      where: { isActive: true, archivedAt: null, ...availablePlanCodeFilter(), ...planCompatibilityWhere(institution.type) },
-      orderBy: { price: "asc" },
-      take: 100,
-      select: {
-        id: true,
-        name: true,
-        description: true,
-        price: true,
-        currency: true,
-        billingCycle: true,
-        customCycleDays: true,
-        storageLimitMb: true,
-        ...(studentLimitAvailable ? { studentLimit: true } : {}),
-        features: {
-          where: { enabled: true, feature: { isAvailable: true } },
-          include: { feature: { select: { name: true } } },
-        },
+  const plans = await timedQuery(correlationId, "plans.available", () => db.subscriptionPlan.findMany({
+    where: { isActive: true, archivedAt: null, ...availablePlanCodeFilter(), ...planCompatibilityWhere(institution.type) },
+    orderBy: { price: "asc" },
+    take: 100,
+    select: {
+      id: true,
+      name: true,
+      description: true,
+      price: true,
+      currency: true,
+      billingCycle: true,
+      customCycleDays: true,
+      storageLimitMb: true,
+      ...(studentLimitAvailable ? { studentLimit: true } : {}),
+      features: {
+        where: { enabled: true, feature: { isAvailable: true } },
+        include: { feature: { select: { name: true } } },
       },
-    })),
-    timedQuery(correlationId, "subscriptions.history", () => db.institutionSubscription.findMany({
-      where: { institutionId: institution.id },
-      orderBy: { createdAt: "desc" },
-      take: 50,
-      select: {
-        id: true,
-        planId: true,
-        status: true,
-        startsAt: true,
-        endsAt: true,
-        plan: { select: planSelect },
-      },
-    })),
-    timedQuery(correlationId, "students.capacity_count", () => countInstitutionStudents(db, institution.id)),
-    timedQuery(correlationId, "subscription.current", () => db.institutionSubscription.findFirst({
-      where: {
-        institutionId: institution.id,
-        status: { in: ["ACTIVE", "TRIALING"] },
-        startsAt: { lte: now },
-        OR: [{ endsAt: null }, { endsAt: { gt: now } }],
-      },
-      orderBy: { startsAt: "desc" },
-      select: { plan: { select: planSelect } },
-    })),
-  ]);
+    },
+  }));
+  const subscriptions = await timedQuery(correlationId, "subscriptions.history", () => db.institutionSubscription.findMany({
+    where: { institutionId: institution.id },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+    select: {
+      id: true,
+      planId: true,
+      status: true,
+      startsAt: true,
+      endsAt: true,
+      plan: { select: planSelect },
+    },
+  }));
+  const registeredStudents = await timedQuery(correlationId, "students.capacity_count", () => countInstitutionStudents(db, institution.id));
+  const currentSubscription = await timedQuery(correlationId, "subscription.current", () => db.institutionSubscription.findFirst({
+    where: {
+      institutionId: institution.id,
+      status: { in: ["ACTIVE", "TRIALING"] },
+      startsAt: { lte: now },
+      OR: [{ endsAt: null }, { endsAt: { gt: now } }],
+    },
+    orderBy: { startsAt: "desc" },
+    select: { plan: { select: planSelect } },
+  }));
 
   return {
     institutionName: institution.name,

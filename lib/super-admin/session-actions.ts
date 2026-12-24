@@ -5,6 +5,7 @@ import { cookies } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
 import { prisma } from "@/lib/super-admin/prisma";
 import { AUTH_COOKIE_NAME, SUPPORT_ACCESS_COOKIE_NAME } from "@/lib/auth/jwt";
+import { BILLING_SESSION_COOKIE_NAME } from "@/lib/auth/billing-session";
 import { TEACHER_AUTH_COOKIE } from "@/lib/auth/teacher-session";
 
 export async function signOut() {
@@ -30,6 +31,7 @@ export async function signOut() {
     cookieStore.delete("sst_session");
     cookieStore.delete(TEACHER_AUTH_COOKIE);
     cookieStore.delete(SUPPORT_ACCESS_COOKIE_NAME);
+    cookieStore.delete(BILLING_SESSION_COOKIE_NAME);
   } catch {
     // Non-cookie context
   }

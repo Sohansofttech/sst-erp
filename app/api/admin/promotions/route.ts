@@ -10,7 +10,7 @@ import db from "@/lib/db";
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId } = await resolveAdminContext(req, { requiredFeature: "promotions" });
     await requireReadReq(req, institutionId);
     const [batches, policies] = await Promise.all([
       getPromotionBatches(institutionId),
@@ -28,7 +28,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId } = await resolveAdminContext(req, { requiredFeature: "promotions" });
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
@@ -96,7 +96,7 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId } = await resolveAdminContext(req, { requiredFeature: "promotions" });
     await requireWriteReq(req, institutionId);
     const body = await req.json();
     const { id, batchId, action, status, studentIds } = body;
@@ -252,7 +252,7 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId } = await resolveAdminContext(req, { requiredFeature: "promotions" });
     await requireWriteReq(req, institutionId);
     const id = req.nextUrl.searchParams.get("id");
 

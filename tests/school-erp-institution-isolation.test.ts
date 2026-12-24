@@ -600,9 +600,10 @@ test("4. UI sidebars, portal pages, and AdminDashboard gate School ERP features 
   assert.match(sidebarSrc, /href: "\/parent\/notices", icon: Bell, schoolOnly: true/);
 
   const adminSidebarSrc = readSource("components/layout/AdminSidebar.tsx");
-  assert.match(adminSidebarSrc, /isFeatureEnabled\(institutionKind,\s*"library"\)/);
-  assert.match(adminSidebarSrc, /isFeatureEnabled\(institutionKind,\s*"inventory"\)/);
-  assert.match(adminSidebarSrc, /isFeatureEnabled\(institutionKind,\s*"welfare"\)/);
+  assert.match(adminSidebarSrc, /const effectiveSidebarKind =[\s\S]*institutionKind/);
+  assert.match(adminSidebarSrc, /isFeatureEnabled\(effectiveSidebarKind,\s*"library"\)/);
+  assert.match(adminSidebarSrc, /isFeatureEnabled\(effectiveSidebarKind,\s*"inventory"\)/);
+  assert.match(adminSidebarSrc, /isFeatureEnabled\(effectiveSidebarKind,\s*"welfare"\)/);
 
   const teacherShellSrc = readSource("app/campus/[slug]/teacher/teacher-portal-shell.tsx");
   assert.match(teacherShellSrc, /isSchoolMode/);
@@ -610,7 +611,8 @@ test("4. UI sidebars, portal pages, and AdminDashboard gate School ERP features 
   assert.match(teacherShellSrc, /isSchoolMode[\s\S]*href:\s*`\$\{base\}\/welfare`/);
 
   const dashboardSrc = readSource("components/admin/AdminDashboard.tsx");
-  assert.match(dashboardSrc, /institutionKind === "SCHOOL"\s*&&\s*dashboardData\?\.executiveAnalytics/);
+  assert.match(dashboardSrc, /const effectiveTemplateKind =[\s\S]*institutionKind/);
+  assert.match(dashboardSrc, /effectiveTemplateKind === "SCHOOL"\s*&&\s*dashboardData\?\.executiveAnalytics/);
 
   for (const uiFile of [
     "app/admin/settings/page.tsx",
@@ -1712,7 +1714,8 @@ test("5l. Minor guards: updateStudent rejects TRANSFERRED & skips school health/
   const headerSrc = readSource("components/layout/Header.tsx");
   assert.match(notifSrc, /showSchoolAlerts\s*&&\s*item\.isEmergency/);
   assert.match(notifSrc, /showSchoolAlerts\s*&&\s*item\.requiresAcknowledgement/);
-  assert.match(adminHeaderSrc, /showSchoolAlerts=\{institutionKind === "SCHOOL"\}/);
+  assert.match(adminHeaderSrc, /effectivePortalKind = resolvePortalKindFromConfig\(\s*institutionKind,\s*activeDivision\?\.type\s*\)/);
+  assert.match(adminHeaderSrc, /showSchoolAlerts=\{effectivePortalKind === "SCHOOL"\}/);
   assert.match(headerSrc, /showSchoolAlerts=\{isSchoolInstitution\(institutionType\)\}/);
 });
 

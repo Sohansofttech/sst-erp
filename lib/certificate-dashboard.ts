@@ -28,10 +28,13 @@ export const CERTIFICATE_DASHBOARD_DESTINATIONS: Record<
 export function normalizeCertificateApplicationStatus(status: string) {
   const labels: Record<string, string> = {
     SUBMITTED: "Submitted",
+    UNDER_REVIEW: "Under Review",
     UNDER_VERIFICATION: "Under Review",
     DOCUMENTS_REQUIRED: "Additional Info Required",
     APPROVED: "Approved",
     REJECTED: "Rejected",
+    GENERATED: "Generated",
+    DISPATCHED: "Issued",
     ISSUED: "Issued",
     CANCELLED: "Cancelled",
   };

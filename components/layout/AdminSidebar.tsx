@@ -8,7 +8,13 @@ import { useDivision, ALL_DIVISIONS_ID } from "@/lib/division-store";
 import { cn } from "@/lib/utils";
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
 import { AccountantSidebar } from "./AccountantSidebar";
-import { getTerminology, isFeatureEnabled } from "@/lib/institution-type-config";
+import {
+  getTerminology,
+  isFeatureEnabled,
+  getVisibleAcademicNavItems,
+  type AcademicNavItem,
+} from "@/lib/institution-type-config";
+export { getVisibleAcademicNavItems, type AcademicNavItem };
 import {
   getRoleLandingRoute,
   hasPermission,
@@ -63,40 +69,6 @@ import {
   Bell,
 } from "lucide-react";
 
-export interface AcademicNavItem {
-  href: string;
-  label: string;
-  iconName: "Calendar" | "Building" | "BookOpen" | "Layers" | "BookMarked";
-}
-
-export function getVisibleAcademicNavItems(
-  divType: string,
-  institutionKind?: string | null,
-): AcademicNavItem[] {
-  const effectiveType =
-    divType === "ALL" ? (institutionKind || "COLLEGE").toUpperCase() : divType;
-
-  const items: AcademicNavItem[] = [
-    { href: "/admin/academics/academic-years", label: "Academic Years", iconName: "Calendar" },
-  ];
-
-  if (effectiveType === "COLLEGE" || effectiveType === "ACADEMY") {
-    items.push({ href: "/admin/academics/departments", label: "Department & Sections", iconName: "Building" });
-  }
-
-  if (effectiveType === "COLLEGE") {
-    items.push({ href: "/admin/academics/courses", label: "Programs & Courses", iconName: "BookOpen" });
-  }
-
-  items.push({ href: "/admin/academics/classes", label: "Classes & Sections", iconName: "Layers" });
-
-  if (effectiveType !== "MONTESSORI") {
-    items.push({ href: "/admin/academics/subjects", label: "Subject Master", iconName: "BookMarked" });
-  }
-
-  return items;
-}
-
 interface AdminSidebarProps {
   isOpen: boolean;
   onClose: () => void;
@@ -146,7 +118,16 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
     ? ROLE_LABELS[(userRole || "").toUpperCase()] || "Staff"
     : "Admin";
   const { activeDivision, activeDivisionId } = useDivision();
-  const divType = activeDivisionId === ALL_DIVISIONS_ID ? "ALL" : (activeDivision?.type ?? "COLLEGE");
+  const fallbackDivType =
+    institutionKind === "SCHOOL"
+      ? "SCHOOL"
+      : institutionKind === "ACADEMY"
+      ? "ACADEMY"
+      : "COLLEGE";
+  const divType =
+    activeDivisionId === ALL_DIVISIONS_ID
+      ? "ALL"
+      : activeDivision?.type ?? fallbackDivType;
   const [academicsOpen, setAcademicsOpen] = useState(
     pathname.startsWith("/admin/academics") || pathname === "/admin"
   );
@@ -167,16 +148,18 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
       ? "SCHOOL"
       : divType === "COLLEGE"
       ? "COLLEGE"
+      : divType === "ACADEMY"
+      ? "ACADEMY"
       : institutionKind;
   const terms = getTerminology(effectiveSidebarKind);
-  const showDepartments = isFeatureEnabled(institutionKind, "departments");
-  const showInternalAssessment = isFeatureEnabled(institutionKind, "internalAssessment");
-  const showPromotions = isFeatureEnabled(institutionKind, "promotions");
-  const showHostel = isFeatureEnabled(institutionKind, "hostel");
-  const showLibrary = isFeatureEnabled(institutionKind, "library");
-  const showInventory = isFeatureEnabled(institutionKind, "inventory");
-  const showWelfare = isFeatureEnabled(institutionKind, "welfare");
-  const visibleAcademicItems = getVisibleAcademicNavItems(divType, institutionKind).filter(
+  const showDepartments = isFeatureEnabled(effectiveSidebarKind, "departments");
+  const showInternalAssessment = isFeatureEnabled(effectiveSidebarKind, "internalAssessment");
+  const showPromotions = isFeatureEnabled(effectiveSidebarKind, "promotions");
+  const showHostel = isFeatureEnabled(effectiveSidebarKind, "hostel");
+  const showLibrary = isFeatureEnabled(effectiveSidebarKind, "library");
+  const showInventory = isFeatureEnabled(effectiveSidebarKind, "inventory");
+  const showWelfare = isFeatureEnabled(effectiveSidebarKind, "welfare");
+  const visibleAcademicItems = getVisibleAcademicNavItems(divType, effectiveSidebarKind).filter(
     (item) => item.href !== "/admin/academics/departments" || showDepartments
   );
 
@@ -184,7 +167,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
     ...(hasPermission(userPermissions, PERMISSIONS.ADMIN_ALL, userRole)
       ? [
           { href: "/admin/roles-permissions", label: "Roles & Permissions", icon: ShieldAlert },
-          { href: "/admin/subscriptions", label: "Subscription Center", icon: CreditCard },
+          { href: "/admin/subscriptions", label: "Subscription Center", icon: CreditCard, openInNewTab: true },
         ]
       : []),
     ...(showLibrary && hasPermission(userPermissions, PERMISSIONS.LIBRARY_READ, userRole)
@@ -851,7 +834,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
             </Link>
           )}
 
-          {/* 4. Faculty & Staff */}
+          {/* 4. Faculty & Staff (College/Institute) / Teachers & Staff (School) */}
           <Link
             href="/admin/staff"
             onClick={onClose}
@@ -863,7 +846,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
             )}
           >
             <Briefcase className="w-4 h-4 shrink-0 text-white" />
-            <span>{isInstitutionAdminRole ? "Teachers" : terms.staffNav}</span>
+            <span>{terms.staffNav}</span>
           </Link>
 
           {/* 5. Accountant */}
@@ -1072,10 +1055,13 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
           {campusServiceLinks.map((item) => {
             const Icon = item.icon;
             const isActive = pathname.startsWith(item.href);
+            const opensNewTab = "openInNewTab" in item && Boolean(item.openInNewTab);
             return (
               <Link
                 key={item.href}
                 href={item.href}
+                target={opensNewTab ? "_blank" : undefined}
+                rel={opensNewTab ? "noopener noreferrer" : undefined}
                 onClick={onClose}
                 className={cn(
                   "flex items-center gap-3 px-3 py-2 rounded-lg text-xs transition-colors",

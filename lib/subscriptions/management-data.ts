@@ -25,12 +25,12 @@ export function invalidatePlanCatalogueCache(): void {
   planCatalogueCache = null;
 }
 
-export async function hasInvoiceInstitutionSnapshotColumn() {
+export async function hasInvoiceInstitutionSnapshotColumn(client = prisma) {
   const now = Date.now();
   if (invoiceSnapshotColCache && now - invoiceSnapshotColCache.timestamp < COLUMN_CHECK_TTL_MS) {
     return invoiceSnapshotColCache.value;
   }
-  const rows = await prisma.$queryRaw<Array<{ exists: boolean }>>`
+  const rows = await client.$queryRaw<Array<{ exists: boolean }>>`
     SELECT EXISTS (SELECT 1 FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = 'Invoice' AND column_name = 'institutionSnapshot') AS "exists"
   `;
@@ -39,12 +39,12 @@ export async function hasInvoiceInstitutionSnapshotColumn() {
   return exists;
 }
 
-export async function hasStudentLimitColumn() {
+export async function hasStudentLimitColumn(client = prisma) {
   const now = Date.now();
   if (studentLimitColCache && now - studentLimitColCache.timestamp < COLUMN_CHECK_TTL_MS) {
     return studentLimitColCache.value;
   }
-  const rows = await prisma.$queryRaw<Array<{ exists: boolean }>>`
+  const rows = await client.$queryRaw<Array<{ exists: boolean }>>`
     SELECT EXISTS (SELECT 1 FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = 'SubscriptionPlan' AND column_name = 'studentLimit') AS "exists"
   `;
@@ -53,8 +53,8 @@ export async function hasStudentLimitColumn() {
   return exists;
 }
 
-export async function hasBillingDocumentColumns() {
-  const rows = await prisma.$queryRaw<Array<{ count: bigint }>>`
+export async function hasBillingDocumentColumns(client = prisma) {
+  const rows = await client.$queryRaw<Array<{ count: bigint }>>`
     SELECT count(*) AS count FROM information_schema.columns
     WHERE table_schema = current_schema()
       AND ((table_name = 'Invoice' AND column_name = 'description')
@@ -152,15 +152,19 @@ export async function getPlanCatalogue(): Promise<PlanCatalogue> {
   return catalogue;
 }
 
-export async function getInvoiceRegister(institutionId?: string, requestedPage = 1, paymentInvoiceId?: string, requestedPaymentPage = 1) {
+export async function getInvoiceRegister(
+  institutionId?: string,
+  requestedPage = 1,
+  paymentInvoiceId?: string,
+  requestedPaymentPage = 1,
+  client = prisma,
+) {
   const where = institutionId ? { institutionId } : undefined;
   const pageSize = 25;
-  const [total, invoiceSnapshotAvailable] = await Promise.all([
-    prisma.invoice.count({ where }),
-    hasInvoiceInstitutionSnapshotColumn(),
-  ]);
+  const total = await client.invoice.count({ where });
+  const invoiceSnapshotAvailable = await hasInvoiceInstitutionSnapshotColumn(client);
   const page = Math.min(Math.max(1, Number.isSafeInteger(requestedPage) ? requestedPage : 1), Math.max(1, Math.ceil(total / pageSize)));
-  const invoices = await prisma.invoice.findMany({
+  const invoices = await client.invoice.findMany({
     where,
     orderBy: [{ createdAt: "desc" }, { id: "desc" }],
     skip: (page - 1) * pageSize,
@@ -177,7 +181,7 @@ export async function getInvoiceRegister(institutionId?: string, requestedPage =
   const paymentPage = Math.min(Math.max(1, Number.isSafeInteger(requestedPaymentPage) ? requestedPaymentPage : 1), 1000000);
   const selected = invoices.find((invoice) => invoice.id === paymentInvoiceId);
   if (selected && paymentPage > 1) {
-    selected.payments = await prisma.payment.findMany({
+    selected.payments = await client.payment.findMany({
       where: { invoiceId: selected.id, ...(institutionId ? { invoice: { institutionId } } : {}) },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       skip: (Math.min(paymentPage, Math.max(1, Math.ceil(selected._count.payments / 10))) - 1) * 10,

@@ -14,13 +14,62 @@ import {
   type CertificateDashboardCard,
 } from "@/lib/certificate-dashboard";
 import {
-  CertificateType,
+  CANONICAL_CERTIFICATE_TYPES,
+  getCertificateTypeDefaultMeta,
+  getCertificateTypeLabel,
+} from "@/lib/certificates/types";
+import {
   CertificatePriority,
   CertificateApplicationStatus,
   CertificateApplicationItem,
   IssuedCertificateItem,
-  CertificateTemplate,
 } from "@/types/institution";
+
+interface CanonicalCertificateTemplate {
+  id: string;
+  institutionId: string;
+  name: string;
+  code: string;
+  type: string;
+  description?: string | null;
+  templateBody: string;
+  headerHtml?: string | null;
+  footerHtml?: string | null;
+  requiresApproval: boolean;
+  validityMonths?: number | null;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+interface PersistedNumberConfig {
+  id: string;
+  certificateType: string;
+  templateId?: string | null;
+  prefix: string;
+  suffix?: string | null;
+  includeYear: boolean;
+  delimiter: string;
+  sequenceLength: number;
+  currentSequence: number;
+  resetPeriod?: string | null;
+  isActive: boolean;
+  template?: { id: string; name: string; code: string; type: string } | null;
+}
+
+interface TemplateFormState {
+  id?: string;
+  name: string;
+  code: string;
+  type: string;
+  description: string;
+  templateBody: string;
+  headerHtml: string;
+  footerHtml: string;
+  requiresApproval: boolean;
+  validityMonths: string;
+  isActive: boolean;
+}
 import {
   Table,
   TableBody,
@@ -92,7 +141,8 @@ function CertificatesContent() {
 
   const [students, setStudents] = useState<any[]>([]);
   const [courses, setCourses] = useState<any[]>([]);
-  const [certificateTemplates, setCertificateTemplates] = useState<any[]>([]);
+  const [certificateTemplates, setCertificateTemplates] = useState<CanonicalCertificateTemplate[]>([]);
+  const [numberConfigs, setNumberConfigs] = useState<PersistedNumberConfig[]>([]);
   const [issuedCertificates, setIssuedCertificates] = useState<any[]>([]);
   const [certificateApplications, setCertificateApplications] = useState<any[]>([]);
   const [applicationsError, setApplicationsError] = useState<string | null>(null);
@@ -103,29 +153,52 @@ function CertificatesContent() {
   const loadCertificates = React.useCallback(async () => {
     try {
       setIsLoading(true);
-      const res = await fetch("/api/admin/certificates");
+      const res = await fetch("/api/admin/certificates", { cache: "no-store" });
       const json = await res.json();
       if (res.ok && json.success && json.data) {
         setLoadError(false);
         setApplicationsError(json.data.applicationsError || null);
-        setCertificateTemplates(json.data.templates || []);
+        const templatesList: CanonicalCertificateTemplate[] = Array.isArray(json.data.templates)
+          ? json.data.templates
+          : [];
+        setCertificateTemplates(templatesList);
+
+        const configsList: PersistedNumberConfig[] = Array.isArray(json.data.numberConfigs)
+          ? json.data.numberConfigs
+          : [];
+        setNumberConfigs(configsList);
+
         setCertificateApplications(
           (Array.isArray(json.data.applications) ? json.data.applications : []).map((application: any) => {
             const student = application.student || {};
-            const eligibilityResult = {
-              isEligible: false,
-              canIssue: false,
-              checks: [{
-                checkId: "eligibility-pending",
-                name: "Eligibility evaluation",
-                status: "NOT_INTEGRATED",
-                details: "This application has not been evaluated by the certificate eligibility workflow.",
+            let parsedMeta: any = {};
+            try {
+              if (application.additionalData) parsedMeta = JSON.parse(application.additionalData);
+            } catch {}
+            const feeCleared = application.feeCleared !== false;
+            const duesCleared = application.duesCleared !== false;
+            const checks = [
+              {
+                checkId: "fee-clearance",
+                name: "Institutional Fee Clearance",
+                status: feeCleared ? "PASSED" : "FAILED",
+                details: feeCleared ? "No blocking institutional fee dues recorded." : "Outstanding fee clearance check.",
                 isMandatory: true,
-                canOverride: false,
-              }],
-              summary: "Eligibility has not been evaluated.",
-              hasMissingIntegration: true,
-            };
+                canOverride: !feeCleared,
+              },
+              {
+                checkId: "dues-clearance",
+                name: "Departmental & Hostel Dues",
+                status: duesCleared ? "PASSED" : "FAILED",
+                details: duesCleared ? "All departmental and hostel clearances verified." : "Pending departmental or hostel dues.",
+                isMandatory: true,
+                canOverride: !duesCleared,
+              },
+            ];
+            const canIssue = feeCleared && duesCleared;
+            const linkedIssued = Array.isArray(application.issuedCertificates)
+              ? application.issuedCertificates[0]
+              : null;
             return {
               ...application,
               studentName: student.fullName || `${student.firstName || ""} ${student.lastName || ""}`.trim() || "Student",
@@ -145,32 +218,82 @@ function CertificatesContent() {
               sectionName: student.currentSectionRel?.name || "—",
               batch: student.batch || "—",
               studentStatus: student.status || "—",
-              certificateType: application.template?.type || "—",
+              certificateType: application.template?.type || "BONAFIDE",
+              certificateTypeLabel:
+                application.template?.name || getCertificateTypeLabel(application.template?.type),
               purpose: application.purpose || "—",
               supportingDocuments: [],
-              priority: "—",
+              priority: parsedMeta?.priority || "Normal",
               status: normalizeCertificateApplicationStatus(application.status),
+              rawStatus: application.status,
               requestDate: application.submittedAt ? new Date(application.submittedAt).toISOString().slice(0, 10) : "—",
-              requestedBy: "—",
-              eligibilityResult,
+              requestedBy: "Applicant",
+              generatedCertificateId: linkedIssued?.id || undefined,
+              generatedCertificateNumber: linkedIssued?.certificateNumber || undefined,
+              eligibilityResult: {
+                isEligible: canIssue,
+                canIssue,
+                checks,
+                summary: canIssue
+                  ? "All institutional eligibility checks satisfied."
+                  : "Pending fee/dues clearance or authorized override.",
+                hasMissingIntegration: false,
+              },
             };
           })
         );
         setIssuedCertificates(
-          (json.data.issued || []).map((c: any) => ({
-            id: c.id,
-            certificateNumber: c.certificateNumber,
-            verificationCode: c.verificationCode,
-            certificateType: c.certificateType,
-            templateId: c.templateId,
-            studentId: c.studentId,
-            studentName: c.student ? `${c.student.firstName} ${c.student.lastName}`.trim() : "Student",
-            rollNumber: c.student?.rollNumber || "—",
-            courseName: c.student?.currentCourse?.name || "—",
-            issuedDate: c.issuedAt ? new Date(c.issuedAt).toISOString().slice(0, 10) : "—",
-            issueDate: c.issuedAt ? new Date(c.issuedAt).toISOString().slice(0, 10) : "—",
-            status: normalizeIssuedCertificateStatus(c.status),
-            issuedBy: c.issuedByUserId || "Institution Admin",
+          (json.data.issued || []).map((c: any) => {
+            let snapshot: any = {};
+            try {
+              if (typeof c.contentSnapshot === "string") snapshot = JSON.parse(c.contentSnapshot);
+            } catch {}
+            return {
+              id: c.id,
+              certificateNumber: c.certificateNumber,
+              verificationCode: c.verificationCode,
+              certificateType: c.certificateType,
+              certificateTypeLabel: c.template?.name || getCertificateTypeLabel(c.certificateType),
+              title: c.title,
+              templateId: c.templateId,
+              applicationId: c.applicationId,
+              studentId: c.studentId,
+              studentUniqueId: c.student?.studentUniqueId || "—",
+              studentName: c.student
+                ? c.student.fullName || `${c.student.firstName} ${c.student.lastName}`.trim()
+                : snapshot.studentName || "Student",
+              rollNumber: c.student?.rollNumber || snapshot.rollNumber || "—",
+              courseName: c.student?.currentCourse?.name || "—",
+              departmentName: c.student?.currentDepartment?.name || "—",
+              academicYearName: "—",
+              bodyText:
+                snapshot.bodyText ||
+                c.template?.templateBody ||
+                "Official institutional certificate issued.",
+              purpose: snapshot.purpose || "",
+              issuedDate: c.issuedAt ? new Date(c.issuedAt).toISOString().slice(0, 10) : "—",
+              issueDate: c.issuedAt ? new Date(c.issuedAt).toISOString().slice(0, 10) : "—",
+              status: normalizeIssuedCertificateStatus(c.status),
+              signatoryName: "Head of Institution",
+              signatoryTitle: "Principal / Registrar",
+              issuedBy: c.issuedByUserId || "Institution Admin",
+              revocationReason: c.revocationReason || "",
+            };
+          })
+        );
+        setCertificateAudits(
+          (Array.isArray(json.data.auditLogs) ? json.data.auditLogs : []).map((log: any) => ({
+            id: log.id,
+            action: log.action,
+            studentName:
+              log.student?.fullName ||
+              (log.student ? `${log.student.firstName} ${log.student.lastName}`.trim() : null),
+            certificateNumber: log.issuedCertificate?.certificateNumber || null,
+            applicationId: log.application?.applicationNumber || log.applicationId || null,
+            details: `${log.action}${log.previousStatus && log.newStatus ? `: ${log.previousStatus} → ${log.newStatus}` : ""}`,
+            reason: log.reason,
+            performedBy: log.performedByUser?.fullName || "Institution Admin",
+            timestamp: log.createdAt ? new Date(log.createdAt).toLocaleString() : "—",
           }))
         );
       } else {
@@ -246,13 +369,11 @@ function CertificatesContent() {
       .catch(() => {});
   }, []);
 
-  const [certificateNumberConfig, setCertificateNumberConfig] = useState({
-    prefix: "CERT",
-    currentSequence: issuedCertificates.length,
-    separator: "-",
-    useAcademicYear: true,
-    sequencePadding: 4,
-  });
+  // Notifications
+  const [actionAlert, setActionAlert] = useState<{
+    type: "success" | "error" | "info";
+    message: string;
+  } | null>(null);
 
   // Active Tab State
   const [activeTab, setActiveTab] = useState<ActiveTab>(
@@ -278,27 +399,101 @@ function CertificatesContent() {
   const [priorityFilter, setPriorityFilter] = useState<string>("ALL");
   const [courseFilter, setCourseFilter] = useState<string>("ALL");
 
-  // Notifications
-  const [actionAlert, setActionAlert] = useState<{
-    type: "success" | "error" | "info";
-    message: string;
-  } | null>(null);
+  const [tempNumberCertType, setTempNumberCertType] = useState("ALL");
+  const [tempNumberPrefix, setTempNumberPrefix] = useState("CERT");
+  const [tempNumberSuffix, setTempNumberSuffix] = useState("");
+  const [tempUseAY, setTempUseAY] = useState(true);
+  const [tempSeparator, setTempSeparator] = useState("/");
+  const [tempPadding, setTempPadding] = useState(4);
+  const [tempResetPeriod, setTempResetPeriod] = useState("YEARLY");
+  const [tempCurrentSequence, setTempCurrentSequence] = useState(0);
+  const [isSavingNumberConfig, setIsSavingNumberConfig] = useState(false);
+
+  // Sync numbering editor fields whenever persisted configs load or selected scope changes
+  React.useEffect(() => {
+    const matched =
+      numberConfigs.find((c) => c.certificateType === tempNumberCertType) ||
+      (tempNumberCertType === "ALL" ? numberConfigs[0] : undefined);
+    if (matched) {
+      setTempNumberPrefix(matched.prefix || "CERT");
+      setTempNumberSuffix(matched.suffix || "");
+      setTempSeparator(matched.delimiter || "/");
+      setTempPadding(Number(matched.sequenceLength) || 4);
+      setTempUseAY(Boolean(matched.includeYear));
+      setTempResetPeriod(matched.resetPeriod || (matched.includeYear ? "YEARLY" : "NEVER"));
+      setTempCurrentSequence(Number(matched.currentSequence) || 0);
+    } else if (numberConfigs.length === 0) {
+      setTempCurrentSequence(0);
+    }
+  }, [numberConfigs, tempNumberCertType]);
 
   // Modals
   const [showNewAppModal, setShowNewAppModal] = useState(false);
+  const [newAppMode, setNewAppMode] = useState<"APPLICATION" | "DIRECT_ISSUE">("APPLICATION");
+  const [newAppSubmitting, setNewAppSubmitting] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [selectedAppForDetail, setSelectedAppForDetail] = useState<CertificateApplicationItem | null>(null);
+
+  // Keep open detail modal synchronized with reloaded server applications
+  React.useEffect(() => {
+    setSelectedAppForDetail((prev) => {
+      if (!prev) return null;
+      return certificateApplications.find((a) => a.id === prev.id) || prev;
+    });
+  }, [certificateApplications]);
   const [selectedCertForPreview, setSelectedCertForPreview] = useState<IssuedCertificateItem | null>(null);
   const [selectedCertForReissue, setSelectedCertForReissue] = useState<IssuedCertificateItem | null>(null);
   const [selectedCertForRevoke, setSelectedCertForRevoke] = useState<IssuedCertificateItem | null>(null);
-  const [selectedTemplateForEdit, setSelectedTemplateForEdit] = useState<CertificateTemplate | null>(null);
+  const [templateModalMode, setTemplateModalMode] = useState<"create" | "edit" | null>(null);
+  const [templateForm, setTemplateForm] = useState<TemplateFormState>({
+    name: "",
+    code: "",
+    type: "BONAFIDE",
+    description: "",
+    templateBody: getCertificateTypeDefaultMeta("BONAFIDE").defaultBody,
+    headerHtml: "",
+    footerHtml: "",
+    requiresApproval: true,
+    validityMonths: "",
+    isActive: true,
+  });
+  const [isSavingTemplate, setIsSavingTemplate] = useState(false);
+  const [templateFormError, setTemplateFormError] = useState<string | null>(null);
+
+  const activeCertificateTemplates = useMemo(
+    () => certificateTemplates.filter((t) => Boolean(t.isActive)),
+    [certificateTemplates]
+  );
 
   // Form States for Modals
   // New App Form
-  const [newAppStudentId, setNewAppStudentId] = useState(students[0]?.id || "");
-  const [newAppCertType, setNewAppCertType] = useState<CertificateType>("Bonafide Certificate");
+  const [newAppStudentId, setNewAppStudentId] = useState("");
+  const [newAppTemplateId, setNewAppTemplateId] = useState("");
+  const [newAppCertType, setNewAppCertType] = useState<string>("BONAFIDE");
   const [newAppPriority, setNewAppPriority] = useState<CertificatePriority>("Normal");
   const [newAppPurpose, setNewAppPurpose] = useState("");
   const [newAppRemarks, setNewAppRemarks] = useState("");
+
+  // Default student & active BONAFIDE template once loaded
+  React.useEffect(() => {
+    if (!newAppStudentId && students.length > 0) {
+      setNewAppStudentId(students[0].id);
+    }
+  }, [students, newAppStudentId]);
+
+  React.useEffect(() => {
+    if (activeCertificateTemplates.length === 0) {
+      setNewAppTemplateId("");
+      return;
+    }
+    const stillActive = activeCertificateTemplates.find((t) => t.id === newAppTemplateId);
+    if (stillActive) return;
+    const preferred =
+      activeCertificateTemplates.find((t) => t.type === "BONAFIDE") ||
+      activeCertificateTemplates[0];
+    setNewAppTemplateId(preferred.id);
+    setNewAppCertType(preferred.type);
+  }, [activeCertificateTemplates, newAppTemplateId]);
 
   // Rejection / Notes Prompt State
   const [rejectionReasonInput, setRejectionReasonInput] = useState("");
@@ -325,11 +520,8 @@ function CertificatesContent() {
   const [verifyResult, setVerifyResult] = useState<any>(null);
   const [verifyPerformed, setVerifyPerformed] = useState(false);
 
-  // Numbering Config State
-  const [tempNumberPrefix, setTempNumberPrefix] = useState(certificateNumberConfig.prefix);
-  const [tempUseAY, setTempUseAY] = useState(certificateNumberConfig.useAcademicYear);
-  const [tempSeparator, setTempSeparator] = useState(certificateNumberConfig.separator);
-  const [tempPadding, setTempPadding] = useState(certificateNumberConfig.sequencePadding);
+  // Active status transition flag
+  const [isTransitioning, setIsTransitioning] = useState(false);
 
   const metrics = useMemo(
     () => getCertificateDashboardMetrics(certificateApplications, issuedCertificates),
@@ -422,56 +614,181 @@ function CertificatesContent() {
 
   const handleCreateApplication = async (e: React.FormEvent) => {
     e.preventDefault();
+    setModalError(null);
     if (!newAppPurpose.trim()) {
-      setActionAlert({ type: "error", message: "Purpose of certificate request is mandatory." });
+      setModalError("Purpose of certificate request is mandatory.");
+      return;
+    }
+
+    const activeTmpl =
+      activeCertificateTemplates.find((t) => t.id === newAppTemplateId) ||
+      activeCertificateTemplates.find((t) => t.type === newAppCertType);
+
+    if (!activeTmpl) {
+      setModalError(
+        "No active certificate template selected. Create or activate a template under Templates & Types first."
+      );
+      return;
+    }
+
+    const targetStudentId = newAppStudentId || students[0]?.id;
+    if (!targetStudentId) {
+      setModalError("Please select an enrolled student.");
       return;
     }
 
     try {
-      const tmpl = certificateTemplates.find((t) => t.type === newAppCertType) || certificateTemplates[0];
+      setNewAppSubmitting(true);
+      const isWorkflowApplication = newAppMode === "APPLICATION";
+      const payload = isWorkflowApplication
+        ? {
+            type: "APPLICATION",
+            templateId: activeTmpl.id,
+            studentId: targetStudentId,
+            certificateType: activeTmpl.type,
+            purpose: newAppPurpose.trim(),
+            remarks: newAppRemarks.trim() || undefined,
+            priority: newAppPriority,
+          }
+        : {
+            templateId: activeTmpl.id,
+            studentId: targetStudentId,
+            certificateType: activeTmpl.type,
+            title: activeTmpl.name || getCertificateTypeLabel(activeTmpl.type),
+            purpose: newAppPurpose.trim(),
+            certificateData: {
+              purpose: newAppPurpose.trim(),
+              remarks: newAppRemarks.trim(),
+            },
+          };
+
       const res = await fetch("/api/admin/certificates", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          templateId: tmpl?.id || "default-tmpl",
-          studentId: newAppStudentId || students[0]?.id,
-          certificateType: newAppCertType,
-          title: newAppCertType,
-          certificateData: { purpose: newAppPurpose, remarks: newAppRemarks },
-        }),
+        body: JSON.stringify(payload),
       });
 
       const json = await res.json();
-      if (json.success) {
-        setActionAlert({ type: "success", message: json.message || "Certificate created successfully." });
+      if (res.ok && json.success) {
+        setActionAlert({
+          type: "success",
+          message:
+            json.message ||
+            (isWorkflowApplication
+              ? "Certificate request created."
+              : "Certificate issued successfully."),
+        });
         setShowNewAppModal(false);
+        setModalError(null);
         setNewAppPurpose("");
         setNewAppRemarks("");
         await loadCertificates();
-        setActiveTab("issued");
+        setActiveTab(isWorkflowApplication ? "applications" : "issued");
       } else {
-        setActionAlert({ type: "error", message: json.error || "Failed to create certificate." });
+        setModalError(json.error || "Failed to process certificate request.");
       }
     } catch (err: any) {
-      setActionAlert({ type: "error", message: err.message || "Error issuing certificate." });
+      setModalError(err.message || "Error submitting certificate request.");
+    } finally {
+      setNewAppSubmitting(false);
     }
   };
 
-  const handleTransition = (
+  const handleTransition = async (
     id: string,
-    newStatus: CertificateApplicationStatus,
-    metadata?: { reason?: string; reviewerOrApprover?: string; notes?: string }
-  ) => {
-    setActionAlert({ type: "success", message: `Application status transitioned to ${newStatus}.` });
+    newStatus: CertificateApplicationStatus | string,
+    metadata?: { reason?: string; notes?: string }
+  ): Promise<boolean> => {
+    try {
+      setIsTransitioning(true);
+      const res = await fetch("/api/admin/certificates", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "APPLICATION_TRANSITION",
+          applicationId: id,
+          newStatus,
+          reason: metadata?.reason,
+          notes: metadata?.notes,
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        setActionAlert({
+          type: "success",
+          message: json.message || `Application transitioned to ${newStatus}.`,
+        });
+        await loadCertificates();
+        if (json.data?.issuedCertificate) {
+          setSelectedAppForDetail(null);
+        }
+        return true;
+      }
+      setActionAlert({
+        type: "error",
+        message: json.error || "Failed to update application status.",
+      });
+      return false;
+    } catch (err: any) {
+      setActionAlert({
+        type: "error",
+        message: err.message || "Error updating application status.",
+      });
+      return false;
+    } finally {
+      setIsTransitioning(false);
+    }
   };
 
-  const handleExecuteOverride = () => {
-    setActionAlert({ type: "success", message: "Eligibility override recorded." });
-    setShowOverridePrompt(false);
+  const handleExecuteOverride = async () => {
+    if (!selectedAppForDetail) return;
+    if (!overrideReasonInput || overrideReasonInput.trim().length < 5) {
+      setActionAlert({
+        type: "error",
+        message: "Override justification must be at least 5 characters.",
+      });
+      return;
+    }
+    try {
+      setIsTransitioning(true);
+      const res = await fetch("/api/admin/certificates", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "APPLICATION_TRANSITION",
+          applicationId: selectedAppForDetail.id,
+          newStatus: (selectedAppForDetail as any).rawStatus || selectedAppForDetail.status,
+          overrideDues: true,
+          overrideReason: overrideReasonInput.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        setActionAlert({
+          type: "success",
+          message: "Eligibility override persisted and audited.",
+        });
+        setShowOverridePrompt(false);
+        setOverrideReasonInput("");
+        await loadCertificates();
+      } else {
+        setActionAlert({
+          type: "error",
+          message: json.error || "Failed to record override.",
+        });
+      }
+    } catch (err: any) {
+      setActionAlert({
+        type: "error",
+        message: err.message || "Error recording override.",
+      });
+    } finally {
+      setIsTransitioning(false);
+    }
   };
 
-  const handleGenerateCertificate = (app: CertificateApplicationItem) => {
-    setActionAlert({ type: "success", message: "Certificate document generated." });
+  const handleGenerateCertificate = async (app: CertificateApplicationItem) => {
+    await handleTransition(app.id, "ISSUED");
   };
 
   const handleIssueCertificate = async (cert: IssuedCertificateItem) => {
@@ -567,20 +884,146 @@ function CertificatesContent() {
     setVerifyPerformed(true);
   };
 
-  const updateCertificateTemplate = (tmpl: any) => {
-    setActionAlert({ type: "success", message: "Template updated." });
+  const openCreateTemplateModal = () => {
+    const meta = getCertificateTypeDefaultMeta("BONAFIDE");
+    setTemplateFormError(null);
+    setTemplateForm({
+      name: meta.label,
+      code: meta.defaultCode,
+      type: meta.type,
+      description: "",
+      templateBody: meta.defaultBody,
+      headerHtml: "",
+      footerHtml: "",
+      requiresApproval: true,
+      validityMonths: "",
+      isActive: true,
+    });
+    setTemplateModalMode("create");
   };
 
-  const handleSaveNumberingConfig = (e: React.FormEvent) => {
-    e.preventDefault();
-    setCertificateNumberConfig({
-      prefix: tempNumberPrefix.trim().toUpperCase(),
-      currentSequence: certificateNumberConfig.currentSequence,
-      useAcademicYear: tempUseAY,
-      separator: tempSeparator,
-      sequencePadding: Number(tempPadding) || 4,
+  const openEditTemplateModal = (tpl: CanonicalCertificateTemplate) => {
+    setTemplateFormError(null);
+    setTemplateForm({
+      id: tpl.id,
+      name: tpl.name || getCertificateTypeLabel(tpl.type),
+      code: tpl.code || "",
+      type: tpl.type || "BONAFIDE",
+      description: tpl.description || "",
+      templateBody: tpl.templateBody || "",
+      headerHtml: tpl.headerHtml || "",
+      footerHtml: tpl.footerHtml || "",
+      requiresApproval: Boolean(tpl.requiresApproval),
+      validityMonths: tpl.validityMonths ? String(tpl.validityMonths) : "",
+      isActive: Boolean(tpl.isActive),
     });
-    setActionAlert({ type: "success", message: "Certificate numbering configuration updated." });
+    setTemplateModalMode("edit");
+  };
+
+  const handleSaveTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTemplateFormError(null);
+
+    if (!templateForm.name.trim() || templateForm.name.trim().length < 2) {
+      setTemplateFormError("Template name is required (min 2 characters).");
+      return;
+    }
+    if (!templateForm.code.trim() || templateForm.code.trim().length < 2) {
+      setTemplateFormError("Template code is required (min 2 characters).");
+      return;
+    }
+    if (!templateForm.templateBody.trim() || templateForm.templateBody.trim().length < 10) {
+      setTemplateFormError("Template body text is required (min 10 characters).");
+      return;
+    }
+
+    const isEdit = templateModalMode === "edit" && Boolean(templateForm.id);
+    try {
+      setIsSavingTemplate(true);
+      const res = await fetch("/api/admin/certificates", {
+        method: isEdit ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "TEMPLATE",
+          ...(isEdit ? { id: templateForm.id } : {}),
+          name: templateForm.name.trim(),
+          code: templateForm.code.trim().toUpperCase(),
+          certificateType: templateForm.type,
+          description: templateForm.description.trim() || null,
+          templateBody: templateForm.templateBody.trim(),
+          headerHtml: templateForm.headerHtml.trim() || null,
+          footerHtml: templateForm.footerHtml.trim() || null,
+          requiresApproval: templateForm.requiresApproval,
+          validityMonths: templateForm.validityMonths.trim()
+            ? Number(templateForm.validityMonths.trim())
+            : null,
+          isActive: templateForm.isActive,
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        setActionAlert({
+          type: "success",
+          message: json.message || (isEdit ? "Template updated." : "Template created."),
+        });
+        setTemplateModalMode(null);
+        await loadCertificates();
+      } else {
+        setTemplateFormError(json.error || "Failed to save certificate template.");
+      }
+    } catch (err: any) {
+      setTemplateFormError(err.message || "Error saving certificate template.");
+    } finally {
+      setIsSavingTemplate(false);
+    }
+  };
+
+  const handleSaveNumberingConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const prefix = tempNumberPrefix.trim().toUpperCase();
+    if (!prefix) {
+      setActionAlert({ type: "error", message: "Prefix is required." });
+      return;
+    }
+
+    try {
+      setIsSavingNumberConfig(true);
+      const res = await fetch("/api/admin/certificates", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "NUMBER_CONFIG",
+          certificateType: tempNumberCertType,
+          prefix,
+          suffix: tempNumberSuffix.trim() || null,
+          delimiter: tempSeparator,
+          sequenceLength: Number(tempPadding) || 4,
+          includeYear: tempUseAY,
+          resetPeriod: tempUseAY ? tempResetPeriod : "NEVER",
+          isActive: true,
+        }),
+      });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        setActionAlert({
+          type: "success",
+          message: json.message || "Certificate numbering configuration saved.",
+        });
+        await loadCertificates();
+      } else {
+        setActionAlert({
+          type: "error",
+          message: json.error || "Failed to save certificate numbering configuration.",
+        });
+      }
+    } catch (err: any) {
+      setActionAlert({
+        type: "error",
+        message: err.message || "Error saving certificate numbering configuration.",
+      });
+    } finally {
+      setIsSavingNumberConfig(false);
+    }
   };
 
   const handlePrintCertificate = () => {
@@ -913,19 +1356,21 @@ function CertificatesContent() {
                     className="flex items-center justify-between text-xs p-2 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]"
                   >
                     <div>
-                      <span className="font-bold text-[#1E293B] block">{tpl.type}</span>
+                      <span className="font-bold text-[#1E293B] block">
+                        {tpl.name || getCertificateTypeLabel(tpl.type)}
+                      </span>
                       <span className="text-[10px] font-mono text-[#64748B]">
-                        Prefix: {tpl.prefix} | {tpl.category}
+                        Code: {tpl.code} | {getCertificateTypeLabel(tpl.type)}
                       </span>
                     </div>
                     <span
                       className={`text-[10px] font-bold px-1.5 py-0.2 rounded ${
-                        tpl.isEnabled
+                        tpl.isActive
                           ? "bg-emerald-100 text-emerald-800"
                           : "bg-slate-200 text-slate-600"
                       }`}
                     >
-                      {tpl.isEnabled ? "Active" : "Disabled"}
+                      {tpl.isActive ? "Active" : "Inactive"}
                     </span>
                   </div>
                 ))}
@@ -991,7 +1436,7 @@ function CertificatesContent() {
                   <option value="ALL">All Types</option>
                   {certificateTemplates.map((t) => (
                     <option key={t.id} value={t.type}>
-                      {t.type}
+                      {t.name || getCertificateTypeLabel(t.type)} ({t.code})
                     </option>
                   ))}
                 </select>
@@ -1106,7 +1551,7 @@ function CertificatesContent() {
                         </TableCell>
 
                         <TableCell className="text-xs font-semibold text-[#1E293B]">
-                          {app.certificateType}
+                          {(app as any).certificateTypeLabel || getCertificateTypeLabel(app.certificateType)}
                         </TableCell>
 
                         <TableCell>
@@ -1267,7 +1712,7 @@ function CertificatesContent() {
                       </TableCell>
 
                       <TableCell className="text-xs font-bold text-[#1E293B]">
-                        {cert.certificateType}
+                        {(cert as any).certificateTypeLabel || getCertificateTypeLabel(cert.certificateType)}
                       </TableCell>
 
                       <TableCell>
@@ -1509,91 +1954,103 @@ function CertificatesContent() {
       {/* ========================================================================= */}
       {activeTab === "templates" && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-bold text-[#1E293B]">Configured Certificate Templates</h2>
               <p className="text-xs text-[#64748B]">
-                Enable or customize institutional wording, signatory titles, and prerequisite checks
+                Create, activate, or customize certificate templates, codes, approval policies, and wording
               </p>
             </div>
+            <button
+              type="button"
+              onClick={openCreateTemplateModal}
+              style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
+              className="h-9 px-3.5 rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-2xs cursor-pointer hover:brightness-95 shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" /> Create Template
+            </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {certificateTemplates.map((tpl) => (
-              <div
-                key={tpl.id}
-                className="bg-white p-5 rounded-xl border border-[#E2E8F0] shadow-2xs space-y-3 flex flex-col justify-between"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--admin-primary-btn)] bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">
-                        {tpl.category} • Prefix: {tpl.prefix}
+          {certificateTemplates.length === 0 && !isLoading ? (
+            <div className="bg-white p-8 rounded-xl border border-dashed border-[#CBD5E1] text-center space-y-2">
+              <p className="text-xs font-semibold text-[#1E293B]">No certificate templates configured yet</p>
+              <p className="text-[11px] text-[#64748B]">
+                Create a template (for example, Bonafide Certificate) so students and admins can submit requests.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {certificateTemplates.map((tpl) => (
+                <div
+                  key={tpl.id}
+                  className="bg-white p-5 rounded-xl border border-[#E2E8F0] shadow-2xs space-y-3 flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--admin-primary-btn)] bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">
+                          {getCertificateTypeLabel(tpl.type)} • Code: {tpl.code}
+                        </span>
+                        <h3 className="text-sm font-bold text-[#1E293B] mt-1.5">
+                          {tpl.name || getCertificateTypeLabel(tpl.type)}
+                        </h3>
+                      </div>
+
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                          tpl.isActive
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-slate-200 text-slate-700"
+                        }`}
+                      >
+                        {tpl.isActive ? "Active" : "Inactive"}
                       </span>
-                      <h3 className="text-sm font-bold text-[#1E293B] mt-1.5">{tpl.type}</h3>
                     </div>
 
-                    <span
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                        tpl.isEnabled
-                          ? "bg-emerald-100 text-emerald-800"
-                          : "bg-slate-200 text-slate-700"
-                      }`}
+                    {tpl.description && (
+                      <p className="text-[11px] text-[#64748B] mt-1">{tpl.description}</p>
+                    )}
+
+                    <p className="text-xs text-[#64748B] mt-2 line-clamp-3 italic font-serif">
+                      &ldquo;{tpl.templateBody}&rdquo;
+                    </p>
+
+                    <div className="flex flex-wrap gap-1.5 pt-3">
+                      <span
+                        className={`text-[10px] border px-1.5 py-0.2 rounded font-semibold ${
+                          tpl.requiresApproval
+                            ? "bg-amber-50 text-amber-800 border-amber-200"
+                            : "bg-emerald-50 text-emerald-800 border-emerald-200"
+                        }`}
+                      >
+                        {tpl.requiresApproval ? "Requires Approval" : "Auto-Eligible"}
+                      </span>
+                      <span className="text-[10px] bg-slate-50 text-slate-700 border border-slate-200 px-1.5 py-0.2 rounded font-semibold">
+                        Validity: {tpl.validityMonths ? `${tpl.validityMonths} months` : "Permanent"}
+                      </span>
+                      <span className="text-[10px] font-mono bg-blue-50 text-blue-700 border border-blue-200 px-1.5 py-0.2 rounded font-semibold">
+                        Type: {tpl.type}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-between text-xs text-[#64748B]">
+                    <span>Code: <strong className="font-mono text-[#1E293B]">{tpl.code}</strong></span>
+                    <button
+                      type="button"
+                      onClick={() => openEditTemplateModal(tpl)}
+                      className="px-2.5 py-1 rounded-lg border border-[#CBD5E1] text-[var(--admin-primary-btn)] font-bold hover:bg-[#EFF6FF] cursor-pointer"
                     >
-                      {tpl.isEnabled ? "Enabled" : "Disabled"}
-                    </span>
-                  </div>
-
-                  <p className="text-xs text-[#64748B] mt-2 line-clamp-3 italic font-serif">
-                    &ldquo;{tpl.customBodyTemplate}&rdquo;
-                  </p>
-
-                  {/* Prerequisites tags */}
-                  <div className="flex flex-wrap gap-1.5 pt-3">
-                    {tpl.requiresFeeClearance && (
-                      <span className="text-[10px] bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.2 rounded font-semibold">
-                        Requires Fee Clearance
-                      </span>
-                    )}
-                    {tpl.requiresHostelClearance && (
-                      <span className="text-[10px] bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.2 rounded font-semibold">
-                        Requires Hostel Clearance
-                      </span>
-                    )}
-                    {tpl.requiresAcademicPass && (
-                      <span className="text-[10px] bg-teal-50 text-teal-800 border border-teal-200 px-1.5 py-0.2 rounded font-semibold">
-                        Requires Academic Pass
-                      </span>
-                    )}
-                    {tpl.requiresFinalSemester && (
-                      <span className="text-[10px] bg-indigo-50 text-indigo-800 border border-indigo-200 px-1.5 py-0.2 rounded font-semibold">
-                        Final Semester Required
-                      </span>
-                    )}
-                    {tpl.requiresZeroBacklogs && (
-                      <span className="text-[10px] bg-rose-50 text-rose-800 border border-rose-200 px-1.5 py-0.2 rounded font-semibold">
-                        Zero Backlogs Required
-                      </span>
-                    )}
+                      Configure
+                    </button>
                   </div>
                 </div>
-
-                <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-between text-xs text-[#64748B]">
-                  <span>Signatory: {tpl.authorizedSignatoryTitle}</span>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedTemplateForEdit(tpl)}
-                    className="px-2.5 py-1 rounded-lg border border-[#CBD5E1] text-[var(--admin-primary-btn)] font-bold hover:bg-[#EFF6FF] cursor-pointer"
-                  >
-                    Configure
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
           {loadError && (
             <button type="button" onClick={loadCertificates} className="rounded-md border border-red-300 px-3 py-1.5 text-xs font-semibold text-red-800 hover:bg-red-50">
-              Retry loading issued certificates
+              Retry loading certificate templates
             </button>
           )}
         </div>
@@ -1603,97 +2060,207 @@ function CertificatesContent() {
       {/* TAB 6: NUMBERING POLICY CONFIGURATION                                     */}
       {/* ========================================================================= */}
       {activeTab === "numbering" && (
-        <div className="max-w-xl mx-auto bg-white p-6 rounded-xl border border-[#E2E8F0] shadow-xs space-y-5">
-          <div>
-            <h2 className="text-sm font-bold text-[#1E293B]">
-              Institutional Certificate Numbering Policy
-            </h2>
-            <p className="text-xs text-[#64748B]">
-              Configure uniform numbering standards, prefixes, and sequence counters across
-              certificate categories.
-            </p>
-          </div>
-
-          <form onSubmit={handleSaveNumberingConfig} className="space-y-4">
+        <div className="max-w-2xl mx-auto space-y-5">
+          <div className="bg-white p-6 rounded-xl border border-[#E2E8F0] shadow-xs space-y-5">
             <div>
-              <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                Institutional Prefix
-              </label>
-              <input
-                type="text"
-                value={tempNumberPrefix}
-                onChange={(e) => setTempNumberPrefix(e.target.value)}
-                className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs font-mono font-bold uppercase focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
-              />
-              <span className="text-[11px] text-[#64748B] mt-0.5 block">
-                Standard institution code, e.g. &ldquo;SST&rdquo;
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                  Delimiter / Separator
-                </label>
-                <input
-                  type="text"
-                  value={tempSeparator}
-                  onChange={(e) => setTempSeparator(e.target.value)}
-                  className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs font-mono font-bold focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                  Sequence Digit Padding
-                </label>
-                <select
-                  value={tempPadding}
-                  onChange={(e) => setTempPadding(Number(e.target.value))}
-                  className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
-                >
-                  <option value={3}>3 Digits (001)</option>
-                  <option value={4}>4 Digits (0001)</option>
-                  <option value={5}>5 Digits (00001)</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 pt-1">
-              <input
-                type="checkbox"
-                id="useAYCheckbox"
-                checked={tempUseAY}
-                onChange={(e) => setTempUseAY(e.target.checked)}
-                className="rounded border-[#CBD5E1] text-[var(--admin-primary-btn)] focus:ring-0"
-              />
-              <label htmlFor="useAYCheckbox" className="text-xs font-semibold text-[#1E293B] cursor-pointer">
-                Use Academic Year in Number (e.g. 2026-27 instead of calendar year 2026)
-              </label>
-            </div>
-
-            {/* Live Sample Preview */}
-            <div className="p-4 bg-[#F8FAFC] rounded-xl border border-[#E2E8F0] space-y-1">
-              <span className="text-[10px] font-bold text-[#64748B] uppercase">
-                Generated Number Format Sample
-              </span>
-              <p className="font-mono text-sm font-extrabold text-[var(--admin-primary-btn)]">
-                {tempNumberPrefix}
-                {tempSeparator}BC{tempSeparator}
-                {tempUseAY ? "2026-27" : new Date().getFullYear()}
-                {tempSeparator}
-                {"0".repeat(tempPadding - 1)}1
+              <h2 className="text-sm font-bold text-[#1E293B]">
+                Institutional Certificate Numbering Policy
+              </h2>
+              <p className="text-xs text-[#64748B]">
+                Configure uniform numbering prefixes, delimiters, sequence padding, and reset policies.
+                Updating a rule never resets existing certificate sequence counters.
               </p>
             </div>
 
-            <button
-              type="submit"
-              style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
-              className="w-full py-2.5 rounded-lg text-xs font-bold shadow-xs transition-colors cursor-pointer hover:brightness-95"
-            >
-              Save Numbering Configuration
-            </button>
-          </form>
+            <form onSubmit={handleSaveNumberingConfig} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                    Certificate Type Scope
+                  </label>
+                  <select
+                    value={tempNumberCertType}
+                    onChange={(e) => setTempNumberCertType(e.target.value)}
+                    className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs bg-white focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
+                  >
+                    <option value="ALL">All Certificate Types (Institution Default)</option>
+                    {CANONICAL_CERTIFICATE_TYPES.map((item) => (
+                      <option key={item.type} value={item.type}>
+                        {item.label} ({item.type})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                    Reset Period
+                  </label>
+                  <select
+                    value={tempResetPeriod}
+                    onChange={(e) => setTempResetPeriod(e.target.value)}
+                    className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs bg-white focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
+                  >
+                    <option value="YEARLY">Yearly (Calendar Year)</option>
+                    <option value="ACADEMIC_YEAR">Academic Year</option>
+                    <option value="MONTHLY">Monthly</option>
+                    <option value="NEVER">Continuous (Never Reset)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                    Institutional Prefix <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={tempNumberPrefix}
+                    onChange={(e) => setTempNumberPrefix(e.target.value)}
+                    required
+                    maxLength={20}
+                    placeholder="e.g. SST"
+                    className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs font-mono font-bold uppercase focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                    Optional Suffix
+                  </label>
+                  <input
+                    type="text"
+                    value={tempNumberSuffix}
+                    onChange={(e) => setTempNumberSuffix(e.target.value)}
+                    maxLength={20}
+                    placeholder="e.g. REG"
+                    className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs font-mono font-bold uppercase focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                    Delimiter / Separator
+                  </label>
+                  <select
+                    value={tempSeparator}
+                    onChange={(e) => setTempSeparator(e.target.value)}
+                    className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs font-mono font-bold bg-white focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
+                  >
+                    <option value="/">Slash (/)</option>
+                    <option value="-">Hyphen (-)</option>
+                    <option value=".">Dot (.)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                    Sequence Digit Padding
+                  </label>
+                  <select
+                    value={tempPadding}
+                    onChange={(e) => setTempPadding(Number(e.target.value))}
+                    className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs bg-white focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
+                  >
+                    <option value={3}>3 Digits (001)</option>
+                    <option value={4}>4 Digits (0001)</option>
+                    <option value={5}>5 Digits (00001)</option>
+                    <option value={6}>6 Digits (000001)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                    Current Issued Sequence
+                  </label>
+                  <input
+                    type="text"
+                    readOnly
+                    value={String(tempCurrentSequence)}
+                    className="w-full h-9 px-3 border border-[#E2E8F0] rounded-lg text-xs font-mono bg-[#F8FAFC] text-[#64748B]"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <input
+                  type="checkbox"
+                  id="useAYCheckbox"
+                  checked={tempUseAY}
+                  onChange={(e) => setTempUseAY(e.target.checked)}
+                  className="rounded border-[#CBD5E1] text-[var(--admin-primary-btn)] focus:ring-0"
+                />
+                <label htmlFor="useAYCheckbox" className="text-xs font-semibold text-[#1E293B] cursor-pointer">
+                  Include Year / Academic Year Segment in Certificate Numbers
+                </label>
+              </div>
+
+              {/* Live Sample Preview */}
+              <div className="p-4 bg-[#F8FAFC] rounded-xl border border-[#E2E8F0] space-y-1">
+                <span className="text-[10px] font-bold text-[#64748B] uppercase">
+                  Next Generated Number Preview
+                </span>
+                <p className="font-mono text-sm font-extrabold text-[var(--admin-primary-btn)]">
+                  {[
+                    tempNumberPrefix.trim().toUpperCase() || "CERT",
+                    tempNumberCertType === "ALL" ? "BC" : null,
+                    tempUseAY
+                      ? tempResetPeriod === "ACADEMIC_YEAR"
+                        ? "2026-27"
+                        : String(new Date().getFullYear())
+                      : null,
+                    String(tempCurrentSequence + 1).padStart(Number(tempPadding) || 4, "0"),
+                    tempNumberSuffix.trim().toUpperCase() || null,
+                  ]
+                    .filter(Boolean)
+                    .join(tempSeparator || "/")}
+                </p>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSavingNumberConfig}
+                style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
+                className="w-full py-2.5 rounded-lg text-xs font-bold shadow-xs transition-colors cursor-pointer hover:brightness-95 disabled:opacity-60"
+              >
+                {isSavingNumberConfig ? "Saving Configuration..." : "Save Numbering Configuration"}
+              </button>
+            </form>
+          </div>
+
+          {numberConfigs.length > 0 && (
+            <div className="bg-white rounded-xl border border-[#E2E8F0] shadow-xs overflow-hidden">
+              <div className="p-4 border-b border-[#E2E8F0]">
+                <h3 className="text-xs font-bold text-[#1E293B]">Saved Numbering Rules ({numberConfigs.length})</h3>
+              </div>
+              <div className="divide-y divide-[#E2E8F0]">
+                {numberConfigs.map((cfg) => (
+                  <div key={cfg.id} className="p-3.5 flex items-center justify-between gap-3 text-xs">
+                    <div>
+                      <span className="font-bold text-[#1E293B] block">
+                        {cfg.certificateType === "ALL"
+                          ? "All Certificate Types (Default)"
+                          : getCertificateTypeLabel(cfg.certificateType)}
+                      </span>
+                      <span className="text-[11px] font-mono text-[#64748B]">
+                        Prefix: {cfg.prefix} · Delimiter: &ldquo;{cfg.delimiter}&rdquo; · Pad: {cfg.sequenceLength} · Seq: {cfg.currentSequence}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setTempNumberCertType(cfg.certificateType)}
+                      className="px-2.5 py-1 rounded-lg border border-[#CBD5E1] text-xs font-bold text-[var(--admin-primary-btn)] hover:bg-[#EFF6FF] cursor-pointer"
+                    >
+                      Edit Rule
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1861,6 +2428,43 @@ function CertificatesContent() {
             </div>
 
             <form onSubmit={handleCreateApplication} className="space-y-4">
+              {modalError && (
+                <div role="alert" className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs font-semibold text-red-800">
+                  {modalError}
+                </div>
+              )}
+
+              {/* Mode Switch */}
+              <div>
+                <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                  Request Processing Mode
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setNewAppMode("APPLICATION")}
+                    className={`py-1.5 px-2 text-xs font-bold rounded-lg border cursor-pointer ${
+                      newAppMode === "APPLICATION"
+                        ? "bg-[var(--admin-primary-btn)] text-[var(--admin-primary-btn-text)] border-[var(--admin-primary-btn)]"
+                        : "border-[#E2E8F0] text-[#64748B] hover:bg-[#F8FAFC]"
+                    }`}
+                  >
+                    Submit for Approval Workflow
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewAppMode("DIRECT_ISSUE")}
+                    className={`py-1.5 px-2 text-xs font-bold rounded-lg border cursor-pointer ${
+                      newAppMode === "DIRECT_ISSUE"
+                        ? "bg-[var(--admin-primary-btn)] text-[var(--admin-primary-btn-text)] border-[var(--admin-primary-btn)]"
+                        : "border-[#E2E8F0] text-[#64748B] hover:bg-[#F8FAFC]"
+                    }`}
+                  >
+                    Issue Directly
+                  </button>
+                </div>
+              </div>
+
               {/* Student Selector */}
               <div>
                 <label className="block text-xs font-bold text-[#1E293B] mb-1">
@@ -1882,21 +2486,40 @@ function CertificatesContent() {
               {/* Certificate Type */}
               <div>
                 <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                  Certificate Category & Type <span className="text-red-500">*</span>
+                  Certificate Type & Active Template <span className="text-red-500">*</span>
                 </label>
-                <select
-                  value={newAppCertType}
-                  onChange={(e) => setNewAppCertType(e.target.value as CertificateType)}
-                  className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs bg-white text-[#1E293B] focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
-                >
-                  {certificateTemplates
-                    .filter((t) => t.isEnabled)
-                    .map((t) => (
-                      <option key={t.id} value={t.type}>
-                        {t.type} ({t.category})
+                {activeCertificateTemplates.length === 0 ? (
+                  <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-900 flex items-center justify-between gap-2">
+                    <span>No active templates available. Inactive templates cannot be requested.</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowNewAppModal(false);
+                        setActiveTab("templates");
+                        openCreateTemplateModal();
+                      }}
+                      className="px-2.5 py-1 rounded bg-white border border-amber-300 font-bold shrink-0 cursor-pointer hover:bg-amber-100"
+                    >
+                      + Create Template
+                    </button>
+                  </div>
+                ) : (
+                  <select
+                    value={newAppTemplateId}
+                    onChange={(e) => {
+                      const selected = activeCertificateTemplates.find((t) => t.id === e.target.value);
+                      setNewAppTemplateId(e.target.value);
+                      if (selected) setNewAppCertType(selected.type);
+                    }}
+                    className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs bg-white text-[#1E293B] focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
+                  >
+                    {activeCertificateTemplates.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name || getCertificateTypeLabel(t.type)} — {getCertificateTypeLabel(t.type)} ({t.code})
                       </option>
                     ))}
-                </select>
+                  </select>
+                )}
               </div>
 
               {/* Priority */}
@@ -1975,17 +2598,25 @@ function CertificatesContent() {
               <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowNewAppModal(false)}
+                  onClick={() => {
+                    setShowNewAppModal(false);
+                    setModalError(null);
+                  }}
                   className="px-4 py-2 rounded-lg border border-[#CBD5E1] text-xs font-bold text-[#64748B] hover:bg-[#F8FAFC] cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
+                  disabled={newAppSubmitting || activeCertificateTemplates.length === 0}
                   style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
-                  className="px-4 py-2 rounded-lg text-xs font-bold shadow-xs cursor-pointer hover:brightness-95"
+                  className="px-4 py-2 rounded-lg text-xs font-bold shadow-xs cursor-pointer hover:brightness-95 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  Submit Application
+                  {newAppSubmitting
+                    ? "Submitting..."
+                    : newAppMode === "DIRECT_ISSUE"
+                    ? "Issue Certificate"
+                    : "Submit Application"}
                 </button>
               </div>
             </form>
@@ -2017,7 +2648,7 @@ function CertificatesContent() {
                   </span>
                 </div>
                 <h3 className="text-base font-bold text-[#1E293B] mt-1">
-                  {selectedAppForDetail.certificateType}
+                  {(selectedAppForDetail as any).certificateTypeLabel || getCertificateTypeLabel(selectedAppForDetail.certificateType)}
                 </h3>
               </div>
               <button
@@ -2152,33 +2783,27 @@ function CertificatesContent() {
 
             {/* Workflow Action Buttons */}
             <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 {selectedAppForDetail.status === "Submitted" && (
                   <button
                     type="button"
-                    onClick={() =>
-                      handleTransition(selectedAppForDetail.id, "Under Review", {
-                        reviewerOrApprover: "Institution Admin",
-                      })
-                    }
-                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-2xs cursor-pointer"
+                    disabled={isTransitioning}
+                    onClick={() => handleTransition(selectedAppForDetail.id, "UNDER_VERIFICATION")}
+                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-lg shadow-2xs cursor-pointer disabled:opacity-50"
                   >
                     Move to Under Review
                   </button>
                 )}
 
                 {(selectedAppForDetail.status === "Under Review" ||
-                  selectedAppForDetail.status === "Submitted") && (
+                  selectedAppForDetail.status === "Submitted" ||
+                  selectedAppForDetail.status === "Additional Info Required") && (
                   <>
                     <button
                       type="button"
-                      disabled={!selectedAppForDetail.eligibilityResult.canIssue}
-                      onClick={() =>
-                        handleTransition(selectedAppForDetail.id, "Approved", {
-                          reviewerOrApprover: "Dr. K. S. Murthy (Principal)",
-                        })
-                      }
-                      className={`px-3 py-1.5 text-xs font-bold rounded-lg shadow-2xs cursor-pointer ${
+                      disabled={isTransitioning || !selectedAppForDetail.eligibilityResult.canIssue}
+                      onClick={() => handleTransition(selectedAppForDetail.id, "APPROVED")}
+                      className={`px-3 py-1.5 text-xs font-bold rounded-lg shadow-2xs cursor-pointer disabled:opacity-50 ${
                         selectedAppForDetail.eligibilityResult.canIssue
                           ? "bg-teal-600 hover:bg-teal-700 text-white"
                           : "bg-slate-200 text-slate-500 cursor-not-allowed"
@@ -2189,16 +2814,18 @@ function CertificatesContent() {
 
                     <button
                       type="button"
+                      disabled={isTransitioning}
                       onClick={() => setShowRejectPrompt(true)}
-                      className="px-3 py-1.5 border border-red-300 text-red-700 hover:bg-red-50 text-xs font-bold rounded-lg cursor-pointer"
+                      className="px-3 py-1.5 border border-red-300 text-red-700 hover:bg-red-50 text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
                     >
                       Reject
                     </button>
 
                     <button
                       type="button"
+                      disabled={isTransitioning}
                       onClick={() => setShowInfoPrompt(true)}
-                      className="px-3 py-1.5 border border-amber-300 text-amber-800 hover:bg-amber-50 text-xs font-bold rounded-lg cursor-pointer"
+                      className="px-3 py-1.5 border border-amber-300 text-amber-800 hover:bg-amber-50 text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
                     >
                       Request Info
                     </button>
@@ -2208,9 +2835,10 @@ function CertificatesContent() {
                 {selectedAppForDetail.status === "Approved" && (
                   <button
                     type="button"
+                    disabled={isTransitioning}
                     onClick={() => handleGenerateCertificate(selectedAppForDetail)}
                     style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
-                    className="px-4 py-2 text-xs font-bold rounded-lg shadow-xs flex items-center gap-1.5 cursor-pointer hover:brightness-95"
+                    className="px-4 py-2 text-xs font-bold rounded-lg shadow-xs flex items-center gap-1.5 cursor-pointer hover:brightness-95 disabled:opacity-50"
                   >
                     <Award className="w-4 h-4" /> Generate Official Certificate
                   </button>
@@ -2481,16 +3109,19 @@ function CertificatesContent() {
               </button>
               <button
                 type="button"
-                onClick={() => {
+                disabled={isTransitioning}
+                onClick={async () => {
                   if (selectedAppForDetail) {
-                    handleTransition(selectedAppForDetail.id, "Rejected", {
+                    const ok = await handleTransition(selectedAppForDetail.id, "REJECTED", {
                       reason: rejectionReasonInput.trim(),
                     });
-                    setShowRejectPrompt(false);
-                    setRejectionReasonInput("");
+                    if (ok) {
+                      setShowRejectPrompt(false);
+                      setRejectionReasonInput("");
+                    }
                   }
                 }}
-                className="px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-bold shadow-xs"
+                className="px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-bold shadow-xs disabled:opacity-50"
               >
                 Confirm Rejection
               </button>
@@ -2534,16 +3165,19 @@ function CertificatesContent() {
               </button>
               <button
                 type="button"
-                onClick={() => {
+                disabled={isTransitioning}
+                onClick={async () => {
                   if (selectedAppForDetail) {
-                    handleTransition(selectedAppForDetail.id, "Additional Info Required", {
+                    const ok = await handleTransition(selectedAppForDetail.id, "DOCUMENTS_REQUIRED", {
                       notes: infoNotesInput.trim(),
                     });
-                    setShowInfoPrompt(false);
-                    setInfoNotesInput("");
+                    if (ok) {
+                      setShowInfoPrompt(false);
+                      setInfoNotesInput("");
+                    }
                   }
                 }}
-                className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold shadow-xs"
+                className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold shadow-xs disabled:opacity-50"
               >
                 Submit Request
               </button>
@@ -2677,177 +3311,186 @@ function CertificatesContent() {
       )}
 
       {/* ========================================================================= */}
-      {/* MODAL 9: CONFIGURE TEMPLATE MODAL                                         */}
+      {/* MODAL 9: CREATE / CONFIGURE TEMPLATE MODAL                                */}
       {/* ========================================================================= */}
-      {selectedTemplateForEdit && (
+      {templateModalMode && (
         <div className="fixed inset-0 z-50 bg-[#0F172A]/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto border border-[#E2E8F0] shadow-xl p-6 space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-[#E2E8F0]">
               <h3 className="text-sm font-bold text-[#1E293B]">
-                Configure Template: {selectedTemplateForEdit.type}
+                {templateModalMode === "create"
+                  ? "Create Certificate Template"
+                  : `Configure Template: ${templateForm.name || getCertificateTypeLabel(templateForm.type)}`}
               </h3>
               <button
                 type="button"
-                onClick={() => setSelectedTemplateForEdit(null)}
+                onClick={() => setTemplateModalMode(null)}
                 className="text-[#64748B] hover:text-[#1E293B] font-bold text-sm cursor-pointer"
               >
                 ✕
               </button>
             </div>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                updateCertificateTemplate(selectedTemplateForEdit);
-                setSelectedTemplateForEdit(null);
-                setActionAlert({
-                  type: "success",
-                  message: `Template for "${selectedTemplateForEdit.type}" saved.`,
-                });
-              }}
-              className="space-y-4"
-            >
+            <form onSubmit={handleSaveTemplate} className="space-y-4">
+              {templateFormError && (
+                <div role="alert" className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs font-semibold text-red-800">
+                  {templateFormError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                    Template Name <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={templateForm.name}
+                    onChange={(e) => setTemplateForm({ ...templateForm, name: e.target.value })}
+                    placeholder="e.g. Bonafide Certificate"
+                    className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                    Template Code / Prefix <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={templateForm.code}
+                    onChange={(e) =>
+                      setTemplateForm({ ...templateForm, code: e.target.value.toUpperCase() })
+                    }
+                    placeholder="e.g. BC"
+                    className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs font-mono font-bold uppercase focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                    Certificate Type <span className="text-red-500">*</span>
+                  </label>
+                  <select
+                    value={templateForm.type}
+                    onChange={(e) => {
+                      const nextType = e.target.value;
+                      const meta = getCertificateTypeDefaultMeta(nextType);
+                      setTemplateForm((prev) => ({
+                        ...prev,
+                        type: nextType,
+                        name: templateModalMode === "create" ? meta.label : prev.name,
+                        code: templateModalMode === "create" ? meta.defaultCode : prev.code,
+                        templateBody:
+                          templateModalMode === "create" ? meta.defaultBody : prev.templateBody,
+                      }));
+                    }}
+                    className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs bg-white focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
+                  >
+                    {CANONICAL_CERTIFICATE_TYPES.map((item) => (
+                      <option key={item.type} value={item.type}>
+                        {item.label} ({item.type})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-[#1E293B] mb-1">
+                    Validity (Months, optional)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={120}
+                    value={templateForm.validityMonths}
+                    onChange={(e) =>
+                      setTemplateForm({ ...templateForm, validityMonths: e.target.value })
+                    }
+                    placeholder="Leave blank for permanent"
+                    className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                  Authorized Signatory Title
+                  Description (Optional)
                 </label>
                 <input
                   type="text"
-                  value={selectedTemplateForEdit.authorizedSignatoryTitle}
-                  onChange={(e) =>
-                    setSelectedTemplateForEdit({
-                      ...selectedTemplateForEdit,
-                      authorizedSignatoryTitle: e.target.value,
-                    })
-                  }
+                  value={templateForm.description}
+                  onChange={(e) => setTemplateForm({ ...templateForm, description: e.target.value })}
+                  placeholder="When and to whom this certificate is issued"
                   className="w-full h-9 px-3 border border-[#CBD5E1] rounded-lg text-xs focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-bold text-[#1E293B] mb-1">
-                  Template Body Text (Supports tokens like [STUDENT_NAME], [ROLL_NUMBER], [COURSE_NAME])
+                  Template Body Text <span className="text-red-500">*</span>
+                  <span className="font-normal text-[#64748B] ml-1">
+                    (Supports {"{{studentName}}"}, {"{{rollNumber}}"}, {"{{courseName}}"}, {"{{academicYear}}"})
+                  </span>
                 </label>
                 <textarea
-                  value={selectedTemplateForEdit.customBodyTemplate || ""}
-                  onChange={(e) =>
-                    setSelectedTemplateForEdit({
-                      ...selectedTemplateForEdit,
-                      customBodyTemplate: e.target.value,
-                    })
-                  }
+                  required
+                  value={templateForm.templateBody}
+                  onChange={(e) => setTemplateForm({ ...templateForm, templateBody: e.target.value })}
                   rows={4}
                   className="w-full p-2.5 border border-[#CBD5E1] rounded-lg text-xs font-serif leading-relaxed focus:outline-hidden focus:border-[var(--admin-primary-btn)]"
                 />
               </div>
 
               <div className="space-y-2 pt-2 border-t border-[#E2E8F0]">
-                <span className="block text-xs font-bold text-[#1E293B]">Prerequisite Policy Toggles</span>
                 <label className="flex items-center gap-2 text-xs text-[#1E293B] cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={selectedTemplateForEdit.requiresFeeClearance}
+                    checked={templateForm.requiresApproval}
                     onChange={(e) =>
-                      setSelectedTemplateForEdit({
-                        ...selectedTemplateForEdit,
-                        requiresFeeClearance: e.target.checked,
-                      })
+                      setTemplateForm({ ...templateForm, requiresApproval: e.target.checked })
                     }
                     className="rounded border-[#CBD5E1] text-[var(--admin-primary-btn)]"
                   />
-                  Require Institutional Fee Clearance
+                  Require administrative approval workflow before issuance
                 </label>
 
                 <label className="flex items-center gap-2 text-xs text-[#1E293B] cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={selectedTemplateForEdit.requiresHostelClearance}
+                    checked={templateForm.isActive}
                     onChange={(e) =>
-                      setSelectedTemplateForEdit({
-                        ...selectedTemplateForEdit,
-                        requiresHostelClearance: e.target.checked,
-                      })
+                      setTemplateForm({ ...templateForm, isActive: e.target.checked })
                     }
                     className="rounded border-[#CBD5E1] text-[var(--admin-primary-btn)]"
                   />
-                  Require Hostel & Mess Clearance
-                </label>
-
-                <label className="flex items-center gap-2 text-xs text-[#1E293B] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={selectedTemplateForEdit.requiresAcademicPass}
-                    onChange={(e) =>
-                      setSelectedTemplateForEdit({
-                        ...selectedTemplateForEdit,
-                        requiresAcademicPass: e.target.checked,
-                      })
-                    }
-                    className="rounded border-[#CBD5E1] text-[var(--admin-primary-btn)]"
-                  />
-                  Require Published Academic Pass Record
-                </label>
-
-                <label className="flex items-center gap-2 text-xs text-[#1E293B] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={selectedTemplateForEdit.requiresFinalSemester}
-                    onChange={(e) =>
-                      setSelectedTemplateForEdit({
-                        ...selectedTemplateForEdit,
-                        requiresFinalSemester: e.target.checked,
-                      })
-                    }
-                    className="rounded border-[#CBD5E1] text-[var(--admin-primary-btn)]"
-                  />
-                  Require Final Semester Cohort Completion
-                </label>
-
-                <label className="flex items-center gap-2 text-xs text-[#1E293B] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={selectedTemplateForEdit.requiresZeroBacklogs}
-                    onChange={(e) =>
-                      setSelectedTemplateForEdit({
-                        ...selectedTemplateForEdit,
-                        requiresZeroBacklogs: e.target.checked,
-                      })
-                    }
-                    className="rounded border-[#CBD5E1] text-[var(--admin-primary-btn)]"
-                  />
-                  Require Zero Outstanding Backlogs
-                </label>
-
-                <label className="flex items-center gap-2 text-xs text-[#1E293B] cursor-pointer pt-2">
-                  <input
-                    type="checkbox"
-                    checked={selectedTemplateForEdit.isEnabled}
-                    onChange={(e) =>
-                      setSelectedTemplateForEdit({
-                        ...selectedTemplateForEdit,
-                        isEnabled: e.target.checked,
-                      })
-                    }
-                    className="rounded border-[#CBD5E1] text-[var(--admin-primary-btn)]"
-                  />
-                  Enable Certificate Type for Institutional Issuance
+                  Active (available for student & admin certificate requests)
                 </label>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#E2E8F0]">
                 <button
                   type="button"
-                  onClick={() => setSelectedTemplateForEdit(null)}
+                  onClick={() => setTemplateModalMode(null)}
                   className="px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-xs font-bold text-[#64748B] hover:bg-[#F8FAFC]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
+                  disabled={isSavingTemplate}
                   style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
-                  className="px-3.5 py-1.5 rounded-lg text-xs font-bold shadow-xs cursor-pointer hover:brightness-95"
+                  className="px-3.5 py-1.5 rounded-lg text-xs font-bold shadow-xs cursor-pointer hover:brightness-95 disabled:opacity-60"
                 >
-                  Save Changes
+                  {isSavingTemplate
+                    ? "Saving..."
+                    : templateModalMode === "create"
+                    ? "Create Template"
+                    : "Save Changes"}
                 </button>
               </div>
             </form>

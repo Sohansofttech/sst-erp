@@ -8,7 +8,7 @@ import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 
 export async function GET(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId } = await resolveAdminContext(req, { requiredFeature: "departments" });
     await requireReadReq(req, institutionId);
     const departments = await getDepartments(institutionId);
 
@@ -23,7 +23,7 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId } = await resolveAdminContext(req, { requiredFeature: "departments" });
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
@@ -67,7 +67,7 @@ export async function POST(req: NextRequest) {
 
 export async function PUT(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId } = await resolveAdminContext(req, { requiredFeature: "departments" });
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
@@ -89,7 +89,7 @@ export async function PUT(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const { institutionId } = await resolveAdminContext(req);
+    const { institutionId } = await resolveAdminContext(req, { requiredFeature: "departments" });
     await requireWriteReq(req, institutionId);
     const id = req.nextUrl.searchParams.get("id");
     const name = req.nextUrl.searchParams.get("name");

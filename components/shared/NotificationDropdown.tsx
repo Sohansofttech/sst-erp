@@ -273,7 +273,27 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                       {item.actionUrl ? (
                         <Link
                           href={item.actionUrl}
+                          target={
+                            item.actionUrl === "/admin/subscriptions" ||
+                            item.actionUrl.startsWith("/subscriptions")
+                              ? "_blank"
+                              : undefined
+                          }
+                          rel={
+                            item.actionUrl === "/admin/subscriptions" ||
+                            item.actionUrl.startsWith("/subscriptions")
+                              ? "noopener noreferrer"
+                              : undefined
+                          }
                           onClick={async (e) => {
+                            if (
+                              item.actionUrl === "/admin/subscriptions" ||
+                              item.actionUrl?.startsWith("/subscriptions")
+                            ) {
+                              if (!item.isRead) void markRead(item.id);
+                              setIsOpen(false);
+                              return;
+                            }
                             e.preventDefault();
                             if (!item.isRead) await markRead(item.id);
                             setIsOpen(false);

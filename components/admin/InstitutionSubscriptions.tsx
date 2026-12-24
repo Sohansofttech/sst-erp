@@ -531,7 +531,7 @@ export function InstitutionSubscriptions({
             <h2 id="transaction-history" className="text-lg font-semibold text-slate-900">Payment transactions</h2>
             <p className="text-sm text-slate-600">Transaction status is updated only by the existing server-side payment verification and signed webhook flow.</p>
           </div>
-          <form action="/subscriptions" className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 bg-white p-4">
+          <form action="/subscriptions/plans" className="flex flex-wrap items-end gap-3 rounded-lg border border-slate-200 bg-white p-4">
             <label className="grid gap-1 text-xs font-medium text-slate-600">
               Search reference or invoice
               <input className="rounded border border-slate-300 px-3 py-2 text-sm" name="q" defaultValue={transactionPagination.search} />

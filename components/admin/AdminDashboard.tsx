@@ -384,7 +384,7 @@ export default function DashboardPage() {
               href="/admin/divisions"
               className="text-xs font-semibold text-[#123B5A] hover:underline flex items-center gap-1"
             >
-              Manage Divisions <ArrowRight className="w-3.5 h-3.5" />
+              View Division Context <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1000,7 +1000,7 @@ export default function DashboardPage() {
       </Card>
 
       {/* Principal / VP Executive Governance & Academic At-Risk Watchlist */}
-      {institutionKind === "SCHOOL" && dashboardData?.executiveAnalytics && (
+      {effectiveTemplateKind === "SCHOOL" && dashboardData?.executiveAnalytics && (
         <Card className="shadow-xs border-[#CBD5E1]">
           <CardHeader className="p-4 pb-2 border-b border-[#E2E8F0]">
             <div className="flex flex-wrap items-center justify-between gap-2">

@@ -1,5 +1,7 @@
 import { getInvoiceRegister, hasBillingDocumentColumns } from "@/lib/subscriptions/management-data";
 import { getSubscriptionPortalScope } from "@/lib/subscriptions/portal-data";
+import db from "@/lib/db";
+import { prisma as superAdminDb } from "@/lib/super-admin/prisma";
 import Link from "next/link";
 import { Download, Eye } from "lucide-react";
 import { InvoiceDocumentActions } from "@/components/subscriptions/InvoiceDocumentActions";
@@ -8,11 +10,16 @@ export const instant = false;
 
 export default async function SubscriptionInvoicesPage({ searchParams }: { searchParams: Promise<{ page?: string | string[]; invoice?: string | string[]; paymentsPage?: string | string[] }> }) {
   const scope = await getSubscriptionPortalScope();
+  const client = scope.role === "INSTITUTION_ADMIN" ? db : superAdminDb;
   const { page: pageParam, invoice: paymentInvoiceId, paymentsPage } = await searchParams;
-  const [register, documentsAvailable] = await Promise.all([
-    getInvoiceRegister(scope.role === "INSTITUTION_ADMIN" ? scope.institutionId : undefined, typeof pageParam === "string" && /^\d+$/.test(pageParam) ? Number(pageParam) : 1, typeof paymentInvoiceId === "string" ? paymentInvoiceId : undefined, typeof paymentsPage === "string" && /^\d+$/.test(paymentsPage) ? Number(paymentsPage) : 1),
-    hasBillingDocumentColumns(),
-  ]);
+  const register = await getInvoiceRegister(
+    scope.role === "INSTITUTION_ADMIN" ? scope.institutionId : undefined,
+    typeof pageParam === "string" && /^\d+$/.test(pageParam) ? Number(pageParam) : 1,
+    typeof paymentInvoiceId === "string" ? paymentInvoiceId : undefined,
+    typeof paymentsPage === "string" && /^\d+$/.test(paymentsPage) ? Number(paymentsPage) : 1,
+    client,
+  );
+  const documentsAvailable = await hasBillingDocumentColumns(client);
   const pageHref = (page: number) => `?page=${page}`;
 
   return <div className="sc-page">

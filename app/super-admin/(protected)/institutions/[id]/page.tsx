@@ -1,4 +1,4 @@
-﻿import { notFound } from "next/navigation";
+import { notFound } from "next/navigation";
 import Link from "next/link";
 import { prisma } from "@/lib/super-admin/prisma";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
@@ -19,7 +19,12 @@ import { ProvisionAdminForm } from "@/components/super-admin/provision-admin-for
 import { EditInstitutionForm } from "@/components/super-admin/edit-institution-form";
 import { DestructiveActionDialog } from "@/components/super-admin/destructive-action-dialog";
 import { connection } from "next/server";
-import { describeInstitutionType } from "@/lib/institution-type-config";
+import {
+  describeInstitutionType,
+  DIVISION_TYPE_LABELS,
+  getAllowedDivisionTypesForInstitution,
+  getDefaultDivisionTypeForInstitution,
+} from "@/lib/institution-type-config";
 import { randomUUID } from "node:crypto";
 import { scheduleSuperAdminPageTiming, startSuperAdminTimer } from "@/lib/super-admin/performance";
 import { OpenInstitutionPortalButton } from "@/components/super-admin/open-institution-portal-button";
@@ -141,6 +146,15 @@ export default async function InstitutionDetailsPage({ params }: { params: Promi
     secondaryWarnings.push("Educational divisions could not be loaded.");
   }
   const isPrimary = primarySetting?.value === id;
+  const activeDefaultDivision =
+    divisions.find((d) => d.isDefault && d.status === "ACTIVE") ||
+    divisions.find((d) => d.status === "ACTIVE") ||
+    divisions[0];
+  const allowedDivisionTypes = getAllowedDivisionTypesForInstitution(institution.type);
+  const resolvedDefaultDivisionType =
+    activeDefaultDivision && allowedDivisionTypes.includes(activeDefaultDivision.type)
+      ? activeDefaultDivision.type
+      : getDefaultDivisionTypeForInstitution(institution.type, institution.category);
   const editableInstitution = {
     id: institution.id,
     name: institution.name,
@@ -148,6 +162,7 @@ export default async function InstitutionDetailsPage({ params }: { params: Promi
     slug: institution.slug,
     type: institution.type,
     category: institution.category,
+    defaultDivisionType: resolvedDefaultDivisionType,
     email: institution.email,
     phone: institution.phone,
     address: institution.address,
@@ -188,6 +203,7 @@ export default async function InstitutionDetailsPage({ params }: { params: Promi
         <div className="sa-institution-meta">
           <span><strong>Institution code</strong>{institution.code ?? "Not configured"}</span>
           <span><strong>Type</strong>{describeInstitutionType(institution.type)}</span>
+          <span><strong>Educational division</strong>{DIVISION_TYPE_LABELS[resolvedDefaultDivisionType]}</span>
           <span><strong>Registered</strong>{institution.createdAt.toLocaleDateString("en-IN")}</span>
         </div>
       </div>
@@ -431,12 +447,12 @@ export default async function InstitutionDetailsPage({ params }: { params: Promi
           </label>
           <label>
             Division Type
-            <select name="type" required defaultValue="COLLEGE">
-              <option value="MONTESSORI">Montessori (Early Childhood)</option>
-              <option value="SCHOOL">School (K-10)</option>
-              <option value="HIGHER_SECONDARY">Higher Secondary (+1/+2)</option>
-              <option value="COLLEGE">College (Higher Education)</option>
-              <option value="ACADEMY">Academy (Vocational)</option>
+            <select name="type" required defaultValue={resolvedDefaultDivisionType}>
+              {allowedDivisionTypes.map((divType) => (
+                <option key={divType} value={divType}>
+                  {DIVISION_TYPE_LABELS[divType]}
+                </option>
+              ))}
             </select>
           </label>
           <label>

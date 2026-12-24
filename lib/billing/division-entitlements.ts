@@ -133,72 +133,70 @@ export async function getDivisionSubscriptionEntitlements(
 ): Promise<DivisionSubscriptionEntitlements> {
   const now = new Date();
 
-  // 1. Fetch active/trialing subscription with plan features and overrides
-  const [subscription, activeDivisionsCount, featureOverrides, globalFeatures] = await Promise.all([
-    txOrDb.institutionSubscription.findFirst({
-      where: {
-        institutionId,
-        status: { in: ["ACTIVE", "TRIALING"] },
-        startsAt: { lte: now },
-        OR: [{ endsAt: null }, { endsAt: { gt: now } }],
-      },
-      orderBy: { startsAt: "desc" },
-      select: {
-        id: true,
-        status: true,
-        startsAt: true,
-        endsAt: true,
-        plan: {
-          select: {
-            id: true,
-            code: true,
-            name: true,
-            isActive: true,
-            features: {
-              select: {
-                enabled: true,
-                limitValue: true,
-                feature: {
-                  select: {
-                    code: true,
-                  },
+  // 1. Fetch active/trialing subscription with plan features and overrides sequentially
+  const subscription = await txOrDb.institutionSubscription.findFirst({
+    where: {
+      institutionId,
+      status: { in: ["ACTIVE", "TRIALING"] },
+      startsAt: { lte: now },
+      OR: [{ endsAt: null }, { endsAt: { gt: now } }],
+    },
+    orderBy: { startsAt: "desc" },
+    select: {
+      id: true,
+      status: true,
+      startsAt: true,
+      endsAt: true,
+      plan: {
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          isActive: true,
+          features: {
+            select: {
+              enabled: true,
+              limitValue: true,
+              feature: {
+                select: {
+                  code: true,
                 },
               },
             },
           },
         },
       },
-    }),
-    txOrDb.institutionDivision.count({
-      where: {
-        institutionId,
-        status: { not: DivisionStatus.ARCHIVED },
+    },
+  });
+  const activeDivisionsCount = await txOrDb.institutionDivision.count({
+    where: {
+      institutionId,
+      status: { not: DivisionStatus.ARCHIVED },
+    },
+  });
+  const featureOverrides = await txOrDb.institutionFeatureOverride.findMany({
+    where: {
+      institutionId,
+      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+    },
+    include: {
+      feature: true,
+    },
+  });
+  // Global PlatformFeature catalogue for the relevant division codes. This is
+  // the authoritative source for isAvailable and takes precedence over plan
+  // features, institution overrides, and tier defaults.
+  const globalFeatures = await txOrDb.platformFeature.findMany({
+    where: {
+      code: {
+        in: [
+          "MULTI_DIVISION_ACCESS",
+          ...ALL_DIVISION_TYPE_FEATURE_CODES,
+        ],
       },
-    }),
-    txOrDb.institutionFeatureOverride.findMany({
-      where: {
-        institutionId,
-        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-      },
-      include: {
-        feature: true,
-      },
-    }),
-    // Global PlatformFeature catalogue for the relevant division codes. This is
-    // the authoritative source for isAvailable and takes precedence over plan
-    // features, institution overrides, and tier defaults.
-    txOrDb.platformFeature.findMany({
-      where: {
-        code: {
-          in: [
-            "MULTI_DIVISION_ACCESS",
-            ...ALL_DIVISION_TYPE_FEATURE_CODES,
-          ],
-        },
-      },
-      select: { code: true, isAvailable: true },
-    }),
-  ]);
+    },
+    select: { code: true, isAvailable: true },
+  });
 
   const allDivisionTypes = ALL_DIVISION_TYPES;
 

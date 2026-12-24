@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSession, getAuthErrorStatus } from "@/lib/auth/session";
 import db from "@/lib/db";
 import { AUTH_COOKIE_NAME, SUPPORT_ACCESS_COOKIE_NAME } from "@/lib/auth/jwt";
+import { BILLING_SESSION_COOKIE_NAME } from "@/lib/auth/billing-session";
 import { getSecureCookieOptions } from "@/lib/auth/cookies";
 import { TEACHER_AUTH_COOKIE } from "@/lib/auth/teacher-session";
 import { isTemporaryPasswordActive } from "@/lib/services/credential-management.service";
@@ -377,6 +378,12 @@ export async function POST() {
 
   response.cookies.set({
     name: SUPPORT_ACCESS_COOKIE_NAME,
+    value: "",
+    ...expiredOpts,
+  });
+
+  response.cookies.set({
+    name: BILLING_SESSION_COOKIE_NAME,
     value: "",
     ...expiredOpts,
   });

@@ -10,6 +10,7 @@ import {
   verifyOtpLoginProof,
   verifyGoogleLoginProof,
 } from "@/lib/auth/jwt";
+import { BILLING_SESSION_COOKIE_NAME } from "@/lib/auth/billing-session";
 import { isDefaultOrTemporaryPassword, checkPwnedPassword } from "@/lib/auth/password-security";
 import { SessionUser } from "@/types";
 import { syncInstitutionToAppDb } from "@/lib/services/institution-sync.service";
@@ -901,9 +902,14 @@ export async function POST(req: NextRequest) {
       ...sessionCookieOpts,
     });
 
-    // A normal login must never inherit a Super Admin support context or stale division cookie.
+    // A normal login must never inherit a Super Admin support context, stale billing session, or division cookie.
     response.cookies.set({
       name: SUPPORT_ACCESS_COOKIE_NAME,
+      value: "",
+      ...getSecureCookieOptions(req, { expires: new Date(0) }),
+    });
+    response.cookies.set({
+      name: BILLING_SESSION_COOKIE_NAME,
       value: "",
       ...getSecureCookieOptions(req, { expires: new Date(0) }),
     });
