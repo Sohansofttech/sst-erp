@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { findOtpLoginAccount, OtpAccountError, type OtpPortalRole } from "../lib/auth/otp-accounts";
-import { db } from "../lib/db";
 
 type AccountRow = {
   id: string;
@@ -20,7 +19,8 @@ type AccountRow = {
   institutionIsActive: boolean | null;
 };
 
-const originalQueryDescriptor = Object.getOwnPropertyDescriptor(db, "$queryRaw");
+const originalPrisma = globalThis.prisma;
+let testPrisma: Record<string, unknown>;
 const roles: OtpPortalRole[] = ["STUDENT", "TEACHER", "ADMIN", "SUPER_ADMIN"];
 
 function accountForRole(role: OtpPortalRole): AccountRow {
@@ -43,7 +43,9 @@ function accountForRole(role: OtpPortalRole): AccountRow {
 }
 
 function installAccountRows(rows: AccountRow[]) {
-  Object.defineProperty(db, "$queryRaw", {
+  testPrisma = {};
+  globalThis.prisma = testPrisma as unknown as typeof globalThis.prisma;
+  Object.defineProperty(testPrisma, "$queryRaw", {
     configurable: true,
     writable: true,
     value: async () => rows,
@@ -51,11 +53,7 @@ function installAccountRows(rows: AccountRow[]) {
 }
 
 afterEach(() => {
-  if (originalQueryDescriptor) {
-    Object.defineProperty(db, "$queryRaw", originalQueryDescriptor);
-  } else {
-    delete (db as unknown as Record<string, unknown>).$queryRaw;
-  }
+  globalThis.prisma = originalPrisma;
 });
 
 test("registered users match only their authorized portal across all four roles", async () => {

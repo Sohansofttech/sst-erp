@@ -722,7 +722,11 @@ export async function getPortalRevenueReport(
   const results = await capture("revenue report", Promise.all([
     prisma.payment.groupBy({
       by: ["status"],
-      where: { ...paymentScope, createdAt: { gte: startedAt, lt: endedAt } },
+      where: {
+        ...paymentScope,
+        status: { in: ["PENDING", "FAILED", "REFUNDED"] },
+        createdAt: { gte: startedAt, lt: endedAt },
+      },
       _count: { _all: true },
     }),
     prisma.payment.count({
@@ -774,6 +778,7 @@ export async function getPortalRevenueReport(
   }
   const [statuses, successfulPayments, undatedSuccessfulPayments, revenue, monthly, byPlan, byInstitution] = results.value;
   const statusCounts = new Map(statuses.map((row) => [String(row.status), row._count._all]));
+  statusCounts.set("SUCCEEDED", successfulPayments);
   const monthlyRows = monthly as Array<{ month: string; currency: string; amount: unknown }>;
   const monthLabels = new Intl.DateTimeFormat("en-IN", { month: "short", year: "numeric", timeZone: "UTC" });
   return {

@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import db from "../lib/db";
 import { authorizeStudentOrParentAccess } from "../lib/security/authorize";
 import { SUPPORT_READ } from "../lib/security/support-access";
 import { SessionUser } from "../types";
@@ -10,7 +9,7 @@ const INST = "22222222-2222-4222-8222-222222222222";
 const STUDENT = "st_student_1";
 
 function mockPrisma(overrides: Record<string, any>) {
-  const original: Record<string, any> = {};
+  const previousPrisma = globalThis.prisma;
   // Auto-derive findMany from findFirst when only findFirst is supplied, matching
   // the guard's findMany-based session selection.
   const normalized: Record<string, any> = { ...overrides };
@@ -24,14 +23,9 @@ function mockPrisma(overrides: Record<string, any>) {
       },
     };
   }
-  for (const key of Object.keys(normalized)) {
-    original[key] = (db as any)[key];
-    (db as any)[key] = normalized[key];
-  }
+  globalThis.prisma = normalized as unknown as typeof globalThis.prisma;
   return () => {
-    for (const key of Object.keys(normalized)) {
-      (db as any)[key] = original[key];
-    }
+    globalThis.prisma = previousPrisma;
   };
 }
 

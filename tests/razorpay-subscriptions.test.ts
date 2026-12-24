@@ -314,7 +314,7 @@ test("calculates clamped billing periods and rejects invalid custom cycles", () 
   );
 });
 
-function makeSettlementTransaction(paymentStatus: "PENDING" | "SUCCEEDED" = "PENDING", pendingAssignments: string[] = []) {
+function makeSettlementTransaction(paymentStatus: "PENDING" | "SUCCEEDED" = "PENDING", pendingAssignments: string[] = [], requestedEndsAt?: string) {
   const payment = {
     id: "payment-row-1",
     invoiceId: "invoice-1",
@@ -327,6 +327,7 @@ function makeSettlementTransaction(paymentStatus: "PENDING" | "SUCCEEDED" = "PEN
     invoice: { id: "invoice-1", institutionId: "institution-1", status: "ISSUED", total: 125, currency: "INR" },
   };
   const writes = { payment: 0, subscription: 0, event: 0, invoice: 0 };
+  const eventDetails: Array<Record<string, unknown>> = [];
 
   const transaction = {
     $queryRaw: async () => [],
@@ -354,8 +355,10 @@ function makeSettlementTransaction(paymentStatus: "PENDING" | "SUCCEEDED" = "PEN
       },
     },
     subscriptionEvent: {
-      create: async () => {
+      findFirst: async () => requestedEndsAt ? { details: { requestedEndsAt } } : null,
+      create: async ({ data }: { data: { details?: Record<string, unknown> } }) => {
         writes.event += 1;
+        eventDetails.push(data.details ?? {});
         return {};
       },
     },
@@ -370,7 +373,7 @@ function makeSettlementTransaction(paymentStatus: "PENDING" | "SUCCEEDED" = "PEN
     },
   } as unknown as Prisma.TransactionClient;
 
-  return { transaction, writes, payment };
+  return { transaction, writes, payment, eventDetails };
 }
 
 test("settles a captured payment once and rejects mismatched invoice totals", async () => {
@@ -415,6 +418,17 @@ test("settlement activates the pending plan assignment instead of creating a dup
   assert.ok("subscriptionId" in result);
   assert.equal(result.subscriptionId, "pending-subscription");
   assert.deepEqual(writes, { payment: 1, subscription: 1, event: 1, invoice: 1 });
+});
+
+test("verified payment applies a still-valid custom expiry from the pending assignment event", async () => {
+  const { transaction, eventDetails } = makeSettlementTransaction("PENDING", ["pending-subscription"], "2099-08-31T23:59:59.999Z");
+  const result = await settleCapturedSubscriptionPaymentInTransaction(transaction, {
+    orderId: "order_test123", paymentId: "pay_test456", amount: 12500, currency: "INR",
+  });
+
+  assert.ok("endsAt" in result);
+  assert.equal(result.endsAt.toISOString(), "2099-08-31T23:59:59.999Z");
+  assert.equal(eventDetails.at(-1)?.requestedEndsAt, "2099-08-31T23:59:59.999Z");
 });
 
 test("settlement rejects multiple pending assignments instead of choosing one", async () => {

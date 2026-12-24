@@ -87,17 +87,40 @@ export default function DashboardPage() {
     getClassAttendanceSummaries,
     institutionKind,
     classes,
+    refreshClasses,
   } = useInstitution();
-  const classAttendanceList = useMemo(
-    () => (getClassAttendanceSummaries ? getClassAttendanceSummaries() : []),
-    [getClassAttendanceSummaries]
-  );
-  const { activeDivisionId, activeDivision } = useDivision();
-  const terms = getTerminology(institutionKind);
-  const isCollegeTemplate = institutionKind === "COLLEGE";
-  const isGroupTemplate = institutionKind === "SCHOOL" || institutionKind === "ACADEMY";
+  const { activeDivisionId, activeDivision, divisions, isDivisionsLoading } = useDivision();
+  const activeDivisionType = activeDivision?.type ?? null;
+  const isSchoolDivision = activeDivisionType ? ["MONTESSORI", "SCHOOL", "HIGHER_SECONDARY"].includes(activeDivisionType) : false;
+  const isCollegeDivision = activeDivisionType === "COLLEGE";
+  const isCollegeTemplate = isCollegeDivision || (!activeDivisionType && institutionKind === "COLLEGE");
+  const isGroupTemplate = isSchoolDivision || (!activeDivisionType && (institutionKind === "SCHOOL" || institutionKind === "ACADEMY"));
+  const effectiveTemplateKind = isCollegeDivision
+    ? "COLLEGE"
+    : isSchoolDivision
+    ? "SCHOOL"
+    : institutionKind;
+  const terms = getTerminology(effectiveTemplateKind);
   const peopleLabel = terms.learners;
   const staffLabel = terms.staff;
+
+  const divisionClasses = useMemo(() => {
+    if (!activeDivisionId || activeDivisionId === ALL_DIVISIONS_ID) {
+      return classes;
+    }
+    return classes.filter((c) =>
+      divisions.length <= 1 ? !c.divisionId || c.divisionId === activeDivisionId : c.divisionId === activeDivisionId
+    );
+  }, [classes, activeDivisionId, divisions.length]);
+
+  const classAttendanceList = useMemo(() => {
+    const raw = getClassAttendanceSummaries ? getClassAttendanceSummaries() : [];
+    if (!activeDivisionId || activeDivisionId === ALL_DIVISIONS_ID) {
+      return raw;
+    }
+    const allowedNames = new Set(divisionClasses.map((c) => c.name));
+    return raw.filter((item) => allowedNames.has(item.className));
+  }, [getClassAttendanceSummaries, activeDivisionId, divisionClasses]);
 
   const [activeChartTab, setActiveChartTab] = useState<"enrollment" | "finance" | "attendance">("enrollment");
   const [approvals, setApprovals] = useState<any[]>([]);
@@ -196,14 +219,16 @@ export default function DashboardPage() {
   };
 
   useEffect(() => {
+    if (isDivisionsLoading) return;
     fetchDashboardMetrics();
     fetchPendingApprovals();
+    void refreshClasses();
     return () => {
       dashboardRequestGeneration.current += 1;
       dashAbortRef.current?.abort();
       appAbortRef.current?.abort();
     };
-  }, [activeDivisionId]);
+  }, [activeDivisionId, isDivisionsLoading, refreshClasses]);
 
   const handleQuickDecision = async (id: string, status: "APPROVED" | "REJECTED") => {
     try {
@@ -496,9 +521,9 @@ export default function DashboardPage() {
             <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] font-medium mt-1">
               <span>
                 {isGroupTemplate
-                  ? classes.length === 0
+                  ? divisionClasses.length === 0
                     ? `No ${terms.groupPlural} configured`
-                    : `Across ${classes.length} ${classes.length === 1 ? terms.group : terms.groupPlural}`
+                    : `Across ${divisionClasses.length} ${divisionClasses.length === 1 ? terms.group : terms.groupPlural}`
                   : dashboardData?.schemaStatus?.departments === "PENDING_MIGRATION"
                   ? "Departments pending setup"
                   : totalDepartments === 1
@@ -616,7 +641,7 @@ export default function DashboardPage() {
                   {totalStudents > 0 ? `${totalStudents.toLocaleString()} Enrolled` : `No active ${terms.learners.toLowerCase()}`}
                 </span>
               </div>
-              {classes.length === 0 ? (
+              {divisionClasses.length === 0 ? (
                 <div className="text-center py-8 space-y-2 border border-dashed border-[#CBD5E1] rounded-xl bg-[#F8FAFC]">
                   <Layers className="w-8 h-8 text-[#94A3B8] mx-auto opacity-60" />
                   <p className="text-xs font-semibold text-[#1E293B]">No {terms.groupPlural} configured</p>
@@ -626,7 +651,7 @@ export default function DashboardPage() {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {classes.slice(0, 5).map((cls) => (
+                  {divisionClasses.slice(0, 5).map((cls) => (
                       <div key={cls.id} className="p-3.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC]">
                         <div className="flex items-center justify-between text-xs mb-1.5">
                           <span className="font-bold text-[#1E293B] truncate max-w-[200px]" title={cls.name}>{cls.name}</span>
@@ -637,7 +662,7 @@ export default function DashboardPage() {
                         </div>
                       </div>
                   ))}
-                  {classes.length > 5 && (
+                  {divisionClasses.length > 5 && (
                     <Link
                       href="/admin/academics/classes"
                       className="text-xs font-bold text-[#F5A000] hover:underline flex items-center gap-1 mt-2"

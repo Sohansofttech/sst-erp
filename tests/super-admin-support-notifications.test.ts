@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
@@ -25,7 +26,9 @@ test("Global Notifications exposes real support notification counts and ticket n
 
 test("support notifications deduplicate ticket events and track read state per platform admin", async () => {
   const previousClients = globalThis.rolePrismaClients;
+  const previousFingerprints = globalThis.roleDbConfigFingerprints;
   const previousUrl = process.env.SUPER_ADMIN_DATABASE_URL;
+  const mockUrl = "postgresql://localhost/test";
   const createdAt = new Date("2026-03-01T10:00:00.000Z");
   const events = [
     { entityId: "ticket-a", createdAt },
@@ -63,7 +66,12 @@ test("support notifications deduplicate ticket events and track read state per p
     },
   };
   Object.defineProperty(globalThis, "rolePrismaClients", { configurable: true, writable: true, value: { SUPER_ADMIN: client } });
-  process.env.SUPER_ADMIN_DATABASE_URL = "postgresql://localhost/test";
+  Object.defineProperty(globalThis, "roleDbConfigFingerprints", {
+    configurable: true,
+    writable: true,
+    value: { SUPER_ADMIN: createHash("sha256").update(mockUrl).digest("hex") },
+  });
+  process.env.SUPER_ADMIN_DATABASE_URL = mockUrl;
   try {
     const result = await getSuperAdminSupportNotifications("admin-id");
     assert.equal(result.unreadCount, 1);
@@ -77,6 +85,7 @@ test("support notifications deduplicate ticket events and track read state per p
     assert.equal(creates, 1, "marking a notification read twice must not create duplicate read events");
   } finally {
     globalThis.rolePrismaClients = previousClients;
+    globalThis.roleDbConfigFingerprints = previousFingerprints;
     if (previousUrl === undefined) delete process.env.SUPER_ADMIN_DATABASE_URL;
     else process.env.SUPER_ADMIN_DATABASE_URL = previousUrl;
   }

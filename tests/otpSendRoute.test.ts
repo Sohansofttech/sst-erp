@@ -3,12 +3,10 @@ import { afterEach, test } from "node:test";
 import bcrypt from "bcryptjs";
 import { POST } from "../app/api/auth/otp/send/route";
 import { POST as verifyOtpPost } from "../app/api/auth/otp/verify/route";
-import { db } from "../lib/db";
 
 const originalFetch = globalThis.fetch;
-const originalOtpTokenDescriptor = Object.getOwnPropertyDescriptor(db, "otpToken");
-const originalPendingRegistrationDescriptor = Object.getOwnPropertyDescriptor(db, "pendingRegistration");
-const originalQueryDescriptor = Object.getOwnPropertyDescriptor(db, "$queryRaw");
+const originalPrisma = globalThis.prisma;
+let testPrisma: Record<string, unknown>;
 const originalEnvironment = {
   apiKey: process.env.FAST2SMS_API_KEY,
   otpId: process.env.FAST2SMS_OTP_ID,
@@ -27,24 +25,16 @@ afterEach(() => {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
   }
-  if (originalOtpTokenDescriptor) {
-    Object.defineProperty(db, "otpToken", originalOtpTokenDescriptor);
-  } else {
-    delete (db as unknown as Record<string, unknown>).otpToken;
-  }
-  if (originalPendingRegistrationDescriptor) {
-    Object.defineProperty(db, "pendingRegistration", originalPendingRegistrationDescriptor);
-  } else {
-    delete (db as unknown as Record<string, unknown>).pendingRegistration;
-  }
-  if (originalQueryDescriptor) {
-    Object.defineProperty(db, "$queryRaw", originalQueryDescriptor);
-  } else {
-    delete (db as unknown as Record<string, unknown>).$queryRaw;
-  }
+  globalThis.prisma = originalPrisma;
 });
 
+function installPrismaMock() {
+  testPrisma = {};
+  globalThis.prisma = testPrisma as unknown as typeof globalThis.prisma;
+}
+
 test("send requests OTPs for an unregistered mobile in all four portals", async () => {
+  installPrismaMock();
   process.env.FAST2SMS_API_KEY = "test-api-key";
   process.env.FAST2SMS_OTP_ID = "test-template";
   process.env.FAST2SMS_OTP_EXPIRY = "5";
@@ -60,7 +50,7 @@ test("send requests OTPs for an unregistered mobile in all four portals", async 
     authorization: string;
   }> = [];
   const storedRows = new Map<string, { id: string; tokenHash: string }>();
-  Object.defineProperty(db, "$queryRaw", {
+  Object.defineProperty(testPrisma, "$queryRaw", {
     configurable: true,
     writable: true,
     value: async (strings: TemplateStringsArray) => {
@@ -69,7 +59,7 @@ test("send requests OTPs for an unregistered mobile in all four portals", async 
       return [{ mobile: "9876543210" }];
     },
   });
-  Object.defineProperty(db, "otpToken", {
+  Object.defineProperty(testPrisma, "otpToken", {
     configurable: true,
     writable: true,
     value: {
@@ -134,18 +124,19 @@ test("send requests OTPs for an unregistered mobile in all four portals", async 
 });
 
 test("a rejected provider send does not persist the generated OTP", async () => {
+  installPrismaMock();
   process.env.FAST2SMS_API_KEY = "test-api-key";
   process.env.FAST2SMS_OTP_ID = "test-template";
   process.env.FAST2SMS_OTP_EXPIRY = "5";
   process.env.FAST2SMS_OTP_LENGTH = "6";
 
-  Object.defineProperty(db, "$queryRaw", {
+  Object.defineProperty(testPrisma, "$queryRaw", {
     configurable: true,
     writable: true,
     value: async () => [{ mobile: "9876543210" }],
   });
   let upsertCalls = 0;
-  Object.defineProperty(db, "otpToken", {
+  Object.defineProperty(testPrisma, "otpToken", {
     configurable: true,
     writable: true,
     value: {
@@ -176,6 +167,7 @@ test("a rejected provider send does not persist the generated OTP", async () => 
 });
 
 test("a valid OTP creates a pending registration without granting portal access", async () => {
+  installPrismaMock();
   process.env.FAST2SMS_API_KEY = "test-api-key";
   process.env.FAST2SMS_OTP_ID = "test-template";
   process.env.FAST2SMS_OTP_EXPIRY = "5";
@@ -191,7 +183,7 @@ test("a valid OTP creates a pending registration without granting portal access"
   };
   let consumed = false;
   let pendingRegistrationWrites = 0;
-  Object.defineProperty(db, "otpToken", {
+  Object.defineProperty(testPrisma, "otpToken", {
     configurable: true,
     writable: true,
     value: {
@@ -207,12 +199,12 @@ test("a valid OTP creates a pending registration without granting portal access"
       },
     },
   });
-  Object.defineProperty(db, "$queryRaw", {
+  Object.defineProperty(testPrisma, "$queryRaw", {
     configurable: true,
     writable: true,
     value: async () => [],
   });
-  Object.defineProperty(db, "pendingRegistration", {
+  Object.defineProperty(testPrisma, "pendingRegistration", {
     configurable: true,
     writable: true,
     value: {
@@ -247,6 +239,7 @@ test("a valid OTP creates a pending registration without granting portal access"
 });
 
 test("an invalid OTP cannot create a pending registration", async () => {
+  installPrismaMock();
   process.env.FAST2SMS_OTP_ID = "test-template";
   process.env.FAST2SMS_OTP_EXPIRY = "5";
   process.env.FAST2SMS_OTP_LENGTH = "6";
@@ -259,7 +252,7 @@ test("an invalid OTP cannot create a pending registration", async () => {
     expiresAt,
   };
   let pendingRegistrationWrites = 0;
-  Object.defineProperty(db, "otpToken", {
+  Object.defineProperty(testPrisma, "otpToken", {
     configurable: true,
     writable: true,
     value: {
@@ -274,7 +267,7 @@ test("an invalid OTP cannot create a pending registration", async () => {
       },
     },
   });
-  Object.defineProperty(db, "pendingRegistration", {
+  Object.defineProperty(testPrisma, "pendingRegistration", {
     configurable: true,
     writable: true,
     value: {

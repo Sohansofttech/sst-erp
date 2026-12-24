@@ -52,3 +52,12 @@ test("sensitive lifecycle actions require confirmation and pending actions are d
   assert.match(source, /disabled=\{pending\}/);
   assert.match(source, /if \(result\.success\) \{[\s\S]*router\.refresh\(\)/);
 });
+
+test("custom extension sends a date-only expiry and refreshes the institution subscription list", () => {
+  const source = readFileSync(resolve(process.cwd(), "components/subscriptions/Management.tsx"), "utf8");
+  assert.match(source, /New expiry date \(complimentary extension\)/);
+  assert.match(source, /action === "extend" \? \{ endsAt: endsAt \|\| null \}/);
+  assert.match(source, /calendarDaysBetween\(institution\.expiresAt, endsAt\)/);
+  assert.match(source, /if \(result\.success\) \{[\s\S]*router\.refresh\(\)/);
+  assert.match(source, /institution\.code/);
+});

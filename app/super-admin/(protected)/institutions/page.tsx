@@ -9,12 +9,12 @@ import { describeInstitutionType } from "@/lib/institution-type-config";
 import { openInstitutionSupportPortal } from "./actions";
 import { getPortalAccessMessage, isPortalAccessIssue } from "@/lib/super-admin/portal-access-message";
 import { z } from "zod";
-import { managedPlatformInstitutionWhere } from "@/lib/subscriptions/portal-metrics";
 import { randomUUID } from "node:crypto";
 import { measureSuperAdminDb, scheduleSuperAdminPageTiming, startSuperAdminTimer } from "@/lib/super-admin/performance";
 import { availablePlanCodeFilter } from "@/lib/subscriptions/plan-availability";
 import { OpenInstitutionPortalButton } from "@/components/super-admin/open-institution-portal-button";
 import { findPlatformInstitutionList } from "@/lib/super-admin/platform-institution-list";
+import { buildPlatformInstitutionManagementWhere } from "@/lib/super-admin/institution-management-filter";
 
 const pageSize = 20;
 export const instant = false;
@@ -35,12 +35,7 @@ export default async function InstitutionsPage({ searchParams }: { searchParams:
   const rawStatus = Array.isArray(params.status) ? params.status[0] : params.status;
   const type = ["SCHOOL", "COLLEGE", "ACADEMY", "OTHER"].includes(rawType ?? "") ? rawType as "SCHOOL" | "COLLEGE" | "ACADEMY" | "OTHER" : undefined;
   const status = ["PENDING", "ACTIVE", "SUSPENDED"].includes(rawStatus ?? "") ? rawStatus as "PENDING" | "ACTIVE" | "SUSPENDED" : undefined;
-  const where = {
-    ...managedPlatformInstitutionWhere,
-    ...(type ? { type } : {}),
-    ...(status ? { status } : {}),
-    ...(search ? { OR: [{ name: { contains: search, mode: "insensitive" as const } }, { slug: { contains: search, mode: "insensitive" as const } }, { code: { contains: search, mode: "insensitive" as const } }] } : {}),
-  };
+  const where = buildPlatformInstitutionManagementWhere({ search, type, status });
   const [plansResult, rowsResult, totalResult, primaryResult] = await Promise.allSettled([
     measureSuperAdminDb(correlationId, "institutions.active_plans", () => prisma.subscriptionPlan.findMany({
       where: { isActive: true, archivedAt: null, ...availablePlanCodeFilter() },

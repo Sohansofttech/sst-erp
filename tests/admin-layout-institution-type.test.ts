@@ -136,6 +136,14 @@ test("store.tsx fetches institution profile on both /admin and /admin/* and trac
   assert.match(storeSrc, /setProfileStatus\("ready"\)/);
 });
 
+test("AdminLayout passes server-verified institutionType to InstitutionProvider so gated instant routes render immediately", () => {
+  const layoutSrc = fs.readFileSync(path.join(process.cwd(), "components/layout/AdminLayout.tsx"), "utf8");
+  const storeSrc = fs.readFileSync(path.join(process.cwd(), "lib/store.tsx"), "utf8");
+  assert.match(layoutSrc, /institutionType:\s*initialAuth\.institutionType/);
+  assert.match(storeSrc, /hasInitialInstitutionType\s*=\s*Boolean\(initialProfile\?\.institutionType\)/);
+  assert.match(storeSrc, /useRef\(hasInitialInstitutionType\)/);
+});
+
 test("admin route role policy allows departmental settings reads and denies departmental writes", () => {
   assert.equal(isAdminRouteRoleAllowed("HOSTEL_WARDEN", ["HOSTEL_WARDEN"], ADMIN_PORTAL_ROLES), true);
   assert.equal(isAdminRouteRoleAllowed("HOSTEL_WARDEN", ["HOSTEL_WARDEN"], FULL_ADMIN_ROLES), false);

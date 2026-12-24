@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import db from "../lib/db";
 import {
   checkLoginRateLimit,
   recordFailedLogin,
@@ -37,18 +36,17 @@ test("SEC-05: In-memory fallback throttles repeated failed attempts per account"
 
 test("SEC-05: Graceful degradation during DB outage permits normal logins while preventing brute-force", async () => {
   _resetAllRateLimitsForTesting();
-  const originalFindMany = db.loginRateLimit.findMany;
-  const originalExecuteRaw = db.$executeRaw;
+  const originalPrisma = globalThis.prisma;
+  globalThis.prisma = {
+    loginRateLimit: {
+      async findMany() { throw new Error("Connection pool timeout: pool is exhausted"); },
+      async update() { throw new Error("Connection pool timeout: pool is exhausted"); },
+      async deleteMany() { throw new Error("Connection pool timeout: pool is exhausted"); },
+    },
+    async $executeRaw() { throw new Error("Connection pool timeout: pool is exhausted"); },
+  } as unknown as typeof globalThis.prisma;
 
   try {
-    // Simulate database outage / connection pool exhaustion
-    (db.loginRateLimit as any).findMany = async () => {
-      throw new Error("Connection pool timeout: pool is exhausted");
-    };
-    (db as any).$executeRaw = async () => {
-      throw new Error("Connection pool timeout: pool is exhausted");
-    };
-
     const legitimateUser = "legitimate_user@example.com";
     const attacker = "attacker@example.com";
     const ip = "10.0.0.50";
@@ -84,8 +82,7 @@ test("SEC-05: Graceful degradation during DB outage permits normal logins while 
     assert.equal(explicitFailClosed.allowed, false);
     assert.equal(explicitFailClosed.reason, "DATABASE_UNAVAILABLE");
   } finally {
-    (db.loginRateLimit as any).findMany = originalFindMany;
-    (db as any).$executeRaw = originalExecuteRaw;
+    globalThis.prisma = originalPrisma;
     _resetAllRateLimitsForTesting();
   }
 });

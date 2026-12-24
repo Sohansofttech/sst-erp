@@ -3,8 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import ts from "typescript";
+import { getHistoricalInstitutionName } from "../lib/billing/institution-snapshot";
 import {
-  ACTIVE_PLATFORM_INSTITUTION_IDS,
   countManagedPlatformInstitutions,
   currentInstitutionSubscription,
   expiredSubscriptionWhere,
@@ -36,6 +36,28 @@ test("institutions without subscription records remain explicitly unassigned", (
   assert.equal(institutionSubscriptionStatus(null, new Date("2026-01-01T00:00:00.000Z")), "NO_SUBSCRIPTION");
 });
 
+test("retained billing snapshots preserve institution identity after the relation is detached", () => {
+  const snapshot = { id: "institution-deleted", name: "Historical Academy", code: "HIST1", status: "ACTIVE" };
+  assert.equal(getHistoricalInstitutionName(null, snapshot), "Historical Academy");
+  assert.equal(getHistoricalInstitutionName(null, null), "Archived institution");
+});
+
+test("nullable billing institution references retain restrictive foreign keys", () => {
+  const schema = readFileSync(join(process.cwd(), "prisma/schema.prisma"), "utf8");
+  const subscriptionModel = schema.slice(schema.indexOf("model InstitutionSubscription"), schema.indexOf("model SubscriptionEvent"));
+  const invoiceModel = schema.slice(schema.indexOf("model Invoice"), schema.indexOf("model BillingHandoff"));
+  assert.match(subscriptionModel, /institutionId\s+String\?\s+@db\.Uuid/);
+  assert.match(subscriptionModel, /onDelete: Restrict/);
+  assert.match(invoiceModel, /institutionId\s+String\?\s+@db\.Uuid/);
+  assert.match(invoiceModel, /onDelete: Restrict/);
+
+  const migration = readFileSync(join(process.cwd(), "prisma/migrations/20261218_billing_retention_nullable/migration.sql"), "utf8");
+  assert.match(migration, /ALTER TABLE public\."InstitutionSubscription"[\s\S]*ALTER COLUMN "institutionId" DROP NOT NULL/);
+  assert.match(migration, /ALTER TABLE public\."Invoice"[\s\S]*ALTER COLUMN "institutionId" DROP NOT NULL/);
+  assert.doesNotMatch(migration, /\b(?:UPDATE|DELETE)\s+public\.(?:"InstitutionSubscription"|"Invoice")/i);
+  assert.doesNotMatch(migration, /DROP CONSTRAINT/i);
+});
+
 test("the current active subscription takes precedence over a newer pending assignment", () => {
   const active = { status: "ACTIVE", startsAt: new Date("2026-01-01"), endsAt: new Date("2027-01-01"), createdAt: new Date("2026-01-01") };
   const pending = { status: "PAST_DUE", startsAt: new Date("2026-06-01"), endsAt: null, createdAt: new Date("2026-06-01") };
@@ -59,12 +81,15 @@ test("verified revenue includes succeeded payments only and groups currencies", 
 });
 
 test("overview and register count managed platform institutions once, independent of related records", async () => {
-  const [id1, id2, id3] = ACTIVE_PLATFORM_INSTITUTION_IDS;
+  const id1 = "11111111-1111-4111-8111-111111111111";
+  const id2 = "22222222-2222-4222-8222-222222222222";
+  const id3 = "33333333-3333-4333-8333-333333333333";
+  const newId = "44444444-4444-4444-8444-444444444444";
   const institutions = [
     { id: id1, status: "ACTIVE", archivedAt: null, subscriptions: ["s1", "s2"], memberships: ["m1", "m2"] },
     { id: id2, status: "ACTIVE", archivedAt: null, subscriptions: [], memberships: [] },
     { id: id3, status: "ACTIVE", archivedAt: null, subscriptions: [], memberships: [] },
-    { id: "non-active-test-id", status: "ACTIVE", archivedAt: null, subscriptions: [], memberships: [] },
+    { id: newId, status: "ACTIVE", archivedAt: null, subscriptions: [], memberships: [] },
     { id: "e", status: "ARCHIVED", archivedAt: null, subscriptions: [], memberships: [] },
     { id: "f", status: "ACTIVE", archivedAt: new Date("2025-01-01"), subscriptions: [], memberships: [] },
   ];
@@ -73,10 +98,8 @@ test("overview and register count managed platform institutions once, independen
       assert.deepEqual(where, {
         archivedAt: null,
         status: { not: "ARCHIVED" },
-        id: { in: [...ACTIVE_PLATFORM_INSTITUTION_IDS] },
       });
-      const allowed = new Set<string>(where.id.in);
-      return institutions.filter((item) => item.archivedAt === null && item.status !== where.status.not && allowed.has(item.id)).length;
+      return institutions.filter((item) => item.archivedAt === null && item.status !== where.status.not).length;
     },
   });
   const register = [
@@ -87,7 +110,7 @@ test("overview and register count managed platform institutions once, independen
     })),
     { id: id1, recordSource: "ERP_ONLY" as const, archived: false },
   ];
-  assert.equal(count, 3);
+  assert.equal(count, 4, "a newly created platform institution must be included in Super Admin totals");
   assert.equal(register.filter(isManagedPlatformInstitution).length, count);
   await assert.rejects(countManagedPlatformInstitutions({
     count: async () => { throw new Error("Database unavailable"); },
@@ -99,7 +122,7 @@ test("overview and register count managed platform institutions once, independen
   assert.match(portal, /countManagedPlatformInstitutions\(prisma\.platformInstitution\)/);
   assert.match(portal, /archived: Boolean\(institution\.archivedAt\) \|\| institution\.status === "ARCHIVED"/);
   assert.match(ui, /data\.records\.filter\(isManagedPlatformInstitution\)/);
-  assert.match(management, /\.\.\.managedPlatformInstitutionWhere/);
+  assert.match(management, /buildPlatformInstitutionManagementWhere\(\{ search, type, status \}\)/);
   assert.match(dashboard, /where: managedPlatformInstitutionWhere/);
 });
 
@@ -164,6 +187,8 @@ test("financial report uses only succeeded payment rows for collected revenue an
   assert.match(reportsPage, /getPortalRevenueReport/);
   assert.doesNotMatch(reportsPage, /getPortalOverview|SubscriptionSection/);
   assert.match(report, /status: "SUCCEEDED", paidAt: \{ gte: startedAt, lt: endedAt \}/);
+  assert.match(report, /status: \{ in: \["PENDING", "FAILED", "REFUNDED"\] \},\s*createdAt: \{ gte: startedAt, lt: endedAt \}/);
+  assert.match(report, /statusCounts\.set\("SUCCEEDED", successfulPayments\)/);
   assert.match(report, /p\.status = 'SUCCEEDED' AND p\."paidAt" >= \$\{startedAt\} AND p\."paidAt" < \$\{endedAt\}/);
   assert.match(report, /undatedSuccessfulPayments/);
   assert.match(report, /prisma\.payment\.groupBy\([\s\S]*createdAt: \{ gte: startedAt, lt: endedAt \}/);
@@ -210,6 +235,34 @@ test("dashboard history is aggregated by bounded periods and plan currency", () 
   assert.match(source, /SELECT revenue\.label, revenue\.currency, sum\(revenue\.amount\) AS value/);
   assert.match(source, /GROUP BY revenue\.label, revenue\.currency/);
   assert.doesNotMatch(source, /findMany\(\{ where: activityPeriod, select: \{ createdAt: true \} \}\)/);
+});
+
+test("Super Admin operational subscription metrics exclude detached history while revenue remains historical", () => {
+  const source = readFileSync(join(process.cwd(), "lib/super-admin/dashboard.ts"), "utf8");
+  assert.match(source, /const activeSubscriptionWhere = \{ institutionId: \{ not: null \}/);
+  assert.match(source, /expiredSubscriptionWhere\(now\), institutionId: \{ not: null \}/);
+  assert.match(source, /institutionSubscription\.groupBy\(\{ by: \["status"\], where: \{ institutionId: \{ not: null \} \}/);
+  assert.match(source, /WHERE pay\.status = 'SUCCEEDED'[\s\S]*GROUP BY revenue\.label, revenue\.currency/);
+  assert.doesNotMatch(source, /WHERE pay\.status = 'SUCCEEDED'[^`]*i\."institutionId" IS NOT NULL/);
+});
+
+test("Super Admin billing register uses retained subscription and invoice snapshots", () => {
+  const source = readFileSync(join(process.cwd(), "app/super-admin/(protected)/[section]/page.tsx"), "utf8");
+  const billingCase = source.slice(source.indexOf('case "billing"'), source.indexOf('case "branding"'));
+  const billingActions = source.slice(source.indexOf('{section === "billing" && <td>'), source.indexOf('{section === "support" && <td>'));
+  assert.match(billingCase, /institutionId: true, institutionSnapshot: true/);
+  assert.match(billingCase, /invoiceNumber: true, institutionSnapshot: true/);
+  assert.match(billingCase, /getHistoricalInstitutionName\(item\.institution, item\.institutionSnapshot\)/);
+  assert.match(billingCase, /__institutionId: item\.institutionId/);
+  assert.match(billingCase, /invoices = invoiceRows/);
+  assert.match(billingCase, /payments = paymentRows/);
+  assert.match(billingActions, /row\.__institutionId === null/);
+  assert.match(billingActions, /Historical record – institution detached/);
+  assert.match(billingActions, /<form action=\{setSubscriptionStatus\}>/);
+  assert.match(billingActions, /<SubscriptionRenewalAction subscriptionId=\{String\(row\.__id\)\} \/>/);
+  assert.doesNotMatch(billingActions, /<form action=\{renewSubscription\}/);
+  assert.match(source, /getHistoricalInstitutionName\(invoice\.institution, invoice\.institutionSnapshot\)/);
+  assert.match(source, /getHistoricalInstitutionName\(payment\.invoice\.institution, payment\.invoice\.institutionSnapshot\)/);
 });
 
 test("subscription table rows contain no whitespace-only direct JSX children", () => {

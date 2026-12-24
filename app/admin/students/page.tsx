@@ -1475,7 +1475,7 @@ export default function StudentsPage() {
                     ? "Deactivate Student"
                     : "Reactivate Student"}
                 </Button>
-                {isSchool && (
+                {isSchool && selectedStudent.status !== "Archived" && (
                   <Button
                     variant="outline"
                     size="sm"

@@ -6,7 +6,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { prisma } from "@/lib/super-admin/prisma";
 import { requireSuperAdmin } from "@/lib/super-admin/require-super-admin";
-import { provisionInstitutionAdmin, syncInstitutionToAppDb } from "@/lib/services/institution-provisioning.service";
+import { provisionInstitutionAdmin, resendManagedInstitutionAdminInvitation, syncInstitutionToAppDb } from "@/lib/services/institution-provisioning.service";
 import { createInitialInstitutionSubscription } from "@/lib/billing/initial-subscription";
 import { assignInstitutionTrial } from "@/lib/services/subscription.service";
 import { isTrialPlanCode } from "@/lib/billing/subscription-period";
@@ -25,6 +25,10 @@ import {
 } from "@/lib/auth/jwt";
 import { assertSupportAccess, SUPPORT_WRITE } from "@/lib/security/support-access";
 import { availablePlanCodeFilter } from "@/lib/subscriptions/plan-availability";
+import { isValidInstitutionContactPhone } from "@/lib/institution-phone";
+import { runResendInstitutionInvitationAction, type ResendInstitutionInvitationState } from "@/lib/super-admin/resend-institution-invitation-action";
+
+export type { ResendInstitutionInvitationState } from "@/lib/super-admin/resend-institution-invitation-action";
 
 const institutionFields = z.object({
   name: z.string().trim().min(2).max(160),
@@ -46,8 +50,12 @@ const institutionFields = z.object({
   adminPhone: z.string().trim().max(40).optional(),
 });
 
-// Creating an institution also assigns its first subscription plan; editing does not.
-const institutionInput = institutionFields.extend({ planId: z.uuid() });
+// Creating an institution also assigns its first subscription plan; creation
+// requires a national 10-digit contact number. Editing keeps its existing rule.
+const institutionInput = institutionFields.extend({
+  phone: z.string().refine(isValidInstitutionContactPhone, "Enter exactly 10 digits for the institution phone, without spaces or a country code."),
+  planId: z.uuid(),
+});
 
 export type InstitutionFormState = {
   error: string | null;
@@ -429,6 +437,17 @@ export async function revokeInstitutionInvitation(formData: FormData) {
     }
   });
   revalidatePath(`/super-admin/institutions/${id.data}`);
+}
+
+export async function resendInstitutionInvitationAction(
+  _previous: ResendInstitutionInvitationState,
+  formData: FormData,
+): Promise<ResendInstitutionInvitationState> {
+  return runResendInstitutionInvitationAction(formData, {
+    requireSuperAdmin,
+    resend: resendManagedInstitutionAdminInvitation,
+    revalidatePath,
+  });
 }
 
 export async function editInstitution(_previous: InstitutionFormState, formData: FormData): Promise<InstitutionFormState> {

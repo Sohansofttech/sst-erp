@@ -425,12 +425,10 @@ export default function ClassesSectionsPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-[#E2E8F0]">
         <div>
           <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B]">
-            {isCollege ? "Department & Sections" : "Classes & Sections"}
+            Classes & Sections
           </h1>
           <p className="text-sm text-[#64748B] mt-1">
-            {isCollege
-              ? "Manage department sections, academic batches, and room allocations."
-              : "Manage classes, academic streams, and section allocations."}
+            Manage classes, academic streams, and section allocations.
           </p>
         </div>
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
@@ -450,7 +448,7 @@ export default function ClassesSectionsPage() {
             leftIcon={<Plus className="w-4 h-4" />}
             className="w-full shrink-0 sm:w-auto"
           >
-            {isCollege ? "Create Cohort" : "Create Class"}
+            Create Class
           </Button>
         </div>
       </div>
@@ -483,7 +481,7 @@ export default function ClassesSectionsPage() {
 
       {/* Tab Switcher */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-[#E2E8F0] pb-2">
-        <div className="flex gap-1 overflow-x-auto" role="tablist" aria-label={isCollege ? "Department and sections views" : "Classes and sections views"}>
+        <div className="flex gap-1 overflow-x-auto" role="tablist" aria-label="Classes and sections views">
           <button
             type="button"
             role="tab"
@@ -495,7 +493,7 @@ export default function ClassesSectionsPage() {
                 : "border-transparent text-[#64748B] hover:bg-slate-50 hover:text-[#1E293B]"
             }`}
           >
-            {isCollege ? `Department Cohorts (${filteredClasses.length})` : `Classes Master (${filteredClasses.length})`}
+            Classes Master ({filteredClasses.length})
           </button>
           <button
             type="button"
@@ -508,7 +506,7 @@ export default function ClassesSectionsPage() {
                 : "border-transparent text-[#64748B] hover:bg-slate-50 hover:text-[#1E293B]"
             }`}
           >
-            {isCollege ? `Department Sections (${filteredSections.length})` : `Sections & Batches (${filteredSections.length})`}
+            Sections & Batches ({filteredSections.length})
           </button>
         </div>
 
@@ -550,7 +548,7 @@ export default function ClassesSectionsPage() {
           <CardHeader>
             <div className="flex items-center gap-2">
               <Layers className="w-5 h-5 text-[#F5A000]" />
-              <CardTitle>{isCollege ? "Configured Department Cohorts" : "Configured Classes"}</CardTitle>
+              <CardTitle>Configured Classes</CardTitle>
             </div>
           </CardHeader>
           <CardContent className="p-0">
@@ -566,8 +564,8 @@ export default function ClassesSectionsPage() {
               </colgroup>
               <TableHeader>
                 <TableRow className="h-11">
-                  <TableHead>{isCollege ? "Cohort Code" : "Class Code"}</TableHead>
-                  <TableHead>{isCollege ? "Cohort Name" : "Class Name"}</TableHead>
+                  <TableHead>Class Code</TableHead>
+                  <TableHead>Class Name</TableHead>
                   <TableHead>{isCollege ? "Department / Course" : (isMontessori ? "Stage / Group" : "Grade Standard")}</TableHead>
                   <TableHead>Stream / Track</TableHead>
                   <TableHead>Semester / Term</TableHead>
@@ -662,7 +660,7 @@ export default function ClassesSectionsPage() {
                   );
                 })}
                 {filteredClasses.length === 0 && (
-                  <TableEmpty colSpan={7} message={isCollege ? "No department cohorts found." : "No classes created yet."} />
+                  <TableEmpty colSpan={7} message="No classes created yet." />
                 )}
                   </>
                 )}
@@ -685,7 +683,7 @@ export default function ClassesSectionsPage() {
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>{isCollege ? "Department / Cohort" : "Parent Class"}</TableHead>
+                  <TableHead>Parent Class</TableHead>
                   <TableHead>Section Name</TableHead>
                   <TableHead>Batch Cycle</TableHead>
                   <TableHead>Lecture Room</TableHead>
@@ -986,7 +984,7 @@ export default function ClassesSectionsPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="sm:col-span-2">
               <Select
-                label={isCollege ? "Target Department Cohort" : "Target Parent Class"}
+                label="Target Parent Class"
                 required
                 value={selectedClassId}
                 options={classOptions}

@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { resolveAppBaseUrl } from "@/lib/security/canonical-domain";
 
 export function hashInvitationToken(rawToken: string) {
   return crypto.createHash("sha256").update(rawToken).digest("hex");
@@ -9,14 +10,11 @@ export function generateInvitationToken() {
 }
 
 export function invitationBaseUrl() {
-  const configured =
-    process.env.NEXT_PUBLIC_APP_URL ||
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    process.env.APP_BASE_URL;
-  if (configured) {
+  const resolved = resolveAppBaseUrl();
+  if (resolved) {
     let url: URL;
     try {
-      url = new URL(configured);
+      url = new URL(resolved);
     } catch {
       throw new Error("The invitation application URL is invalid.");
     }
@@ -30,7 +28,7 @@ export function invitationBaseUrl() {
     ) {
       throw new Error("Configure a public HTTPS application URL for institution invitations.");
     }
-    return configured.replace(/\/$/, "");
+    return resolved.replace(/\/$/, "");
   }
   if (process.env.NODE_ENV === "production") {
     throw new Error("NEXT_PUBLIC_APP_URL or NEXT_PUBLIC_SITE_URL must be configured for invitation activation links.");

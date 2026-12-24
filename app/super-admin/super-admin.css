@@ -380,6 +380,7 @@
 .sa-form-grid input:focus,.sa-form-grid select:focus { border-color:var(--sa-blue); outline:3px solid rgb(37 99 235 / 12%); }
 .sa-form-grid button,.sa-form-message { grid-column:1/-1; justify-self:start; }
 .sa-form-card { padding:18px; }
+.sa-institution-phone-feedback { display:block; margin-top:2px; font-size:11px; font-weight:500; }
 .sa-form-message { margin:0; border-radius:7px; padding:9px 11px; font-size:12px; }
 .sa-form-error { background:#fef2f2; color:#b91c1c; }
 .sa-form-success { background:#f0fdf4; color:#15803d; }
@@ -533,6 +534,7 @@
 .sa-central-dashboard .sa-row-edit-form label { display:grid; gap:4px; color:var(--sa-muted); font-size:11px; font-weight:600; }
 .sa-central-dashboard .sa-row-edit-form input,.sa-central-dashboard .sa-row-edit-form select { min-height:32px; border:1px solid #cbd5e1; border-radius:6px; background:#fff; padding:4px 7px; color:var(--sa-text); font:inherit; font-size:12px; }
 .sa-row-action-form,.sa-feature-mapping { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.sa-billing-detached-label { display:inline-block; color:var(--sa-muted); font-size:11px; font-weight:600; line-height:1.4; }
 .sa-row-action-form select,.sa-row-action-form input,.sa-feature-mapping select,.sa-feature-mapping input { min-height:30px; max-width:170px; border:1px solid #cbd5e1; border-radius:6px; background:#fff; padding:4px 7px; color:var(--sa-text); font:inherit; font-size:11px; }
 .sa-central-dashboard .sa-row-action-form details { position:relative; }
 .sa-central-dashboard .sa-row-action-form details[open] { z-index:2; }
@@ -556,6 +558,32 @@
 .sa-invoice-grid span { color:var(--sa-muted); font-size:12px; }
 .sa-invoice-grid strong { font-size:13px; font-weight:600; }
 .sa-invoice-table { margin-top:4px; }
+.sa-billing-document-header { align-items:center!important; gap:20px; }
+.sa-billing-brand { display:flex; min-width:0; align-items:center; gap:12px; }
+.sa-billing-brand img { flex:none; object-fit:contain; }
+.sa-billing-brand div { display:grid; gap:3px; }
+.sa-billing-brand strong { color:var(--sa-navy); font-size:13px; letter-spacing:.06em; }
+.sa-billing-brand span { color:var(--sa-muted); font-size:11px; }
+.sa-billing-document-title { display:grid; justify-items:end; gap:4px; }
+.sa-billing-document-title h1 { margin:0; }
+.sa-receipt-total { display:grid; justify-items:end; gap:5px; margin:22px 0; border-radius:10px; background:#123b5a; padding:18px 20px; color:#fff; }
+.sa-receipt-total span,.sa-receipt-total small { color:#d8e5ef; font-size:12px; }
+.sa-receipt-total strong { font-size:25px; }
+.sa-module-panel:has(.sa-subsection-title) table a.sa-small-link { display:inline-flex; min-height:30px; align-items:center; gap:6px; white-space:nowrap; }
+.sa-module-panel .sa-row-action-form { align-items:center; justify-content:flex-start; gap:7px; }
+.sa-module-panel .sa-row-action-form > form { display:flex; min-width:0; align-items:center; gap:6px; margin:0; }
+.sa-module-panel .sa-row-action-form select { min-width:112px; }
+.sa-module-panel .sa-row-action-form button { white-space:nowrap; }
+.sa-approved-trial-reactivation { display:grid; gap:4px; min-width:0; }
+.sa-subscription-renewal-action { display:grid; gap:4px; min-width:0; }
+.sa-billing-action-note { max-width:240px; color:var(--sa-muted); font-size:11px; line-height:1.35; }
+.sa-approved-trial-success,.sa-approved-trial-error { margin:0; max-width:260px; font-size:11px; line-height:1.35; }
+.sa-approved-trial-success { color:#166534; }
+.sa-approved-trial-error { color:#b91c1c; }
+.dark .sa-approved-trial-success { color:#86efac; }
+.dark .sa-approved-trial-error { color:#fca5a5; }
+.sa-billing-document .sa-document-note { margin-top:18px; color:var(--sa-muted); font-size:11px; line-height:1.5; }
+@media(max-width:600px) { .sa-billing-document-header { align-items:flex-start!important; flex-direction:column; } .sa-billing-document-title { justify-items:start; } .sa-invoice-grid { grid-template-columns:1fr; gap:13px; } .sa-invoice-document { padding:20px; } .sa-receipt-total { justify-items:start; } }
 @media print { .sa-sidebar,.sa-header,.sa-invoice-controls,.sa-mobile-menu { display:none!important; } .sa-main { margin:0!important; } .sa-content { padding:0!important; } .sa-invoice-page { max-width:none; } .sa-invoice-document { border:0; padding:0; } body { background:#fff; } }
 @media(max-width:760px) { .sa-form-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .sa-module-grid { grid-template-columns:1fr; } }
 @media(max-width:520px) { .sa-form-grid { grid-template-columns:1fr; } .sa-pagination,.sa-page-intro { align-items:flex-start; flex-direction:column; } }
@@ -601,6 +629,15 @@
 .sa-institution-meta span { display:grid; gap:3px; color:var(--sa-text); font-size:12px; }
 .sa-institution-meta strong { color:var(--sa-muted); font-size:10px; font-weight:650; letter-spacing:.04em; text-transform:uppercase; }
 .sa-institution-hero-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px; }
+.sa-institution-back-link { display:inline-flex; width:max-content; min-height:36px; align-items:center; justify-self:start; justify-content:center; gap:7px; margin-bottom:10px; text-decoration:none; }
+.sa-institution-admin-access { display:grid; gap:10px; }
+.sa-invitation-resend { display:grid; justify-items:start; gap:6px; margin-top:8px; border-top:1px solid var(--sa-border); padding-top:12px; }
+.sa-invitation-resend form { margin:0; }
+.sa-invitation-resend .sa-button { display:inline-flex; min-height:36px; align-items:center; justify-content:center; gap:7px; }
+.sa-invitation-resend .sa-form-help,.sa-invitation-resend .sa-form-message { margin:0; }
+.sa-invitation-resend-compact { display:flex; max-width:min(320px,100%); flex-direction:column; align-items:flex-start; margin:0; border:0; padding:0; }
+.sa-invitation-resend-compact .sa-form-help,.sa-invitation-resend-compact .sa-form-message { max-width:100%; }
+.sa-institution-revoke-invitation { margin-top:4px; }
 .sa-institution-hero-actions form,.sa-institution-lifecycle-actions form,.sa-institution-portal-buttons form { display:flex; margin:0; }
 .sa-institution-default-badge { display:inline-flex; min-height:32px; align-items:center; border:1px solid #fed7aa; border-radius:999px; background:#fff7ed; padding:0 11px; color:#9a3412; font-size:11px; font-weight:700; }
 .sa-button-warning { border-color:#fcd34d; background:#fffbeb; color:#92400e; }
@@ -1067,8 +1104,10 @@
 .sa-announcement-fields label { display: grid; align-content: start; gap: 5px; min-width: 0; font-size:12px; font-weight: 600; }
 .sa-announcement-title, .sa-announcement-message { grid-column: 1 / -1; }
 .sa-announcement-form input:not([type="checkbox"]), .sa-announcement-form select, .sa-announcement-form textarea { box-sizing: border-box; width: 100%; min-width: 0; }
+.sa-announcement-form input:not([type="checkbox"]), .sa-announcement-form select, .sa-announcement-form textarea { border:1px solid #cbd5e1; border-radius:7px; background:#fff; padding:8px 10px; color:var(--sa-text); font:inherit; font-size:13px; }
+.sa-announcement-form input::placeholder, .sa-announcement-form textarea::placeholder { color:#94a3b8; opacity:1; }
 .sa-announcement-form input:not([type="checkbox"]), .sa-announcement-form select { min-height:36px; padding-block:7px; }
-.sa-announcement-form textarea { min-height:100px; resize:vertical; padding:9px 10px; line-height:1.45; }
+.sa-announcement-form textarea { min-height:100px; resize:vertical; line-height:1.45; }
 .sa-announcement-audience { border: 1px solid var(--sa-border, #e2e8f0); border-radius: 10px; padding: 10px 12px; min-width: 0; }
 .sa-announcement-audience legend { padding: 0 6px; font-weight: 700; }
 .sa-announcement-audience legend span { margin-left: 8px; color: var(--sa-muted, #64748b); font-size: 12px; font-weight: 400; }
@@ -1094,7 +1133,7 @@
 .sa-announcement-form input:focus-visible,
 .sa-announcement-form textarea:focus-visible,
 .sa-announcement-form select:focus-visible,
-.sa-announcement-form button:focus-visible { outline: 3px solid rgba(245, 160, 0, .45); outline-offset: 2px; }
+.sa-announcement-form button:focus-visible { border-color:var(--sa-blue); outline:2px solid rgba(245, 160, 0, .42); outline-offset:2px; }
 .sa-announcement-form button:disabled { cursor: wait; opacity: .62; }
 .sa-announcement-institution-status { margin-left: auto; color: var(--sa-muted, #64748b); font-size: 11px; text-transform: capitalize; white-space: nowrap; }
 .sa-announcement-history-actions { display: grid; justify-items: stretch; gap: 6px; min-width: 0; }
@@ -1141,9 +1180,15 @@
 .sa-announcement-history-table td:last-child { overflow:visible; white-space:normal; }
 .sa-announcement-history-table .sa-announcement-history-actions > * { min-width:0; }
 .sa-announcement-history-table .sa-announcement-history-actions .sa-small-link { max-width:100%; white-space:normal; text-align:left; }
+.sa-domain-shortcut { box-sizing:border-box; display:flex; width:100%; min-width:0; align-items:center; justify-content:space-between; gap:16px; padding:18px; }
+.sa-domain-shortcut > div { min-width:0; }
+.sa-domain-shortcut strong { color:var(--sa-navy); font-size:14px; }
+.sa-domain-shortcut p { margin:5px 0 0; color:var(--sa-muted); font-size:12px; line-height:1.5; }
 @media (max-width: 640px) {
   .sa-announcement-form { gap:12px; padding:14px; }
   .sa-announcement-audience { padding:9px 10px; }
+  .sa-domain-shortcut { align-items:flex-start; flex-direction:column; padding:14px; }
+  .sa-domain-shortcut .sa-button { width:100%; justify-content:center; }
 }
 @media (max-width: 640px) {
   .sa-announcement-delivery-list { min-width: min(320px, 76vw); }
@@ -1157,9 +1202,15 @@
   .sa-announcement-history-actions { gap:5px; }
 }
 .sa-deletion-panel { min-width: 0; }
-.sa-deletion-header { display: flex; align-items: flex-start; gap: 14px; margin-bottom: 22px; }
+.sa-deletion-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px; margin-bottom: 22px; }
 .sa-deletion-header h3 { margin: 0 0 6px; }
 .sa-deletion-header p { margin: 0; color: var(--sa-muted, #64748b); }
+.sa-deletion-dry-run { min-width: 0; margin: 0 0 22px; border: 1px solid var(--sa-border, #cbd5e1); border-radius: 10px; padding: 14px; background: var(--sa-subtle, #f8fafc); }
+.sa-deletion-dry-run h4 { margin: 0 0 5px; color: var(--sa-navy, #123b5a); }
+.sa-deletion-dry-run > p { margin: 0 0 12px; color: var(--sa-muted, #64748b); font-size: 12px; }
+.sa-deletion-dry-run .sa-table { min-width: 960px; }
+.sa-deletion-dry-run td { vertical-align: top; overflow-wrap: anywhere; }
+.sa-deletion-dry-run td small { color: var(--sa-muted, #64748b); }
 .sa-deletion-form { display: grid; gap: 9px; max-width: 760px; }
 .sa-deletion-form label { font-size: 13px; font-weight: 650; }
 .sa-deletion-form select, .sa-deletion-form textarea, .sa-deletion-form input { box-sizing: border-box; width: 100%; min-width: 0; border: 1px solid var(--sa-border, #cbd5e1); border-radius: 8px; padding: 10px 12px; background: var(--sa-surface, #fff); color: var(--sa-text, #0f172a); font: inherit; }
@@ -1174,6 +1225,24 @@
 .sa-deletion-help { margin: 0 0 6px; color: var(--sa-muted, #64748b); font-size: 12px; }
 .sa-deletion-inline-error { margin: 12px 0 0; color: var(--sa-error, #b91c1c); font-size: 13px; }
 .sa-deletion-panel .sa-form-message { white-space: pre-line; overflow-wrap: anywhere; }
+.sa-deletion-dialog-backdrop { position:fixed; z-index:1200; inset:0; display:grid; place-items:center; overflow-y:auto; background:rgb(15 23 42 / 55%); padding:20px; }
+.sa-deletion-dialog { box-sizing:border-box; width:min(520px,100%); max-height:calc(100dvh - 40px); overflow-y:auto; border:1px solid var(--sa-border,#e2e8f0); border-radius:14px; background:var(--sa-surface,#fff); padding:22px; box-shadow:0 24px 70px rgb(15 23 42 / 28%); }
+.sa-deletion-dialog-header { display:flex; align-items:flex-start; gap:12px; }
+.sa-deletion-dialog-icon { display:grid; width:38px; height:38px; flex:none; place-items:center; border-radius:10px; background:#fff7ed; color:#c2410c; }
+.sa-deletion-dialog-header > div:nth-child(2) { min-width:0; flex:1; }
+.sa-deletion-dialog-header h3 { margin:0 0 4px; color:var(--sa-navy,#123b5a); font-size:17px; }
+.sa-deletion-dialog-header p { margin:0; color:var(--sa-muted,#64748b); font-size:12px; }
+.sa-deletion-dialog-close { display:grid; width:34px; height:34px; flex:none; place-items:center; border:1px solid var(--sa-border,#cbd5e1); border-radius:8px; background:#fff; color:var(--sa-text,#0f172a); cursor:pointer; }
+.sa-deletion-dialog-identity { display:grid; gap:5px; margin:18px 0 12px; border:1px solid #fed7aa; border-radius:10px; background:#fffaf3; padding:13px 14px; }
+.sa-deletion-dialog-identity span { color:var(--sa-muted,#64748b); font-size:12px; overflow-wrap:anywhere; }
+.sa-deletion-dialog-identity strong { color:var(--sa-navy,#123b5a); font-size:15px; overflow-wrap:anywhere; }
+.sa-deletion-dialog-warning { margin:0 0 16px; color:var(--sa-text,#334155); font-size:13px; line-height:1.55; }
+.sa-deletion-dialog > label { display:block; margin-bottom:7px; color:var(--sa-text,#0f172a); font-size:13px; font-weight:650; }
+.sa-deletion-dialog > label strong { overflow-wrap:anywhere; }
+.sa-deletion-dialog > input { box-sizing:border-box; width:100%; min-height:42px; border:1px solid var(--sa-border,#cbd5e1); border-radius:8px; padding:9px 11px; background:#fff; color:var(--sa-text,#0f172a); font:inherit; }
+.sa-deletion-dialog > input:focus-visible,.sa-deletion-dialog button:focus-visible { outline:3px solid rgb(37 99 235 / 24%); outline-offset:2px; }
+.sa-deletion-dialog-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:9px; margin-top:18px; }
+.sa-deletion-dialog-actions .sa-button { display:inline-flex; min-height:40px; align-items:center; justify-content:center; gap:7px; }
 .sa-deletion-history { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--sa-border, #e2e8f0); }
 .sa-deletion-history h3 { margin: 0 0 14px; font-size: 16px; }
 .sa-deletion-history ol { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
@@ -1183,4 +1252,8 @@
 .sa-deletion-history li p { margin: 6px 0 0; overflow-wrap: anywhere; }
 @media (max-width: 620px) {
   .sa-deletion-selected dl > div { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+  .sa-deletion-dialog-backdrop { align-items:end; padding:10px; }
+  .sa-deletion-dialog { max-height:calc(100dvh - 20px); border-radius:14px 14px 10px 10px; padding:18px; }
+  .sa-deletion-dialog-actions { flex-direction:column-reverse; }
+  .sa-deletion-dialog-actions .sa-button { width:100%; }
 }

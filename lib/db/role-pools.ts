@@ -1,6 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { Pool, type ClientBase } from "pg";
+import { createHash } from "node:crypto";
 import type { BiometricPrismaModels } from "@/lib/db";
 import { wrapWithMapping } from "@/lib/prisma";
 import { getPoolDiagnostics, type PoolDiagnostics } from "./pool-diagnostics";
@@ -35,15 +36,23 @@ declare global {
   var rolePgPools: Partial<Record<PrivilegedDbRole, Pool>> | undefined;
   // eslint-disable-next-line no-var
   var rolePrismaClients: Partial<Record<PrivilegedDbRole, PrismaClient>> | undefined;
+  // eslint-disable-next-line no-var
+  var roleDbConfigFingerprints: Partial<Record<PrivilegedDbRole, string>> | undefined;
 }
 
-// The Super Admin pool may reuse the single project database URL when no dedicated
-// login is configured; onConnect then verifies the role is actually privileged.
+export type RoleDatabaseConfigSource = "AUTH_DATABASE_URL" | "SUPER_ADMIN_DATABASE_URL" | "WORKER_DATABASE_URL" | "DATABASE_URL" | null;
+
+export function getRoleDatabaseConfigSource(
+  role: PrivilegedDbRole,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): RoleDatabaseConfigSource {
+  if (env[ROLE_ENV_CONFIG[role].envVar]?.trim()) return ROLE_ENV_CONFIG[role].envVar as RoleDatabaseConfigSource;
+  return null;
+}
+
 function resolveRoleUrl(role: PrivilegedDbRole): { url: string | undefined; shared: boolean } {
   const dedicated = process.env[ROLE_ENV_CONFIG[role].envVar]?.trim();
-  if (dedicated) return { url: dedicated, shared: false };
-  if (role === "SUPER_ADMIN") return { url: process.env.DATABASE_URL?.trim(), shared: true };
-  return { url: undefined, shared: false };
+  return { url: dedicated, shared: false };
 }
 
 function getConnectionString(role: PrivilegedDbRole): string {
@@ -52,6 +61,63 @@ function getConnectionString(role: PrivilegedDbRole): string {
     throw new DatabaseConfigurationError(role, ROLE_ENV_CONFIG[role].envVar);
   }
   return url;
+}
+
+export type SafeDatabaseConnectionDiagnostics = {
+  selectedVariable: RoleDatabaseConfigSource;
+  host: string | null;
+  port: number | null;
+  database: string | null;
+  usernameFormat: "supabase-pooler-qualified" | "supabase-pooler-unqualified" | "direct-or-custom" | "unavailable" | "invalid-url";
+  poolerMode: "transaction" | "session" | "direct-or-custom" | "unknown" | "unavailable" | "invalid-url";
+  pgbouncerParameter: "enabled" | "disabled" | "unavailable" | "invalid-url";
+  urlSslMode: string | null;
+  sslConfiguration: "disabled-local" | "tls-certificate-verification-disabled" | "unavailable" | "invalid-url";
+  cachedPrismaClient: boolean;
+  errorCode: string | null;
+};
+
+function safeErrorCode(error: unknown): string | null {
+  if (!error || typeof error !== "object" || !("code" in error) || typeof error.code !== "string") return null;
+  return /^[A-Z][A-Z0-9_-]{0,23}$/.test(error.code) ? error.code : "OTHER";
+}
+
+/** Exposes endpoint metadata only. It never returns the URL or username. */
+export function getSafeDatabaseConnectionDiagnostics(
+  role: PrivilegedDbRole,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  error?: unknown,
+): SafeDatabaseConnectionDiagnostics {
+  const selectedVariable = getRoleDatabaseConfigSource(role, env);
+  const rawUrl = selectedVariable ? env[selectedVariable]?.trim() : undefined;
+  const cachedPrismaClient = Boolean(global.rolePrismaClients?.[role]);
+  if (!rawUrl) {
+    return { selectedVariable, host: null, port: null, database: null, usernameFormat: "unavailable", poolerMode: "unavailable", pgbouncerParameter: "unavailable", urlSslMode: null, sslConfiguration: "unavailable", cachedPrismaClient, errorCode: safeErrorCode(error) };
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname;
+    const local = host === "localhost" || host === "127.0.0.1" || host === "::1";
+    const pooler = host.endsWith(".pooler.supabase.com");
+    let decodedUsername = "";
+    try { decodedUsername = decodeURIComponent(parsed.username); } catch { decodedUsername = ""; }
+    const qualified = decodedUsername.includes(".") && decodedUsername.split(".").at(-1)?.length === 20;
+    return {
+      selectedVariable,
+      host,
+      port: parsed.port ? Number(parsed.port) : 5432,
+      database: decodeURIComponent(parsed.pathname.replace(/^\//, "")) || null,
+      usernameFormat: pooler ? (qualified ? "supabase-pooler-qualified" : "supabase-pooler-unqualified") : "direct-or-custom",
+      poolerMode: pooler ? (parsed.port === "6543" ? "transaction" : parsed.port === "5432" ? "session" : "unknown") : "direct-or-custom",
+      pgbouncerParameter: parsed.searchParams.get("pgbouncer")?.toLowerCase() === "true" ? "enabled" : "disabled",
+      urlSslMode: ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"].includes(parsed.searchParams.get("sslmode") ?? "") ? parsed.searchParams.get("sslmode") : null,
+      sslConfiguration: local ? "disabled-local" : "tls-certificate-verification-disabled",
+      cachedPrismaClient,
+      errorCode: safeErrorCode(error),
+    };
+  } catch {
+    return { selectedVariable, host: null, port: null, database: null, usernameFormat: "invalid-url", poolerMode: "invalid-url", pgbouncerParameter: "invalid-url", urlSslMode: null, sslConfiguration: "invalid-url", cachedPrismaClient, errorCode: safeErrorCode(error) };
+  }
 }
 
 export function hasRoleDatabaseConfig(role: PrivilegedDbRole): boolean {
@@ -84,6 +150,14 @@ export function getRoleDb(role: PrivilegedDbRole): RolePrismaClient {
   const connectionString = getConnectionString(role);
   const { defaultMax } = ROLE_ENV_CONFIG[role];
 
+  if (!global.roleDbConfigFingerprints) global.roleDbConfigFingerprints = {};
+  const currentFingerprint = createHash("sha256").update(connectionString).digest("hex");
+  const existingClient = global.rolePrismaClients?.[role];
+  const previousFingerprint = global.roleDbConfigFingerprints[role];
+  if (existingClient && (!previousFingerprint || previousFingerprint !== currentFingerprint)) {
+    throw new Error(`Database configuration for ${role} cannot be verified against its cached Prisma client. Restart the server to use the selected ${getRoleDatabaseConfigSource(role) ?? ROLE_ENV_CONFIG[role].envVar}.`);
+  }
+
   if (!global.rolePgPools) global.rolePgPools = {};
   if (!global.rolePrismaClients) global.rolePrismaClients = {};
 
@@ -104,14 +178,19 @@ export function getRoleDb(role: PrivilegedDbRole): RolePrismaClient {
         allowExitOnIdle: true,
         ...(role === "SUPER_ADMIN"
           ? { onConnect: async (client: ClientBase) => {
-              await prepareSuperAdminConnection(client, resolveRoleUrl(role).shared);
+              try {
+                await prepareSuperAdminConnection(client, resolveRoleUrl(role).shared);
+              } catch (error) {
+                console.error(`[db:${role}] Connection role setup failed`, getSafeDatabaseConnectionDiagnostics(role, process.env, error));
+                throw error;
+              }
             } }
           : {}),
       });
 
     if (!global.rolePgPools[role]) {
-      pool.on("error", (err: Error) => {
-        console.warn(`[db:${role}] Idle pg pool error:`, err?.message || err);
+      pool.on("error", (error: Error) => {
+        console.warn(`[db:${role}] Idle pg pool error`, getSafeDatabaseConnectionDiagnostics(role, process.env, error));
       });
       global.rolePgPools[role] = pool;
     }
@@ -119,9 +198,10 @@ export function getRoleDb(role: PrivilegedDbRole): RolePrismaClient {
     const adapter = new PrismaPg(pool);
     client = new PrismaClient({
       adapter,
-      log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
+      log: role === "SUPER_ADMIN" ? [] : process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
     });
     global.rolePrismaClients[role] = client;
+    global.roleDbConfigFingerprints[role] = currentFingerprint;
   }
 
   return wrapWithMapping(client);

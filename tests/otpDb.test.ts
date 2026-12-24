@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import bcrypt from "bcryptjs";
-import { db } from "../lib/db";
 import {
   assertOtpChallenge,
   createOtpChallenge,
@@ -18,11 +17,13 @@ type TestOtpRow = {
   expiresAt: Date;
 };
 
-const originalDelegateDescriptor = Object.getOwnPropertyDescriptor(db, "otpToken");
-const originalQueryDescriptor = Object.getOwnPropertyDescriptor(db, "$queryRaw");
+const originalPrisma = globalThis.prisma;
+let testPrisma: Record<string, unknown>;
 let rows = new Map<string, TestOtpRow>();
 
 function installOtpDelegate() {
+  testPrisma = {};
+  globalThis.prisma = testPrisma as unknown as typeof globalThis.prisma;
   const delegate = {
     async upsert(args: {
       where: { mobile: string };
@@ -84,7 +85,7 @@ function installOtpDelegate() {
     },
   };
 
-  Object.defineProperty(db, "otpToken", {
+  Object.defineProperty(testPrisma, "otpToken", {
     configurable: true,
     writable: true,
     value: delegate,
@@ -93,16 +94,7 @@ function installOtpDelegate() {
 
 afterEach(() => {
   rows = new Map();
-  if (originalDelegateDescriptor) {
-    Object.defineProperty(db, "otpToken", originalDelegateDescriptor);
-  } else {
-    delete (db as unknown as Record<string, unknown>).otpToken;
-  }
-  if (originalQueryDescriptor) {
-    Object.defineProperty(db, "$queryRaw", originalQueryDescriptor);
-  } else {
-    delete (db as unknown as Record<string, unknown>).$queryRaw;
-  }
+  globalThis.prisma = originalPrisma;
 });
 
 test("failed OTP attempts persist and the challenge expires after the attempt limit", async () => {
@@ -168,9 +160,10 @@ test("successful OTP challenges are atomic and single-use", async () => {
 });
 
 test("database rate-limit statement handles concurrent sends atomically", async () => {
+  installOtpDelegate();
   let sendCount = 0;
   let sqlStatement = "";
-  Object.defineProperty(db, "$queryRaw", {
+  Object.defineProperty(testPrisma, "$queryRaw", {
     configurable: true,
     writable: true,
     value: async (strings: TemplateStringsArray) => {

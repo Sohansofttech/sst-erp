@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
@@ -9,7 +10,9 @@ import { renderPlatformAdminInvitationEmail, renderPlatformAdminRoleAssignedEmai
 
 test("platform-user management keeps the retained admin and includes invited or role-assigned accounts", async () => {
   const previousClients = globalThis.rolePrismaClients;
+  const previousFingerprints = globalThis.roleDbConfigFingerprints;
   const previousUrl = process.env.SUPER_ADMIN_DATABASE_URL;
+  const mockUrl = "postgresql://localhost/test";
   let where: { platformRole?: string; OR: Array<{ email?: unknown; id?: unknown }> } | undefined;
   const user = {
     id: "00000000-0000-4000-8000-000000000001",
@@ -31,7 +34,12 @@ test("platform-user management keeps the retained admin and includes invited or 
     },
   };
   Object.defineProperty(globalThis, "rolePrismaClients", { configurable: true, writable: true, value: { SUPER_ADMIN: client } });
-  process.env.SUPER_ADMIN_DATABASE_URL = "postgresql://localhost/test";
+  Object.defineProperty(globalThis, "roleDbConfigFingerprints", {
+    configurable: true,
+    writable: true,
+    value: { SUPER_ADMIN: createHash("sha256").update(mockUrl).digest("hex") },
+  });
+  process.env.SUPER_ADMIN_DATABASE_URL = mockUrl;
   try {
     assert.deepEqual(await getManagedPlatformAdmins(), [user]);
     assert.ok(where);
@@ -40,6 +48,7 @@ test("platform-user management keeps the retained admin and includes invited or 
     assert.deepEqual(where.OR[1], { id: { in: [] } });
   } finally {
     globalThis.rolePrismaClients = previousClients;
+    globalThis.roleDbConfigFingerprints = previousFingerprints;
     if (previousUrl === undefined) delete process.env.SUPER_ADMIN_DATABASE_URL;
     else process.env.SUPER_ADMIN_DATABASE_URL = previousUrl;
   }

@@ -593,28 +593,12 @@ export default function FeesFinancePage() {
             </CardHeader>
             <CardContent className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2 xl:grid-cols-6">
               <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-                <span className="text-[#64748B]">Total Billed</span>
-                <span className="font-bold text-[#1E293B]">₹{(summary.totalBilled || 0).toLocaleString()}</span>
-              </div>
-              <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-                <span className="text-[#64748B]">Total Collected</span>
-                <span className="font-bold text-[#16A34A]">₹{(summary.totalCollected || 0).toLocaleString()}</span>
-              </div>
-              <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-                <span className="text-[#64748B]">Total Outstanding</span>
-                <span className="font-bold text-[#D97706]">₹{(summary.totalOutstanding || 0).toLocaleString()}</span>
-              </div>
-              <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                 <span className="text-[#64748B]">Overdue Balance</span>
                 <span className="font-bold text-[#DC2626]">₹{(summary.totalOverdue || 0).toLocaleString()}</span>
               </div>
               <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                 <span className="text-[#64748B]">Refunds Processed</span>
                 <span className="font-bold text-[#123B5A]">₹{(summary.totalRefunded || 0).toLocaleString()}</span>
-              </div>
-              <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-                <span className="text-[#64748B]">Collection Rate</span>
-                <span className="font-bold text-[#123B5A]">{summary.collectionRate}%</span>
               </div>
             </CardContent>
           </Card>
