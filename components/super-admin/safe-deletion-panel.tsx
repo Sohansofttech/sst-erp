@@ -2,7 +2,10 @@
 
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { deleteInstitution } from "@/app/super-admin/(protected)/[section]/actions";
+import { AlertTriangle, Download, Trash2, X } from "lucide-react";
+import { deleteInstitution, previewInstitutionCleanupBatch } from "@/app/super-admin/(protected)/[section]/actions";
+import type { ApplicationOnlyCleanupPreview } from "@/lib/super-admin/institution-cleanup-batch";
+import { createSafeInstitutionCleanupExport } from "@/lib/super-admin/institution-cleanup-export";
 
 export type SafeDeletionInstitution = {
   id: string;
@@ -34,7 +37,11 @@ export function SafeDeletionPanel({ institutions, history }: { institutions: Saf
   const [reason, setReason] = useState("");
   const [typedName, setTypedName] = useState("");
   const [isPending, startTransition] = useTransition();
+  const [isPreviewPending, startPreviewTransition] = useTransition();
+  const [showConfirmation, setShowConfirmation] = useState(false);
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null);
+  const [dryRun, setDryRun] = useState<ApplicationOnlyCleanupPreview | null>(null);
+  const [previewFailure, setPreviewFailure] = useState<{ failedAt: string; message: string } | null>(null);
 
   const availableInstitutions = useMemo(() => institutions.filter(({ id }) => !removedIds.includes(id)), [institutions, removedIds]);
   const selected = useMemo(() => availableInstitutions.find(({ id }) => id === selectedId) ?? null, [availableInstitutions, selectedId]);
@@ -75,8 +82,66 @@ export function SafeDeletionPanel({ institutions, history }: { institutions: Saf
     });
   }
 
+  function runBatchDryRun() {
+    setFeedback(null);
+    setDryRun(null);
+    setPreviewFailure(null);
+    startPreviewTransition(async () => {
+      try {
+        setDryRun(await previewInstitutionCleanupBatch());
+      } catch (error) {
+        setPreviewFailure({
+          failedAt: new Date().toISOString(),
+          message: `Preview failed. No live report is available and previous counts were cleared. ${formatErrorMessage(error)}`,
+        });
+      }
+    });
+  }
+
+  function exportLatestPreview() {
+    if (!dryRun || dryRun.provenance.freshness !== "LIVE_READ_ONLY" || isPreviewPending) return;
+    const report = createSafeInstitutionCleanupExport(dryRun);
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const timestamp = dryRun.provenance.generatedAt.replace(/[:.]/g, "-");
+    link.href = url;
+    link.download = `sst-erp-application-cleanup-preview-${timestamp}.json`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   return <section className="sa-card sa-module-panel sa-deletion-panel">
-    <header className="sa-deletion-header"><div><h3>Permanent Institution Deletion</h3><p>Select an institution, verify its identity, and provide a reason before submitting its deletion.</p></div></header>
+    <header className="sa-deletion-header"><div><h3>Permanent Institution Deletion</h3><p>Select an institution, verify its identity, and provide a reason before submitting its deletion.</p></div><button className="sa-button sa-button-secondary" type="button" disabled={isPreviewPending || isPending} onClick={runBatchDryRun}>{isPreviewPending ? "Preparing preview…" : "Preview application-only cleanup"}</button></header>
+    {previewFailure && <p className="sa-form-message sa-form-error" role="alert"><strong>Live preview failed at <time dateTime={previewFailure.failedAt}>{new Date(previewFailure.failedAt).toLocaleString()}</time>.</strong> {previewFailure.message}</p>}
+    {dryRun && <section className="sa-deletion-dry-run" aria-live="polite" aria-label="Institution cleanup dry-run report">
+      <h4>Application-only cleanup preview — no records changed</h4>
+      <button className="sa-button sa-button-secondary" type="button" onClick={exportLatestPreview} disabled={isPreviewPending} aria-label="Export latest successful live cleanup preview as JSON"><Download size={16} aria-hidden="true" />Export latest preview (JSON)</button>
+      <p><strong>Freshness:</strong> live read-only query completed at <time dateTime={dryRun.provenance.generatedAt}>{new Date(dryRun.provenance.generatedAt).toLocaleString()}</time> against {dryRun.provenance.databaseName}.{dryRun.provenance.schema}. This result is not cached. If the request fails, no previous counts remain displayed.</p>
+      <p>{dryRun.targetCount} exact allowlist IDs checked in public.institutions. Platform registry records are outside this plan. Direct counts are separated from per-constraint counts; FK rows can overlap direct table counts.</p>
+      {dryRun.crossRegistryColumns.length > 0 && <p><strong>Columns referencing the separate platform Institution registry; excluded and not counted as application ownership:</strong> {dryRun.crossRegistryColumns.join(", ")}</p>}
+      {dryRun.platformColumnsExcluded.length > 0 && <p><strong>Platform table columns excluded from application-only scanning:</strong> {dryRun.platformColumnsExcluded.join(", ")}</p>}
+      <h4>Schema dependency graph</h4>
+      {dryRun.foreignKeyGraph.length ? <ul>{dryRun.foreignKeyGraph.map((edge) => <li key={`${edge.parentTable}:${edge.childTable}:${edge.constraint}`}>{edge.parentTable} → {edge.childTable} — {edge.constraint}, ON DELETE {edge.onDelete}, depth {edge.depth}, {edge.scope}; target row count {edge.rowCountStatus === "DIRECT_COUNTED" ? "counted directly" : edge.rowCountStatus === "CROSS_REGISTRY_UNVERIFIED" ? "UNVERIFIED platform boundary" : "UNVERIFIED downstream"}</li>)}</ul> : <p>No public FK edges from the application registry were returned by this live catalog query.</p>}
+      <h4>Proposed sequence</h4>
+      <ol>{dryRun.sequence.map((step) => <li key={step.order}><strong>{step.order}. {step.step}</strong> — {step.disposition}. {step.reason}</li>)}</ol>
+      <p><strong>Transaction and rollback plan.</strong> {dryRun.transactionStrategy}</p>
+      <div className="sa-table-wrap">
+        <table className="sa-table">
+          <thead><tr><th>Application institution</th><th>Rows and FK dependencies</th><th>User records</th><th>Audit retention</th><th>Storage review</th><th>Blockers</th></tr></thead>
+          <tbody>{dryRun.institutions.map((institution) => <tr key={institution.id}>
+            <td><strong>{institution.name ?? "Missing application institution"}</strong><br /><small>{institution.id}</small><br />{institution.registryStatus}</td>
+            <td>{institution.dependentRows.length ? <ul>{institution.dependentRows.map((row) => <li key={`${row.table}:${row.constraint}`}><strong>{row.category}: {row.table}</strong> — {row.count} row(s), {row.disposition}, ON DELETE {row.onDelete} ({row.constraint}). {row.reason}</li>)}</ul> : "No direct FK rows reported."}{institution.unknownReferences.length > 0 && <ul><li><strong>Unknown institution-like references</strong>{institution.unknownReferences.map((row) => <div key={`${row.table}:${row.column}`}>{row.table}.{row.column}: {row.count} matching row(s), {row.status}. {row.reason}</div>)}</li></ul>}</td>
+            <td>{institution.users.total} retained. Super Admin role rows: {institution.users.superAdmins}. Platform account matches by ID/email: {institution.users.platformAccountMatches}. {institution.users.reason}<p>{institution.userLinkedRecords.status}: {institution.userLinkedRecords.reason}</p><p>{institution.authentication.status}: {institution.authentication.reason}</p></td>
+            <td>{institution.audit.count} retained. Snapshots with ID and name: {institution.audit.snapshotsWithIdentity}. Missing identity: {institution.audit.snapshotsMissingIdentity}. Institution ID nullable: {String(institution.audit.institutionIdNullable)}. Nullable JSONB snapshot: {String(institution.audit.snapshotColumnJsonbNullable)}. {institution.audit.reason}</td>
+            <td>{institution.storage.status}; database object references: {institution.storage.databaseObjectReferences}; external ownership: {institution.storage.externalFileOwnership}. {institution.storage.tables.join(", ") || "No matching storage table in direct FK list."} {institution.storage.reason}</td>
+            <td>{institution.blockers.length ? <ul>{institution.blockers.map((blocker) => <li key={blocker}>{blocker}</li>)}</ul> : "No preview blockers found."}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+    </section>}
     <form className="sa-deletion-form" onSubmit={submitDeletion}>
       <label htmlFor="deletion-institution">Institution</label>
       <select id="deletion-institution" name="institutionId" value={selectedId} onChange={(event) => { setSelectedId(event.target.value); setTypedName(""); setFeedback(null); }} required>
@@ -99,10 +164,26 @@ export function SafeDeletionPanel({ institutions, history }: { institutions: Saf
       <label htmlFor="deletion-reason">Reason for deletion</label>
       <textarea id="deletion-reason" name="reason" value={reason} onChange={(event) => setReason(event.target.value)} minLength={20} maxLength={2000} rows={5} required placeholder="Explain why this institution should be permanently deleted (at least 20 characters)." />
 
-      <label htmlFor="deletion-name-confirmation">Type the exact institution name to confirm</label>
-      <input id="deletion-name-confirmation" name="institutionName" value={typedName} onChange={(event) => setTypedName(event.target.value)} autoComplete="off" required />
       <p className="sa-deletion-help">The reason and administrator identity are recorded. Historical records are retained when they can be safely detached.</p>
-      <button className="sa-button sa-button-danger" type="submit" disabled={!canDelete || isPending}>{isPending ? "Deleting institution…" : "Delete Institution"}</button>
+      <button className="sa-button sa-button-danger" type="button" disabled={!selected || Boolean(unavailableReason) || reason.trim().length < 20 || isPending} onClick={() => { setFeedback(null); setShowConfirmation(true); }}><Trash2 size={16} aria-hidden="true" />Delete Institution</button>
+
+      {showConfirmation && selected && <div className="sa-deletion-dialog-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !isPending) setShowConfirmation(false); }}>
+        <section className="sa-deletion-dialog" role="dialog" aria-modal="true" aria-labelledby="sa-deletion-confirm-title" aria-describedby="sa-deletion-confirm-description">
+          <header className="sa-deletion-dialog-header">
+            <div className="sa-deletion-dialog-icon" aria-hidden="true"><AlertTriangle size={20} /></div>
+            <div><h3 id="sa-deletion-confirm-title">Confirm permanent deletion</h3><p>Review the institution identity before continuing.</p></div>
+            <button className="sa-deletion-dialog-close" type="button" aria-label="Close confirmation" disabled={isPending} onClick={() => setShowConfirmation(false)}><X size={18} /></button>
+          </header>
+          <div className="sa-deletion-dialog-identity"><span>Institution</span><strong>{selected.name}</strong><span>ID: {selected.id}</span><span>Code: {selected.code || "Not assigned"}</span></div>
+          <p id="sa-deletion-confirm-description" className="sa-deletion-dialog-warning">This permanently removes this institution’s registry records. Retained billing and audit history will be preserved. If a record cannot be safely detached, the transaction will stop without applying partial changes.</p>
+          <label htmlFor="deletion-name-confirmation">Type <strong>{selected.name}</strong> exactly to confirm</label>
+          <input id="deletion-name-confirmation" name="institutionName" value={typedName} onChange={(event) => setTypedName(event.target.value)} autoComplete="off" />
+          <footer className="sa-deletion-dialog-actions">
+            <button className="sa-button sa-button-secondary" type="button" disabled={isPending} onClick={() => setShowConfirmation(false)}>Cancel</button>
+            <button className="sa-button sa-button-danger" type="submit" disabled={!canDelete || isPending}>{isPending ? "Deleting institution…" : <><Trash2 size={16} aria-hidden="true" />Confirm deletion</>}</button>
+          </footer>
+        </section>
+      </div>}
     </form>
 
     {feedback && <p className={`sa-form-message ${feedback.error ? "sa-form-error" : "sa-form-success"}`} role={feedback.error ? "alert" : "status"}>{feedback.message}</p>}
@@ -127,6 +208,7 @@ function formatSuccessMessage() {
 function formatErrorMessage(error: unknown) {
   const message = error instanceof Error ? error.message : "";
   const normalized = message.toLowerCase();
+  if (normalized.includes("can't reach database server") || normalized.includes("p2010") || normalized.includes("database server is unreachable")) return "Fresh cleanup preview unavailable: the configured Super Admin database cannot be reached. No cached counts are shown and no fallback database was used.";
   if (normalized.includes("protected")) return "This institution is protected and cannot be deleted.";
   if (normalized.includes("typed institution name") || normalized.includes("exactly match")) return "Type the exact selected institution name to confirm deletion.";
   if (normalized.includes("reason") && normalized.includes("20")) return "Provide a deletion reason between 20 and 2000 characters.";

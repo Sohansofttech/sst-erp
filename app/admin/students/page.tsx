@@ -258,7 +258,16 @@ export default function StudentsPage() {
         s.phone.includes(debouncedSearchQuery);
 
       const matchesAy = ayFilter === "ALL" || s.academicYearId === ayFilter;
-      const matchesDept = deptFilter === "ALL" || s.departmentId === deptFilter;
+      const selectedDept = departments.find((d) => d.id === deptFilter);
+      const studentCourse = s.courseId ? courses.find((c) => c.id === s.courseId) : null;
+      const effectiveDeptId = s.departmentId || studentCourse?.departmentId || "";
+      const matchesDept =
+        deptFilter === "ALL" ||
+        effectiveDeptId === deptFilter ||
+        (selectedDept &&
+          s.departmentName &&
+          (s.departmentName.toLowerCase() === selectedDept.name.toLowerCase() ||
+            s.departmentName.toLowerCase() === selectedDept.code?.toLowerCase()));
       const matchesCourse = courseFilter === "ALL" || s.courseId === courseFilter;
       const matchesClass = classFilter === "ALL" || s.classId === classFilter;
       const matchesSection = sectionFilter === "ALL" || s.sectionId === sectionFilter;
@@ -581,7 +590,7 @@ export default function StudentsPage() {
       const ayObj = academicYears.find((ay) => ay.id === selectedAYId);
 
       if (editingStudent) {
-        const response = await fetch("/api/admin/students", {
+        const response = await adminFetch("/api/admin/students", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -591,6 +600,21 @@ export default function StudentsPage() {
             phone: phone.trim(),
             gender,
             status,
+            bloodGroup,
+            category,
+            addressLine: addressLine.trim(),
+            city: city.trim(),
+            state: state.trim(),
+            postalCode: postalCode.trim(),
+            academicYearId: selectedAYId || undefined,
+            departmentId: selectedDeptId || undefined,
+            courseId: selectedCourseId || undefined,
+            classId: selectedClassId || undefined,
+            sectionId: selectedSectionId || undefined,
+            batch,
+            rollNumber: rollNumber.trim() || editingStudent.rollNumber,
+            admissionNumber: admissionNumber.trim() || editingStudent.admissionNumber,
+            admissionDate,
           }),
         });
         const result = await response.json().catch(() => null);
@@ -634,7 +658,7 @@ export default function StudentsPage() {
         const genRoll = rollNumber.trim() || `26${deptPrefix}${String(nextIdx).padStart(3, "0")}`;
         const genAdm = admissionNumber.trim() || `ADM-2026-${String(nextIdx + 100).padStart(4, "0")}`;
 
-        const res = await fetch("/api/admin/students", {
+        const res = await adminFetch("/api/admin/students", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "include",
@@ -749,7 +773,7 @@ export default function StudentsPage() {
 
   const refreshBatchStatus = useCallback(async () => {
     try {
-      const res = await fetch("/api/admin/credentials?type=batch&entityType=STUDENT");
+      const res = await adminFetch("/api/admin/credentials?type=batch&entityType=STUDENT");
       if (!res.ok) return;
       const json = await res.json();
       if (json.success && json.data) {
@@ -1384,36 +1408,7 @@ export default function StudentsPage() {
         footer={
           selectedStudent ? (
             <div className="flex items-center justify-between w-full">
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    setIsProfileModalOpen(false);
-                    handleOpenEditModal(selectedStudent);
-                  }}
-                  leftIcon={<Edit2 className="w-3.5 h-3.5" />}
-                >
-                  Edit Profile
-                </Button>
-                <Button
-                  variant={selectedStudent.status === "Active" ? "outline" : "primary"}
-                  size="sm"
-                  onClick={() => {
-                    deactivateStudent(selectedStudent.id);
-                    setSelectedStudent((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            status: prev.status === "Active" ? "Inactive" : "Active",
-                          }
-                        : null
-                    );
-                  }}
-                  className={selectedStudent.status === "Active" ? "text-[#DC2626] border-[#DC2626]/30 hover:bg-[#FEE2E2]" : ""}
-                >
-                  {selectedStudent.status === "Active" ? "Deactivate Student" : "Activate Student"}
-                </Button>
+            <div className="flex items-center gap-2">
                 {isSchool && selectedStudent.status !== "Archived" && (
                   <Button
                     variant="outline"
@@ -2171,4 +2166,7 @@ export default function StudentsPage() {
       )}
     </div>
   );
+}
+async function adminFetch(input: string, init?: RequestInit): Promise<Response> {
+  return fetch(input, { ...init, credentials: init?.credentials ?? "include" });
 }

@@ -38,6 +38,15 @@ test("School vs College admission academic scope (form + API)", async () => {
   const pageSrc = fs.readFileSync(path.join(REPO_ROOT, "app/admin/admissions/page.tsx"), "utf8");
   assert.ok(pageSrc.includes('isFeatureEnabled(institutionKind, "departments")'), "form derives department visibility from institution type");
   assert.ok(/showDepartmentField\s*&&\s*\(/.test(pageSrc), "department field is conditionally rendered");
+  assert.match(pageSrc, /setSelectedDeptId\(app\.departmentId\)/, "editing restores the saved department selection");
+  assert.match(pageSrc, /departmentId:\s*showDepartmentField\s*\?\s*selectedDepartmentId\s*:\s*undefined/, "School submissions omit departmentId");
+  assert.match(pageSrc, /json\.meta\.assignableDepartments/, "the form loads only explicitly assignable departments");
+  assert.match(pageSrc, /inactive; current assignment/, "editing preserves and displays an inactive saved assignment");
+  assert.match(pageSrc, /departmentId:\s*item\.department\?\.id/, "application mapping prefers the independently saved department");
+  assert.doesNotMatch(pageSrc.match(/departmentId:\s*item\.department\?\.id[^\n]*/)?.[0] || "", /course\?\./, "course department is not used as an application assignment fallback");
+  assert.match(pageSrc, /departmentName:\s*item\.department\?\.name/, "lists and details use the saved department name");
+  const courseSelect = pageSrc.match(/value=\{selectedCourseId\}([\s\S]*?)<\/select>/)?.[1] || "";
+  assert.doesNotMatch(courseSelect, /setSelectedDeptId/, "changing course does not overwrite the selected department");
 
   const pg = new PGlite();
   const stmts = extractSqlStatements();
@@ -76,6 +85,18 @@ test("School vs College admission academic scope (form + API)", async () => {
       [college, school]
     );
 
+    const planId = crypto.randomUUID();
+    await pg.query(
+      `INSERT INTO "SubscriptionPlan" ("id", "code", "name", "billingCycle", "price", "currency", "isActive", "updatedAt")
+       VALUES ($1::uuid, 'ADMISSION_TYPE_ENT', 'Enterprise', 'MONTHLY', 9999, 'INR', true, NOW())`,
+      [planId]
+    );
+    await pg.query(
+      `INSERT INTO "InstitutionSubscription" ("id", "institutionId", "planId", "status", "startsAt", "endsAt", "updatedAt")
+       VALUES ($1::uuid, $2::uuid, $3::uuid, 'ACTIVE', NOW() - INTERVAL '1 day', NOW() + INTERVAL '30 days', NOW())`,
+      [crypto.randomUUID(), college, planId]
+    );
+
     const ayCollege = await db.academicYear.create({
       data: { institutionId: college, name: "2026-27", startDate: new Date("2026-06-01"), endDate: new Date("2027-05-31") },
     });
@@ -83,11 +104,24 @@ test("School vs College admission academic scope (form + API)", async () => {
       data: { institutionId: school, name: "2026-27", startDate: new Date("2026-06-01"), endDate: new Date("2027-05-31") },
     });
 
-    const collegeCourse = await db.course.create({ data: { institutionId: college, name: "B.Sc CS", code: "BSC-CS" } });
+    const courseDepartment = await db.department.create({
+      data: { institutionId: college, name: "Computer Science", code: "CS" },
+    });
+    const collegeDept = await db.department.create({
+      data: { institutionId: college, name: "Physics", code: "PHY" },
+    });
+    const collegeCourse = await db.course.create({
+      data: {
+        institutionId: college,
+        name: "B.Sc CS",
+        code: "BSC-CS",
+        departmentId: courseDepartment.id,
+        department: courseDepartment.name,
+      },
+    });
     const schoolCourse = await db.course.create({ data: { institutionId: school, name: "Grade 10", code: "G10" } });
-    const collegeDept = await db.department.create({ data: { institutionId: college, name: "Science", code: "SCI" } });
 
-    // College: valid department + course accepted.
+    // College: the applicant's selected department is independent of the course's department.
     const collegeApp = await svc.createAdmissionApplication(college, {
       applicantName: "College Applicant",
       email: "college@example.com",
@@ -97,6 +131,22 @@ test("School vs College admission academic scope (form + API)", async () => {
       departmentId: collegeDept.id,
     } as any);
     assert.ok(collegeApp.id);
+    assert.equal((collegeApp as any).departmentId, collegeDept.id);
+    assert.equal((collegeApp as any).department.id, collegeDept.id);
+    assert.notEqual((collegeApp as any).department.id, collegeCourse.departmentId);
+
+    const editedDepartment = await db.department.create({
+      data: { institutionId: college, name: "Humanities", code: "HUM" },
+    });
+    const editedApplication = await svc.updateAdmissionApplication(college, collegeApp.id, {
+      departmentId: editedDepartment.id,
+    } as any);
+    assert.equal((editedApplication as any).departmentId, editedDepartment.id);
+    assert.equal((editedApplication as any).department.name, editedDepartment.name);
+    const collegeList = await svc.getAdmissions(college);
+    const listedCollegeApp = collegeList.find((application: any) => application.id === collegeApp.id) as any;
+    assert.equal(listedCollegeApp.departmentId, editedDepartment.id);
+    assert.equal(listedCollegeApp.department.name, editedDepartment.name);
 
     // School: no department reference is allowed (departments feature disabled).
     const schoolApp = await svc.createAdmissionApplication(school, {
@@ -133,6 +183,33 @@ test("School vs College admission academic scope (form + API)", async () => {
       /does not belong to this institution/
     );
 
+    await assert.rejects(
+      () => svc.createAdmissionApplication(college, {
+        applicantName: "Invalid Department",
+        email: "invalid-dept@example.com",
+        phone: "9990006666",
+        courseId: collegeCourse.id,
+        academicYearId: ayCollege.id,
+        departmentId: crypto.randomUUID(),
+      } as any),
+      /does not belong to this institution/
+    );
+
+    const inactiveDept = await db.department.create({
+      data: { institutionId: college, name: "Inactive", code: "INACT", status: "INACTIVE" },
+    });
+    await assert.rejects(
+      () => svc.createAdmissionApplication(college, {
+        applicantName: "Inactive Department",
+        email: "inactive-dept@example.com",
+        phone: "9990007777",
+        courseId: collegeCourse.id,
+        academicYearId: ayCollege.id,
+        departmentId: inactiveDept.id,
+      } as any),
+      /department is inactive/i
+    );
+
     // Cross-institution department reference is rejected for the college.
     const otherDept = await db.department.create({ data: { institutionId: school, name: "Other", code: "OTH" } });
     await assert.rejects(
@@ -153,15 +230,163 @@ test("School vs College admission academic scope (form + API)", async () => {
       /schools do not use departments/
     );
 
+    // Converting the edited college application preserves the selected independent department on the student record.
+    const converted = await svc.convertAdmissionApplicationToStudent(college, collegeApp.id);
+    assert.equal(converted.success, true);
+    const enrolledStudent = await db.student.findUnique({
+      where: { id: converted.studentId },
+      select: { currentDepartmentId: true, currentCourseId: true },
+    });
+    assert.equal(enrolledStudent?.currentDepartmentId, editedDepartment.id);
+    assert.equal(enrolledStudent?.currentCourseId, collegeCourse.id);
+
     // Existing workflow: meta + list still work for both institution types.
     const collegeMeta = await svc.getAdmissionMeta(college);
     const schoolMeta = await svc.getAdmissionMeta(school);
     assert.ok(collegeMeta.courses.length >= 1);
     assert.ok(schoolMeta.courses.length >= 1);
+    assert.ok(collegeMeta.assignableDepartments.some((department: any) => department.id === editedDepartment.id));
+    assert.ok(!collegeMeta.assignableDepartments.some((department: any) => department.id === inactiveDept.id));
+    assert.deepEqual(schoolMeta.assignableDepartments, []);
     const schoolList = await svc.getAdmissions(school);
     assert.equal(schoolList.length, 1);
+
+    // Pre-migration compatibility: when admission_applications.departmentId does not exist yet on live DB,
+    // getAdmissions omits departmentId/department and explicit department writes return 503 SCHEMA_MIGRATION_PENDING.
+    const {
+      resetAdmissionDepartmentCapabilityForTests,
+      AdmissionDepartmentMigrationPendingError,
+    } = await import("../lib/services/department-compat");
+    const migSql = fs.readFileSync(
+      path.join(REPO_ROOT, "prisma/migrations/20261217_admission_application_department/migration.sql"),
+      "utf8"
+    );
+    assert.ok(migSql.includes("admission_applications_departmentId_fkey"), "migration handles legacy TEXT institutionId safely");
+    assert.doesNotMatch(pageSrc, /editingApp\?\.departmentId === selectedDeptId && !selectedDepartmentIsAssignable/, "unassigned empty selection should not render a disabled option");
+
+    try {
+      resetAdmissionDepartmentCapabilityForTests(false);
+      const legacyList = await svc.getAdmissions(school);
+      assert.equal(legacyList.length, 1);
+      await assert.rejects(
+        () =>
+          svc.createAdmissionApplication(college, {
+            applicantName: "Pending Mig Applicant",
+            email: "pending-mig@example.com",
+            phone: "9990008888",
+            courseId: collegeCourse.id,
+            academicYearId: ayCollege.id,
+            departmentId: editedDepartment.id,
+          } as any),
+        (err: any) =>
+          err instanceof AdmissionDepartmentMigrationPendingError &&
+          err.statusCode === 503 &&
+          err.code === "SCHEMA_MIGRATION_PENDING"
+      );
+    } finally {
+      resetAdmissionDepartmentCapabilityForTests(null);
+    }
   } finally {
     await pgServer.stop().catch(() => {});
+    await pg.close().catch(() => {});
+  }
+});
+
+test("admission_applications department migration enforces DB-level tenant ownership across legacy TEXT vs UUID institutionId", async () => {
+  const migrationSql = fs.readFileSync(
+    path.join(REPO_ROOT, "prisma/migrations/20261217_admission_application_department/migration.sql"),
+    "utf8"
+  );
+  const pg = new PGlite();
+
+  try {
+    const instA = crypto.randomUUID();
+    const instB = crypto.randomUUID();
+    const deptA = crypto.randomUUID();
+    const deptB = crypto.randomUUID();
+
+    await pg.exec(`
+      CREATE TABLE public."Department" (
+        id UUID PRIMARY KEY,
+        "institutionId" UUID NOT NULL,
+        CONSTRAINT "Department_id_institutionId_key" UNIQUE (id, "institutionId")
+      );
+      CREATE TABLE public.admission_applications (
+        id TEXT PRIMARY KEY,
+        "institutionId" TEXT NOT NULL
+      );
+    `);
+
+    await pg.query(
+      `INSERT INTO public."Department" (id, "institutionId") VALUES ($1, $2), ($3, $4)`,
+      [deptA, instA, deptB, instB]
+    );
+    await pg.query(
+      `INSERT INTO public.admission_applications (id, "institutionId") VALUES ($1, $2)`,
+      ["app_legacy_existing", instA]
+    );
+
+    // Run migration twice to prove idempotency on legacy TEXT vs UUID institutionId schema.
+    await pg.exec(migrationSql);
+    await pg.exec(migrationSql);
+
+    const existingRow = await pg.query<{ departmentId: string | null }>(
+      `SELECT "departmentId" FROM public.admission_applications WHERE id = 'app_legacy_existing'`
+    );
+    assert.equal(existingRow.rows[0]?.departmentId, null);
+
+    // Same-institution department assignment succeeds.
+    await pg.query(
+      `INSERT INTO public.admission_applications (id, "institutionId", "departmentId") VALUES ($1, $2, $3)`,
+      ["app_same_tenant", instA, deptA]
+    );
+
+    // Cross-institution insert must be rejected by DB trigger.
+    await assert.rejects(
+      () =>
+        pg.query(
+          `INSERT INTO public.admission_applications (id, "institutionId", "departmentId") VALUES ($1, $2, $3)`,
+          ["app_cross_tenant_insert", instA, deptB]
+        ),
+      (err: any) => err?.code === "23503"
+    );
+
+    // Cross-institution update of departmentId must be rejected by DB trigger.
+    await assert.rejects(
+      () =>
+        pg.query(
+          `UPDATE public.admission_applications SET "departmentId" = $1 WHERE id = $2`,
+          [deptB, "app_same_tenant"]
+        ),
+      (err: any) => err?.code === "23503"
+    );
+
+    // Changing admission application's institutionId away from department's institution must be rejected.
+    await assert.rejects(
+      () =>
+        pg.query(
+          `UPDATE public.admission_applications SET "institutionId" = $1 WHERE id = $2`,
+          [instB, "app_same_tenant"]
+        ),
+      (err: any) => err?.code === "23503"
+    );
+
+    // Reassigning a referenced Department to another institution must be rejected.
+    await assert.rejects(
+      () =>
+        pg.query(
+          `UPDATE public."Department" SET "institutionId" = $1 WHERE id = $2`,
+          [instB, deptA]
+        ),
+      (err: any) => err?.code === "23503"
+    );
+
+    // Deleting a referenced Department respects ON DELETE RESTRICT.
+    await assert.rejects(
+      () => pg.query(`DELETE FROM public."Department" WHERE id = $1`, [deptA]),
+      (err: any) => err?.code === "23503"
+    );
+  } finally {
     await pg.close().catch(() => {});
   }
 });

@@ -52,7 +52,7 @@ export async function verifyAndProcessPayment(input: VerifyPaymentInput) {
 
   // In production, mock signatures are unconditionally rejected before database lookups
   if (isProduction && isMockSignature) {
-    throw new Error("Mock payment signatures are strictly forbidden in production environments.");
+    throw new Error("Payment signature verification failed. Mock payment signatures are strictly forbidden in production environments.");
   }
 
   // 1. Fetch invoice and verify tenant & ownership

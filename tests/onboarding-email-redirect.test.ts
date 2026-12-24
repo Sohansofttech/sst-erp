@@ -47,6 +47,9 @@ test("canonical domain resolver rejects legacy/incorrect host in production", ()
   withEnv({ NODE_ENV: "production", NEXT_PUBLIC_APP_URL: "https://ssterp.in" }, () => {
     assert.equal(resolveAppBaseUrl(), "https://ssterp.in");
   });
+  withEnv({ NODE_ENV: "production", NEXT_PUBLIC_APP_URL: "http://www.ssterp.in/custom-path" }, () => {
+    assert.equal(resolveAppBaseUrl(), CANONICAL_APP_BASE_URL, "production links always use the canonical HTTPS origin");
+  });
   withEnv({ NODE_ENV: "production" }, () => {
     assert.equal(resolveAppBaseUrl(), "");
   });

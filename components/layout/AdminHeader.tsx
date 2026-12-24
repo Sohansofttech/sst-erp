@@ -13,14 +13,14 @@ import {
   ShieldCheck,
   LogOut,
   Sparkles,
-  ExternalLink,
+  LayoutDashboard,
   KeyRound,
   Settings,
 } from "lucide-react";
 import { NotificationDropdown } from "@/components/shared/NotificationDropdown";
 import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
 import { ChangePasswordModal } from "../shared/ChangePasswordModal";
-import { isFullAdminRole, ROLE_LABELS } from "@/lib/security/rbac";
+import { getRoleLandingRoute, isFullAdminRole, ROLE_LABELS } from "@/lib/security/rbac";
 import { DivisionSwitcher } from "@/components/layout/DivisionSwitcher";
 
 interface AdminHeaderProps {
@@ -102,6 +102,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
   }, []);
 
   const resolvedRole = (currentUser?.role || userRole || "").toUpperCase();
+  const portalHomeHref = resolvedRole ? getRoleLandingRoute(resolvedRole) : "/admin";
   const isInstitutionAdminRole =
     resolvedRole === "ADMIN" || resolvedRole === "INSTITUTION_ADMIN";
   const isAccountantRole = resolvedRole === "ACCOUNTANT";
@@ -162,40 +163,35 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
           <Menu className="w-5 h-5" />
         </button>
 
-        <div className="flex items-center gap-2.5">
-          <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-[var(--admin-sidebar-bg,#123B5A)] text-[var(--admin-sidebar-text,#FFFFFF)] font-bold shadow-xs overflow-hidden">
-            <InstitutionLogo
-              logoUrl={profile.logoUrl}
-              institutionName={profile.name || "Institution"}
-              className="w-full h-full rounded-lg object-contain p-1"
-              fallback={<Building2 className="w-5 h-5" />}
-            />
+        <Link href={portalHomeHref}>
+          <div className="flex items-center gap-2.5">
+            <div className="flex items-center justify-center w-9 h-9 rounded-lg bg-[var(--admin-sidebar-bg,#123B5A)] text-[var(--admin-sidebar-text,#FFFFFF)] font-bold shadow-xs overflow-hidden">
+              <InstitutionLogo
+                logoUrl={profile.logoUrl}
+                institutionName={profile.name || "Institution"}
+                className="w-full h-full rounded-lg object-contain p-1"
+                fallback={<Building2 className="w-5 h-5" />}
+              />
+            </div>
+            <div>
+              <div className="flex items-center gap-1">
+                <h1 className="text-sm md:text-base font-bold text-[#1E293B] leading-tight truncate max-w-[200px] sm:max-w-xs md:max-w-md">
+                  {profile.name}
+                </h1>
+                <LayoutDashboard className="w-3 h-3 text-[#1E293B]" />
+              </div>
+              <p className="text-[11px] text-[#64748B] font-medium hidden sm:block">
+                {isAccountantRole
+                  ? `${profile.code ? `${profile.code} • ` : ""}${erpSubtitle}`
+                  : `${profile.code} • ${profile.type}`}
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-sm md:text-base font-bold text-[#1E293B] leading-tight truncate max-w-[200px] sm:max-w-xs md:max-w-md">
-              {profile.name}
-            </h1>
-            <p className="text-[11px] text-[#64748B] font-medium hidden sm:block">
-              {isAccountantRole
-                ? `${profile.code ? `${profile.code} • ` : ""}${erpSubtitle}`
-                : `${profile.code} • ${profile.type}`}
-            </p>
-          </div>
-        </div>
+        </Link>
       </div>
 
       {/* Right Controls */}
       <div className="flex items-center gap-2 sm:gap-3">
-        {/* Portal Portal Home Switcher Link */}
-        <Link
-          href="/"
-          className="hidden sm:flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] text-xs font-medium text-[#64748B] hover:text-[#1E293B] hover:bg-[#F8FAFC] transition-colors"
-          title="Return to Shared ERP Portal Selector"
-        >
-          <span>Main Portal</span>
-          <ExternalLink className="w-3 h-3 text-[#64748B]" />
-        </Link>
-
         {/* Active Academic Year Switcher */}
         <div className="relative" ref={yearMenuRef}>
           <button
@@ -321,7 +317,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                   <>
                     <Link
                       role="menuitem"
-                      href="/admin/settings"
+                      href="/admin/settings?tab=profile"
                       onClick={() => setShowProfileMenu(false)}
                       className="sst-btn-glass flex w-full items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium text-[#1E293B] transition-all"
                     >
@@ -353,7 +349,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                 {isInstitutionAdminRole && (
                   <Link
                     role="menuitem"
-                    href="/admin/settings"
+                    href="/admin/settings?tab=appearance"
                     onClick={() => setShowProfileMenu(false)}
                     className="sst-btn-glass flex w-full items-center gap-2 rounded-full px-3.5 py-2 text-xs font-medium text-[#1E293B] transition-all"
                   >

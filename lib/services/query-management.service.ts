@@ -83,6 +83,7 @@ export async function submitQuery(params: SubmitQueryParams): Promise<QueryItem>
         studentId,
         guardianAccount: { userId },
         isVerified: true,
+        canAccessPortal: true,
       },
       include: {
         guardianAccount: true,
@@ -91,20 +92,16 @@ export async function submitQuery(params: SubmitQueryParams): Promise<QueryItem>
 
     if (!link) {
       // Also check fallback authorizeStudentOrParentAccess if guardianLink is mocked
-      try {
-        await authorizeStudentOrParentAccess(
-          {
-            userId,
-            institutionId,
-            role: "PARENT",
-            guardianId: "test_guardian",
-            activeChildId: studentId,
-          } as any,
-          studentId
-        );
-      } catch {
-        throw new Error("Unauthorized: Parent is not linked or verified for this student.");
-      }
+      await authorizeStudentOrParentAccess(
+        {
+          userId,
+          institutionId,
+          role: "PARENT",
+          guardianId: "test_guardian",
+          activeChildId: studentId,
+        } as any,
+        studentId
+      );
     }
 
     const studentRecord = await db.student.findFirst({

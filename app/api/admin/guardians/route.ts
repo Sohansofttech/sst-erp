@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
 import { isValidUuid } from "@/lib/utils/credential-helpers";
+import { isValidEmail } from "@/lib/student/profile-correction";
 import {
   getGuardians,
   createGuardian,
@@ -64,14 +65,28 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, message: "Guardian linked to student.", data });
     }
 
-    if (!body.fullName || !body.relationship || !body.phone || !body.email) {
+    if (!body.fullName?.trim() || !body.relationship?.trim() || !body.phone?.trim() || !body.email?.trim()) {
       return NextResponse.json(
         { success: false, error: "Guardian full name, relationship, phone, and email are required." },
         { status: 400 }
       );
     }
 
-    const guardian = await createGuardian(institutionId, body);
+    const cleanGuardianEmail = String(body.email).trim().toLowerCase();
+    if (!isValidEmail(cleanGuardianEmail)) {
+      return NextResponse.json(
+        { success: false, error: "Please enter a valid guardian email address." },
+        { status: 400 }
+      );
+    }
+
+    const guardian = await createGuardian(institutionId, {
+      ...body,
+      fullName: String(body.fullName).trim(),
+      relationship: String(body.relationship).trim(),
+      phone: String(body.phone).trim(),
+      email: cleanGuardianEmail,
+    });
     return NextResponse.json({
       success: true,
       message: "Guardian registered successfully.",
@@ -164,6 +179,17 @@ export async function PUT(req: NextRequest) {
         { success: false, error: "Invalid Guardian ID format. Must be a valid UUID or GRD-xxxx identifier." },
         { status: 400 }
       );
+    }
+
+    if (data.email !== undefined) {
+      const cleanGuardianEmail = typeof data.email === "string" ? data.email.trim().toLowerCase() : "";
+      if (!cleanGuardianEmail || !isValidEmail(cleanGuardianEmail)) {
+        return NextResponse.json(
+          { success: false, error: "Please enter a valid guardian email address." },
+          { status: 400 }
+        );
+      }
+      data.email = cleanGuardianEmail;
     }
 
     const updated = await updateGuardian(institutionId, cleanId, data, actorUserId);

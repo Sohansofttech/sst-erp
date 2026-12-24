@@ -28,13 +28,14 @@ export function ActivateInstitutionAdminForm() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token, password, confirmPassword }),
       });
-      const data = await response.json();
+      const data: { success?: boolean; error?: string; message?: string; redirectUrl?: string } = await response.json();
       if (!response.ok || !data.success) {
         setError(data.error || "Activation failed.");
         return;
       }
-      setSuccess(data.message);
-      window.setTimeout(() => router.replace("/admin/login"), 1200);
+      setSuccess(data.message || "Account activated successfully.");
+      const redirectUrl = data.redirectUrl && data.redirectUrl.startsWith("/login?") ? data.redirectUrl : "/login?role=admin";
+      window.setTimeout(() => router.replace(redirectUrl), 1200);
     } catch {
       setError("Activation failed due to a network error.");
     } finally {

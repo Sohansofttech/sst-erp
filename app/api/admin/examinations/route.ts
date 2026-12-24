@@ -4,7 +4,7 @@ import {
   getExaminations,
   createExamination,
   createExamSlot,
-  updateExaminationStatus,
+  updateExamination,
   getExamHalls,
   createExamHall,
 } from "@/lib/services/institution-admin.service";
@@ -122,17 +122,25 @@ export async function PUT(req: NextRequest) {
   try {
     const { institutionId } = await resolveAdminContext(req);
     await requireWriteReq(req, institutionId);
-    const { id, status } = await req.json();
+    const body = await req.json();
+    const { id } = body;
 
-    if (!id || !status) {
-      return NextResponse.json({ success: false, error: "Exam ID and status are required." }, { status: 400 });
+    if (!id) {
+      return NextResponse.json({ success: false, error: "Examination ID required." }, { status: 400 });
     }
 
-    const updated = await updateExaminationStatus(institutionId, id, status);
+    const updated = await updateExamination(institutionId, id, {
+      name: body.name,
+      type: body.type,
+      academicYearId: body.academicYearId,
+      startDate: body.startDate,
+      endDate: body.endDate,
+      status: body.status,
+    });
 
     return NextResponse.json({
       success: true,
-      message: `Examination status updated to ${status}.`,
+      message: "Examination updated successfully.",
       data: updated,
     });
   } catch (error) {

@@ -8,6 +8,7 @@ import {
 } from "@/lib/security/admin-auth";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import { requireSchoolInstitution } from "@/lib/security/school-gate";
+import { resolveDivisionContext } from "@/lib/security/division-context";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { acquireInstitutionAdvisoryLock } from "@/lib/db/concurrency";
 import {
@@ -30,13 +31,22 @@ export async function GET(req: NextRequest) {
     const { institutionId } = await resolveAdminContext(req, {
       requiredPermission: PERMISSIONS.ADMISSIONS_READ,
     });
-    await requireSchoolInstitution(institutionId, "Admission Enquiries");
+    const divCtx = await resolveDivisionContext(req, undefined, {
+      allowUnscoped: true,
+      allowInstitutionWideDepartmental: true,
+    }).catch(() => ({ activeDivisionId: undefined, activeDivisionType: undefined } as any));
+    if (!divCtx?.activeDivisionId) {
+      await requireSchoolInstitution(institutionId, "Admission Enquiries");
+    }
     await requireReadReq(req, institutionId);
 
     const status = req.nextUrl.searchParams.get("status") || undefined;
     const search = req.nextUrl.searchParams.get("search")?.trim() || "";
 
     const where: any = { institutionId };
+    if (divCtx?.activeDivisionId) {
+      where.divisionId = divCtx.activeDivisionId;
+    }
     if (status && status !== "ALL") {
       where.status = status.toUpperCase();
     }
@@ -70,9 +80,17 @@ export async function POST(req: NextRequest) {
     const { institutionId, userId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.ADMISSIONS_WRITE,
     });
-    await requireSchoolInstitution(institutionId, "Admission Enquiries");
-    await requireWriteReq(req, institutionId);
+    const divCtx = await resolveDivisionContext(req, undefined, {
+      allowUnscoped: true,
+      allowInstitutionWideDepartmental: true,
+    }).catch(() => ({ activeDivisionId: undefined, activeDivisionType: undefined } as any));
     const body = await req.json();
+    const requestedBodyDivisionId =
+      typeof body?.divisionId === "string" && body.divisionId.trim() ? body.divisionId.trim() : null;
+    if (!divCtx?.activeDivisionId && !requestedBodyDivisionId) {
+      await requireSchoolInstitution(institutionId, "Admission Enquiries");
+    }
+    await requireWriteReq(req, institutionId);
 
     if (body.action === "CONVERT_TO_APPLICATION") {
       const enquiryId = String(body.enquiryId || "").trim();
@@ -137,7 +155,10 @@ export async function POST(req: NextRequest) {
         }
       } else {
         let firstCourse = await db.course.findFirst({
-          where: { institutionId },
+          where: {
+            institutionId,
+            ...(enquiry.divisionId ? { divisionId: enquiry.divisionId } : {}),
+          },
           orderBy: { name: "asc" },
           select: { id: true },
         });
@@ -145,6 +166,7 @@ export async function POST(req: NextRequest) {
           firstCourse = await db.course.create({
             data: {
               institutionId,
+              ...(enquiry.divisionId ? { divisionId: enquiry.divisionId } : {}),
               name: "General School Program",
               code: `SCH-${institutionId.slice(0, 6).toUpperCase()}`,
               durationYears: 12,
@@ -243,28 +265,41 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Invalid enquiry source." }, { status: 400 });
     }
 
+    if (divCtx?.activeDivisionId && requestedBodyDivisionId && requestedBodyDivisionId !== divCtx.activeDivisionId) {
+      return NextResponse.json(
+        { success: false, error: "Selected division does not match the active division context." },
+        { status: 400 }
+      );
+    }
     const academicYearId =
       typeof body.academicYearId === "string" && body.academicYearId.trim()
         ? body.academicYearId.trim()
         : null;
-    const divisionId =
-      typeof body.divisionId === "string" && body.divisionId.trim() ? body.divisionId.trim() : null;
-    const courseId =
+    const divisionId = requestedBodyDivisionId || divCtx?.activeDivisionId || null;
+    const classId =
+      typeof body.classId === "string" && body.classId.trim() ? body.classId.trim() : null;
+    let courseId =
       typeof body.courseId === "string" && body.courseId.trim() ? body.courseId.trim() : null;
     const assignedStaffUserId =
       typeof body.assignedStaffUserId === "string" && body.assignedStaffUserId.trim()
         ? body.assignedStaffUserId.trim()
         : userId || null;
 
-    const [ownedAy, ownedDiv, ownedCourse, ownedStaff] = await Promise.all([
+    const [ownedAy, ownedDiv, ownedClass, ownedCourse, ownedStaff] = await Promise.all([
       academicYearId
         ? db.academicYear.findFirst({ where: { id: academicYearId, institutionId }, select: { id: true } })
         : Promise.resolve(null),
       divisionId
-        ? db.institutionDivision.findFirst({ where: { id: divisionId, institutionId }, select: { id: true } })
+        ? db.institutionDivision.findFirst({ where: { id: divisionId, institutionId }, select: { id: true, type: true } })
+        : Promise.resolve(null),
+      classId
+        ? db.class.findFirst({
+            where: { id: classId, institutionId },
+            select: { id: true, name: true, divisionId: true, courseId: true },
+          })
         : Promise.resolve(null),
       courseId
-        ? db.course.findFirst({ where: { id: courseId, institutionId }, select: { id: true } })
+        ? db.course.findFirst({ where: { id: courseId, institutionId }, select: { id: true, divisionId: true } })
         : Promise.resolve(null),
       assignedStaffUserId
         ? db.user.findFirst({ where: { id: assignedStaffUserId, institutionId }, select: { id: true } })
@@ -276,8 +311,32 @@ export async function POST(req: NextRequest) {
     if (divisionId && !ownedDiv) {
       return NextResponse.json({ success: false, error: "Division not found in this institution." }, { status: 404 });
     }
+    if (classId && !ownedClass) {
+      return NextResponse.json({ success: false, error: "Selected class/grade not found in this institution." }, { status: 404 });
+    }
+    if (classId && ownedClass && divisionId && ownedClass.divisionId !== divisionId) {
+      return NextResponse.json(
+        { success: false, error: "Selected class/grade does not belong to the active division." },
+        { status: 400 }
+      );
+    }
     if (courseId && !ownedCourse) {
       return NextResponse.json({ success: false, error: "Course/program not found in this institution." }, { status: 404 });
+    }
+    if (courseId && ownedCourse && divisionId && ownedCourse.divisionId && ownedCourse.divisionId !== divisionId) {
+      return NextResponse.json(
+        { success: false, error: "Selected program/track does not belong to the active division." },
+        { status: 400 }
+      );
+    }
+    if (!courseId && ownedClass?.courseId && (!divisionId || ownedClass.divisionId === divisionId)) {
+      const inferredCourse = await db.course.findFirst({
+        where: { id: ownedClass.courseId, institutionId },
+        select: { id: true, divisionId: true },
+      });
+      if (inferredCourse && (!divisionId || !inferredCourse.divisionId || inferredCourse.divisionId === divisionId)) {
+        courseId = inferredCourse.id;
+      }
     }
     if (body.assignedStaffUserId && !ownedStaff) {
       return NextResponse.json({ success: false, error: "Assigned staff user not found in this institution." }, { status: 404 });
@@ -336,7 +395,13 @@ export async function PUT(req: NextRequest) {
     const { institutionId, userId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.ADMISSIONS_WRITE,
     });
-    await requireSchoolInstitution(institutionId, "Admission Enquiries");
+    const divCtx = await resolveDivisionContext(req, undefined, {
+      allowUnscoped: true,
+      allowInstitutionWideDepartmental: true,
+    }).catch(() => ({ activeDivisionId: undefined } as any));
+    if (!divCtx?.activeDivisionId) {
+      await requireSchoolInstitution(institutionId, "Admission Enquiries");
+    }
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
@@ -398,7 +463,13 @@ export async function DELETE(req: NextRequest) {
     const { institutionId } = await requireActiveSubscription(req, {
       requiredPermission: PERMISSIONS.ADMISSIONS_WRITE,
     });
-    await requireSchoolInstitution(institutionId, "Admission Enquiries");
+    const divCtx = await resolveDivisionContext(req, undefined, {
+      allowUnscoped: true,
+      allowInstitutionWideDepartmental: true,
+    }).catch(() => ({ activeDivisionId: undefined } as any));
+    if (!divCtx?.activeDivisionId) {
+      await requireSchoolInstitution(institutionId, "Admission Enquiries");
+    }
     await requireWriteReq(req, institutionId);
     const id = req.nextUrl.searchParams.get("id");
     if (!id) {

@@ -7,6 +7,8 @@ import {
   getHistoricalInstitutionName,
   hasInvoiceSnapshotColumn,
 } from "@/lib/billing/institution-snapshot";
+import { formatBillingAmount, formatBillingPeriod } from "@/lib/billing/formatting";
+import { isSuccessfulPayment } from "@/lib/subscriptions/billing-documents";
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -43,7 +45,13 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       institution: {
         select: { name: true, email: true, address: true, city: true, state: true, postalCode: true, country: true },
       },
-      subscription: { select: { plan: { select: { name: true } } } },
+      subscription: { select: { startsAt: true, endsAt: true, plan: { select: { name: true } } } },
+      payments: {
+        where: { status: "SUCCEEDED" },
+        orderBy: [{ paidAt: "desc" }, { createdAt: "desc" }],
+        take: 1,
+        select: { status: true, paidAt: true, provider: true, providerReference: true },
+      },
     },
   });
   if (!invoice) return NextResponse.json({ error: "Invoice not found." }, { status: 404 });
@@ -52,9 +60,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     "institutionSnapshot" in invoice ? invoice.institutionSnapshot : null,
   );
 
-  const money = (amount: unknown) => new Intl.NumberFormat("en-IN", {
-    style: "currency", currency: invoice.currency, maximumFractionDigits: 2,
-  }).format(Number(amount));
+  const successfulPayment = invoice.payments.find((payment) => isSuccessfulPayment(payment.status));
   const bytes = await buildBillingPdf("Invoice", invoice.invoiceNumber, [
     { label: "Invoice number", value: invoice.invoiceNumber },
     { label: "Institution", value: institutionName },
@@ -63,11 +69,18 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     { label: "Issue date", value: invoice.issuedAt?.toLocaleDateString("en-IN") ?? "Not issued" },
     { label: "Due date", value: invoice.dueAt?.toLocaleDateString("en-IN") ?? "Not specified" },
     { label: "Plan", value: invoice.subscription?.plan.name ?? "Not linked" },
+    { label: "Billing period", value: formatBillingPeriod(invoice.subscription?.startsAt, invoice.subscription?.endsAt) },
     { label: "Description", value: invoice.description ?? "Platform subscription charges" },
-    { label: "Subtotal", value: money(invoice.subtotal) },
-    { label: "Tax", value: money(invoice.tax) },
-    { label: "Total", value: money(invoice.total) },
-    { label: "Status", value: invoice.status },
+    { label: "Invoice status", value: invoice.status },
+    ...(successfulPayment ? [
+      { label: "Payment status", value: successfulPayment.status },
+      { label: "Payment date", value: successfulPayment.paidAt?.toLocaleString("en-IN") ?? "Not recorded" },
+      { label: "Payment method", value: successfulPayment.provider ?? "Not recorded" },
+      { label: "Payment reference", value: successfulPayment.providerReference ?? "Not recorded" },
+    ] : []),
+    { label: "Subtotal", value: formatBillingAmount(invoice.subtotal, invoice.currency) },
+    { label: "Tax", value: formatBillingAmount(invoice.tax, invoice.currency) },
+    { label: "Total", value: formatBillingAmount(invoice.total, invoice.currency) },
   ]);
   return new Response(new Uint8Array(bytes), {
     headers: {

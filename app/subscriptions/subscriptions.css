@@ -1830,7 +1830,14 @@
 .sc-row-actions-menu button.is-danger { color:#b91c1c; }
 .sc-invoice-payment { display:grid; gap:4px; margin-bottom:8px; }
 .sc-document-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:12px; }
-.sc-document-actions a { color:#135b91; font-weight:600; text-decoration:underline; text-underline-offset:2px; }
+.sc-document-actions a { color:#135b91; font-weight:600; text-decoration:none; }
+.sc-document-controls .sc-document-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px; }
+.sc-document-controls .sc-document-actions > .sc-button { box-sizing:border-box; display:inline-flex; min-height:38px; align-items:center; justify-content:center; gap:7px; border-radius:7px; padding:0 13px; font-size:12px; font-weight:650; line-height:1.2; text-decoration:none; white-space:nowrap; }
+.sc-document-controls .sc-document-actions > .sc-document-action-link { border:1px solid #d2dce7; color:#123b5a; background:#fff; }
+.sc-document-controls .sc-document-actions > .sc-document-action-link:hover { border-color:#f5a000; background:#fff8ed; }
+.sc-document-controls .sc-document-actions > .sc-print-document { border-color:#f5a000; color:#172b46; background:#f5a000; }
+.sc-document-controls .sc-document-actions > .sc-print-document:hover { border-color:#df9000; background:#df9000; }
+.sc-document-controls .sc-document-actions > .sc-button:focus-visible { outline:3px solid #f5a00070; outline-offset:2px; }
 .sc-invoice-register th:last-child { min-width: 238px; }
 .sc-invoice-register td:last-child { min-width: 238px; vertical-align: middle; }
 .sc-invoice-actions-wrap { display: grid; justify-items: start; gap: 5px; }
@@ -1908,6 +1915,8 @@
   .sc-document-grid { grid-template-columns:1fr; }
   .sc-document-address { grid-column:auto; }
   .sc-document-controls { align-items:flex-start; }
+  .sc-document-controls .sc-document-actions { width:100%; justify-content:flex-start; }
+  .sc-document-controls .sc-document-actions > .sc-button { min-height:36px; }
   .sc-document-pagination { flex-wrap:wrap; }
   .sc-invoice-actions { align-items: stretch; }
   .sc-invoice-action { white-space: normal; text-align: center; }

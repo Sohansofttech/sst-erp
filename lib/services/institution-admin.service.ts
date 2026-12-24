@@ -27,9 +27,26 @@ import {
 import { issueReceiptForPayment } from "./fee-receipt.service";
 import { assertUserRegistrationCapacity } from "@/lib/billing/user-capacity";
 import { buildFeeInvoiceScopeWhere } from "@/lib/services/fee-collection.service";
+import {
+  excludeArchivedAdmissionDepartments,
+  AdmissionDepartmentMigrationPendingError,
+  LEGACY_ADMISSION_APPLICATION_SCALAR_SELECT,
+  LEGACY_ADMISSION_APPLICATION_SELECT,
+  hasAdmissionApplicationDepartmentColumn,
+} from "@/lib/services/department-compat";
+import { isFeatureEnabled, normalizeInstitutionType } from "../institution-type-config";
 import { createWardenScopeForbiddenError } from "@/lib/hostel/warden-scope";
 import {
+  getStoredTeacherDivisionProfilesMap,
+  resolveAndValidateTeacherDivisionProfile,
+  saveTeacherDivisionProfile,
+  syncTeacherRelationalProfile,
+} from "./teacher-division-profile.service";
+import { getDivisionTeacherFormConfig } from "@/lib/staff/division-teacher-config";
+import {
   applyProfileCorrectionInTransaction,
+  isValidEmail,
+  isValidPhone,
   parseProfileCorrectionSummary,
 } from "@/lib/student/profile-correction";
 import {
@@ -39,7 +56,10 @@ import {
 } from "./feedback-storage";
 import {
   detectTransportSchemaCapabilities,
+  TransportMigrationPendingError,
+  assertTransportStudentBelongsToInstitution,
   LEGACY_TRANSPORT_ALLOCATION_SELECT,
+  buildTransportAllocationSelect,
 } from "@/lib/services/transport.service";
 import {
   StudentProfileUpdateError,
@@ -47,6 +67,25 @@ import {
   normalizeStudentGender,
   normalizeStudentStatus,
 } from "./student-profile-update";
+import {
+  computeApplicationDocumentStatus,
+  getStoredAdmissionDocumentsMap,
+  normalizeStoredDocumentList,
+  syncApplicationChecklistFromSubmission,
+  toClientAdmissionDocumentList,
+  verifyAdmissionDocumentsBatch,
+} from "./admission-documents.service";
+import {
+  getStoredAdmissionProfile,
+  getStoredAdmissionProfilesMap,
+  resolveAndValidateApplicationDivisionScope,
+  saveAdmissionApplicationProfile,
+} from "./admission-profile.service";
+import {
+  createAdmissionFollowUpWithNotification,
+  listAdmissionFollowUps,
+  updateAdmissionFollowUpWithNotification,
+} from "./admission-followups.service";
 
 // ============================================================================
 // HOSTEL SCHEMA CAPABILITIES
@@ -259,6 +298,7 @@ export async function getDashboardMetrics(
       ayRes,
       hostelRes,
       transportRes,
+      deptEnrollmentRes,
       admBreakdownRes,
       auditRes,
       subRes,
@@ -287,13 +327,16 @@ export async function getDashboardMetrics(
         FROM courses
         WHERE "institutionId" = ${institutionId}
       `),
-      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.departments", "database_client_call", () => db.$queryRaw`
-        SELECT COUNT(DISTINCT d)::int as count
-        FROM (
-          SELECT department as d FROM courses WHERE "institutionId" = ${institutionId} AND department IS NOT NULL AND department != ''
-          UNION
-          SELECT department as d FROM teachers WHERE "institutionId" = ${institutionId} AND department IS NOT NULL AND department != ''
-        ) depts
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.departments", "database_client_call", () => scopedDivisionId ? db.$queryRaw`
+        SELECT COUNT(*)::int as count
+        FROM "Department"
+        WHERE "institutionId"::text = ${institutionId}
+          AND ("divisionId" IS NULL OR "divisionId"::text = ${scopedDivisionId})
+          AND status::text = 'ACTIVE'
+      ` : db.$queryRaw`
+        SELECT COUNT(*)::int as count
+        FROM "Department"
+        WHERE "institutionId"::text = ${institutionId} AND status::text = 'ACTIVE'
       `),
       measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.pending_admissions", "database_client_call", () => db.$queryRaw`
         SELECT COUNT(*)::int as count
@@ -389,6 +432,23 @@ export async function getDashboardMetrics(
         FROM transport_allocations
         WHERE "institutionId" = ${institutionId}
       `),
+      measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.department_enrollment", "database_client_call", () => scopedDivisionId ? db.$queryRaw`
+        SELECT d.id, d.name, d.code, COUNT(s.id)::int as count
+        FROM "Department" d
+        LEFT JOIN students s ON s."currentDepartmentId" = d.id AND s."institutionId" = ${institutionId}
+        WHERE d."institutionId"::text = ${institutionId}
+          AND (d."divisionId" IS NULL OR d."divisionId"::text = ${scopedDivisionId})
+          AND d.status::text = 'ACTIVE'
+        GROUP BY d.id, d.name, d.code
+        ORDER BY d.name
+      ` : db.$queryRaw`
+        SELECT d.id, d.name, d.code, COUNT(s.id)::int as count
+        FROM "Department" d
+        LEFT JOIN students s ON s."currentDepartmentId" = d.id AND s."institutionId" = ${institutionId}
+        WHERE d."institutionId"::text = ${institutionId} AND d.status::text = 'ACTIVE'
+        GROUP BY d.id, d.name, d.code
+        ORDER BY d.name
+      `),
       measureInstitutionAdminDashboardOperation(correlationId, "dashboard.metrics.admission_breakdown", "database_client_call", () => db.$queryRaw`
         SELECT
           COUNT(*)::int as total,
@@ -402,7 +462,7 @@ export async function getDashboardMetrics(
         correlationId,
         "dashboard.metrics.audit_logs",
         "dashboard_task",
-        () => getAuditLogs(institutionId, 8),
+        () => getAuditLogs(institutionId, 5),
       ).catch((err) => {
         console.warn("Recent activities fallback:", err?.message);
         return [] as any[];
@@ -554,6 +614,17 @@ export async function getDashboardMetrics(
       transportAllocatedStudents = (transportRes.value as any[])[0]?.count ?? 0;
     }
 
+    let departmentEnrollment: Array<{ name: string; code: string | null; count: number; capacity: number; percentage: number }> = [];
+    if (deptEnrollmentRes.status === "fulfilled") {
+      departmentEnrollment = (deptEnrollmentRes.value as any[]).map((d: any) => ({
+        name: d.name,
+        code: d.code,
+        count: d.count || 0,
+        capacity: 0,
+        percentage: 0,
+      }));
+    }
+
     let admBreakdown = { total: 0, submitted: 0, approved: 0, enrolled: 0 };
     if (admBreakdownRes.status === "fulfilled") {
       const r = (admBreakdownRes.value as any[])[0];
@@ -588,7 +659,7 @@ export async function getDashboardMetrics(
         hostel: { occupiedBeds: hostelOccupiedBeds },
         transport: { allocatedStudents: transportAllocatedStudents },
       },
-      departmentEnrollment: [],
+      departmentEnrollment,
       schemaStatus: {
         students: studentsStatus,
         departments: departmentsAvailable ? "OK" : "PENDING_MIGRATION",
@@ -614,25 +685,46 @@ export async function getDashboardMetrics(
 // ----------------------------------------------------------------------------
 export async function getAdmissions(institutionId: string, status?: string) {
   try {
-    const apps = await db.admissionApplication.findMany({
-      where: {
-        institutionId,
-        ...(status ? { status: status as any } : {}),
-      },
-      include: {
-        course: true,
-        academicYear: true,
-      },
-      orderBy: { createdAt: "desc" },
-    });
+    const hasDepartmentColumn = await hasAdmissionApplicationDepartmentColumn();
+    const apps = hasDepartmentColumn
+      ? await db.admissionApplication.findMany({
+          where: {
+            institutionId,
+            ...(status ? { status: status as any } : {}),
+          },
+          include: {
+            course: true,
+            academicYear: true,
+            department: true,
+          },
+          orderBy: { createdAt: "desc" },
+        })
+      : await db.admissionApplication.findMany({
+          where: {
+            institutionId,
+            ...(status ? { status: status as any } : {}),
+          },
+          select: LEGACY_ADMISSION_APPLICATION_SELECT,
+          orderBy: { createdAt: "desc" },
+        });
 
     if (apps && apps.length > 0) {
       try {
-        const rawRows = await db
-          .$queryRaw<any[]>`
-            SELECT id, "documentsJson", "documentStatus", remarks, "guardianOccupation" FROM admission_applications WHERE "institutionId" = ${institutionId}
-          `
-          .catch(() => []);
+        const [rawRows, storedDocsMap, storedProfilesMap] = await Promise.all([
+          db
+            .$queryRaw<any[]>`
+              SELECT
+                a.id,
+                a."documentStatus",
+                to_jsonb(a)->>'remarks' AS remarks,
+                to_jsonb(a)->>'guardianOccupation' AS "guardianOccupation"
+              FROM public.admission_applications AS a
+              WHERE a."institutionId" = ${institutionId}
+            `
+            .catch(() => []),
+          getStoredAdmissionDocumentsMap(institutionId).catch(() => new Map()),
+          getStoredAdmissionProfilesMap(institutionId).catch(() => new Map()),
+        ]);
 
         const extrasMap = new Map<string, any>();
         for (const row of rawRows || []) {
@@ -674,17 +766,40 @@ export async function getAdmissions(institutionId: string, status?: string) {
 
         return apps.map((app) => {
           const extra = extrasMap.get(app.id);
-          let parsedDocs = null;
-          if (extra?.documentsJson) {
-            try {
-              parsedDocs = typeof extra.documentsJson === "string" ? JSON.parse(extra.documentsJson) : extra.documentsJson;
-            } catch {}
+          const profile = storedProfilesMap.get(app.id);
+          const storedDocs = storedDocsMap.get(app.id);
+          let resolvedStoredDocs = storedDocs || null;
+          if (!resolvedStoredDocs) {
+            resolvedStoredDocs = normalizeStoredDocumentList(null);
           }
+
+          const clientDocs = toClientAdmissionDocumentList(resolvedStoredDocs, app.id);
+          const computedStatus = storedDocs
+            ? computeApplicationDocumentStatus(resolvedStoredDocs)
+            : extra?.documentStatus || app.documentStatus || computeApplicationDocumentStatus(resolvedStoredDocs);
+
           return {
             ...app,
-            documents: parsedDocs,
-            documentsJson: extra?.documentsJson || null,
-            documentStatus: extra?.documentStatus || app.documentStatus || "PENDING",
+            divisionId:
+              profile?.divisionId ??
+              (app as any).course?.divisionId ??
+              (app as any).department?.divisionId ??
+              null,
+            divisionType: profile?.divisionType ?? null,
+            appliedClassId: profile?.appliedClassId ?? null,
+            classAppliedFor: profile?.classAppliedFor ?? null,
+            stream: profile?.stream ?? null,
+            montessoriLevel: profile?.montessoriLevel ?? null,
+            ageGroup: profile?.ageGroup ?? null,
+            previousSchoolOrCollege: profile?.previousSchoolOrCollege ?? null,
+            previousClassCompleted: profile?.previousClassCompleted ?? null,
+            previousBoardOrUniversity: profile?.previousBoardOrUniversity ?? null,
+            previousScorePercentage: profile?.previousScorePercentage ?? null,
+            passingYear: profile?.passingYear ?? null,
+            qualificationDetails: profile?.qualificationDetails ?? null,
+            documents: clientDocs,
+            documentsJson: JSON.stringify(clientDocs),
+            documentStatus: computedStatus,
             remarks: extra?.remarks || (app as any).remarks || null,
             guardianOccupation: extra?.guardianOccupation || null,
             convertedStudent: app.convertedStudentId ? studentMap.get(app.convertedStudentId) || null : null,
@@ -701,6 +816,42 @@ export async function getAdmissions(institutionId: string, status?: string) {
   }
 }
 
+function admissionInputError(message: string) {
+  const error = new Error(message);
+  (error as any).statusCode = 400;
+  return error;
+}
+
+async function validateAdmissionReferenceScope(
+  institutionId: string,
+  references: { courseId?: string; academicYearId?: string; departmentId?: string | null },
+) {
+  if (references.courseId) {
+    const course = await db.course.findFirst({
+      where: { id: references.courseId, institutionId },
+      select: { id: true },
+    });
+    if (!course) throw admissionInputError("Course does not belong to this institution.");
+  }
+  if (references.academicYearId) {
+    const academicYear = await db.academicYear.findFirst({
+      where: { id: references.academicYearId, institutionId },
+      select: { id: true },
+    });
+    if (!academicYear) throw admissionInputError("Academic year does not belong to this institution.");
+  }
+  if (references.departmentId) {
+    const department = await db.department.findFirst({
+      where: { id: references.departmentId, institutionId },
+      select: { id: true, status: true },
+    });
+    if (!department) throw admissionInputError("Department does not belong to this institution.");
+    if (department.status !== "ACTIVE") {
+      throw admissionInputError("Department is inactive and cannot be assigned to an admission.");
+    }
+  }
+}
+
 export async function createAdmissionApplication(
   institutionId: string,
   data: {
@@ -709,8 +860,25 @@ export async function createAdmissionApplication(
     applicantLastName?: string;
     email: string;
     phone: string;
-    courseId: string;
+    courseId?: string;
     academicYearId: string;
+    departmentId?: string | null;
+    divisionId?: string | null;
+    divisionType?: "MONTESSORI" | "SCHOOL" | "HIGHER_SECONDARY" | "COLLEGE" | null;
+    headerDivisionId?: string | null;
+    headerDivisionType?: string | null;
+    appliedClassId?: string | null;
+    classAppliedFor?: string | null;
+    stream?: string | null;
+    montessoriLevel?: string | null;
+    ageGroup?: string | null;
+    previousSchoolOrCollege?: string | null;
+    previousClassCompleted?: string | null;
+    previousBoardOrUniversity?: string | null;
+    previousScorePercentage?: number | string | null;
+    passingYear?: number | string | null;
+    qualificationDetails?: string | null;
+    requireDivisionProgramOrClass?: boolean;
     gender?: any;
     dob?: Date | string;
     addressLine?: string;
@@ -726,6 +894,33 @@ export async function createAdmissionApplication(
     documents?: any[];
   }
 ) {
+  const divisionScope = await resolveAndValidateApplicationDivisionScope({
+    institutionId,
+    headerDivisionId: data.headerDivisionId,
+    headerDivisionType: data.headerDivisionType,
+    bodyDivisionId: data.divisionId,
+    bodyDivisionType: data.divisionType,
+    courseId: data.courseId,
+    departmentId: data.departmentId,
+    appliedClassId: data.appliedClassId,
+    classAppliedFor: data.classAppliedFor,
+    stream: data.stream,
+    montessoriLevel: data.montessoriLevel,
+    requireDivisionProgramOrClass: Boolean(data.requireDivisionProgramOrClass),
+  });
+
+  const resolvedCourseId = divisionScope.courseId || data.courseId || "";
+  await validateAdmissionReferenceScope(institutionId, {
+    courseId: resolvedCourseId,
+    academicYearId: data.academicYearId,
+    departmentId: divisionScope.divisionType === "COLLEGE" ? data.departmentId : null,
+  });
+
+  const hasDepartmentColumn = await hasAdmissionApplicationDepartmentColumn();
+  if (divisionScope.divisionType === "COLLEGE" && data.departmentId && !hasDepartmentColumn) {
+    throw new AdmissionDepartmentMigrationPendingError();
+  }
+
   const count = await db.admissionApplication.count({ where: { institutionId } });
   const appNumber = `APP-${new Date().getFullYear()}-${String(count + 1).padStart(4, "0")}`;
 
@@ -740,64 +935,101 @@ export async function createAdmissionApplication(
   const rawGender = data.gender ? String(data.gender).toUpperCase() : "MALE";
   const genderVal = rawGender === "FEMALE" ? "FEMALE" : rawGender === "OTHER" ? "OTHER" : "MALE";
 
-  const created = await db.admissionApplication.create({
-    data: {
-      institutionId,
-      applicationNumber: appNumber,
-      firstName,
-      lastName,
-      fullName,
-      email: data.email.toLowerCase().trim(),
-      phone: data.phone.trim(),
-      courseId: data.courseId,
-      academicYearId: data.academicYearId,
-      dob: dobVal,
-      gender: genderVal as any,
-      addressLine: data.addressLine || null,
-      city: data.city || null,
-      state: data.state || null,
-      postalCode: data.postalCode || null,
-      guardianName: data.guardianName || null,
-      guardianRelationship: data.guardianRelationship || data.guardianRelation || null,
-      guardianPhone: data.guardianPhone || null,
-      guardianEmail: data.guardianEmail || null,
-      status: "SUBMITTED",
-      documentStatus: "PENDING",
-    },
-    include: {
-      course: true,
-      academicYear: true,
-    },
-  });
+  const createData = {
+    institutionId,
+    applicationNumber: appNumber,
+    firstName,
+    lastName,
+    fullName,
+    email: data.email.toLowerCase().trim(),
+    phone: data.phone.trim(),
+    courseId: resolvedCourseId,
+    ...(hasDepartmentColumn
+      ? { departmentId: divisionScope.divisionType === "COLLEGE" ? data.departmentId || null : null }
+      : {}),
+    academicYearId: data.academicYearId,
+    dob: dobVal,
+    gender: genderVal as any,
+    addressLine: data.addressLine || null,
+    city: data.city || null,
+    state: data.state || null,
+    postalCode: data.postalCode || null,
+    guardianName: data.guardianName || null,
+    guardianRelationship: data.guardianRelationship || data.guardianRelation || null,
+    guardianPhone: data.guardianPhone || null,
+    guardianEmail: data.guardianEmail || null,
+    status: "SUBMITTED",
+    documentStatus: "PENDING",
+  };
 
-  if (data.documents !== undefined || data.guardianOccupation !== undefined) {
+  const created = hasDepartmentColumn
+    ? await db.admissionApplication.create({
+        data: createData,
+        include: {
+          course: true,
+          academicYear: true,
+          department: true,
+        },
+      })
+    : await db.admissionApplication.create({
+        data: createData,
+        select: LEGACY_ADMISSION_APPLICATION_SELECT,
+      });
+
+  const syncedDocs = await syncApplicationChecklistFromSubmission(
+    institutionId,
+    created.id,
+    data.documents,
+    { preserveExistingVerification: false }
+  );
+
+  if (data.guardianOccupation) {
+    const occ = data.guardianOccupation.trim() || null;
     try {
-      const docsJson = data.documents ? JSON.stringify(data.documents) : null;
-      const allSubmitted = Array.isArray(data.documents) && data.documents.length > 0 && data.documents.every((d: any) => d.isSubmitted);
-      const anySubmitted = Array.isArray(data.documents) && data.documents.some((d: any) => d.isSubmitted);
-      const docStatus = allSubmitted ? "SUBMITTED" : anySubmitted ? "PARTIALLY_SUBMITTED" : "PENDING";
-
-      if (docsJson) {
-        try {
-          await db.$executeRaw`
-            UPDATE admission_applications SET "documentsJson" = ${docsJson}, "documentStatus" = ${docStatus} WHERE id = ${created.id}
-          `;
-        } catch {}
-      }
-      if (data.guardianOccupation) {
-        const occ = data.guardianOccupation.trim() || null;
-        try {
-          await db.$executeRaw`
-            UPDATE admission_applications SET "guardianOccupation" = ${occ} WHERE id = ${created.id}
-          `;
-        } catch {}
-      }
+      await db.$executeRaw`
+        UPDATE admission_applications SET "guardianOccupation" = ${occ} WHERE id = ${created.id}
+      `;
     } catch {}
   }
 
+  const parsedScore =
+    data.previousScorePercentage !== undefined &&
+    data.previousScorePercentage !== null &&
+    String(data.previousScorePercentage).trim() !== "" &&
+    Number.isFinite(Number(data.previousScorePercentage))
+      ? Number(data.previousScorePercentage)
+      : null;
+  const parsedPassingYear =
+    data.passingYear !== undefined &&
+    data.passingYear !== null &&
+    String(data.passingYear).trim() !== "" &&
+    Number.isFinite(Number(data.passingYear))
+      ? Number(data.passingYear)
+      : null;
+
+  const savedProfile = await saveAdmissionApplicationProfile(institutionId, created.id, {
+    divisionId: divisionScope.divisionId,
+    divisionType: divisionScope.divisionType,
+    appliedClassId: divisionScope.appliedClassId,
+    classAppliedFor: divisionScope.classAppliedFor,
+    stream: divisionScope.stream,
+    montessoriLevel: divisionScope.montessoriLevel,
+    ageGroup: divisionScope.divisionType === "MONTESSORI" ? data.ageGroup || null : null,
+    previousSchoolOrCollege: data.previousSchoolOrCollege || null,
+    previousClassCompleted:
+      divisionScope.divisionType === "SCHOOL" ? data.previousClassCompleted || null : null,
+    previousBoardOrUniversity: data.previousBoardOrUniversity || null,
+    previousScorePercentage:
+      divisionScope.divisionType !== "MONTESSORI" ? parsedScore : null,
+    passingYear: divisionScope.divisionType !== "MONTESSORI" ? parsedPassingYear : null,
+    qualificationDetails: data.qualificationDetails || null,
+  });
+
   return {
     ...created,
-    documents: data.documents || null,
+    ...savedProfile,
+    documentStatus: syncedDocs.documentStatus,
+    documents: syncedDocs.documents,
     guardianOccupation: data.guardianOccupation || null,
   };
 }
@@ -819,6 +1051,7 @@ export async function updateAdmissionStatus(
 ) {
   const existing = await db.admissionApplication.findFirst({
     where: { id: applicationId, institutionId },
+    select: { id: true, status: true, email: true, applicationNumber: true },
   });
   if (!existing) {
     throw new Error("Admission application not found or access denied.");
@@ -868,9 +1101,20 @@ export async function updateAdmissionStatus(
     });
   }
 
-  return await db.admissionApplication.findFirst({
-    where: { id: applicationId, institutionId },
-  });
+  const hasDepartmentColumn = await hasAdmissionApplicationDepartmentColumn();
+  return hasDepartmentColumn
+    ? await db.admissionApplication.findFirst({
+        where: { id: applicationId, institutionId },
+        include: {
+          course: true,
+          academicYear: true,
+          department: true,
+        },
+      })
+    : await db.admissionApplication.findFirst({
+        where: { id: applicationId, institutionId },
+        select: LEGACY_ADMISSION_APPLICATION_SELECT,
+      });
 }
 
 export async function bulkApproveAdmissions(
@@ -912,11 +1156,17 @@ export async function bulkApproveAdmissions(
 }
 
 export async function getAdmissionMeta(institutionId: string) {
-  const [courses, academicYears, dbDepartments, classes, sections] = await Promise.all([
+  const [institution, courses, academicYears, dbDepartments, classes, sections] = await Promise.all([
+    typeof db.institution?.findUnique === "function"
+      ? db.institution.findUnique({
+          where: { id: institutionId },
+          select: { type: true },
+        })
+      : Promise.resolve(null),
     db.course.findMany({
       where: { institutionId },
       orderBy: { name: "asc" },
-      select: { id: true, name: true, code: true, department: true, departmentId: true, divisionId: true },
+      select: { id: true, name: true, code: true, degreeType: true, department: true, departmentId: true, divisionId: true },
     }),
     db.academicYear.findMany({
       where: { institutionId },
@@ -926,13 +1176,13 @@ export async function getAdmissionMeta(institutionId: string) {
     db.department.findMany({
       where: { institutionId },
       orderBy: { name: "asc" },
-      select: { id: true, name: true, code: true, divisionId: true },
+      select: { id: true, name: true, code: true, divisionId: true, status: true },
     }),
     typeof db.class?.findMany === "function"
       ? db.class.findMany({
           where: { institutionId },
           orderBy: { name: "asc" },
-          select: { id: true, name: true, code: true, courseId: true, divisionId: true },
+          select: { id: true, name: true, code: true, courseId: true, divisionId: true, gradeLevel: true, stream: true, academicYearId: true },
         })
       : Promise.resolve([]),
     typeof db.section?.findMany === "function"
@@ -944,7 +1194,18 @@ export async function getAdmissionMeta(institutionId: string) {
       : Promise.resolve([]),
   ]);
 
-  const deptList = [...dbDepartments];
+  const departmentsEnabled =
+    !institution || isFeatureEnabled(normalizeInstitutionType(institution.type), "departments");
+
+  // ARCHIVED is not present in every deployed DepartmentStatus enum yet.
+  // Filter after reading so PostgreSQL never receives an unavailable enum label.
+  const deptList = excludeArchivedAdmissionDepartments(dbDepartments as Array<{ status: string } & Record<string, any>>)
+    .map(({ id, name, code, divisionId }) => ({ id, name, code, divisionId }));
+  const assignableDepartments = departmentsEnabled
+    ? (dbDepartments as Array<{ id: string; name: string; code: string; divisionId: string | null; status: string }>)
+        .filter((department) => department.status === "ACTIVE")
+        .map(({ id, name, code, divisionId }) => ({ id, name, code, divisionId }))
+    : [];
   const seenNames = new Set(deptList.map((d) => d.name.trim().toLowerCase()));
   for (const c of courses) {
     const legacyDept = c.department?.trim();
@@ -958,6 +1219,7 @@ export async function getAdmissionMeta(institutionId: string) {
     courses,
     academicYears,
     departments: deptList,
+    assignableDepartments,
     classes,
     sections,
   };
@@ -974,6 +1236,7 @@ export async function getAdmissionSeatAvailability(institutionId: string) {
           code: true,
           gradeLevel: true,
           courseId: true,
+          divisionId: true,
           academicYearId: true,
         },
       },
@@ -1010,6 +1273,7 @@ export async function getAdmissionSeatAvailability(institutionId: string) {
       classCode: sec.class?.code || "",
       gradeLevel: sec.class?.gradeLevel || null,
       courseId: sec.class?.courseId || null,
+      divisionId: sec.class?.divisionId || null,
       academicYearId: sec.class?.academicYearId || null,
       capacity,
       enrolledCount,
@@ -1035,6 +1299,7 @@ export async function updateAdmissionAssessment(
 ) {
   const existing = await db.admissionApplication.findFirst({
     where: { id: applicationId, institutionId },
+    select: { id: true },
   });
   if (!existing) {
     throw new Error("Admission application not found or access denied.");
@@ -1070,6 +1335,14 @@ export async function updateAdmissionAssessment(
       ...(data.preferredSectionId !== undefined ? { preferredSectionId: data.preferredSectionId } : {}),
       ...(data.moveToStage ? { status: "ASSESSMENT_INTERVIEW" } : {}),
     },
+    select: {
+      id: true,
+      assessmentStatus: true,
+      assessmentScore: true,
+      interviewerName: true,
+      preferredSectionId: true,
+      status: true,
+    },
   });
 
   await recordAuditLog(db, {
@@ -1100,6 +1373,14 @@ export async function sendAdmissionCommunication(
 ) {
   const application = await db.admissionApplication.findFirst({
     where: { id: applicationId, institutionId },
+    select: {
+      id: true,
+      email: true,
+      guardianEmail: true,
+      fullName: true,
+      applicationNumber: true,
+      assessmentDate: true,
+    },
   });
   if (!application) {
     throw new Error("Admission application not found or access denied.");
@@ -1146,14 +1427,12 @@ export async function sendAdmissionCommunication(
   };
 }
 
-export async function getAdmissionFollowUps(institutionId: string, applicationId?: string) {
-  const key = `admission_followups:${institutionId}`;
-  const setting = await db.platformSetting.findUnique({ where: { key } }).catch(() => null);
-  const list: any[] = Array.isArray(setting?.value) ? (setting?.value as any[]) : [];
-  if (applicationId) {
-    return list.filter((f) => f.applicationId === applicationId);
-  }
-  return list;
+export async function getAdmissionFollowUps(
+  institutionId: string,
+  applicationId?: string,
+  divisionId?: string
+) {
+  return listAdmissionFollowUps(institutionId, { applicationId, divisionId });
 }
 
 export async function createAdmissionFollowUp(
@@ -1161,78 +1440,53 @@ export async function createAdmissionFollowUp(
   data: {
     applicationId: string;
     followUpDate: string;
+    nextFollowUpDate?: string | null;
     channel?: string;
     notes: string;
     status?: "PENDING" | "COMPLETED" | "CANCELLED";
     actorUserId?: string;
+    activeDivisionId?: string;
   }
 ) {
-  const app = await db.admissionApplication.findFirst({
-    where: { id: data.applicationId, institutionId },
-    select: { id: true, fullName: true, applicationNumber: true },
-  });
-  if (!app) {
-    throw new Error("Admission application not found or access denied.");
-  }
-
-  const key = `admission_followups:${institutionId}`;
-  const setting = await db.platformSetting.findUnique({ where: { key } }).catch(() => null);
-  const list: any[] = Array.isArray(setting?.value) ? (setting?.value as any[]) : [];
-
-  const item = {
-    id: crypto.randomUUID(),
-    applicationId: app.id,
-    applicantName: app.fullName,
-    applicationNumber: app.applicationNumber,
-    followUpDate: data.followUpDate,
-    channel: data.channel || "PHONE",
-    notes: data.notes.trim(),
-    status: data.status || "PENDING",
-    createdBy: data.actorUserId || "ADMISSIONS_OFFICER",
-    createdAt: new Date().toISOString(),
-  };
-
-  const next = [item, ...list];
-  await db.platformSetting.upsert({
-    where: { key },
-    create: { key, value: next, description: `Admission follow-ups for ${institutionId}` },
-    update: { value: next },
-  });
-
-  await recordAuditLog(db, {
+  return createAdmissionFollowUpWithNotification({
     institutionId,
-    userId: data.actorUserId || "admin",
-    action: "ADMISSION_FOLLOWUP_SCHEDULED",
-    entityType: "ADMISSION_APPLICATION",
-    entityId: app.id,
-    newValuesJson: JSON.stringify(item),
+    applicationId: data.applicationId,
+    followUpDate: data.followUpDate,
+    nextFollowUpDate: data.nextFollowUpDate,
+    channel: data.channel,
+    notes: data.notes,
+    status: data.status,
+    actorUserId: data.actorUserId,
+    activeDivisionId: data.activeDivisionId,
   });
-
-  return item;
 }
 
 export async function updateAdmissionFollowUpStatus(
   institutionId: string,
   followUpId: string,
   status: "PENDING" | "COMPLETED" | "CANCELLED",
-  actorUserId?: string
-) {
-  const key = `admission_followups:${institutionId}`;
-  const setting = await db.platformSetting.findUnique({ where: { key } }).catch(() => null);
-  const list: any[] = Array.isArray(setting?.value) ? (setting?.value as any[]) : [];
-  const idx = list.findIndex((f) => f.id === followUpId);
-  if (idx === -1) {
-    throw new Error("Follow-up record not found or access denied.");
+  actorUserId?: string,
+  options?: {
+    followUpDate?: string;
+    nextFollowUpDate?: string | null;
+    outcomeNotes?: string | null;
+    notes?: string;
+    channel?: string;
+    activeDivisionId?: string;
   }
-  const updated = { ...list[idx], status, updatedAt: new Date().toISOString(), updatedBy: actorUserId || "ADMISSIONS_OFFICER" };
-  const next = [...list];
-  next[idx] = updated;
-  await db.platformSetting.upsert({
-    where: { key },
-    create: { key, value: next, description: `Admission follow-ups for ${institutionId}` },
-    update: { value: next },
+) {
+  return updateAdmissionFollowUpWithNotification({
+    institutionId,
+    followUpId,
+    status,
+    followUpDate: options?.followUpDate,
+    nextFollowUpDate: options?.nextFollowUpDate,
+    outcomeNotes: options?.outcomeNotes,
+    notes: options?.notes,
+    channel: options?.channel,
+    actorUserId,
+    activeDivisionId: options?.activeDivisionId,
   });
-  return updated;
 }
 
 export async function verifyAdmissionDocuments(
@@ -1240,51 +1494,17 @@ export async function verifyAdmissionDocuments(
   applicationId: string,
   documents: any[],
   remarks?: string,
-  actorUserId?: string
+  actorUserId?: string,
+  actorUserName?: string
 ) {
-  const existing = await db.admissionApplication.findFirst({
-    where: { id: applicationId, institutionId },
-  });
-  if (!existing) {
-    throw new Error("Admission application not found or access denied.");
-  }
-
-  const allSubmitted = Array.isArray(documents) && documents.length > 0 && documents.every((d: any) => d.isSubmitted);
-  const anySubmitted = Array.isArray(documents) && documents.some((d: any) => d.isSubmitted);
-  const documentStatus = allSubmitted ? "VERIFIED" : anySubmitted ? "PARTIALLY_SUBMITTED" : "PENDING";
-  const docsJson = JSON.stringify(documents || []);
-
-  await db.admissionApplication.updateMany({
-    where: { id: applicationId, institutionId },
-    data: { documentStatus: documentStatus as any },
-  });
-
-  try {
-    if (remarks !== undefined) {
-      await db.$executeRaw`
-        UPDATE admission_applications
-        SET "documentsJson" = ${docsJson}, "documentStatus" = ${documentStatus}, "reviewedByUserId" = ${actorUserId || null}, "reviewedAt" = NOW(), remarks = ${remarks}
-        WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
-      `;
-    } else {
-      await db.$executeRaw`
-        UPDATE admission_applications
-        SET "documentsJson" = ${docsJson}, "documentStatus" = ${documentStatus}, "reviewedByUserId" = ${actorUserId || null}, "reviewedAt" = NOW()
-        WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
-      `;
-    }
-  } catch {}
-
-  await recordAuditLog(db, {
+  return verifyAdmissionDocumentsBatch({
     institutionId,
-    userId: actorUserId || "admin",
-    action: "ADMISSION_DOCS_VERIFIED",
-    entityType: "ADMISSION_APPLICATION",
-    entityId: applicationId,
-    newValuesJson: JSON.stringify({ documentStatus, count: documents?.length || 0, remarks: remarks || null }),
+    applicationId,
+    documents,
+    remarks,
+    actorUserId,
+    actorUserName,
   });
-
-  return { id: applicationId, documentStatus, documents, remarks };
 }
 
 export async function convertAdmissionApplicationToStudent(
@@ -1308,8 +1528,30 @@ export async function convertAdmissionApplicationToStudent(
     await lockAdmissionForUpdate(tx, applicationId, institutionId);
     await acquireInstitutionAdvisoryLock(tx, institutionId, "student_number");
 
+    const hasDepartmentColumn = await hasAdmissionApplicationDepartmentColumn(tx);
     const application = await tx.admissionApplication.findFirst({
       where: { id: applicationId, institutionId },
+      select: {
+        id: true,
+        firstName: true,
+        lastName: true,
+        fullName: true,
+        email: true,
+        phone: true,
+        dob: true,
+        gender: true,
+        addressLine: true,
+        city: true,
+        state: true,
+        postalCode: true,
+        applicationNumber: true,
+        courseId: true,
+        academicYearId: true,
+        preferredSectionId: true,
+        convertedStudentId: true,
+        status: true,
+        ...(hasDepartmentColumn ? { departmentId: true } : {}),
+      },
     });
 
     if (!application) {
@@ -1432,20 +1674,24 @@ export async function convertAdmissionApplicationToStudent(
     // Validate UUIDs cleanly to prevent PostgreSQL 22P02 uuid syntax errors
     const resolvedCourseId: string | null = application.courseId && isUuid(application.courseId) ? application.courseId : null;
     const resolvedAcademicYearId: string | null = application.academicYearId && isUuid(application.academicYearId) ? application.academicYearId : null;
+    const resolvedDepartmentId: string | null =
+      (application as any).departmentId && isUuid((application as any).departmentId)
+        ? (application as any).departmentId
+        : null;
 
     // Insert into students with userId = NULL (strictly no User account or invitation email)
     await tx.$executeRaw`
       INSERT INTO students (
         "id", "institutionId", "userId", "firstName", "lastName", "fullName",
         "email", "rollNumber", "admissionNumber", "phone", "gender", "status",
-        "dateOfBirth", "currentDivisionId", "currentCourseId", "currentAcademicYearId",
+        "dateOfBirth", "currentDivisionId", "currentDepartmentId", "currentCourseId", "currentAcademicYearId",
         "currentClassId", "currentSectionId",
         "addressLine", "city", "state", "postalCode", "batch",
         "currentSemester", "currentSection", "createdAt", "updatedAt"
       ) VALUES (
         ${studentId}, ${institutionId}, NULL, ${application.firstName}, ${application.lastName}, ${application.fullName},
         ${application.email.toLowerCase().trim()}, ${rollNumber}, ${admissionNumber}, ${application.phone || null}, ${application.gender || "OTHER"}, 'ACTIVE',
-        ${application.dob || new Date("2005-01-01")}, ${resolvedDivisionId}::uuid, ${resolvedCourseId}, ${resolvedAcademicYearId},
+        ${application.dob || new Date("2005-01-01")}, ${resolvedDivisionId}::uuid, ${resolvedDepartmentId}::uuid, ${resolvedCourseId}, ${resolvedAcademicYearId},
         ${resolvedClassId}::uuid, ${resolvedSectionId}::uuid,
         ${application.addressLine || null}, ${application.city || null}, ${application.state || null}, ${application.postalCode || null}, ${String(year)},
         1, ${resolvedSectionName}, NOW(), NOW()
@@ -1455,10 +1701,10 @@ export async function convertAdmissionApplicationToStudent(
     await tx.$executeRaw`
       INSERT INTO enrollments (
         "id", "institutionId", "studentId", "academicYearId", "divisionId", "courseId",
-        "classId", "sectionId", "semester", "section", "status", "enrolledDate"
+        "classId", "semester", "section", "status", "enrolledDate"
       ) VALUES (
         ${crypto.randomUUID()}, ${institutionId}, ${studentId}, ${resolvedAcademicYearId}, ${resolvedDivisionId}::uuid, ${resolvedCourseId},
-        ${resolvedClassId}::uuid, ${resolvedSectionId}::uuid, 1, ${resolvedSectionName}, 'ACTIVE', NOW()
+        ${resolvedClassId}::uuid, 1, ${resolvedSectionName}, 'ACTIVE', NOW()
       )
     `;
 
@@ -1468,13 +1714,21 @@ export async function convertAdmissionApplicationToStudent(
         status: "ENROLLED",
         convertedStudentId: studentId,
       },
+      select: { id: true },
     });
 
-    try {
+    const reviewColumns = await tx.$queryRaw<Array<{ attname: string }>>`
+      SELECT a.attname
+      FROM pg_attribute a
+      WHERE a.attrelid = to_regclass('public.admission_applications')
+        AND a.attname IN ('reviewedByUserId', 'reviewedAt')
+        AND NOT a.attisdropped
+    `;
+    if (reviewColumns.length === 2) {
       await tx.$executeRaw`
         UPDATE admission_applications SET "reviewedByUserId" = ${options?.actorUserId || null}, "reviewedAt" = NOW() WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
       `;
-    } catch {}
+    }
 
     await recordAuditLog(tx, {
       institutionId,
@@ -1524,6 +1778,22 @@ export async function updateAdmissionApplication(
     guardianOccupation?: string;
     courseId?: string;
     academicYearId?: string;
+    departmentId?: string | null;
+    divisionId?: string | null;
+    divisionType?: "MONTESSORI" | "SCHOOL" | "HIGHER_SECONDARY" | "COLLEGE" | null;
+    headerDivisionId?: string | null;
+    headerDivisionType?: string | null;
+    appliedClassId?: string | null;
+    classAppliedFor?: string | null;
+    stream?: string | null;
+    montessoriLevel?: string | null;
+    ageGroup?: string | null;
+    previousSchoolOrCollege?: string | null;
+    previousClassCompleted?: string | null;
+    previousBoardOrUniversity?: string | null;
+    previousScorePercentage?: number | string | null;
+    passingYear?: number | string | null;
+    qualificationDetails?: string | null;
     status?: string;
     documentStatus?: string;
     documents?: any[];
@@ -1531,12 +1801,70 @@ export async function updateAdmissionApplication(
   }
 ) {
   // 1. Verify existence and tenant ownership
+  const hasDepartmentColumn = await hasAdmissionApplicationDepartmentColumn();
+  if (data.departmentId && !hasDepartmentColumn) {
+    throw new AdmissionDepartmentMigrationPendingError();
+  }
+
   const existing = await db.admissionApplication.findFirst({
     where: { id: applicationId, institutionId },
+    select: {
+      id: true,
+      firstName: true,
+      lastName: true,
+      fullName: true,
+      dob: true,
+      gender: true,
+      courseId: true,
+      status: true,
+      convertedStudentId: true,
+    },
   });
   if (!existing) {
     throw new Error("Admission application not found or access denied.");
   }
+  if (
+    existing.convertedStudentId &&
+    data.status !== undefined &&
+    data.status !== "ENROLLED" &&
+    data.status !== "APPROVED" &&
+    data.status !== existing.status
+  ) {
+    const conflictErr: any = new Error(
+      "Cannot change status of an admission application already converted to a student."
+    );
+    conflictErr.statusCode = 409;
+    throw conflictErr;
+  }
+
+  const existingProfile = await getStoredAdmissionProfile(institutionId, applicationId);
+  const divisionScope = await resolveAndValidateApplicationDivisionScope({
+    institutionId,
+    headerDivisionId: data.headerDivisionId,
+    headerDivisionType: data.headerDivisionType,
+    bodyDivisionId:
+      data.divisionId !== undefined ? data.divisionId : existingProfile?.divisionId,
+    bodyDivisionType:
+      data.divisionType !== undefined ? data.divisionType : existingProfile?.divisionType,
+    courseId: data.courseId || existing.courseId,
+    departmentId: data.departmentId,
+    appliedClassId:
+      data.appliedClassId !== undefined ? data.appliedClassId : existingProfile?.appliedClassId,
+    classAppliedFor:
+      data.classAppliedFor !== undefined ? data.classAppliedFor : existingProfile?.classAppliedFor,
+    stream: data.stream !== undefined ? data.stream : existingProfile?.stream,
+    montessoriLevel:
+      data.montessoriLevel !== undefined
+        ? data.montessoriLevel
+        : existingProfile?.montessoriLevel,
+    requireDivisionProgramOrClass: false,
+  });
+
+  await validateAdmissionReferenceScope(institutionId, {
+    courseId: divisionScope.courseId || data.courseId,
+    academicYearId: data.academicYearId,
+    departmentId: divisionScope.divisionType === "COLLEGE" ? data.departmentId : null,
+  });
 
   // 2. Validate email if provided
   let normalizedEmail: string | undefined = undefined;
@@ -1573,61 +1901,62 @@ export async function updateAdmissionApplication(
   }
 
   // 4. Update the admission application
-  const updated = await db.admissionApplication.update({
-    where: { id: applicationId },
-    data: {
-      ...(normalizedEmail ? { email: normalizedEmail } : {}),
-      ...(data.phone !== undefined ? { phone: data.phone.trim() } : {}),
-      ...(data.applicantFirstName !== undefined ? { firstName } : {}),
-      ...(data.applicantLastName !== undefined ? { lastName } : {}),
-      fullName,
-      ...(dobVal ? { dob: dobVal } : {}),
-      ...(genderVal ? { gender: genderVal as any } : {}),
-      ...(data.addressLine !== undefined ? { addressLine: data.addressLine.trim() || null } : {}),
-      ...(data.city !== undefined ? { city: data.city.trim() || null } : {}),
-      ...(data.state !== undefined ? { state: data.state.trim() || null } : {}),
-      ...(data.postalCode !== undefined ? { postalCode: data.postalCode.trim() || null } : {}),
-      ...(data.guardianName !== undefined ? { guardianName: data.guardianName.trim() || null } : {}),
-      ...(data.guardianRelationship !== undefined || data.guardianRelation !== undefined
-        ? { guardianRelationship: (data.guardianRelationship || data.guardianRelation)?.trim() || null }
-        : {}),
-      ...(data.guardianPhone !== undefined ? { guardianPhone: data.guardianPhone.trim() || null } : {}),
-      ...(data.guardianEmail !== undefined ? { guardianEmail: data.guardianEmail.trim().toLowerCase() || null } : {}),
-      ...(data.courseId ? { courseId: data.courseId } : {}),
-      ...(data.academicYearId ? { academicYearId: data.academicYearId } : {}),
-      ...(data.status ? { status: data.status as any } : {}),
-      ...(data.documentStatus ? { documentStatus: data.documentStatus as any } : {}),
-    },
-    include: {
-      course: true,
-      academicYear: true,
-    },
-  });
+  const updateData = {
+    ...(normalizedEmail ? { email: normalizedEmail } : {}),
+    ...(data.phone !== undefined ? { phone: data.phone.trim() } : {}),
+    ...(data.applicantFirstName !== undefined ? { firstName } : {}),
+    ...(data.applicantLastName !== undefined ? { lastName } : {}),
+    fullName,
+    ...(dobVal ? { dob: dobVal } : {}),
+    ...(genderVal ? { gender: genderVal as any } : {}),
+    ...(data.addressLine !== undefined ? { addressLine: data.addressLine.trim() || null } : {}),
+    ...(data.city !== undefined ? { city: data.city.trim() || null } : {}),
+    ...(data.state !== undefined ? { state: data.state.trim() || null } : {}),
+    ...(data.postalCode !== undefined ? { postalCode: data.postalCode.trim() || null } : {}),
+    ...(data.guardianName !== undefined ? { guardianName: data.guardianName.trim() || null } : {}),
+    ...(data.guardianRelationship !== undefined || data.guardianRelation !== undefined
+      ? { guardianRelationship: (data.guardianRelationship || data.guardianRelation)?.trim() || null }
+      : {}),
+    ...(data.guardianPhone !== undefined ? { guardianPhone: data.guardianPhone.trim() || null } : {}),
+    ...(data.guardianEmail !== undefined ? { guardianEmail: data.guardianEmail.trim().toLowerCase() || null } : {}),
+    ...(divisionScope.courseId ? { courseId: divisionScope.courseId } : data.courseId ? { courseId: data.courseId } : {}),
+    ...(hasDepartmentColumn && (data.departmentId !== undefined || divisionScope.divisionType !== "COLLEGE")
+      ? { departmentId: divisionScope.divisionType === "COLLEGE" ? data.departmentId || null : null }
+      : {}),
+    ...(data.academicYearId ? { academicYearId: data.academicYearId } : {}),
+    ...(data.status ? { status: data.status as any } : {}),
+    ...(data.documentStatus ? { documentStatus: data.documentStatus as any } : {}),
+  };
 
-  // 5. Update raw SQL remarks, documentsJson, or guardian occupation if provided
+  const updated = hasDepartmentColumn
+    ? await db.admissionApplication.update({
+        where: { id: applicationId },
+        data: updateData,
+        include: {
+          course: true,
+          academicYear: true,
+          department: true,
+        },
+      })
+    : await db.admissionApplication.update({
+        where: { id: applicationId },
+        data: updateData,
+        select: LEGACY_ADMISSION_APPLICATION_SELECT,
+      });
+
+  // 5. Update durable documents checklist + optional raw SQL remarks or guardian occupation if provided
   let updatedDocs = data.documents;
   let computedDocStatus = data.documentStatus;
   try {
     if (data.documents !== undefined) {
-      const docsJson = JSON.stringify(data.documents);
-      const allSubmitted = Array.isArray(data.documents) && data.documents.length > 0 && data.documents.every((d: any) => d.isSubmitted);
-      const anySubmitted = Array.isArray(data.documents) && data.documents.some((d: any) => d.isSubmitted);
-      // Submitting documents does NOT auto-verify them; preserve VERIFIED/REJECTED if explicitly passed, else SUBMITTED/PARTIALLY_SUBMITTED/PENDING
-      const docStatus =
-        data.documentStatus && ["VERIFIED", "REJECTED", "PENDING", "PARTIALLY_SUBMITTED", "SUBMITTED"].includes(data.documentStatus)
-          ? data.documentStatus
-          : allSubmitted
-          ? "SUBMITTED"
-          : anySubmitted
-          ? "PARTIALLY_SUBMITTED"
-          : "PENDING";
-      computedDocStatus = docStatus;
-
-      try {
-        await db.$executeRaw`
-          UPDATE admission_applications SET "documentsJson" = ${docsJson}, "documentStatus" = ${docStatus} WHERE id = ${applicationId} AND "institutionId" = ${institutionId}
-        `;
-      } catch {}
+      const synced = await syncApplicationChecklistFromSubmission(
+        institutionId,
+        applicationId,
+        data.documents,
+        { preserveExistingVerification: true }
+      );
+      updatedDocs = synced.documents;
+      computedDocStatus = synced.documentStatus;
     }
     if (data.remarks !== undefined) {
       try {
@@ -1645,11 +1974,66 @@ export async function updateAdmissionApplication(
       } catch {}
     }
   } catch (err: any) {
-    console.warn("Raw SQL update in updateAdmissionApplication failed:", err.message);
+    console.warn("Document/extras update in updateAdmissionApplication failed:", err.message);
   }
+
+  const mergedScore =
+    data.previousScorePercentage !== undefined
+      ? data.previousScorePercentage !== null &&
+        String(data.previousScorePercentage).trim() !== "" &&
+        Number.isFinite(Number(data.previousScorePercentage))
+        ? Number(data.previousScorePercentage)
+        : null
+      : existingProfile?.previousScorePercentage ?? null;
+  const mergedPassingYear =
+    data.passingYear !== undefined
+      ? data.passingYear !== null &&
+        String(data.passingYear).trim() !== "" &&
+        Number.isFinite(Number(data.passingYear))
+        ? Number(data.passingYear)
+        : null
+      : existingProfile?.passingYear ?? null;
+
+  const savedProfile = await saveAdmissionApplicationProfile(institutionId, applicationId, {
+    divisionId: divisionScope.divisionId,
+    divisionType: divisionScope.divisionType,
+    appliedClassId: divisionScope.appliedClassId,
+    classAppliedFor: divisionScope.classAppliedFor,
+    stream: divisionScope.stream,
+    montessoriLevel: divisionScope.montessoriLevel,
+    ageGroup:
+      divisionScope.divisionType === "MONTESSORI"
+        ? data.ageGroup !== undefined
+          ? data.ageGroup
+          : existingProfile?.ageGroup ?? null
+        : null,
+    previousSchoolOrCollege:
+      data.previousSchoolOrCollege !== undefined
+        ? data.previousSchoolOrCollege
+        : existingProfile?.previousSchoolOrCollege ?? null,
+    previousClassCompleted:
+      divisionScope.divisionType === "SCHOOL"
+        ? data.previousClassCompleted !== undefined
+          ? data.previousClassCompleted
+          : existingProfile?.previousClassCompleted ?? null
+        : null,
+    previousBoardOrUniversity:
+      data.previousBoardOrUniversity !== undefined
+        ? data.previousBoardOrUniversity
+        : existingProfile?.previousBoardOrUniversity ?? null,
+    previousScorePercentage:
+      divisionScope.divisionType !== "MONTESSORI" ? mergedScore : null,
+    passingYear:
+      divisionScope.divisionType !== "MONTESSORI" ? mergedPassingYear : null,
+    qualificationDetails:
+      data.qualificationDetails !== undefined
+        ? data.qualificationDetails
+        : existingProfile?.qualificationDetails ?? null,
+  });
 
   return {
     ...updated,
+    ...savedProfile,
     documentStatus: computedDocStatus || updated.documentStatus,
     documents: updatedDocs !== undefined ? updatedDocs : (updated as any).documents,
     remarks: data.remarks !== undefined ? data.remarks : (updated as any).remarks,
@@ -1733,6 +2117,7 @@ export async function getStudents(
       include: {
         user: true,
         currentCourse: true,
+        currentDepartment: { select: { id: true, name: true, code: true } },
         currentAcademicYear: true,
         guardianLinks: {
           include: { guardianAccount: true },
@@ -1759,6 +2144,9 @@ export async function getStudents(
     });
     return await attachArchiveFlags(students.map((student) => ({
       ...student,
+      departmentId: student.currentDepartmentId || student.currentCourse?.departmentId || null,
+      departmentName:
+        student.currentDepartment?.name || student.currentCourse?.department || null,
       courseName: student.currentCourse?.name || null,
       courseCode: student.currentCourse?.code || null,
       academicYearName: student.currentAcademicYear?.name || null,
@@ -1770,16 +2158,26 @@ export async function getStudents(
         SELECT s.*,
                c.name as "courseName",
                c.code as "courseCode",
+               c."departmentId" as "courseDepartmentId",
+               c.department as "courseDepartmentName",
+               d.name as "departmentName",
                ay.name as "academicYearName"
         FROM students s
         LEFT JOIN courses c ON s."currentCourseId"::text = c.id::text
+        LEFT JOIN "Department" d ON s."currentDepartmentId"::text = d.id::text
         LEFT JOIN academic_years ay ON s."currentAcademicYearId"::text = ay.id::text
         WHERE s."institutionId" = ${institutionId}
         ORDER BY s."createdAt" DESC, s.id DESC
         LIMIT ${safeTake}
         OFFSET ${safeSkip};
       `;
-      return await attachArchiveFlags(fallbackRows);
+      return await attachArchiveFlags(
+        fallbackRows.map((row: any) => ({
+          ...row,
+          departmentId: row.currentDepartmentId || row.courseDepartmentId || null,
+          departmentName: row.departmentName || row.courseDepartmentName || null,
+        })),
+      );
     } catch {
       return [];
     }
@@ -1788,8 +2186,13 @@ export async function getStudents(
 
 export function projectStudentDirectoryItem(s: any) {
   const courseObj = s.currentCourse || s.course || null;
+  const deptObj = s.currentDepartment || s.department || null;
   const ayObj = s.currentAcademicYear || s.academicYear || null;
   const courseId = s.currentCourseId || s.courseId || courseObj?.id || null;
+  const departmentId =
+    s.currentDepartmentId || s.departmentId || deptObj?.id || courseObj?.departmentId || null;
+  const departmentName =
+    deptObj?.name || s.departmentName || courseObj?.department || null;
   const academicYearId = s.currentAcademicYearId || s.academicYearId || ayObj?.id || null;
 
   return {
@@ -1798,6 +2201,11 @@ export function projectStudentDirectoryItem(s: any) {
     rollNumber: s.rollNumber,
     admissionNumber: s.admissionNumber,
     status: s.status,
+    departmentId,
+    departmentName,
+    department: departmentId
+      ? { id: departmentId, name: departmentName || "Department" }
+      : null,
     courseId,
     course: courseObj
       ? { id: courseObj.id, name: courseObj.name, code: courseObj.code }
@@ -1924,6 +2332,14 @@ export async function createStudent(
 
     const rawGender = (data.gender || "MALE").toString().toUpperCase();
     const genderStr = ["MALE", "FEMALE", "OTHER"].includes(rawGender) ? rawGender : "MALE";
+
+    let safeAdmissionDate: Date | null = null;
+    if (data.admissionDate) {
+      const parsed = new Date(data.admissionDate);
+      if (!isNaN(parsed.getTime())) {
+        safeAdmissionDate = parsed;
+      }
+    }
     const rawStatus = (data.status || "ACTIVE").toString().toUpperCase();
     const statusStr = ["ACTIVE", "INACTIVE", "SUSPENDED", "ALUMNI"].includes(rawStatus) ? rawStatus : "ACTIVE";
 
@@ -1998,12 +2414,29 @@ export async function createStudent(
     const resolvedClassId: string | null = data.classId && isUuid(data.classId) ? data.classId : null;
     const resolvedSectionId: string | null = data.sectionId && isUuid(data.sectionId) ? data.sectionId : null;
 
+    // Department is a real tenant-scoped table; resolve and validate the department UUID before linking
+    let resolvedDepartmentId: string | null = null;
+    if (data.departmentId) {
+      if (isUuid(data.departmentId)) {
+        try {
+          const dept = await tx.department.findFirst({
+            where: { id: data.departmentId, institutionId },
+            select: { id: true },
+          });
+          if (dept) resolvedDepartmentId = dept.id;
+        } catch {
+          // Keep null if lookup fails
+        }
+      }
+    }
+
     // Direct SQL INSERT avoids Prisma client casting to non-existent public.Gender / public.StudentStatus PostgreSQL enums
     const insertResult: any = await tx.$queryRaw`
       INSERT INTO students (
         "id", "institutionId", "userId", "firstName", "lastName", "fullName",
         "email", "rollNumber", "admissionNumber", "phone", "gender", "status",
-        "dateOfBirth", "currentCourseId", "currentAcademicYearId", "currentClassId", "currentSectionId",
+        "dateOfBirth", "currentCourseId", "currentAcademicYearId", "currentClassId", "currentSectionId", "currentDepartmentId",
+        "addressLine", "city", "state", "postalCode", "bloodGroup", "category", "batch", "admissionDate",
         "createdAt", "updatedAt"
       ) VALUES (
         ${studentId},
@@ -2023,6 +2456,15 @@ export async function createStudent(
         ${resolvedAcademicYearId},
         ${resolvedClassId},
         ${resolvedSectionId},
+        ${resolvedDepartmentId},
+        ${data.addressLine?.trim() || null},
+        ${data.city?.trim() || null},
+        ${data.state?.trim() || null},
+        ${data.postalCode?.trim() || null},
+        ${data.bloodGroup || null},
+        ${data.category || null},
+        ${data.batch || null},
+        ${safeAdmissionDate},
         NOW(), NOW()
       )
       RETURNING *
@@ -2222,6 +2664,20 @@ export async function updateStudent(
     gender: any;
     status: any;
     bloodGroup: string;
+    category: string;
+    addressLine: string;
+    city: string;
+    state: string;
+    postalCode: string;
+    admissionDate: Date | string;
+    batch: string;
+    rollNumber: string;
+    admissionNumber: string;
+    courseId: string;
+    academicYearId: string;
+    classId: string;
+    sectionId: string;
+    departmentId: string;
     medicalConditions: string | null;
     allergies: string | null;
     doctorName: string | null;
@@ -2272,12 +2728,56 @@ export async function updateStudent(
       if (conflictingUser) throw new StudentProfileUpdateError("This email address is already used by another account.", 409);
     }
 
+    // Safe UUID resolution for tenant-scoped foreign key columns.
+    let resolvedCourseId: string | null = null;
+    if (data.courseId && isUuid(data.courseId)) {
+      try {
+        const course = await tx.course.findFirst({ where: { id: data.courseId, institutionId }, select: { id: true } });
+        if (course) resolvedCourseId = course.id;
+      } catch { /* keep null */ }
+    }
+    let resolvedAcademicYearId: string | null = null;
+    if (data.academicYearId && isUuid(data.academicYearId)) {
+      try {
+        const ay = await tx.academicYear.findFirst({ where: { id: data.academicYearId, institutionId }, select: { id: true } });
+        if (ay) resolvedAcademicYearId = ay.id;
+      } catch { /* keep null */ }
+    }
+    let resolvedClassId: string | null = data.classId && isUuid(data.classId) ? data.classId : null;
+    let resolvedSectionId: string | null = data.sectionId && isUuid(data.sectionId) ? data.sectionId : null;
+    let resolvedDepartmentId: string | null = null;
+    if (data.departmentId && isUuid(data.departmentId)) {
+      try {
+        const dept = await tx.department.findFirst({ where: { id: data.departmentId, institutionId }, select: { id: true } });
+        if (dept) resolvedDepartmentId = dept.id;
+      } catch { /* keep null */ }
+    }
+    let safeAdmissionDate: Date | null = null;
+    if (data.admissionDate) {
+      const parsed = new Date(data.admissionDate);
+      if (!isNaN(parsed.getTime())) safeAdmissionDate = parsed;
+    }
+
     const studentData: Record<string, unknown> = {};
     if (data.fullName !== undefined) studentData.fullName = data.fullName;
     if (normalizedEmail !== undefined) studentData.email = normalizedEmail;
     if (data.phone !== undefined) studentData.phone = data.phone;
     if (normalizedGender !== undefined) studentData.gender = normalizedGender;
     if (normalizedStatus !== undefined) studentData.status = normalizedStatus;
+    if (data.category !== undefined) studentData.category = data.category;
+    if (data.addressLine !== undefined) studentData.addressLine = data.addressLine;
+    if (data.city !== undefined) studentData.city = data.city;
+    if (data.state !== undefined) studentData.state = data.state;
+    if (data.postalCode !== undefined) studentData.postalCode = data.postalCode;
+    if (data.admissionDate !== undefined) studentData.admissionDate = safeAdmissionDate;
+    if (data.batch !== undefined) studentData.batch = data.batch;
+    if (data.rollNumber !== undefined) studentData.rollNumber = data.rollNumber;
+    if (data.admissionNumber !== undefined) studentData.admissionNumber = data.admissionNumber;
+    if (resolvedCourseId !== null) studentData.currentCourseId = resolvedCourseId;
+    if (resolvedAcademicYearId !== null) studentData.currentAcademicYearId = resolvedAcademicYearId;
+    if (resolvedClassId !== null) studentData.currentClassId = resolvedClassId;
+    if (resolvedSectionId !== null) studentData.currentSectionId = resolvedSectionId;
+    if (resolvedDepartmentId !== null) studentData.currentDepartmentId = resolvedDepartmentId;
     if (isSchool) {
       if (data.bloodGroup !== undefined) studentData.bloodGroup = data.bloodGroup;
       if (data.medicalConditions !== undefined) studentData.medicalConditions = data.medicalConditions;
@@ -2620,8 +3120,10 @@ export async function createGuardian(
   }
 ) {
   const email = data.email?.trim().toLowerCase();
-  if (!email) {
-    throw new Error("Guardian email is required to register a parent account.");
+  if (!email || !isValidEmail(email)) {
+    const err: any = new Error("Please enter a valid guardian email address.");
+    err.statusCode = 400;
+    throw err;
   }
 
   const { guardianAccount, user, isAuthorized } = await db.$transaction(async (tx) => {
@@ -2881,6 +3383,16 @@ export async function updateGuardian(
 ) {
   if (!id || typeof id !== "string" || !id.trim()) {
     throw new Error("Guardian ID is required.");
+  }
+
+  if (data.email !== undefined) {
+    const cleanEmail = data.email.trim().toLowerCase();
+    if (!cleanEmail || !isValidEmail(cleanEmail)) {
+      const err: any = new Error("Please enter a valid guardian email address.");
+      err.statusCode = 400;
+      throw err;
+    }
+    data.email = cleanEmail;
   }
 
   const cleanId = id.trim();
@@ -3153,10 +3665,10 @@ export async function updateGuardian(
 // ----------------------------------------------------------------------------
 export async function getStaff(
   institutionId: string,
-  options?: { includeArchived?: boolean }
+  options?: { includeArchived?: boolean; divisionId?: string | null }
 ) {
   try {
-    const [users, archivedSetting, roleAssignments] = await Promise.all([
+    const [users, archivedSetting, roleAssignments, divisionProfilesByUserId] = await Promise.all([
       db.user.findMany({
         where: {
           institutionId,
@@ -3203,6 +3715,7 @@ export async function getStaff(
           },
         })
         .catch(() => []),
+      getStoredTeacherDivisionProfilesMap(institutionId),
     ]);
 
     // The authenticated user/teacher records are the canonical directory source.
@@ -3247,6 +3760,7 @@ export async function getStaff(
     const staffRows = users.map((u) => {
       let teacherProfile = u.teacherProfile;
       const persistedStaffProfile = staffProfilesByUserId.get(u.id);
+      const divisionProfile = divisionProfilesByUserId.get(u.id) || null;
       const isTeacherRole = u.role === "TEACHER" || u.role === "HOD";
 
       if (isTeacherRole && !teacherProfile) {
@@ -3255,7 +3769,7 @@ export async function getStaff(
           institutionId: u.institutionId || institutionId,
           userId: u.id,
           employeeId: `EMP-${u.id.slice(0, 8)}`,
-          department: "General Academics",
+          department: divisionProfile?.departmentName || "General Academics",
           designation: u.role === "HOD" ? "Professor & HOD" : "Assistant Professor",
         } as any;
       }
@@ -3263,6 +3777,36 @@ export async function getStaff(
       const parts = (u.fullName || "Staff Member").trim().split(/\s+/);
       const firstName = parts[0] || "Staff";
       const lastName = parts.slice(1).join(" ") || "Member";
+
+      const divFields = {
+        divisionId: divisionProfile?.divisionId || null,
+        divisionName: divisionProfile?.divisionName || null,
+        divisionType: divisionProfile?.divisionType || null,
+        qualification: divisionProfile?.qualification || persistedStaffProfile?.qualification || null,
+        specialization: divisionProfile?.specialization || null,
+        experienceYears:
+          typeof divisionProfile?.experienceYears === "number"
+            ? divisionProfile.experienceYears
+            : typeof persistedStaffProfile?.experienceYears === "number"
+              ? persistedStaffProfile.experienceYears
+              : null,
+        courseIds: divisionProfile?.courseIds || [],
+        courseNames: divisionProfile?.courseNames || [],
+        classIds: divisionProfile?.classIds || [],
+        classNames: divisionProfile?.classNames || [],
+        sectionIds: divisionProfile?.sectionIds || [],
+        sectionNames: divisionProfile?.sectionNames || [],
+        subjectIds: divisionProfile?.subjectIds || [],
+        subjectNames: divisionProfile?.subjectNames || [],
+        classTeacherSectionId: divisionProfile?.classTeacherSectionId || null,
+        classTeacherSectionName: divisionProfile?.classTeacherSectionName || null,
+        stream: divisionProfile?.stream || null,
+        montessoriQualification: divisionProfile?.montessoriQualification || null,
+        montessoriLevel: divisionProfile?.montessoriLevel || null,
+        ageGroupSpecialization: divisionProfile?.ageGroupSpecialization || null,
+        classroomSectionId: divisionProfile?.classroomSectionId || null,
+        classroomSectionName: divisionProfile?.classroomSectionName || null,
+      };
 
       const staffObj = teacherProfile
         ? {
@@ -3276,10 +3820,21 @@ export async function getStaff(
             email: u.email,
             phone: u.phone || "",
             designation: persistedStaffProfile?.designation || teacherProfile.designation,
-            department: persistedStaffProfile?.department?.name || teacherProfile.department,
-            departmentId: persistedStaffProfile?.departmentId || teacherProfile.department,
-            joiningDate: persistedStaffProfile?.joiningDate || null,
-            employmentType: persistedStaffProfile?.employmentType || null,
+            department:
+              persistedStaffProfile?.department?.name ||
+              divisionProfile?.departmentName ||
+              teacherProfile.department,
+            departmentId:
+              divisionProfile?.departmentId ||
+              persistedStaffProfile?.departmentId ||
+              teacherProfile.department,
+            joiningDate: divisionProfile?.joiningDate || persistedStaffProfile?.joiningDate || null,
+            employmentType:
+              divisionProfile?.employmentType || persistedStaffProfile?.employmentType || null,
+            gender: divisionProfile?.gender || persistedStaffProfile?.gender || null,
+            dob: divisionProfile?.dob || persistedStaffProfile?.dateOfBirth || null,
+            addressLine: divisionProfile?.addressLine || persistedStaffProfile?.presentAddress || null,
+            ...divFields,
             status: !u.isActive || u.status !== "ACTIVE"
               ? "INACTIVE"
               : persistedStaffProfile?.status === "ON_LEAVE" ? "ON_LEAVE" : "ACTIVE",
@@ -3295,10 +3850,23 @@ export async function getStaff(
             email: u.email,
             phone: u.phone || persistedStaffProfile?.phone || "",
             designation: persistedStaffProfile?.designation || ROLE_META[u.role || ""]?.designation || "Staff Member",
-            department: persistedStaffProfile?.department?.name || ROLE_META[u.role || ""]?.department || "Administration",
-            departmentId: persistedStaffProfile?.departmentId || ROLE_META[u.role || ""]?.department || "Administration",
-            joiningDate: persistedStaffProfile?.joiningDate || null,
-            employmentType: persistedStaffProfile?.employmentType || null,
+            department:
+              persistedStaffProfile?.department?.name ||
+              divisionProfile?.departmentName ||
+              ROLE_META[u.role || ""]?.department ||
+              "Administration",
+            departmentId:
+              divisionProfile?.departmentId ||
+              persistedStaffProfile?.departmentId ||
+              ROLE_META[u.role || ""]?.department ||
+              "Administration",
+            joiningDate: divisionProfile?.joiningDate || persistedStaffProfile?.joiningDate || null,
+            employmentType:
+              divisionProfile?.employmentType || persistedStaffProfile?.employmentType || null,
+            gender: divisionProfile?.gender || persistedStaffProfile?.gender || null,
+            dob: divisionProfile?.dob || persistedStaffProfile?.dateOfBirth || null,
+            addressLine: divisionProfile?.addressLine || persistedStaffProfile?.presentAddress || null,
+            ...divFields,
             status: !u.isActive || u.status !== "ACTIVE"
               ? "INACTIVE"
               : persistedStaffProfile?.status === "ON_LEAVE" ? "ON_LEAVE" : "ACTIVE",
@@ -3312,6 +3880,8 @@ export async function getStaff(
         ...u,
         teacherProfile,
         staff: staffObj,
+        divisionProfile,
+        ...divFields,
         assignedRoles: assignmentsByUser.get(u.id) || [],
         isArchived: Boolean(archiveRecord),
         archivedAt: archiveRecord?.archivedAt || null,
@@ -3319,9 +3889,16 @@ export async function getStaff(
         archiveReason: archiveRecord?.reason || null,
       };
     });
-    return options?.includeArchived
+    const normalizedDivisionFilter =
+      options?.divisionId && options.divisionId !== "__ALL__"
+        ? options.divisionId.trim()
+        : null;
+    const visibilityFiltered = options?.includeArchived
       ? staffRows
       : staffRows.filter((row) => !row.isArchived && row.isActive !== false);
+    return normalizedDivisionFilter
+      ? visibilityFiltered.filter((row) => row.divisionId === normalizedDivisionFilter)
+      : visibilityFiltered;
   } catch (err: any) {
     console.warn("[getStaff] Institution-scoped directory query failed.");
     throw err;
@@ -3377,6 +3954,27 @@ export async function createStaff(
     department?: string;
     employeeId?: string;
     divisionId?: string;
+    divisionType?: string;
+    headerDivisionId?: string | null;
+    headerDivisionType?: string | null;
+    qualification?: string;
+    specialization?: string;
+    experienceYears?: number | string | null;
+    courseIds?: string[];
+    classIds?: string[];
+    sectionIds?: string[];
+    subjectIds?: string[];
+    classTeacherSectionId?: string | null;
+    stream?: string | null;
+    montessoriQualification?: string | null;
+    montessoriLevel?: string | null;
+    ageGroupSpecialization?: string | null;
+    classroomSectionId?: string | null;
+    employmentType?: string | null;
+    joiningDate?: string | null;
+    gender?: string | null;
+    dob?: string | null;
+    addressLine?: string | null;
     roleIds?: string[];
     actorUserId?: string;
     requireNewUser?: boolean;
@@ -3397,6 +3995,37 @@ export async function createStaff(
   }
   const isFacultyRole = effectiveRole === "TEACHER" || effectiveRole === "HOD";
   const userRole = effectiveRole === "HOD" ? "TEACHER" : effectiveRole;
+
+  const validatedDivisionProfile = await resolveAndValidateTeacherDivisionProfile({
+    institutionId,
+    institutionType: isSchool ? "SCHOOL" : "COLLEGE",
+    headerDivisionId: data.headerDivisionId,
+    headerDivisionType: data.headerDivisionType,
+    bodyDivisionId: data.divisionId,
+    bodyDivisionType: data.divisionType,
+    role: effectiveRole,
+    designation: data.designation,
+    departmentId: data.departmentId,
+    department: data.department,
+    qualification: data.qualification,
+    specialization: data.specialization,
+    experienceYears: data.experienceYears,
+    courseIds: data.courseIds,
+    classIds: data.classIds,
+    sectionIds: data.sectionIds,
+    subjectIds: data.subjectIds,
+    classTeacherSectionId: data.classTeacherSectionId,
+    stream: data.stream,
+    montessoriQualification: data.montessoriQualification,
+    montessoriLevel: data.montessoriLevel,
+    ageGroupSpecialization: data.ageGroupSpecialization,
+    classroomSectionId: data.classroomSectionId,
+    employmentType: data.employmentType,
+    joiningDate: data.joiningDate,
+    gender: data.gender,
+    dob: data.dob,
+    addressLine: data.addressLine,
+  });
 
   // 1. Database Transaction: Atomic Teacher, Staff & User Account Provisioning
   const { user, teacher, staff } = await db.$transaction(async (tx) => {
@@ -3477,8 +4106,12 @@ export async function createStaff(
     const designation =
       data.designation?.trim() ||
       DEFAULT_ROLE_DESIGNATIONS[effectiveRole] ||
-      "Assistant Professor";
-    const departmentName = data.department?.trim() || data.departmentId?.trim() || "General Academics";
+      getDivisionTeacherFormConfig(validatedDivisionProfile.divisionType).defaultDesignation;
+    const departmentName =
+      validatedDivisionProfile.teacherDepartmentText ||
+      data.department?.trim() ||
+      data.departmentId?.trim() ||
+      "General Academics";
 
     let teacherRecord: any = null;
     if (isFacultyRole) {
@@ -3505,7 +4138,9 @@ export async function createStaff(
       email,
       phone: data.phone?.trim() || userRecord.phone || "",
       department: departmentName,
-      departmentId: departmentName,
+      departmentId: validatedDivisionProfile.departmentId || departmentName,
+      divisionId: validatedDivisionProfile.divisionId,
+      divisionType: validatedDivisionProfile.divisionType,
       designation,
       status: "ACTIVE",
     };
@@ -3581,6 +4216,14 @@ export async function createStaff(
 
     return { user: userRecord, teacher: teacherRecord, staff: staffRecord };
   }, { maxWait: 15000, timeout: 30000 });
+
+  await saveTeacherDivisionProfile(institutionId, user.id, validatedDivisionProfile.meta);
+  await syncTeacherRelationalProfile({
+    institutionId,
+    userId: user.id,
+    profile: validatedDivisionProfile.meta,
+    designation: teacher?.designation || data.designation || null,
+  });
 
   // 2. Post-Transaction Automation: Non-blocking Invitation for Staff/Faculty/HOD/Admin
   let invitationSent = false;
@@ -3711,6 +4354,7 @@ export async function createStaff(
     teacher,
     teacherProfile: teacher,
     staff,
+    divisionProfile: validatedDivisionProfile.meta,
     invitationSent,
     previewUrl: invitationPreviewUrl,
     invitationError,
@@ -4145,6 +4789,97 @@ export async function getAcademicYears(institutionId: string) {
   return result;
 }
 
+function academicYearError(statusCode: number, message: string) {
+  return Object.assign(new Error(message), { statusCode });
+}
+
+function toUtcCalendarDayMs(date: Date): number {
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+}
+
+function isPgUniqueViolation(error: any): boolean {
+  const code = error?.code || error?.cause?.code;
+  const driverCode = error?.meta?.driverAdapterError?.cause?.originalCode;
+  return code === "P2002" || code === "23505" || driverCode === "23505";
+}
+
+function isPgForeignKeyViolation(error: any): boolean {
+  const code = error?.code || error?.cause?.code;
+  const driverCode = error?.meta?.driverAdapterError?.cause?.originalCode;
+  return code === "P2003" || code === "23503" || driverCode === "23503";
+}
+
+function normalizeAndValidateAcademicYearTerms(
+  terms: { id?: string; name?: string; termNumber?: number; startDate: Date | string; endDate: Date | string; isCurrent?: boolean }[],
+  ayStart: Date,
+  ayEnd: Date,
+) {
+  const validatedTerms: { id?: string; name: string; startDate: Date; endDate: Date; isCurrent: boolean }[] = [];
+  const seenNames = new Set<string>();
+  const ayStartDay = toUtcCalendarDayMs(ayStart);
+  const ayEndDay = toUtcCalendarDayMs(ayEnd);
+  let currentTermCount = 0;
+
+  for (let i = 0; i < terms.length; i++) {
+    const t = terms[i];
+    const tName = typeof t.name === "string" ? t.name.trim() : "";
+    if (!tName) {
+      throw academicYearError(400, `Term #${i + 1} must have a valid title.`);
+    }
+    const lowerName = tName.toLowerCase();
+    if (seenNames.has(lowerName)) {
+      throw academicYearError(400, `Duplicate term title "${tName}". Each term in an academic cycle must have a unique title.`);
+    }
+    seenNames.add(lowerName);
+
+    const tStart = new Date(t.startDate);
+    const tEnd = new Date(t.endDate);
+    if (isNaN(tStart.getTime()) || isNaN(tEnd.getTime())) {
+      throw academicYearError(400, `Term "${tName}" has invalid date values.`);
+    }
+    if (tStart >= tEnd) {
+      throw academicYearError(400, `Term "${tName}" start date must precede its end date.`);
+    }
+    const tStartDay = toUtcCalendarDayMs(tStart);
+    const tEndDay = toUtcCalendarDayMs(tEnd);
+    if (tStartDay < ayStartDay || tEndDay > ayEndDay) {
+      throw academicYearError(
+        400,
+        `Term "${tName}" dates (${tStart.toISOString().split("T")[0]} to ${tEnd.toISOString().split("T")[0]}) must fall within academic year boundary (${ayStart.toISOString().split("T")[0]} to ${ayEnd.toISOString().split("T")[0]}).`,
+      );
+    }
+
+    const isTermCurrent = Boolean(t.isCurrent);
+    if (isTermCurrent) currentTermCount++;
+
+    validatedTerms.push({
+      id: typeof t.id === "string" && t.id.trim() ? t.id.trim() : undefined,
+      name: tName,
+      startDate: tStart,
+      endDate: tEnd,
+      isCurrent: isTermCurrent,
+    });
+  }
+
+  if (currentTermCount > 1) {
+    throw academicYearError(400, "Only one term can be marked as current per academic year.");
+  }
+
+  const sorted = [...validatedTerms].sort((a, b) => a.startDate.getTime() - b.startDate.getTime());
+  for (let i = 0; i < sorted.length - 1; i++) {
+    const cur = sorted[i];
+    const nxt = sorted[i + 1];
+    if (cur.endDate > nxt.startDate) {
+      throw academicYearError(
+        400,
+        `Terms cannot overlap: "${cur.name}" ends on ${cur.endDate.toISOString().split("T")[0]}, but "${nxt.name}" starts on ${nxt.startDate.toISOString().split("T")[0]}.`,
+      );
+    }
+  }
+
+  return validatedTerms;
+}
+
 export async function createAcademicYear(
   institutionId: string,
   data: {
@@ -4156,115 +4891,88 @@ export async function createAcademicYear(
   }
 ) {
   adminAcademicYearsCache.delete(institutionId);
-  const normalizedName = (data.name || "").trim();
+  const normalizedName = typeof data.name === "string" ? data.name.trim() : "";
   if (!normalizedName) {
-    throw new Error("Academic year name is required.");
+    throw academicYearError(400, "Academic year name is required.");
   }
 
   const ayStart = new Date(data.startDate);
   const ayEnd = new Date(data.endDate);
+  if (isNaN(ayStart.getTime()) || isNaN(ayEnd.getTime())) {
+    throw academicYearError(400, "Valid academic year start and end dates are required.");
+  }
   if (ayStart >= ayEnd) {
-    throw new Error("Academic year start date must precede end date.");
+    throw academicYearError(400, "Academic year start date must precede end date.");
   }
 
-  // Validate terms if provided
-  const validatedTerms: { name: string; startDate: Date; endDate: Date; isCurrent: boolean }[] = [];
-  if (data.terms && Array.isArray(data.terms) && data.terms.length > 0) {
-    const seenNames = new Set<string>();
-    for (let i = 0; i < data.terms.length; i++) {
-      const t = data.terms[i];
-      const tName = (t.name || "").trim();
-      if (!tName) {
-        throw new Error(`Term #${i + 1} must have a valid title.`);
-      }
-      const lowerName = tName.toLowerCase();
-      if (seenNames.has(lowerName)) {
-        throw new Error(`Duplicate term title "${tName}". Each term in an academic cycle must have a unique title.`);
-      }
-      seenNames.add(lowerName);
-      const tStart = new Date(t.startDate);
-      const tEnd = new Date(t.endDate);
-      if (isNaN(tStart.getTime()) || isNaN(tEnd.getTime())) {
-        throw new Error(`Term "${tName}" has invalid date values.`);
-      }
-      if (tStart >= tEnd) {
-        throw new Error(`Term "${tName}" start date must precede its end date.`);
-      }
-      if (tStart < ayStart || tEnd > ayEnd) {
-        throw new Error(
-          `Term "${tName}" dates (${tStart.toISOString().split("T")[0]} to ${tEnd.toISOString().split("T")[0]}) must fall within academic year boundary (${ayStart.toISOString().split("T")[0]} to ${ayEnd.toISOString().split("T")[0]}).`
-        );
-      }
-      validatedTerms.push({
-        name: tName,
-        startDate: tStart,
-        endDate: tEnd,
-        isCurrent: Boolean(t.isCurrent),
+  const validatedTerms =
+    data.terms && Array.isArray(data.terms) && data.terms.length > 0
+      ? normalizeAndValidateAcademicYearTerms(data.terms, ayStart, ayEnd)
+      : [];
+
+  try {
+    const result = await db.$transaction(async (tx) => {
+      // Advisory lock serialized per institution to safely prevent concurrent duplicate inserts
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('ay_' || ${institutionId}))`;
+
+      // Case-insensitive duplicate name check scoped strictly to the authenticated institution
+      const existing = await tx.academicYear.findFirst({
+        where: {
+          institutionId,
+          name: { equals: normalizedName, mode: "insensitive" },
+        },
       });
-    }
 
-    // Chronological sort and sequential overlap check
-    validatedTerms.sort((a, b) => a.startDate.getTime() - b.startDate.getTime());
-    for (let i = 0; i < validatedTerms.length - 1; i++) {
-      const cur = validatedTerms[i];
-      const nxt = validatedTerms[i + 1];
-      if (cur.endDate > nxt.startDate) {
-        throw new Error(
-          `Terms cannot overlap: "${cur.name}" ends on ${cur.endDate.toISOString().split("T")[0]}, but "${nxt.name}" starts on ${nxt.startDate.toISOString().split("T")[0]}.`
-        );
+      if (existing) {
+        throw academicYearError(409, `Academic year "${normalizedName}" already exists for this institution.`);
       }
-    }
-  }
 
-  return await db.$transaction(async (tx) => {
-    // Advisory lock serialized per institution to safely prevent concurrent duplicate inserts
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('ay_' || ${institutionId}))`;
+      if (data.isCurrent) {
+        await tx.academicYear.updateMany({
+          where: { institutionId },
+          data: { isCurrent: false },
+        });
+      }
 
-    // Case-insensitive duplicate name check scoped strictly to the authenticated institution
-    const existing = await tx.academicYear.findFirst({
-      where: {
-        institutionId,
-        name: { equals: normalizedName, mode: "insensitive" },
-      },
-    });
-
-    if (existing) {
-      throw new Error(`Academic year "${normalizedName}" already exists for this institution.`);
-    }
-
-    if (data.isCurrent) {
-      await tx.academicYear.updateMany({
-        where: { institutionId },
-        data: { isCurrent: false },
+      const created = await tx.academicYear.create({
+        data: {
+          institutionId,
+          name: normalizedName,
+          startDate: ayStart,
+          endDate: ayEnd,
+          isCurrent: !!data.isCurrent,
+          status: "ACTIVE",
+        },
       });
-    }
 
-    const created = await tx.academicYear.create({
-      data: {
-        institutionId,
-        name: normalizedName,
-        startDate: ayStart,
-        endDate: ayEnd,
-        isCurrent: !!data.isCurrent,
-        status: "ACTIVE",
-      },
-    });
+      // Relational persistence for academic terms
+      let persistedTerms: any[] = [];
+      if (validatedTerms.length > 0) {
+        const tableCheck: any[] = await tx.$queryRaw`SELECT to_regclass('public.academic_terms')::text as tbl;`;
+        const hasTermsTable = tableCheck && tableCheck[0]?.tbl !== null;
 
-    // Relational persistence for academic terms
-    let persistedTerms: any[] = [];
-    if (validatedTerms.length > 0) {
-      const tableCheck: any[] = await tx.$queryRaw`SELECT to_regclass('public.academic_terms')::text as tbl;`;
-      const hasTermsTable = tableCheck && tableCheck[0]?.tbl !== null;
-
-      if (hasTermsTable) {
-        for (const t of validatedTerms) {
-          const termId = crypto.randomUUID();
-          await tx.$executeRaw`
-            INSERT INTO academic_terms ("id", "institutionId", "academicYearId", "name", "startDate", "endDate", "isCurrent", "status", "createdAt", "updatedAt")
-            VALUES (${termId}, ${institutionId}, ${created.id}, ${t.name}, ${t.startDate}, ${t.endDate}, ${t.isCurrent}, 'ACTIVE', NOW(), NOW())
-          `;
-          persistedTerms.push({
-            id: termId,
+        if (hasTermsTable) {
+          for (const t of validatedTerms) {
+            const termId = crypto.randomUUID();
+            // Cast termId explicitly to ::uuid so PostgreSQL does not reject TEXT driver parameters on UUID primary keys.
+            await tx.$executeRaw`
+              INSERT INTO academic_terms ("id", "institutionId", "academicYearId", "name", "startDate", "endDate", "isCurrent", "status", "createdAt", "updatedAt")
+              VALUES (${termId}::uuid, ${institutionId}, ${created.id}, ${t.name}, ${t.startDate}, ${t.endDate}, ${t.isCurrent}, 'ACTIVE', NOW(), NOW())
+            `;
+            persistedTerms.push({
+              id: termId,
+              institutionId,
+              academicYearId: created.id,
+              name: t.name,
+              startDate: t.startDate,
+              endDate: t.endDate,
+              isCurrent: t.isCurrent,
+              status: "ACTIVE",
+            });
+          }
+        } else {
+          persistedTerms = validatedTerms.map((t, idx) => ({
+            id: `term-${idx + 1}`,
             institutionId,
             academicYearId: created.id,
             name: t.name,
@@ -4272,27 +4980,236 @@ export async function createAcademicYear(
             endDate: t.endDate,
             isCurrent: t.isCurrent,
             status: "ACTIVE",
-          });
+          }));
         }
-      } else {
-        persistedTerms = validatedTerms.map((t, idx) => ({
-          id: `term-${idx + 1}`,
-          institutionId,
-          academicYearId: created.id,
-          name: t.name,
-          startDate: t.startDate,
-          endDate: t.endDate,
-          isCurrent: t.isCurrent,
-          status: "ACTIVE",
-        }));
       }
-    }
 
-    return {
-      ...created,
-      terms: persistedTerms,
-    };
-  });
+      return {
+        ...created,
+        terms: persistedTerms,
+      };
+    });
+
+    adminAcademicYearsCache.delete(institutionId);
+    return result;
+  } catch (error: any) {
+    if (error?.statusCode) {
+      throw error;
+    }
+    if (isPgUniqueViolation(error)) {
+      throw academicYearError(409, `Academic year "${normalizedName}" already exists for this institution.`);
+    }
+    throw error;
+  }
+}
+
+export async function updateAcademicYear(
+  institutionId: string,
+  data: {
+    id: string;
+    name?: string;
+    startDate?: Date;
+    endDate?: Date;
+    isCurrent?: boolean;
+    terms?: { id?: string; name: string; termNumber?: number; startDate: Date | string; endDate: Date | string; isCurrent?: boolean }[];
+  }
+) {
+  const id = typeof data.id === "string" ? data.id.trim() : "";
+  if (!id) {
+    throw academicYearError(400, "Academic Year ID required.");
+  }
+
+  let normalizedName: string | undefined;
+  if (data.name !== undefined) {
+    if (typeof data.name !== "string" || !data.name.trim()) {
+      throw academicYearError(400, "Academic year name is required.");
+    }
+    normalizedName = data.name.trim();
+  }
+
+  adminAcademicYearsCache.delete(institutionId);
+
+  try {
+    const result = await db.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('ay_' || ${institutionId}))`;
+
+      const existingAY = await tx.academicYear.findFirst({
+        where: { id, institutionId },
+      });
+      if (!existingAY) {
+        throw academicYearError(404, "Academic year not found or access denied.");
+      }
+
+      if (normalizedName && normalizedName.toLowerCase() !== existingAY.name.toLowerCase()) {
+        const conflict = await tx.academicYear.findFirst({
+          where: {
+            institutionId,
+            name: { equals: normalizedName, mode: "insensitive" },
+            id: { not: id },
+          },
+        });
+        if (conflict) {
+          throw academicYearError(409, `Academic year "${normalizedName}" already exists for this institution.`);
+        }
+      }
+
+      const parsedAYStart = data.startDate !== undefined ? new Date(data.startDate) : existingAY.startDate;
+      const parsedAYEnd = data.endDate !== undefined ? new Date(data.endDate) : existingAY.endDate;
+      if (isNaN(parsedAYStart.getTime()) || isNaN(parsedAYEnd.getTime())) {
+        throw academicYearError(400, "Valid academic year start and end dates are required.");
+      }
+      if (parsedAYStart >= parsedAYEnd) {
+        throw academicYearError(400, "Academic year start date must precede end date.");
+      }
+
+      await tx.academicYear.updateMany({
+        where: { id, institutionId },
+        data: {
+          ...(normalizedName ? { name: normalizedName } : {}),
+          startDate: parsedAYStart,
+          endDate: parsedAYEnd,
+          ...(typeof data.isCurrent === "boolean" ? { isCurrent: data.isCurrent } : {}),
+        },
+      });
+
+      if (data.isCurrent) {
+        await tx.academicYear.updateMany({
+          where: { institutionId, id: { not: id } },
+          data: { isCurrent: false },
+        });
+      }
+
+      const tableCheck: any[] = await tx.$queryRaw`SELECT to_regclass('public.academic_terms')::text as tbl;`;
+      const hasTermsTable = tableCheck && tableCheck[0]?.tbl !== null;
+      const shouldSyncTerms = Array.isArray(data.terms) && data.terms.length > 0;
+      let returnedTerms: any[] = [];
+
+      if (shouldSyncTerms) {
+        const validatedTerms = normalizeAndValidateAcademicYearTerms(data.terms!, parsedAYStart, parsedAYEnd);
+
+        if (hasTermsTable) {
+          const existingTermRows: Array<{ id: string; name: string }> = await tx.$queryRaw`
+            SELECT "id"::text, "name"
+            FROM academic_terms
+            WHERE "academicYearId" = ${id} AND "institutionId" = ${institutionId}
+          `;
+          const existingTermMap = new Map(existingTermRows.map((row) => [row.id, row.name]));
+          const matchedExistingIds = new Set<string>();
+          for (const t of validatedTerms) {
+            if (t.id && existingTermMap.has(t.id) && !matchedExistingIds.has(t.id)) {
+              matchedExistingIds.add(t.id);
+            }
+          }
+
+          // Delete only terms intentionally removed from this academic year, preserving child FK references on kept terms.
+          for (const existingRow of existingTermRows) {
+            if (matchedExistingIds.has(existingRow.id)) continue;
+            try {
+              await tx.$executeRaw`
+                DELETE FROM academic_terms
+                WHERE "id" = ${existingRow.id}::uuid AND "academicYearId" = ${id} AND "institutionId" = ${institutionId}
+              `;
+            } catch (err: any) {
+              if (isPgForeignKeyViolation(err)) {
+                throw academicYearError(
+                  409,
+                  `Term "${existingRow.name}" cannot be removed because it is referenced by timetable, attendance, or examination records.`,
+                );
+              }
+              throw err;
+            }
+          }
+
+          // Reset active flag before writing updated terms to avoid unique partial index collision when switching current terms.
+          await tx.$executeRaw`
+            UPDATE academic_terms
+            SET "isCurrent" = false, "updatedAt" = NOW()
+            WHERE "academicYearId" = ${id} AND "institutionId" = ${institutionId}
+          `;
+
+          const assignedIds = new Set<string>();
+          for (const t of validatedTerms) {
+            const reuseExistingId = t.id && existingTermMap.has(t.id) && !assignedIds.has(t.id) ? t.id : null;
+            if (reuseExistingId) {
+              assignedIds.add(reuseExistingId);
+              await tx.$executeRaw`
+                UPDATE academic_terms
+                SET "name" = ${t.name},
+                    "startDate" = ${t.startDate},
+                    "endDate" = ${t.endDate},
+                    "isCurrent" = ${t.isCurrent},
+                    "status" = 'ACTIVE',
+                    "updatedAt" = NOW()
+                WHERE "id" = ${reuseExistingId}::uuid AND "academicYearId" = ${id} AND "institutionId" = ${institutionId}
+              `;
+              returnedTerms.push({
+                id: reuseExistingId,
+                institutionId,
+                academicYearId: id,
+                name: t.name,
+                startDate: t.startDate,
+                endDate: t.endDate,
+                isCurrent: t.isCurrent,
+                status: "ACTIVE",
+              });
+            } else {
+              const termId = crypto.randomUUID();
+              assignedIds.add(termId);
+              await tx.$executeRaw`
+                INSERT INTO academic_terms ("id", "institutionId", "academicYearId", "name", "startDate", "endDate", "isCurrent", "status", "createdAt", "updatedAt")
+                VALUES (${termId}::uuid, ${institutionId}, ${id}, ${t.name}, ${t.startDate}, ${t.endDate}, ${t.isCurrent}, 'ACTIVE', NOW(), NOW())
+              `;
+              returnedTerms.push({
+                id: termId,
+                institutionId,
+                academicYearId: id,
+                name: t.name,
+                startDate: t.startDate,
+                endDate: t.endDate,
+                isCurrent: t.isCurrent,
+                status: "ACTIVE",
+              });
+            }
+          }
+        } else {
+          returnedTerms = validatedTerms.map((t, idx) => ({
+            id: t.id || `term-${idx + 1}`,
+            institutionId,
+            academicYearId: id,
+            name: t.name,
+            startDate: t.startDate,
+            endDate: t.endDate,
+            isCurrent: t.isCurrent,
+            status: "ACTIVE",
+          }));
+        }
+      } else if (hasTermsTable) {
+        returnedTerms = await tx.$queryRaw`
+          SELECT "id"::text, "institutionId"::text, "academicYearId"::text, "name", "startDate", "endDate", "isCurrent", "status"
+          FROM academic_terms
+          WHERE "academicYearId" = ${id} AND "institutionId" = ${institutionId}
+          ORDER BY "startDate" ASC;
+        `;
+      }
+
+      const updatedAY = await tx.academicYear.findFirst({
+        where: { id, institutionId },
+      });
+
+      return updatedAY ? { ...updatedAY, terms: returnedTerms } : null;
+    });
+
+    adminAcademicYearsCache.delete(institutionId);
+    return result;
+  } catch (error: any) {
+    if (error?.statusCode) {
+      throw error;
+    }
+    if (isPgUniqueViolation(error)) {
+      throw academicYearError(409, `Academic year "${normalizedName || id}" conflicts with an existing academic year or term.`);
+    }
+    throw error;
+  }
 }
 
 export async function getDepartments(institutionId: string) {
@@ -4306,6 +5223,16 @@ export async function getDepartments(institutionId: string) {
         where: { institutionId },
         include: {
           division: { select: { id: true, name: true, code: true, status: true } },
+          hodStaff: {
+            select: {
+              id: true,
+              userId: true,
+              fullName: true,
+              email: true,
+              phone: true,
+              user: { select: { id: true, fullName: true, email: true, phone: true } },
+            },
+          },
           courses: { select: { id: true, name: true, code: true, department: true, departmentId: true, divisionId: true } },
         },
         orderBy: { name: "asc" },
@@ -4351,6 +5278,24 @@ export async function getDepartments(institutionId: string) {
         ? dept.courses
         : courseDepts.filter((c) => c.departmentId === dept.id || c.department?.trim().toLowerCase() === nameLower);
 
+      const hodName =
+        dept.hodStaff?.user?.fullName ||
+        dept.hodStaff?.fullName ||
+        hod?.user?.fullName ||
+        "Unassigned";
+      const hodEmail =
+        dept.email ||
+        dept.hodStaff?.user?.email ||
+        dept.hodStaff?.email ||
+        hod?.user?.email ||
+        "";
+      const hodPhone =
+        dept.phone ||
+        dept.hodStaff?.user?.phone ||
+        dept.hodStaff?.phone ||
+        hod?.user?.phone ||
+        "";
+
       result.push({
         id: dept.id,
         institutionId,
@@ -4359,11 +5304,13 @@ export async function getDepartments(institutionId: string) {
         name: dept.name,
         code: dept.code,
         status: dept.status,
-        headOfDepartment: hod?.user?.fullName || "Unassigned",
-        email: hod?.user?.email || "",
-        phone: hod?.user?.phone || "",
+        hodStaffId: dept.hodStaffId || dept.hodStaff?.id || null,
+        hodUserId: dept.hodStaff?.userId || dept.hodStaff?.user?.id || null,
+        headOfDepartment: hodName,
+        email: hodEmail,
+        phone: hodPhone,
         facultyCount: matchingTeachers.length,
-        studentCapacity: combinedCourses.length > 0 ? combinedCourses.length * 60 : 120,
+        studentCapacity: dept.studentCapacity || (combinedCourses.length > 0 ? combinedCourses.length * 60 : 120),
         description: dept.description || `${dept.name} Department`,
         courses: combinedCourses,
         staff: matchingTeachers,
@@ -4413,6 +5360,122 @@ export async function getDepartments(institutionId: string) {
   }
 }
 
+async function resolveOrProvisionDepartmentHod(
+  institutionId: string,
+  params: {
+    departmentId: string;
+    departmentName: string;
+    departmentCode: string;
+    hodStaffId?: string;
+    hodUserId?: string;
+    hodName?: string;
+    hodEmail?: string;
+    hodPhone?: string;
+  },
+): Promise<{
+  hodStaffId: string | null;
+  hodUserId: string | null;
+  hodName: string;
+  hodEmail: string;
+  hodPhone: string;
+}> {
+  const cleanEmail = params.hodEmail?.trim().toLowerCase() || "";
+  const cleanPhone = params.hodPhone?.trim() || "";
+  const cleanName = params.hodName?.trim() || "";
+
+  let staffRecord: any = null;
+  if (params.hodStaffId && isUuid(params.hodStaffId)) {
+    staffRecord = await db.staff.findFirst({
+      where: { id: params.hodStaffId, institutionId },
+      include: { user: { select: { id: true, fullName: true, email: true, phone: true } } },
+    });
+  }
+
+  if (!staffRecord && params.hodUserId && isUuid(params.hodUserId)) {
+    staffRecord = await db.staff.findFirst({
+      where: { userId: params.hodUserId, institutionId },
+      include: { user: { select: { id: true, fullName: true, email: true, phone: true } } },
+    });
+    if (!staffRecord) {
+      const userRec = await db.user.findFirst({
+        where: { id: params.hodUserId, institutionId },
+        select: { id: true, fullName: true, email: true, phone: true },
+      });
+      if (userRec) {
+        const resolvedFullName = cleanName || userRec.fullName || `HOD ${params.departmentName}`;
+        const nameParts = resolvedFullName.trim().split(/\s+/);
+        const firstName = nameParts[0] || "HOD";
+        const lastName = nameParts.slice(1).join(" ") || "Faculty";
+        staffRecord = await db.staff.create({
+          data: {
+            institutionId,
+            userId: userRec.id,
+            staffEmployeeId: `HOD-${params.departmentCode}-${Date.now().toString(36).slice(-4)}`.toUpperCase(),
+            firstName,
+            lastName,
+            fullName: resolvedFullName,
+            email: cleanEmail || userRec.email,
+            phone: cleanPhone || userRec.phone || "",
+            designation: `HOD (${params.departmentCode})`,
+            departmentId: params.departmentId,
+            status: "ACTIVE",
+          },
+          include: { user: { select: { id: true, fullName: true, email: true, phone: true } } },
+        });
+      }
+    }
+  }
+
+  if (!staffRecord && cleanEmail) {
+    staffRecord = await db.staff.findFirst({
+      where: { institutionId, email: { equals: cleanEmail, mode: "insensitive" } },
+      include: { user: { select: { id: true, fullName: true, email: true, phone: true } } },
+    });
+  }
+
+  if (!staffRecord && cleanEmail) {
+    try {
+      const provisioned = await createStaff(institutionId, {
+        fullName: cleanName || `HOD ${params.departmentName}`,
+        email: cleanEmail,
+        phone: cleanPhone || undefined,
+        role: "HOD",
+        designation: `Professor & HOD (${params.departmentCode})`,
+        departmentId: params.departmentId,
+      });
+      if (provisioned?.id) {
+        staffRecord = await db.staff.findFirst({
+          where: { userId: provisioned.id, institutionId },
+          include: { user: { select: { id: true, fullName: true, email: true, phone: true } } },
+        });
+      }
+    } catch (hodErr: any) {
+      console.warn("[DepartmentHOD] Provisioning warning:", hodErr?.message);
+    }
+  }
+
+  const resolvedUserId = staffRecord?.userId || staffRecord?.user?.id || params.hodUserId || null;
+  if (staffRecord?.id) {
+    await db.staff
+      .update({
+        where: { id: staffRecord.id },
+        data: {
+          departmentId: params.departmentId,
+          designation: staffRecord.designation || `HOD (${params.departmentCode})`,
+        },
+      })
+      .catch(() => {});
+  }
+
+  return {
+    hodStaffId: staffRecord?.id || null,
+    hodUserId: resolvedUserId,
+    hodName: cleanName || staffRecord?.user?.fullName || staffRecord?.fullName || "Unassigned",
+    hodEmail: cleanEmail || staffRecord?.user?.email || staffRecord?.email || "",
+    hodPhone: cleanPhone || staffRecord?.user?.phone || staffRecord?.phone || "",
+  };
+}
+
 export async function createDepartment(
   institutionId: string,
   data: {
@@ -4420,13 +5483,38 @@ export async function createDepartment(
     code: string;
     description?: string;
     divisionId?: string | null;
+    hodStaffId?: string;
+    hodUserId?: string;
     hodName?: string;
     hodEmail?: string;
+    hodPhone?: string;
+    facultyCount?: number;
+    studentCapacity?: number;
   }
 ) {
   adminDepartmentsCache.delete(institutionId);
   const cleanCode = data.code.trim().toUpperCase();
   const cleanName = data.name.trim();
+  const cleanHodName = data.hodName?.trim() || "";
+  const cleanHodEmail = data.hodEmail?.trim().toLowerCase() || "";
+  const cleanHodPhone = data.hodPhone?.trim() || "";
+
+  if (!cleanHodName) {
+    const err: any = new Error("Head of Department (HOD) is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!cleanHodEmail || !isValidEmail(cleanHodEmail)) {
+    const err: any = new Error("A valid Official Department Email is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!cleanHodPhone || !isValidPhone(cleanHodPhone)) {
+    const err: any = new Error("A valid Department Contact Number is required (7-15 digits).");
+    err.statusCode = 400;
+    throw err;
+  }
+
   let divisionId: string | null = null;
   if (data.divisionId && isUuid(data.divisionId)) {
     const div = await db.institutionDivision.findFirst({
@@ -4451,6 +5539,11 @@ export async function createDepartment(
     throw err;
   }
 
+  const capacity =
+    typeof data.studentCapacity === "number" && Number.isFinite(data.studentCapacity) && data.studentCapacity > 0
+      ? Math.round(data.studentCapacity)
+      : 120;
+
   const created = await db.department.create({
     data: {
       id: crypto.randomUUID(),
@@ -4458,6 +5551,9 @@ export async function createDepartment(
       divisionId,
       name: cleanName,
       code: cleanCode,
+      email: cleanHodEmail,
+      phone: cleanHodPhone,
+      studentCapacity: capacity,
       description: data.description?.trim() || `${cleanName} Department`,
       status: "ACTIVE",
     },
@@ -4466,19 +5562,38 @@ export async function createDepartment(
     },
   });
 
-  if (data.hodEmail && data.hodEmail.includes("@")) {
-    try {
-      await createStaff(institutionId, {
-        fullName: data.hodName?.trim() || `HOD ${cleanName}`,
-        email: data.hodEmail.trim().toLowerCase(),
-        role: "HOD",
-        designation: `Professor & HOD (${cleanCode})`,
-        departmentId: cleanName,
-      });
-    } catch (hodErr: any) {
-      console.warn("[createDepartment] HOD provisioning warning:", hodErr?.message);
-    }
+  const resolvedHod = await resolveOrProvisionDepartmentHod(institutionId, {
+    departmentId: created.id,
+    departmentName: cleanName,
+    departmentCode: cleanCode,
+    hodStaffId: data.hodStaffId,
+    hodUserId: data.hodUserId,
+    hodName: cleanHodName,
+    hodEmail: cleanHodEmail,
+    hodPhone: cleanHodPhone,
+  });
+
+  if (resolvedHod.hodStaffId) {
+    await db.department.update({
+      where: { id: created.id },
+      data: { hodStaffId: resolvedHod.hodStaffId },
+    });
   }
+
+  if (resolvedHod.hodUserId) {
+    await sendNotification({
+      institutionId,
+      title: `HOD Assignment: ${cleanName} (${cleanCode})`,
+      message: `You have been assigned as Head of Department (HOD) for ${cleanName} (${cleanCode}).`,
+      category: "SYSTEM",
+      audienceRole: "TEACHER",
+      recipientUserIds: [resolvedHod.hodUserId],
+    }).catch((err) => {
+      console.warn("[createDepartment] HOD notification warning:", err?.message);
+    });
+  }
+
+  adminDepartmentsCache.delete(institutionId);
 
   return {
     id: created.id,
@@ -4488,15 +5603,227 @@ export async function createDepartment(
     name: created.name,
     code: created.code,
     status: created.status,
-    headOfDepartment: data.hodName?.trim() || "Unassigned",
-    email: data.hodEmail?.trim() || "",
-    phone: "",
-    facultyCount: data.hodEmail ? 1 : 0,
-    studentCapacity: 120,
+    hodStaffId: resolvedHod.hodStaffId,
+    hodUserId: resolvedHod.hodUserId,
+    headOfDepartment: resolvedHod.hodName,
+    email: resolvedHod.hodEmail,
+    phone: resolvedHod.hodPhone,
+    facultyCount:
+      typeof data.facultyCount === "number" && data.facultyCount > 0 ? data.facultyCount : 1,
+    studentCapacity: capacity,
     description: created.description || `${cleanName} Department`,
     courses: [],
     staff: [],
   };
+}
+
+export async function updateDepartment(
+  institutionId: string,
+  data: {
+    id: string;
+    name?: string;
+    code?: string;
+    description?: string | null;
+    divisionId?: string | null;
+    headOfDepartment?: string | null;
+    hodStaffId?: string;
+    hodUserId?: string;
+    hodName?: string;
+    hodEmail?: string;
+    hodPhone?: string;
+    email?: string | null;
+    phone?: string | null;
+    studentCapacity?: number | null;
+  }
+) {
+  if (!data.id || !isUuid(data.id)) {
+    const err: any = new Error("Department ID is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  const existing = await db.department.findFirst({
+    where: { id: data.id, institutionId },
+    include: { hodStaff: { select: { id: true, userId: true } } },
+  });
+  if (!existing) {
+    const err: any = new Error("Department not found or access denied.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  let cleanCode: string | undefined = undefined;
+  if (data.code !== undefined) {
+    cleanCode = data.code.trim().toUpperCase();
+    if (cleanCode && cleanCode !== existing.code) {
+      const dup = await db.department.findFirst({
+        where: { institutionId, code: cleanCode },
+        select: { id: true },
+      });
+      if (dup) {
+        const err: any = new Error(`Department with code "${cleanCode}" already exists.`);
+        err.statusCode = 409;
+        throw err;
+      }
+    }
+  }
+
+  let validatedDivisionId: string | null | undefined = undefined;
+  if (data.divisionId !== undefined) {
+    if (data.divisionId === null || data.divisionId === "") {
+      validatedDivisionId = null;
+    } else if (isUuid(data.divisionId)) {
+      const div = await db.institutionDivision.findFirst({
+        where: { id: data.divisionId, institutionId },
+        select: { id: true, status: true },
+      });
+      if (!div || div.status === "ARCHIVED") {
+        const err: any = new Error("Requested educational division does not exist or has been archived.");
+        err.statusCode = 403;
+        throw err;
+      }
+      validatedDivisionId = div.id;
+    } else {
+      const err: any = new Error("Invalid division ID.");
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+
+  const nextName = data.name?.trim() || existing.name;
+  const nextCode = cleanCode ?? existing.code;
+
+  const cleanHodName = data.hodName !== undefined ? data.hodName.trim() : undefined;
+  const cleanHodEmail = data.hodEmail !== undefined ? data.hodEmail.trim().toLowerCase() : undefined;
+  const cleanHodPhone = data.hodPhone !== undefined ? data.hodPhone.trim() : undefined;
+
+  if (cleanHodName !== undefined && !cleanHodName) {
+    const err: any = new Error("Head of Department (HOD) is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (cleanHodEmail !== undefined && (!cleanHodEmail || !isValidEmail(cleanHodEmail))) {
+    const err: any = new Error("A valid Official Department Email is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (cleanHodPhone !== undefined && (!cleanHodPhone || !isValidPhone(cleanHodPhone))) {
+    const err: any = new Error("A valid Department Contact Number is required (7-15 digits).");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let resolvedHodStaffId: string | null | undefined = undefined;
+  if (data.headOfDepartment !== undefined) {
+    const trimmed = String(data.headOfDepartment).trim();
+    if (trimmed === "") {
+      resolvedHodStaffId = null;
+    } else {
+      const match = await db.staff.findFirst({
+        where: { institutionId, fullName: { contains: trimmed } },
+        select: { id: true },
+      });
+      resolvedHodStaffId = match ? match.id : undefined;
+    }
+  }
+
+  let resolvedHod: Awaited<ReturnType<typeof resolveOrProvisionDepartmentHod>> | null = null;
+  if (data.hodStaffId || data.hodUserId || data.hodName || cleanHodEmail || resolvedHodStaffId !== undefined) {
+    resolvedHod = await resolveOrProvisionDepartmentHod(institutionId, {
+      departmentId: existing.id,
+      departmentName: nextName,
+      departmentCode: nextCode,
+      hodStaffId: data.hodStaffId ?? resolvedHodStaffId ?? undefined,
+      hodUserId: data.hodUserId,
+      hodName: data.hodName,
+      hodEmail: cleanHodEmail ?? existing.email ?? undefined,
+      hodPhone: cleanHodPhone ?? existing.phone ?? undefined,
+    });
+  }
+
+  let finalEmail: string | null | undefined = undefined;
+  if (cleanHodEmail !== undefined) {
+    finalEmail = cleanHodEmail;
+  } else if (data.email !== undefined) {
+    finalEmail = data.email === null ? null : data.email.trim() || null;
+  }
+
+  let finalPhone: string | null | undefined = undefined;
+  if (cleanHodPhone !== undefined) {
+    finalPhone = cleanHodPhone;
+  } else if (data.phone !== undefined) {
+    finalPhone = data.phone === null ? null : data.phone.trim() || null;
+  }
+
+  let finalStudentCapacity: number | null | undefined = undefined;
+  if (data.studentCapacity !== undefined) {
+    if (data.studentCapacity === null || data.studentCapacity === undefined) {
+      finalStudentCapacity = null;
+    } else {
+      const cap = Number(data.studentCapacity);
+      if (Number.isNaN(cap) || cap < 0) {
+        const err: any = new Error("Student capacity must be a non-negative number.");
+        err.statusCode = 400;
+        throw err;
+      }
+      finalStudentCapacity = Math.round(cap);
+    }
+  }
+
+  const updated = await db.department.update({
+    where: { id: existing.id },
+    data: {
+      name: nextName,
+      code: nextCode,
+      ...(data.description !== undefined ? { description: data.description === null ? null : data.description.trim() || null } : {}),
+      ...(validatedDivisionId !== undefined ? { divisionId: validatedDivisionId } : {}),
+      ...(finalEmail !== undefined ? { email: finalEmail } : {}),
+      ...(finalPhone !== undefined ? { phone: finalPhone } : {}),
+      ...(resolvedHod?.hodStaffId ? { hodStaffId: resolvedHod.hodStaffId } : {}),
+      ...(resolvedHodStaffId !== undefined && !resolvedHod?.hodStaffId ? { hodStaffId: resolvedHodStaffId } : {}),
+      ...(finalStudentCapacity !== undefined ? { studentCapacity: finalStudentCapacity } : {}),
+    },
+  });
+
+  const previousHodUserId = existing.hodStaff?.userId || null;
+  if (resolvedHod?.hodUserId && resolvedHod.hodUserId !== previousHodUserId) {
+    await sendNotification({
+      institutionId,
+      title: `HOD Assignment: ${nextName} (${nextCode})`,
+      message: `You have been assigned as Head of Department (HOD) for ${nextName} (${nextCode}).`,
+      category: "SYSTEM",
+      audienceRole: "TEACHER",
+      recipientUserIds: [resolvedHod.hodUserId],
+    }).catch(() => {});
+  }
+
+  await recordAuditLog(db, {
+    institutionId,
+    action: "DEPARTMENT_UPDATED",
+    entityType: "DEPARTMENT",
+    entityId: data.id,
+    newValuesJson: JSON.stringify({
+      name: data.name,
+      code: nextCode,
+      divisionId: validatedDivisionId,
+      headOfDepartment: data.headOfDepartment,
+      hodName: data.hodName,
+      email: data.email,
+      hodEmail: data.hodEmail,
+      phone: data.phone,
+      hodPhone: data.hodPhone,
+      studentCapacity: finalStudentCapacity,
+    }),
+  });
+
+  adminDepartmentsCache.delete(institutionId);
+
+  return db.department.findFirst({
+    where: { id: data.id, institutionId },
+    include: {
+      division: { select: { id: true, name: true, code: true, status: true } },
+      hodStaff: { select: { id: true, userId: true, fullName: true, email: true, phone: true } },
+    },
+  });
 }
 
 export async function getCourses(institutionId: string) {
@@ -4538,20 +5865,54 @@ export async function createCourse(
     status?: any;
   }
 ) {
+  const cleanName = typeof data.name === "string" ? data.name.trim() : "";
+  const cleanCode = typeof data.code === "string" ? data.code.trim().toUpperCase() : "";
+  if (!cleanName || !cleanCode) {
+    const err: any = new Error("Course name and course code are required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!Number.isInteger(data.durationYears) || data.durationYears <= 0 || data.durationYears > 20) {
+    const err: any = new Error("Duration (years) must be a positive whole number between 1 and 20.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!Number.isInteger(data.totalSemesters) || data.totalSemesters <= 0 || data.totalSemesters > 40) {
+    const err: any = new Error("Total semesters must be a positive whole number between 1 and 40.");
+    err.statusCode = 400;
+    throw err;
+  }
+  const credits = data.totalCredits ?? 160;
+  if (!Number.isInteger(credits) || credits < 0 || credits > 1000) {
+    const err: any = new Error("Total credits must be a whole number between 0 and 1000.");
+    err.statusCode = 400;
+    throw err;
+  }
+
   adminCoursesCache.delete(institutionId);
   adminDepartmentsCache.delete(institutionId);
 
   const existing = await db.course.findFirst({
-    where: { institutionId, code: data.code.toUpperCase() },
+    where: { institutionId, code: cleanCode },
   });
   if (existing) {
-    const err: any = new Error(`Course with code "${data.code}" already exists.`);
+    const err: any = new Error(`Course with code "${cleanCode}" already exists.`);
     err.statusCode = 409;
     throw err;
   }
 
   let divisionId: string | null = null;
-  if (data.divisionId && isUuid(data.divisionId)) {
+  if (data.divisionId !== undefined && data.divisionId !== null && data.divisionId !== "") {
+    if (!isUuid(data.divisionId)) {
+      const err: any = new Error("Invalid educational division ID.");
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!isUuid(institutionId)) {
+      const err: any = new Error("Requested educational division does not exist or has been archived.");
+      err.statusCode = 403;
+      throw err;
+    }
     const div = await db.institutionDivision.findFirst({
       where: { id: data.divisionId, institutionId },
       select: { id: true, status: true },
@@ -4565,15 +5926,31 @@ export async function createCourse(
   }
 
   const deptId = isUuid(data.departmentId) ? data.departmentId : null;
-  let deptName = data.department || (data.departmentId && !isUuid(data.departmentId) ? data.departmentId : null);
+  let deptName =
+    typeof data.department === "string" && data.department.trim()
+      ? data.department.trim()
+      : data.departmentId && !isUuid(data.departmentId) && !String(data.departmentId).startsWith("dept")
+        ? String(data.departmentId).trim()
+        : null;
+
   if (deptId) {
+    if (!isUuid(institutionId)) {
+      const err: any = new Error("Department not found in this institution.");
+      err.statusCode = 404;
+      throw err;
+    }
     const dept = await db.department.findFirst({
       where: { id: deptId, institutionId },
-      select: { id: true, name: true, divisionId: true },
+      select: { id: true, name: true, divisionId: true, status: true },
     });
     if (!dept) {
       const err: any = new Error("Department not found in this institution.");
       err.statusCode = 404;
+      throw err;
+    }
+    if (String(dept.status || "").toUpperCase() === "ARCHIVED") {
+      const err: any = new Error("Archived departments cannot be assigned to a new course.");
+      err.statusCode = 409;
       throw err;
     }
     if (divisionId && dept.divisionId && divisionId !== dept.divisionId) {
@@ -4593,25 +5970,33 @@ export async function createCourse(
     ? rawDegree
     : "UNDERGRADUATE";
   const statusStr = data.status || "ACTIVE";
-  const credits = data.totalCredits ?? 160;
 
-  return await db.course.create({
-    data: {
-      id,
-      institutionId,
-      divisionId,
-      name: data.name,
-      code: data.code.toUpperCase(),
-      departmentId: deptId,
-      department: deptName,
-      degreeType: degreeTypeStr as any,
-      durationYears: data.durationYears,
-      totalSemesters: data.totalSemesters,
-      totalCredits: credits,
-      description: data.description || null,
-      status: statusStr as any,
-    },
-  });
+  try {
+    return await db.course.create({
+      data: {
+        id,
+        institutionId,
+        divisionId,
+        name: cleanName,
+        code: cleanCode,
+        departmentId: deptId,
+        department: deptName,
+        degreeType: degreeTypeStr as any,
+        durationYears: data.durationYears,
+        totalSemesters: data.totalSemesters,
+        totalCredits: credits,
+        description: data.description?.trim() || null,
+        status: statusStr as any,
+      },
+    });
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      const conflict: any = new Error(`Course with code "${cleanCode}" already exists.`);
+      conflict.statusCode = 409;
+      throw conflict;
+    }
+    throw err;
+  }
 }
 
 export async function updateCourse(
@@ -4631,11 +6016,57 @@ export async function updateCourse(
     status: any;
   }>
 ) {
+  const cleanCourseId = typeof courseId === "string" ? courseId.trim() : "";
+  if (!cleanCourseId) {
+    const err: any = new Error("Course ID required.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanName = data.name !== undefined ? String(data.name).trim() : undefined;
+  if (cleanName !== undefined && !cleanName) {
+    const err: any = new Error("Course name cannot be empty.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanCode = data.code !== undefined ? String(data.code).trim().toUpperCase() : undefined;
+  if (cleanCode !== undefined && !cleanCode) {
+    const err: any = new Error("Course code cannot be empty.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (
+    data.durationYears !== undefined &&
+    (!Number.isInteger(data.durationYears) || data.durationYears <= 0 || data.durationYears > 20)
+  ) {
+    const err: any = new Error("Duration (years) must be a positive whole number between 1 and 20.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (
+    data.totalSemesters !== undefined &&
+    (!Number.isInteger(data.totalSemesters) || data.totalSemesters <= 0 || data.totalSemesters > 40)
+  ) {
+    const err: any = new Error("Total semesters must be a positive whole number between 1 and 40.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (
+    data.totalCredits !== undefined &&
+    (!Number.isInteger(data.totalCredits) || data.totalCredits < 0 || data.totalCredits > 1000)
+  ) {
+    const err: any = new Error("Total credits must be a whole number between 0 and 1000.");
+    err.statusCode = 400;
+    throw err;
+  }
+
   adminCoursesCache.delete(institutionId);
   adminDepartmentsCache.delete(institutionId);
 
   const currentCourse = await db.course.findFirst({
-    where: { id: courseId, institutionId },
+    where: { id: cleanCourseId, institutionId },
     select: { id: true, divisionId: true, departmentId: true },
   });
   if (!currentCourse) {
@@ -4644,16 +6075,16 @@ export async function updateCourse(
     throw err;
   }
 
-  if (data.code) {
+  if (cleanCode) {
     const existing = await db.course.findFirst({
       where: {
         institutionId,
-        code: data.code.toUpperCase(),
-        id: { not: courseId },
+        code: cleanCode,
+        id: { not: cleanCourseId },
       },
     });
     if (existing) {
-      const err: any = new Error(`Course with code "${data.code}" already exists.`);
+      const err: any = new Error(`Course with code "${cleanCode}" already exists.`);
       err.statusCode = 409;
       throw err;
     }
@@ -4663,7 +6094,16 @@ export async function updateCourse(
   if (data.divisionId !== undefined) {
     if (data.divisionId === null || data.divisionId === "") {
       validatedDivisionId = null;
-    } else if (isUuid(data.divisionId)) {
+    } else if (!isUuid(data.divisionId)) {
+      const err: any = new Error("Invalid educational division ID.");
+      err.statusCode = 400;
+      throw err;
+    } else {
+      if (!isUuid(institutionId)) {
+        const err: any = new Error("Requested educational division does not exist or has been archived.");
+        err.statusCode = 403;
+        throw err;
+      }
       const div = await db.institutionDivision.findFirst({
         where: { id: data.divisionId, institutionId },
         select: { id: true, status: true },
@@ -4680,19 +6120,34 @@ export async function updateCourse(
   const deptId = data.departmentId !== undefined
     ? (isUuid(data.departmentId) ? data.departmentId : null)
     : undefined;
-  let deptName = data.department !== undefined
-    ? data.department
-    : (data.departmentId && !isUuid(data.departmentId) ? data.departmentId : undefined);
+  let deptName =
+    data.department !== undefined
+      ? data.department?.trim() || "General"
+      : data.departmentId === null || data.departmentId === ""
+        ? "General"
+        : data.departmentId && !isUuid(data.departmentId) && !String(data.departmentId).startsWith("dept")
+          ? String(data.departmentId).trim()
+          : undefined;
 
   const effectiveDepartmentId = deptId !== undefined ? deptId : currentCourse.departmentId;
   if (effectiveDepartmentId) {
+    if (!isUuid(institutionId)) {
+      const err: any = new Error("Department not found in this institution.");
+      err.statusCode = 404;
+      throw err;
+    }
     const dept = await db.department.findFirst({
       where: { id: effectiveDepartmentId, institutionId },
-      select: { id: true, name: true, divisionId: true },
+      select: { id: true, name: true, divisionId: true, status: true },
     });
     if (!dept) {
       const err: any = new Error("Department not found in this institution.");
       err.statusCode = 404;
+      throw err;
+    }
+    if (deptId && deptId !== currentCourse.departmentId && String(dept.status || "").toUpperCase() === "ARCHIVED") {
+      const err: any = new Error("Archived departments cannot be assigned to a course.");
+      err.statusCode = 409;
       throw err;
     }
     const effectiveDivisionId = validatedDivisionId !== undefined
@@ -4714,22 +6169,38 @@ export async function updateCourse(
     if (deptId !== undefined && deptName === undefined) deptName = dept.name;
   }
 
-  const result = await db.course.updateMany({
-    where: { id: courseId, institutionId },
-    data: {
-      ...(data.name ? { name: data.name } : {}),
-      ...(data.code ? { code: data.code.toUpperCase() } : {}),
-      ...(validatedDivisionId !== undefined ? { divisionId: validatedDivisionId } : {}),
-      ...(deptId !== undefined ? { departmentId: deptId } : {}),
-      ...(deptName !== undefined ? { department: deptName } : {}),
-      ...(data.degreeType ? { degreeType: data.degreeType } : {}),
-      ...(typeof data.durationYears === "number" ? { durationYears: data.durationYears } : {}),
-      ...(typeof data.totalSemesters === "number" ? { totalSemesters: data.totalSemesters } : {}),
-      ...(typeof data.totalCredits === "number" ? { totalCredits: data.totalCredits } : {}),
-      ...(data.description !== undefined ? { description: data.description } : {}),
-      ...(data.status ? { status: data.status } : {}),
-    },
-  });
+  let result;
+  try {
+    result = await db.course.updateMany({
+      where: { id: cleanCourseId, institutionId },
+      data: {
+        ...(cleanName ? { name: cleanName } : {}),
+        ...(cleanCode ? { code: cleanCode } : {}),
+        ...(validatedDivisionId !== undefined ? { divisionId: validatedDivisionId } : {}),
+        ...(deptId !== undefined ? { departmentId: deptId } : {}),
+        ...(deptName !== undefined ? { department: deptName } : {}),
+        ...(data.degreeType ? { degreeType: data.degreeType } : {}),
+        ...(typeof data.durationYears === "number" && Number.isFinite(data.durationYears)
+          ? { durationYears: data.durationYears }
+          : {}),
+        ...(typeof data.totalSemesters === "number" && Number.isFinite(data.totalSemesters)
+          ? { totalSemesters: data.totalSemesters }
+          : {}),
+        ...(typeof data.totalCredits === "number" && Number.isFinite(data.totalCredits)
+          ? { totalCredits: data.totalCredits }
+          : {}),
+        ...(data.description !== undefined ? { description: data.description?.trim() || null } : {}),
+        ...(data.status ? { status: data.status } : {}),
+      },
+    });
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      const conflict: any = new Error(`Course with code "${cleanCode}" already exists.`);
+      conflict.statusCode = 409;
+      throw conflict;
+    }
+    throw err;
+  }
 
   if (result.count === 0) {
     const err: any = new Error("Course not found or access denied.");
@@ -4738,7 +6209,7 @@ export async function updateCourse(
   }
 
   return await db.course.findFirst({
-    where: { id: courseId, institutionId },
+    where: { id: cleanCourseId, institutionId },
     include: { subjects: true },
   });
 }
@@ -4812,8 +6283,54 @@ export async function createClass(
     divisionId?: string | null;
   }
 ) {
+  const cleanName = typeof data.name === "string" ? data.name.trim() : "";
+  if (!cleanName) {
+    const err: any = new Error("Class name is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!isUuid(institutionId)) {
+    const err: any = new Error("Institution identifier is invalid for class management.");
+    err.statusCode = 400;
+    throw err;
+  }
+  const cleanAyId = typeof data.academicYearId === "string" ? data.academicYearId.trim() : "";
+  if (!cleanAyId || !isUuid(cleanAyId)) {
+    const err: any = new Error("A valid academic year must be selected.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanCourseId =
+    data.courseId && String(data.courseId).trim() !== "" ? String(data.courseId).trim() : null;
+  if (cleanCourseId && !isUuid(cleanCourseId)) {
+    const err: any = new Error("Selected course identifier is invalid.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (
+    data.semester !== undefined &&
+    data.semester !== null &&
+    (!Number.isInteger(data.semester) || data.semester < 1 || data.semester > 16)
+  ) {
+    const err: any = new Error("Semester number must be a whole number between 1 and 16.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const rawDivId =
+    data.divisionId && String(data.divisionId).trim() !== "" && String(data.divisionId).trim() !== "__ALL__"
+      ? String(data.divisionId).trim()
+      : null;
+  if (rawDivId && !isUuid(rawDivId)) {
+    const err: any = new Error("Invalid educational division identifier.");
+    err.statusCode = 400;
+    throw err;
+  }
+
   const ay = await db.academicYear.findFirst({
-    where: { id: data.academicYearId, institutionId },
+    where: { id: cleanAyId, institutionId },
     select: { id: true },
   });
   if (!ay) {
@@ -4823,9 +6340,9 @@ export async function createClass(
   }
 
   let courseDivisionId: string | null = null;
-  if (data.courseId) {
+  if (cleanCourseId) {
     const course = await db.course.findFirst({
-      where: { id: data.courseId, institutionId },
+      where: { id: cleanCourseId, institutionId },
       select: { id: true, divisionId: true },
     });
     if (!course) {
@@ -4836,7 +6353,13 @@ export async function createClass(
     courseDivisionId = course.divisionId;
   }
 
-  let validatedDivisionId = data.divisionId || courseDivisionId || null;
+  if (rawDivId && courseDivisionId && rawDivId !== courseDivisionId) {
+    const err: any = new Error("Selected course belongs to a different educational division.");
+    err.statusCode = 409;
+    throw err;
+  }
+
+  let validatedDivisionId = rawDivId || courseDivisionId || null;
   if (validatedDivisionId) {
     const div = await db.institutionDivision.findFirst({
       where: { id: validatedDivisionId, institutionId },
@@ -4850,29 +6373,268 @@ export async function createClass(
     validatedDivisionId = div.id;
   }
 
-  const code = data.code || `CLS-${data.gradeLevel || data.semester || "GEN"}-${Date.now().toString().slice(-4)}`;
-  const created = await db.class.create({
-    data: {
+  const cleanCodeRaw = typeof data.code === "string" ? data.code.trim().toUpperCase() : "";
+  const code =
+    cleanCodeRaw ||
+    `CLS-${(data.gradeLevel || data.semester || "GEN").toString().replace(/\s+/g, "").toUpperCase()}-${Date.now().toString().slice(-4)}`;
+
+  const existingDuplicate = await db.class.findFirst({
+    where: {
       institutionId,
-      name: data.name,
+      academicYearId: cleanAyId,
+      courseId: cleanCourseId,
       code,
-      courseId: data.courseId || null,
-      academicYearId: data.academicYearId,
-      semester: data.semester !== undefined && data.semester !== null ? data.semester : null,
-      gradeLevel: data.gradeLevel || null,
-      stream: data.stream || null,
-      divisionId: validatedDivisionId,
-      sections: {
-        create: [{ name: "Section A" }],
-      },
     },
+    select: { id: true },
+  });
+  if (existingDuplicate) {
+    const err: any = new Error(`Class with code "${code}" already exists for this academic year.`);
+    err.statusCode = 409;
+    throw err;
+  }
+
+  try {
+    const created = await db.class.create({
+      data: {
+        institutionId,
+        name: cleanName,
+        code,
+        courseId: cleanCourseId,
+        academicYearId: cleanAyId,
+        semester: data.semester !== undefined && data.semester !== null ? data.semester : null,
+        gradeLevel: typeof data.gradeLevel === "string" ? data.gradeLevel.trim() || null : null,
+        stream: typeof data.stream === "string" ? data.stream.trim() || null : null,
+        divisionId: validatedDivisionId,
+        sections: {
+          create: [{ name: "Section A" }],
+        },
+      },
+      include: {
+        sections: true,
+        course: true,
+        division: true,
+        academicYear: { select: { id: true, name: true } },
+      },
+    });
+    return created;
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      const conflict: any = new Error(`Class with code "${code}" already exists for this academic year.`);
+      conflict.statusCode = 409;
+      throw conflict;
+    }
+    throw err;
+  }
+}
+
+export async function updateClass(
+  institutionId: string,
+  classId: string,
+  data: Partial<{
+    name: string;
+    code: string;
+    courseId: string | null;
+    academicYearId: string;
+    semester: number | null;
+    gradeLevel: string | null;
+    stream: string | null;
+    divisionId: string | null;
+  }>
+) {
+  const cleanClassId = typeof classId === "string" ? classId.trim() : "";
+  if (!cleanClassId || !isUuid(cleanClassId) || !isUuid(institutionId)) {
+    const err: any = new Error("Valid class ID is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanName = data.name !== undefined ? String(data.name).trim() : undefined;
+  if (cleanName !== undefined && !cleanName) {
+    const err: any = new Error("Class name cannot be empty.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanCode = data.code !== undefined ? String(data.code).trim().toUpperCase() : undefined;
+  if (cleanCode !== undefined && !cleanCode) {
+    const err: any = new Error("Class code cannot be empty.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (
+    data.semester !== undefined &&
+    data.semester !== null &&
+    (!Number.isInteger(data.semester) || data.semester < 1 || data.semester > 16)
+  ) {
+    const err: any = new Error("Semester number must be a whole number between 1 and 16.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const currentClass = await db.class.findFirst({
+    where: { id: cleanClassId, institutionId },
+    select: { id: true, academicYearId: true, courseId: true, divisionId: true, code: true },
+  });
+  if (!currentClass) {
+    const err: any = new Error("Class not found or access denied.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  let validatedAyId: string | undefined;
+  if (data.academicYearId !== undefined) {
+    const trimmedAy = String(data.academicYearId || "").trim();
+    if (!trimmedAy || !isUuid(trimmedAy)) {
+      const err: any = new Error("A valid academic year must be selected.");
+      err.statusCode = 400;
+      throw err;
+    }
+    const ay = await db.academicYear.findFirst({
+      where: { id: trimmedAy, institutionId },
+      select: { id: true },
+    });
+    if (!ay) {
+      const err: any = new Error("Academic year does not belong to this institution.");
+      err.statusCode = 403;
+      throw err;
+    }
+    validatedAyId = ay.id;
+  }
+
+  let validatedCourseId: string | null | undefined;
+  let courseDivisionId: string | null | undefined;
+  if (data.courseId !== undefined) {
+    if (data.courseId === null || String(data.courseId).trim() === "") {
+      validatedCourseId = null;
+      courseDivisionId = undefined;
+    } else {
+      const trimmedCourse = String(data.courseId).trim();
+      if (!isUuid(trimmedCourse)) {
+        const err: any = new Error("Selected course identifier is invalid.");
+        err.statusCode = 400;
+        throw err;
+      }
+      const course = await db.course.findFirst({
+        where: { id: trimmedCourse, institutionId },
+        select: { id: true, divisionId: true },
+      });
+      if (!course) {
+        const err: any = new Error("Course does not belong to this institution.");
+        err.statusCode = 403;
+        throw err;
+      }
+      validatedCourseId = course.id;
+      courseDivisionId = course.divisionId;
+    }
+  }
+
+  let validatedDivisionId: string | null | undefined;
+  if (data.divisionId !== undefined) {
+    const rawDiv = data.divisionId ? String(data.divisionId).trim() : "";
+    if (!rawDiv || rawDiv === "__ALL__") {
+      validatedDivisionId = null;
+    } else if (!isUuid(rawDiv)) {
+      const err: any = new Error("Invalid educational division identifier.");
+      err.statusCode = 400;
+      throw err;
+    } else {
+      const div = await db.institutionDivision.findFirst({
+        where: { id: rawDiv, institutionId },
+        select: { id: true, status: true },
+      });
+      if (!div || div.status === "ARCHIVED") {
+        const err: any = new Error("Requested educational division does not exist or has been archived.");
+        err.statusCode = 403;
+        throw err;
+      }
+      validatedDivisionId = div.id;
+    }
+  }
+
+  const effectiveDivId =
+    validatedDivisionId !== undefined ? validatedDivisionId : currentClass.divisionId;
+  if (courseDivisionId && effectiveDivId && courseDivisionId !== effectiveDivId) {
+    const err: any = new Error("Selected course belongs to a different educational division.");
+    err.statusCode = 409;
+    throw err;
+  }
+  if (courseDivisionId && validatedDivisionId === undefined && !currentClass.divisionId) {
+    validatedDivisionId = courseDivisionId;
+  }
+
+  const effectiveAyId = validatedAyId ?? currentClass.academicYearId;
+  const effectiveCourseId =
+    validatedCourseId !== undefined ? validatedCourseId : currentClass.courseId;
+  const effectiveCode = cleanCode ?? currentClass.code;
+
+  if (
+    cleanCode !== undefined ||
+    validatedAyId !== undefined ||
+    validatedCourseId !== undefined
+  ) {
+    const duplicate = await db.class.findFirst({
+      where: {
+        institutionId,
+        academicYearId: effectiveAyId,
+        courseId: effectiveCourseId,
+        code: effectiveCode,
+        id: { not: cleanClassId },
+      },
+      select: { id: true },
+    });
+    if (duplicate) {
+      const err: any = new Error(
+        `Class with code "${effectiveCode}" already exists for this academic year.`
+      );
+      err.statusCode = 409;
+      throw err;
+    }
+  }
+
+  let result;
+  try {
+    result = await db.class.updateMany({
+      where: { id: cleanClassId, institutionId },
+      data: {
+        ...(cleanName ? { name: cleanName } : {}),
+        ...(cleanCode ? { code: cleanCode } : {}),
+        ...(validatedCourseId !== undefined ? { courseId: validatedCourseId } : {}),
+        ...(validatedAyId ? { academicYearId: validatedAyId } : {}),
+        ...(data.semester !== undefined ? { semester: data.semester } : {}),
+        ...(data.gradeLevel !== undefined
+          ? { gradeLevel: data.gradeLevel?.trim() || null }
+          : {}),
+        ...(data.stream !== undefined ? { stream: data.stream?.trim() || null } : {}),
+        ...(validatedDivisionId !== undefined ? { divisionId: validatedDivisionId } : {}),
+      },
+    });
+  } catch (err: any) {
+    if (err?.code === "P2002") {
+      const conflict: any = new Error(
+        `Class with code "${effectiveCode}" already exists for this academic year.`
+      );
+      conflict.statusCode = 409;
+      throw conflict;
+    }
+    throw err;
+  }
+
+  if (result.count === 0) {
+    const err: any = new Error("Class not found or access denied.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  return await db.class.findFirst({
+    where: { id: cleanClassId, institutionId },
     include: {
       sections: true,
       course: true,
       division: true,
+      academicYear: { select: { id: true, name: true } },
     },
   });
-  return created;
 }
 
 export async function getSubjects(institutionId: string, courseId?: string) {
@@ -4901,17 +6663,39 @@ export async function getSubjects(institutionId: string, courseId?: string) {
 }
 
 async function resolveTeacherUserId(institutionId: string, teacherName: string): Promise<string | null> {
+  const cleanName = teacherName.trim();
+  if (!cleanName) return null;
+
   try {
+    const userMatch = await db.user.findFirst({
+      where: {
+        institutionId,
+        fullName: { equals: cleanName, mode: "insensitive" },
+        role: { in: ["TEACHER", "HOD", "ADMIN", "INSTITUTION_ADMIN", "STAFF"] },
+        isActive: true,
+      },
+      select: { id: true },
+    });
+    if (userMatch?.id) return userMatch.id;
+
     const staff: any = await db.staff.findFirst({
-      where: { institutionId, fullName: teacherName },
+      where: { institutionId, fullName: { equals: cleanName, mode: "insensitive" } },
       select: { userId: true },
     });
-    if (!staff?.userId) {
-      const err: any = new Error("Selected faculty is not an instructor in this institution.");
-      err.statusCode = 400;
-      throw err;
-    }
-    return staff.userId;
+    if (staff?.userId) return staff.userId;
+
+    const teacher: any = await db.teacher.findFirst({
+      where: {
+        institutionId,
+        user: { fullName: { equals: cleanName, mode: "insensitive" } },
+      },
+      select: { userId: true },
+    });
+    if (teacher?.userId) return teacher.userId;
+
+    const err: any = new Error("Selected faculty is not an instructor in this institution.");
+    err.statusCode = 400;
+    throw err;
   } catch (err: any) {
     if (err?.statusCode === 400) throw err;
     return null;
@@ -5699,6 +7483,113 @@ export async function updateExaminationStatus(
   }
 
   return schedule;
+}
+
+export async function updateExamination(
+  institutionId: string,
+  scheduleId: string,
+  data: {
+    name?: string;
+    type?: string;
+    academicYearId?: string;
+    startDate?: string | Date;
+    endDate?: string | Date;
+    status?: string;
+  }
+) {
+  if (!isUuid(scheduleId)) {
+    const err: any = new Error("Examination ID is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  const existing = await db.examSchedule.findFirst({
+    where: { id: scheduleId, institutionId },
+    select: { id: true, academicYearId: true },
+  });
+  if (!existing) {
+    const err: any = new Error("Examination schedule not found or access denied.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  let academicYearId = existing.academicYearId;
+  if (data.academicYearId !== undefined && data.academicYearId) {
+    const ay = await db.academicYear.findFirst({
+      where: { id: data.academicYearId, institutionId },
+      select: { id: true },
+    });
+    if (!ay) {
+      const err: any = new Error("Academic year does not belong to this institution.");
+      err.statusCode = 400;
+      throw err;
+    }
+    academicYearId = ay.id;
+  }
+
+  let startDate: Date | undefined;
+  let endDate: Date | undefined;
+  if (data.startDate !== undefined) {
+    startDate = new Date(data.startDate);
+    if (Number.isNaN(startDate.getTime())) {
+      const err: any = new Error("Invalid start date.");
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+  if (data.endDate !== undefined) {
+    endDate = new Date(data.endDate);
+    if (Number.isNaN(endDate.getTime())) {
+      const err: any = new Error("Invalid end date.");
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+  if (startDate && endDate && startDate.getTime() > endDate.getTime()) {
+    const err: any = new Error("Examination start date cannot be after end date.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const isPublished = data.status !== undefined ? String(data.status).toUpperCase() === "PUBLISHED" : undefined;
+
+  const updated = await db.examSchedule.updateMany({
+    where: { id: scheduleId, institutionId },
+    data: {
+      ...(data.name !== undefined ? { title: data.name.trim() } : {}),
+      ...(data.type !== undefined ? { examType: data.type } : {}),
+      ...(data.academicYearId !== undefined ? { academicYearId } : {}),
+      ...(startDate !== undefined ? { startDate } : {}),
+      ...(endDate !== undefined ? { endDate } : {}),
+      ...(isPublished !== undefined ? { isPublished } : {}),
+    },
+  });
+
+  if (updated.count === 0) {
+    const err: any = new Error("Examination schedule not found or access denied.");
+    err.statusCode = 404;
+    throw err;
+  }
+
+  await recordAuditLog(db, {
+    institutionId,
+    action: "EXAMINATION_UPDATED",
+    entityType: "EXAM_SCHEDULE",
+    entityId: scheduleId,
+    newValuesJson: JSON.stringify({
+      name: data.name,
+      type: data.type,
+      academicYearId,
+      startDate,
+      endDate,
+      status: data.status,
+      isPublished,
+    }),
+  });
+
+  return db.examSchedule.findFirst({
+    where: { id: scheduleId, institutionId },
+    include: { slots: true },
+  });
 }
 
 export async function getExamHalls(institutionId: string) {
@@ -6524,14 +8415,10 @@ export async function getPromotionPolicies(institutionId: string) {
 // 17. CERTIFICATES & DEGREES
 // ----------------------------------------------------------------------------
 export async function getCertificateTemplates(institutionId: string) {
-  try {
-    return await db.certificateTemplate.findMany({
-      where: { institutionId },
-      orderBy: { name: "asc" },
-    });
-  } catch {
-    return [];
-  }
+  return await db.certificateTemplate.findMany({
+    where: { institutionId },
+    orderBy: { name: "asc" },
+  });
 }
 
 export async function getIssuedCertificates(institutionId: string) {
@@ -7857,7 +9744,7 @@ export async function getHostelAllocations(
 ) {
   try {
     const caps = await detectHostelSchemaCapabilities();
-    
+
     if (caps.hostelAllocationExtended) {
       // New schema: bedId, roomId, status, vacatedDate exist
       const list = await db.hostelAllocation.findMany({
@@ -7922,7 +9809,7 @@ export async function getHostelAllocations(
             WHERE ha."institutionId" = ${institutionId}
             ORDER BY ha."allocatedDate" DESC
           `;
-      
+
       // Transform to match expected structure
       return rows.map(row => ({
         id: row.id,
@@ -7980,7 +9867,7 @@ export async function createHostelAllocation(
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
-  
+
   if (caps.hostelAllocationExtended) {
     // New schema: requires bedId, not hostelName/roomNumber/bedNumber
     throw new Error(
@@ -7988,7 +9875,7 @@ export async function createHostelAllocation(
       "Please use createHostelAllocationV2 with a bedId, or apply the hostel migration."
     );
   }
-  
+
   // Legacy schema: hostelName, roomNumber, bedNumber, wardenName, wardenContact
   if (!data.studentId || !data.hostelName || !data.roomNumber || !data.bedNumber) {
     throw new Error("Student ID, hostel name, room number, and bed number are required.");
@@ -8047,7 +9934,7 @@ export async function createHostelAllocation(
           INSERT INTO "hostel_allocations" ("id", "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate")
           VALUES (${crypto.randomUUID()}, ${institutionId}, ${data.studentId}, ${data.hostelName}, ${data.roomNumber}, ${data.bedNumber}, ${data.wardenName}, ${data.wardenContact}, NOW())
         `;
-        
+
         // Fetch the created allocation
         const created = await tx.$queryRaw<any[]>`
           SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
@@ -8056,9 +9943,9 @@ export async function createHostelAllocation(
           ORDER BY "allocatedDate" DESC
           LIMIT 1
         `;
-        
+
         const alloc = created[0];
-        
+
         // Get student info
         const studentResult = await tx.$queryRaw<any[]>`
           SELECT id, "fullName", "rollNumber", "admissionNumber", "currentSemester", "currentSection"
@@ -8067,7 +9954,7 @@ export async function createHostelAllocation(
           LIMIT 1
         `;
         const student = studentResult[0];
-        
+
         return {
           ...alloc,
           student: student ? {
@@ -8107,7 +9994,7 @@ export async function createHostelAllocation(
 
 export async function deleteHostelAllocation(institutionId: string, id: string) {
   const caps = await detectHostelSchemaCapabilities();
-  
+
   if (caps.hostelAllocationExtended) {
     // New schema: use the Prisma model
     const target = await db.hostelAllocation.findFirst({
@@ -8134,7 +10021,7 @@ export async function deleteHostelAllocation(institutionId: string, id: string) 
     } catch {}
     return { success: true };
   }
-  
+
   // Legacy schema
   const target = await db.$queryRaw<any[]>`
     SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
@@ -8146,7 +10033,7 @@ export async function deleteHostelAllocation(institutionId: string, id: string) 
     throw new Error("Hostel allocation not found or access denied.");
   }
   const allocation = target[0];
-  
+
   const result = await db.$executeRaw`DELETE FROM "hostel_allocations" WHERE id = ${id} AND "institutionId" = ${institutionId}`;
   if (result === 0) {
     throw new Error("Hostel allocation not found or access denied.");
@@ -8165,12 +10052,12 @@ export async function deleteHostelAllocation(institutionId: string, id: string) 
 
 export async function vacateHostelBed(institutionId: string, id: string, adminUserId?: string) {
   const caps = await detectHostelSchemaCapabilities();
-  
+
   if (caps.hostelAllocationExtended) {
     // New schema: use vacateHostelBedV2
     return vacateHostelBedV2(institutionId, id, adminUserId);
   }
-  
+
   // Legacy schema: hostelName, roomNumber, bedNumber, wardenName, wardenContact
   const target = await db.$queryRaw<any[]>`
     SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
@@ -8178,16 +10065,16 @@ export async function vacateHostelBed(institutionId: string, id: string, adminUs
     WHERE id = ${id} AND "institutionId" = ${institutionId}
     LIMIT 1
   `;
-  
+
   if (!target || target.length === 0) {
     throw new Error("Hostel allocation not found or access denied.");
   }
-  
+
   const allocation = target[0];
-  
+
   // Delete the allocation
   await db.$executeRaw`DELETE FROM "hostel_allocations" WHERE id = ${id} AND "institutionId" = ${institutionId}`;
-  
+
   try {
     await db.$executeRaw`
       INSERT INTO audit_logs ("id", "institutionId", "actorUserId", "action", "entityType", "entityId", "newValuesJson", "createdAt")
@@ -8222,26 +10109,14 @@ export async function vacateHostelBed(institutionId: string, id: string, adminUs
 export async function getTransportAllocations(institutionId: string, divisionId?: string) {
   try {
     const caps = await detectTransportSchemaCapabilities();
-    const list = caps.transportAllocationExtended
-      ? await db.transportAllocation.findMany({
-          where: {
-            institutionId,
-            ...(divisionId ? { student: { currentDivisionId: divisionId } } : {}),
-          },
-          include: { student: { select: ALLOCATION_STUDENT_SELECT } },
-          orderBy: { routeNumber: "asc" },
-        })
-      : await db.transportAllocation.findMany({
-          where: {
-            institutionId,
-            ...(divisionId ? { student: { currentDivisionId: divisionId } } : {}),
-          },
-          select: {
-            ...LEGACY_TRANSPORT_ALLOCATION_SELECT,
-            student: { select: ALLOCATION_STUDENT_SELECT },
-          },
-          orderBy: { routeNumber: "asc" },
-        });
+    const list = await db.transportAllocation.findMany({
+      where: {
+        institutionId,
+        ...(divisionId ? { student: { currentDivisionId: divisionId } } : {}),
+      },
+      select: buildTransportAllocationSelect(caps, ALLOCATION_STUDENT_SELECT),
+      orderBy: { routeNumber: "asc" },
+    });
     return list || [];
   } catch (err: any) {
     console.error("Transport allocations database query error:", err.message);
@@ -8293,6 +10168,8 @@ export async function createTransportAllocation(
       async (tx) => {
         await acquireAllocationLock(tx, "transport_alloc", institutionId, data.routeNumber, data.vehicleNumber);
 
+        await assertTransportStudentBelongsToInstitution(tx, data.studentId, institutionId);
+
         // 1. Check vehicle capacity
         const currentAllocCount = await tx.transportAllocation.count({
           where: { institutionId, routeNumber: data.routeNumber, vehicleNumber: data.vehicleNumber },
@@ -8315,6 +10192,11 @@ export async function createTransportAllocation(
         }
 
         const caps = await detectTransportSchemaCapabilities(tx);
+        if (!caps.transportAllocationReferences || !caps.transportAllocationExtended) {
+          throw new TransportMigrationPendingError(
+            "Normalized transport allocation references require pending database migrations to be deployed.",
+          );
+        }
         const createData = {
           institutionId,
           studentId: data.studentId,
@@ -8663,7 +10545,7 @@ export async function transferHostelAllocation(
   }
 ) {
   const caps = await detectHostelSchemaCapabilities();
-  
+
   if (caps.hostelAllocationExtended) {
     // New schema: use transferHostelAllocationV2
     // Need to convert hostelName/roomNumber/bedNumber to bedId
@@ -8673,7 +10555,7 @@ export async function transferHostelAllocation(
       "Please use the new bed-based allocation system or apply the hostel migration."
     );
   }
-  
+
   // Legacy schema: hostelName, roomNumber, bedNumber, wardenName, wardenContact
   if (!data.hostelName || !data.roomNumber || !data.bedNumber) {
     throw new Error("Target hostel, room, and bed number are required for transfer.");
@@ -8779,7 +10661,7 @@ export async function transferHostelAllocation(
                 "wardenContact" = ${data.wardenContact || null}
             WHERE id = ${allocationId} AND "institutionId" = ${institutionId}
           `;
-          
+
           // Fetch updated allocation
           const updatedResult = await tx.$queryRaw<any[]>`
             SELECT id, "institutionId", "studentId", "hostelName", "roomNumber", "bedNumber", "wardenName", "wardenContact", "allocatedDate"
@@ -8788,7 +10670,7 @@ export async function transferHostelAllocation(
             LIMIT 1
           `;
           const updatedAlloc = updatedResult[0];
-          
+
           // Get student info
           const studentResult = await tx.$queryRaw<any[]>`
             SELECT id, "fullName", "rollNumber", "admissionNumber", "currentSemester", "currentSection"
@@ -8797,7 +10679,7 @@ export async function transferHostelAllocation(
             LIMIT 1
           `;
           const student = studentResult[0];
-          
+
           await recordAuditLog(tx, {
             institutionId,
             userId: data.actorUserId || "admin",
@@ -8815,7 +10697,7 @@ export async function transferHostelAllocation(
               bedNumber: data.bedNumber,
             }),
           });
-          
+
           // Add student info to updated allocation
           updatedAlloc.student = student ? {
             id: student.id,
@@ -8825,7 +10707,7 @@ export async function transferHostelAllocation(
             currentSemester: student.currentSemester,
             currentSection: student.currentSection,
           } : undefined;
-          
+
           return updatedAlloc;
         },
         { maxWait: 10000, timeout: 15000 }
@@ -8866,12 +10748,12 @@ export async function transferHostelAllocation(
 export async function getHostelBlocks(institutionId: string, wardenUserId?: string) {
   try {
     const caps = await detectHostelSchemaCapabilities();
-    
+
     if (!caps.hostelInfrastructureTables) {
       console.warn("Hostel infrastructure tables not found in database. Migration required. Returning empty result.");
       return [];
     }
-    
+
     const blocks = await db.hostelBlock.findMany({
       where: {
         institutionId,
@@ -8938,7 +10820,7 @@ export async function createHostelBlock(
       "Please apply the migration before using this feature."
     );
   }
-  
+
   if (!data.name?.trim() || !data.type) {
     throw new Error("Block name and type are required.");
   }
@@ -8981,7 +10863,7 @@ export async function updateHostelBlock(
       "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
     );
   }
-  
+
   const block = await db.hostelBlock.update({
     where: { id: blockId, institutionId },
     data: {
@@ -9010,7 +10892,7 @@ export async function deleteHostelBlock(institutionId: string, blockId: string, 
       "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
     );
   }
-  
+
   const block = await db.hostelBlock.findFirst({ where: { id: blockId, institutionId } });
   if (!block) {
     throw new Error("Hostel block not found or access denied.");
@@ -9055,7 +10937,7 @@ export async function createHostelRoom(
       "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
     );
   }
-  
+
   if (!data.blockId || !data.roomNumber?.trim() || !data.capacity || data.capacity <= 0) {
     throw new Error("Block ID, room number, and positive capacity are required.");
   }
@@ -9124,7 +11006,7 @@ export async function updateHostelRoom(
       "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
     );
   }
-  
+
   const room = await db.hostelRoom.findFirst({
     where: { id: roomId, institutionId },
     include: data.wardenUserId ? { block: { select: { wardenUserId: true } } } : undefined,
@@ -9205,7 +11087,7 @@ export async function deleteHostelRoom(
       "Hostel infrastructure tables not found. The hostel migration has not been applied to this database."
     );
   }
-  
+
   const room = await db.hostelRoom.findFirst({
     where: { id: roomId, institutionId },
     include: wardenUserId ? { block: { select: { wardenUserId: true } } } : undefined,
@@ -9245,7 +11127,7 @@ export async function getHostelBeds(
     console.warn("Hostel infrastructure tables not found. Migration required. Returning empty result.");
     return [];
   }
-  
+
   const where: any = { institutionId };
   if (roomId) where.roomId = roomId;
   if (blockId || wardenUserId) {
@@ -9291,7 +11173,7 @@ export async function updateBedStatus(
       throw createWardenScopeForbiddenError("Forbidden: You can only update bed status in your assigned hostel blocks.");
     }
   }
-  
+
   const bed = await db.hostelBed.update({
     where: { id: bedId, institutionId },
     data: { status },
@@ -9327,7 +11209,7 @@ export async function createHostelAllocationV2(
       "The hostel migration has not been applied to this database."
     );
   }
-  
+
   if (!data.studentId || !data.bedId) {
     throw new Error("Student ID and bed ID are required.");
   }
@@ -9405,7 +11287,7 @@ export async function vacateHostelBedV2(
       "The hostel migration has not been applied to this database."
     );
   }
-  
+
   const allocation = await db.hostelAllocation.findFirst({
     where: { id: allocationId, institutionId },
     include: { bed: { include: { room: { include: { block: true } } } }, student: { select: ALLOCATION_STUDENT_SELECT } },
@@ -9472,7 +11354,7 @@ export async function transferHostelAllocationV2(
       "The hostel migration has not been applied to this database."
     );
   }
-  
+
   if (!data.newBedId) {
     throw new Error("Target bed ID is required for transfer.");
   }
@@ -9823,7 +11705,7 @@ export async function getHostelAttendanceLogs(
     console.warn("Hostel attendance table not found. Migration required. Returning empty result.");
     return { logs: [], total: 0 };
   }
-  
+
   const where: any = { institutionId };
   if (filters?.studentId) where.studentId = filters.studentId;
   if (filters?.status) where.status = filters.status;
@@ -9907,7 +11789,7 @@ export async function submitHostelLeaveRequest(
       "The hostel migration has not been applied to this database."
     );
   }
-  
+
   if (!data.studentId || !data.leaveType || !data.departureDate || !data.returnDate || !data.purpose) {
     throw new Error("Student ID, leave type, departure date, return date, and purpose are required.");
   }
@@ -9995,7 +11877,7 @@ export async function reviewHostelLeaveRequest(
       "The hostel migration has not been applied to this database."
     );
   }
-  
+
   const leaveRequest = await db.hostelLeaveRequest.findFirst({
     where: { id: leaveRequestId, institutionId },
     include: {
@@ -10080,7 +11962,7 @@ export async function getHostelLeaveRequests(
     console.warn("Hostel leave requests table not found. Migration required. Returning empty result.");
     return { requests: [], total: 0 };
   }
-  
+
   const where: any = { institutionId };
   if (filters?.studentId) where.studentId = filters.studentId;
   if (filters?.status) where.status = filters.status;
@@ -10146,7 +12028,7 @@ export async function createMaintenanceTicket(
       "The hostel migration has not been applied to this database."
     );
   }
-  
+
   if (!data.reportedById || !data.title?.trim() || !data.description?.trim() || !data.category) {
     throw new Error("Reported by, title, description, and category are required.");
   }
@@ -10229,7 +12111,7 @@ export async function updateMaintenanceTicket(
       "The hostel migration has not been applied to this database."
     );
   }
-  
+
   const ticket = await db.hostelMaintenanceTicket.findFirst({
     where: { id: ticketId, institutionId },
     include: data.wardenUserId
@@ -10307,7 +12189,7 @@ export async function getMaintenanceTickets(
     console.warn("Hostel maintenance tickets table not found. Migration required. Returning empty result.");
     return { tickets: [], total: 0 };
   }
-  
+
   const where: any = { institutionId };
   if (filters?.blockId) where.blockId = filters.blockId;
   if (filters?.roomId) where.roomId = filters.roomId;
@@ -10369,7 +12251,7 @@ export async function getHostelAssignableStaff(institutionId: string) {
 
 export async function getHostelDashboardStats(institutionId: string, wardenUserId?: string) {
   const caps = await detectHostelSchemaCapabilities();
-  
+
   // Legacy schema fallback values
   const legacyStats = {
     totalResidents: 0,
@@ -10382,7 +12264,7 @@ export async function getHostelDashboardStats(institutionId: string, wardenUserI
     pendingMaintenance: 0,
     todayAttendance: { present: 0, absent: 0, onLeave: 0, outPass: 0, total: 0 },
   };
-  
+
   if (!caps.hostelAllocationExtended && !caps.hostelInfrastructureTables) {
     // Use legacy hostel_allocations table; Wardens with no block assignments see zero stats.
     if (!wardenUserId) {
@@ -10415,7 +12297,7 @@ export async function getHostelDashboardStats(institutionId: string, wardenUserI
   const wardenAttendanceFilter = wardenUserId
     ? { student: { hostelAllocation: { status: "ACTIVE", bed: { room: { block: { wardenUserId } } } } } }
     : {};
-  
+
   const [
     totalAllocations,
     totalBlocks,
@@ -10447,10 +12329,10 @@ export async function getHostelDashboardStats(institutionId: string, wardenUserI
       return { present, absent, onLeave, outPass, total: present + absent + onLeave + outPass };
     })() : Promise.resolve(legacyStats.todayAttendance),
   ]);
-  
+
   const totalBedsFinal = totalBeds > 0 ? totalBeds : occupiedBeds + vacantBeds;
   const occupancyRate = totalBedsFinal > 0 ? Math.round((occupiedBeds / totalBedsFinal) * 100) : 0;
-  
+
   return {
     totalResidents: totalAllocations,
     totalBlocks,
@@ -10470,7 +12352,7 @@ export async function getHostelBlockOccupancy(institutionId: string, wardenUserI
     console.warn("Hostel infrastructure tables not found. Migration required. Returning empty result.");
     return [];
   }
-  
+
   const blocks = await db.hostelBlock.findMany({
     where: {
       institutionId,
@@ -10507,7 +12389,7 @@ export async function getHostelBlockOccupancy(institutionId: string, wardenUserI
 
 export async function getRecentHostelActivity(institutionId: string, limit = 10, wardenUserId?: string) {
   const caps = await detectHostelSchemaCapabilities();
-  
+
   const [
     recentAllocations,
     recentLeaveRequests,
@@ -11164,20 +13046,41 @@ export async function getApprovalRequests(institutionId: string, status?: string
       }
     }
 
-    const admissions = await db.admissionApplication.findMany({
-      where: admissionWhere,
-      include: {
-        course: { select: { id: true, name: true, code: true } },
-        academicYear: { select: { id: true, name: true } },
-      },
-      orderBy: { createdAt: "desc" },
-    });
+    const hasDepartmentColumn = await hasAdmissionApplicationDepartmentColumn();
+    const admissions = hasDepartmentColumn
+      ? await db.admissionApplication.findMany({
+          where: admissionWhere,
+          include: {
+            course: { select: { id: true, name: true, code: true } },
+            academicYear: { select: { id: true, name: true } },
+            department: { select: { id: true, name: true, code: true } },
+          },
+          orderBy: { createdAt: "desc" },
+        })
+      : await db.admissionApplication.findMany({
+          where: admissionWhere,
+          select: {
+            ...LEGACY_ADMISSION_APPLICATION_SCALAR_SELECT,
+            course: { select: { id: true, name: true, code: true } },
+            academicYear: { select: { id: true, name: true } },
+          },
+          orderBy: { createdAt: "desc" },
+        });
 
+    const storedDocsMap =
+      admissions.length > 0
+        ? await getStoredAdmissionDocumentsMap(institutionId)
+        : new Map<string, any[]>();
     let extraMap = new Map<string, any>();
     if (admissions.length > 0) {
       try {
         const extraRows: any[] = await db.$queryRaw`
-          SELECT id, "documentsJson", remarks, "guardianOccupation" FROM admission_applications WHERE "institutionId" = ${institutionId}
+          SELECT
+            a.id,
+            to_jsonb(a)->>'remarks' AS remarks,
+            to_jsonb(a)->>'guardianOccupation' AS "guardianOccupation"
+          FROM public.admission_applications AS a
+          WHERE a."institutionId" = ${institutionId}
         `;
         for (const row of extraRows) {
           extraMap.set(row.id, row);
@@ -11187,12 +13090,8 @@ export async function getApprovalRequests(institutionId: string, status?: string
 
     const admissionApprovalItems = admissions.map((app) => {
       const extra = extraMap.get(app.id);
-      let parsedDocs = null;
-      if (extra?.documentsJson) {
-        try {
-          parsedDocs = typeof extra.documentsJson === "string" ? JSON.parse(extra.documentsJson) : extra.documentsJson;
-        } catch {}
-      }
+      const storedDocs = storedDocsMap.get(app.id);
+      const parsedDocs = storedDocs ? toClientAdmissionDocumentList(storedDocs, app.id) : null;
 
       return {
         id: app.id,
@@ -11218,6 +13117,8 @@ export async function getApprovalRequests(institutionId: string, status?: string
           phone: app.phone,
           courseId: app.courseId,
           courseName: app.course?.name,
+          departmentId: (app as any).departmentId || (app as any).department?.id || undefined,
+          departmentName: (app as any).department?.name || undefined,
           academicYearId: app.academicYearId,
           academicYearName: app.academicYear?.name,
           gender: app.gender,
@@ -11255,21 +13156,30 @@ export async function processApprovalRequest(
     throw new Error("Invalid status decision. Must be APPROVED or REJECTED.");
   }
 
-  // 1. Check if requestId belongs to admission_applications
-  const admissionApp = await db.admissionApplication.findFirst({
-    where: { id: requestId, institutionId },
-    include: { course: true, academicYear: true },
-  });
+  // 1. Check if requestId belongs to admission_applications (legacy-safe when departmentId column is absent)
+  const hasDepartmentColumnOutsideTx = await hasAdmissionApplicationDepartmentColumn();
+  const admissionApp = hasDepartmentColumnOutsideTx
+    ? await db.admissionApplication.findFirst({
+        where: { id: requestId, institutionId },
+        include: { course: true, academicYear: true, department: true },
+      })
+    : await db.admissionApplication.findFirst({
+        where: { id: requestId, institutionId },
+        select: LEGACY_ADMISSION_APPLICATION_SELECT,
+      });
 
   if (admissionApp) {
     try {
       const extraRows: any[] = await db.$queryRaw`
-        SELECT "documentsJson", remarks, "guardianOccupation" FROM admission_applications WHERE id = ${admissionApp.id}
+        SELECT
+          to_jsonb(a)->>'remarks' AS remarks,
+          to_jsonb(a)->>'guardianOccupation' AS "guardianOccupation"
+        FROM public.admission_applications AS a
+        WHERE a.id = ${admissionApp.id} AND a."institutionId" = ${institutionId}
       `;
       if (extraRows && extraRows.length > 0) {
         (admissionApp as any).guardianOccupation = extraRows[0].guardianOccupation;
         (admissionApp as any).remarks = extraRows[0].remarks;
-        (admissionApp as any).documentsJson = extraRows[0].documentsJson;
       }
     } catch {}
 
@@ -11317,12 +13227,28 @@ export async function processApprovalRequest(
     }
 
     if (status === "REJECTED") {
-      const updated = await db.admissionApplication.update({
-        where: { id: requestId },
+      const rejectUpdate = await db.admissionApplication.updateMany({
+        where: {
+          id: requestId,
+          institutionId,
+          status: { in: ["SUBMITTED", "UNDER_REVIEW"] },
+        },
         data: {
           status: "REJECTED",
         },
       });
+      if (rejectUpdate.count === 0) {
+        throw new Error("Application status changed during adjudication. Please refresh.");
+      }
+      const updated = hasDepartmentColumnOutsideTx
+        ? await db.admissionApplication.findFirst({
+            where: { id: requestId, institutionId },
+            include: { course: true, academicYear: true, department: true },
+          })
+        : await db.admissionApplication.findFirst({
+            where: { id: requestId, institutionId },
+            select: LEGACY_ADMISSION_APPLICATION_SELECT,
+          });
 
       try {
         await db.$executeRaw`
@@ -11353,8 +13279,12 @@ export async function processApprovalRequest(
       await acquireInstitutionAdvisoryLock(tx, institutionId, "student_number");
 
       // Re-validate and ensure exclusive processing
+      const hasDepartmentColumnInTx = await hasAdmissionApplicationDepartmentColumn(tx);
       const app = await tx.admissionApplication.findFirst({
         where: { id: requestId, institutionId },
+        select: hasDepartmentColumnInTx
+          ? { ...LEGACY_ADMISSION_APPLICATION_SCALAR_SELECT, departmentId: true }
+          : LEGACY_ADMISSION_APPLICATION_SCALAR_SELECT,
       });
       if (!app || (app.status !== "SUBMITTED" && app.status !== "UNDER_REVIEW")) {
         if (app?.status === "APPROVED") {
@@ -11478,6 +13408,7 @@ export async function processApprovalRequest(
             email: applicantEmail,
             phone: app.phone,
             currentCourseId: app.courseId || null,
+            currentDepartmentId: (app as any).departmentId || null,
             currentAcademicYearId: app.academicYearId || null,
             currentSemester: 1,
             currentSection: "A",
@@ -11658,6 +13589,9 @@ export async function processApprovalRequest(
           status: "APPROVED",
           convertedStudentId: student.id,
         },
+        select: hasDepartmentColumnInTx
+          ? { ...LEGACY_ADMISSION_APPLICATION_SCALAR_SELECT, departmentId: true }
+          : LEGACY_ADMISSION_APPLICATION_SCALAR_SELECT,
       });
 
       let effectiveReviewerUserId = reviewerUserId || null;
@@ -11673,16 +13607,6 @@ export async function processApprovalRequest(
         } catch {
           effectiveReviewerUserId = null;
         }
-      }
-
-      try {
-        await tx.$executeRaw`
-          UPDATE admission_applications
-          SET remarks = ${adminRemarks || "Application approved. Student enrolled."}, "reviewedByUserId" = ${effectiveReviewerUserId}, "reviewedAt" = NOW()
-          WHERE id = ${requestId} AND "institutionId" = ${institutionId}
-        `;
-      } catch (err: any) {
-        console.warn("[processApprovalRequest] Non-blocking remarks/reviewer metadata sync:", err?.message || err);
       }
 
       // Audit log
@@ -11713,6 +13637,17 @@ export async function processApprovalRequest(
         guardianLink: guardianLinkRecord,
       };
     }, { timeout: 30000, maxWait: 10000 });
+
+    // Outside transaction: Non-blocking remarks/reviewer metadata sync (columns may not exist pre-migration)
+    try {
+      await db.$executeRaw`
+        UPDATE admission_applications
+        SET remarks = ${adminRemarks || "Application approved. Student enrolled."}, "reviewedByUserId" = ${reviewerUserId || null}, "reviewedAt" = NOW()
+        WHERE id = ${requestId} AND "institutionId" = ${institutionId}
+      `;
+    } catch (err: any) {
+      console.warn("[processApprovalRequest] Non-blocking remarks/reviewer metadata sync:", err?.message || err);
+    }
 
     // Outside transaction: Welcome Email Dispatch
     let invitationSent = false;
@@ -12040,6 +13975,13 @@ export async function restoreStudent(
         status: "ACTIVE",
       },
     });
+
+    if (student.userId) {
+      await tx.user.updateMany({
+        where: { id: student.userId, institutionId },
+        data: { isActive: true, status: "ACTIVE" },
+      });
+    }
 
     await recordAuditLog(tx, {
       institutionId,
@@ -12661,22 +14603,12 @@ export async function getCampusServicesOverview(institutionId: string) {
       take: 100,
     }),
     db.hostelAllocation.count({ where: { institutionId } }),
-    caps.transportAllocationExtended
-      ? db.transportAllocation.findMany({
-          where: { institutionId },
-          include: { student: { select: { fullName: true, rollNumber: true } } },
-          orderBy: { routeNumber: "asc" },
-          take: 100,
-        })
-      : db.transportAllocation.findMany({
-          where: { institutionId },
-          select: {
-            ...LEGACY_TRANSPORT_ALLOCATION_SELECT,
-            student: { select: { fullName: true, rollNumber: true } },
-          },
-          orderBy: { routeNumber: "asc" },
-          take: 100,
-        }),
+    db.transportAllocation.findMany({
+      where: { institutionId },
+      select: buildTransportAllocationSelect(caps, { fullName: true, rollNumber: true }),
+      orderBy: { routeNumber: "asc" },
+      take: 100,
+    }),
     db.transportAllocation.count({ where: { institutionId } }),
     db.resourceBooking.findMany({
       where: { institutionId },

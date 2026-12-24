@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
-import { requireAuth, UnauthorizedError, ForbiddenError } from "@/lib/auth/session";
+import { requireAuth } from "@/lib/auth/session";
 import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
 import { requireSchoolInstitution } from "@/lib/security/school-gate";
 import { sendNotification } from "@/lib/services/notification.service";
+import { apiErrorResponse } from "@/lib/api/response";
 
 export async function GET(req: NextRequest) {
   try {
@@ -88,16 +89,7 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (err: any) {
-    if (err instanceof UnauthorizedError || err?.name === "UnauthorizedError") {
-      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-    }
-    if (err instanceof ForbiddenError || err?.name === "ForbiddenError") {
-      return NextResponse.json({ success: false, error: err.message }, { status: 403 });
-    }
-    return NextResponse.json(
-      { success: false, error: err?.message || "Failed to load notices and PTMs." },
-      { status: 500 }
-    );
+    return apiErrorResponse(err, "Failed to load notices and PTMs.");
   }
 }
 
@@ -260,15 +252,6 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ success: false, error: "Unsupported action." }, { status: 400 });
   } catch (err: any) {
-    if (err instanceof UnauthorizedError || err?.name === "UnauthorizedError") {
-      return NextResponse.json({ success: false, error: "Unauthorized" }, { status: 401 });
-    }
-    if (err instanceof ForbiddenError || err?.name === "ForbiddenError") {
-      return NextResponse.json({ success: false, error: err.message }, { status: 403 });
-    }
-    return NextResponse.json(
-      { success: false, error: err?.message || "Failed to update parent record." },
-      { status: 500 }
-    );
+    return apiErrorResponse(err, "Failed to update parent record.");
   }
 }

@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { provisionInstitutionAdmin } from "../lib/services/institution-provisioning.service";
+import { provisionInstitutionAdmin, resendManagedInstitutionAdminInvitation } from "../lib/services/institution-provisioning.service";
 import { sendInstitutionInvitationEmail } from "../lib/email/send-institution-email";
 import { hashInvitationToken, invitationBaseUrl } from "../lib/services/institution-invitation.service";
+import { CANONICAL_APP_BASE_URL } from "../lib/security/canonical-domain";
+import { getInstitutionPortalUrl } from "../lib/super-admin/institution-portal";
+import { runResendInstitutionInvitationAction } from "../lib/super-admin/resend-institution-invitation-action";
 
 type Dependencies = NonNullable<Parameters<typeof provisionInstitutionAdmin>[1]>;
 
@@ -210,11 +213,13 @@ test("production invitation URLs must use a public HTTPS origin", () => {
     delete process.env.NEXT_PUBLIC_APP_URL;
     delete process.env.APP_BASE_URL;
     process.env.NEXT_PUBLIC_SITE_URL = "http://localhost:3000";
-    assert.throws(() => invitationBaseUrl(), /public HTTPS/);
+    assert.equal(invitationBaseUrl(), CANONICAL_APP_BASE_URL);
     process.env.NEXT_PUBLIC_SITE_URL = "https://local.localhost";
-    assert.throws(() => invitationBaseUrl(), /public HTTPS/);
+    assert.equal(invitationBaseUrl(), CANONICAL_APP_BASE_URL);
     process.env.NEXT_PUBLIC_SITE_URL = "https://example.test";
-    assert.equal(invitationBaseUrl(), "https://example.test");
+    assert.equal(invitationBaseUrl(), CANONICAL_APP_BASE_URL, "production invitation links must use the configured canonical deployment host, never an old configured host");
+    process.env.NEXT_PUBLIC_SITE_URL = "https://ssterp.in/";
+    assert.equal(invitationBaseUrl(), "https://ssterp.in");
   } finally {
     for (const [key, value] of Object.entries({
       NODE_ENV: previous.nodeEnv,
@@ -226,4 +231,137 @@ test("production invitation URLs must use a public HTTPS origin", () => {
       else process.env[key] = value;
     }
   }
+});
+
+test("institution portal URL uses canonical production and local development bases with the institution code", () => {
+  const previous = {
+    nodeEnv: process.env.NODE_ENV,
+    app: process.env.NEXT_PUBLIC_APP_URL,
+    site: process.env.NEXT_PUBLIC_SITE_URL,
+    base: process.env.APP_BASE_URL,
+  };
+  const institution = { id: "id", name: "Example", code: "EX-111", slug: "example", type: "SCHOOL" };
+  try {
+    Reflect.set(process.env, "NODE_ENV", "production");
+    process.env.NEXT_PUBLIC_APP_URL = "http://localhost:3000";
+    delete process.env.NEXT_PUBLIC_SITE_URL;
+    delete process.env.APP_BASE_URL;
+    assert.equal(getInstitutionPortalUrl(institution), "https://ssterp.in/login?role=admin&institutionCode=EX-111");
+    Reflect.set(process.env, "NODE_ENV", "development");
+    delete process.env.NEXT_PUBLIC_APP_URL;
+    assert.equal(getInstitutionPortalUrl(institution), "http://localhost:3000/login?role=admin&institutionCode=EX-111");
+  } finally {
+    for (const [key, value] of Object.entries({ NODE_ENV: previous.nodeEnv, NEXT_PUBLIC_APP_URL: previous.app, NEXT_PUBLIC_SITE_URL: previous.site, APP_BASE_URL: previous.base })) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test("resend rotates the selected pending invitation token and reports provider acceptance", async () => {
+  const institution = { id: "550e8400-e29b-41d4-a716-446655440000", name: "Example Academy", code: "EX-1", slug: "example-academy", status: "ACTIVE", archivedAt: null, primaryAdminUserId: "550e8400-e29b-41d4-a716-446655440001" };
+  const platformUser = { id: institution.primaryAdminUserId, name: "Example Admin", email: "admin@example.test", emailVerifiedAt: null };
+  const appUser = { id: institution.primaryAdminUserId, institutionId: institution.id, role: "ADMIN", email: "admin@example.test", fullName: "Example Admin", name: "Example Admin", emailVerifiedAt: null };
+  const updates: Array<Record<string, unknown>> = [];
+  const audits: Array<Record<string, unknown>> = [];
+  let sentUrl = "";
+  let revoked = 0;
+  const tx = {
+    platformInstitution: { findUnique: async () => institution },
+    institutionAdminInvitation: {
+      findFirst: async () => null,
+      updateMany: async () => { revoked += 1; return { count: 1 }; },
+      create: async ({ data }: { data: Record<string, unknown> }) => { updates.push(data); return { id: "invitation-new" }; },
+      update: async ({ data }: { data: Record<string, unknown> }) => { updates.push(data); },
+    },
+    platformAuditLog: { create: async ({ data }: { data: Record<string, unknown> }) => { audits.push(data); } },
+  };
+  const database = {
+    platformInstitution: { findUnique: async () => institution },
+    platformUser: { findUnique: async () => platformUser },
+    user: { findUnique: async () => appUser },
+    institutionMembership: { findUnique: async () => ({ id: "membership-1", status: "ACTIVE" }) },
+    institutionAdminInvitation: { findFirst: async () => ({ id: "invitation-old", email: appUser.email, status: "EXPIRED", acceptedAt: null }) },
+    $transaction: async (callback: (value: typeof tx) => Promise<unknown>) => callback(tx),
+  };
+  const result = await resendManagedInstitutionAdminInvitation(institution.id, "550e8400-e29b-41d4-a716-446655440002", {
+    prisma: database as never,
+    invitationBaseUrl: () => "https://ssterp.in",
+    sendInstitutionInvitationEmail: async (input) => { sentUrl = input.activationUrl; return { sent: true }; },
+  });
+
+  assert.equal(result.success, true);
+  assert.equal(revoked, 1);
+  assert.equal(updates.length, 2);
+  assert.equal(updates[0].status, "PENDING");
+  assert.equal(updates[1].status, "SENT");
+  assert.equal(updates[0].email, "admin@example.test");
+  assert.match(sentUrl, /^https:\/\/ssterp\.in\/institution\/activate\?token=/);
+  assert.notEqual(updates[0].tokenHash, new URL(sentUrl).searchParams.get("token"));
+  assert.equal(audits[0].action, "ADMIN_INVITATION_RESENT");
+
+  const activatedResult = await resendManagedInstitutionAdminInvitation(institution.id, "actor", {
+    prisma: { ...database, platformUser: { findUnique: async () => ({ ...platformUser, emailVerifiedAt: new Date() }) } } as never,
+    invitationBaseUrl: () => "https://ssterp.in",
+    sendInstitutionInvitationEmail: async () => { throw new Error("Activated administrators must not receive a resend."); },
+  });
+  assert.equal(activatedResult.success, false);
+  assert.match(activatedResult.message, /already activated/);
+
+  const missingEmailResult = await resendManagedInstitutionAdminInvitation(institution.id, "actor", {
+    prisma: {
+      ...database,
+      platformUser: { findUnique: async () => ({ ...platformUser, email: "" }) },
+      user: { findUnique: async () => ({ ...appUser, email: "" }) },
+    } as never,
+    invitationBaseUrl: () => "https://ssterp.in",
+    sendInstitutionInvitationEmail: async () => { throw new Error("No email is configured."); },
+  });
+  assert.equal(missingEmailResult.success, false);
+  assert.match(missingEmailResult.message, /No valid administrator email/);
+
+  for (const restrictedInstitution of [
+    { ...institution, status: "SUSPENDED" },
+    { ...institution, archivedAt: new Date() },
+  ]) {
+    const restrictedResult = await resendManagedInstitutionAdminInvitation(institution.id, "actor", {
+      prisma: { ...database, platformInstitution: { findUnique: async () => restrictedInstitution } } as never,
+      invitationBaseUrl: () => "https://ssterp.in",
+      sendInstitutionInvitationEmail: async () => { throw new Error("Restricted institutions must not send invitations."); },
+    });
+    assert.equal(restrictedResult.success, false);
+    assert.match(restrictedResult.message, /reactivate|archived/i);
+  }
+
+  const failedDelivery = await resendManagedInstitutionAdminInvitation(institution.id, "actor", {
+    prisma: database as never,
+    invitationBaseUrl: () => "https://ssterp.in",
+    sendInstitutionInvitationEmail: async () => ({ sent: false, reason: "Provider rejected the test message." }),
+  });
+  assert.equal(failedDelivery.success, false);
+  assert.match(failedDelivery.message, /Provider rejected/);
+  assert.equal(updates[3].status, "FAILED");
+  assert.equal(audits[1].action, "ADMIN_INVITATION_RESEND_FAILED");
+});
+
+test("resend action returns structured authentication errors and requires the Super Admin guard", async () => {
+  let resendCalls = 0;
+  const formData = new FormData();
+  formData.set("institutionId", "550e8400-e29b-41d4-a716-446655440000");
+  const unauthenticated = await runResendInstitutionInvitationAction(formData, {
+    requireSuperAdmin: async () => { throw new Error("Unauthenticated"); },
+    resend: async () => { resendCalls += 1; return { success: true, message: "sent" }; },
+    revalidatePath: () => {},
+  });
+  assert.equal(unauthenticated.success, false);
+  assert.match(unauthenticated.message, /Super Admin authentication is required/);
+
+  const nonSuperAdmin = await runResendInstitutionInvitationAction(formData, {
+    requireSuperAdmin: async () => { throw new Error("Super Admin access is required."); },
+    resend: async () => { resendCalls += 1; return { success: true, message: "sent" }; },
+    revalidatePath: () => {},
+  });
+  assert.equal(nonSuperAdmin.success, false);
+  assert.match(nonSuperAdmin.message, /Super Admin authentication is required/);
+  assert.equal(resendCalls, 0);
 });

@@ -660,9 +660,19 @@ test("5a. Admissions seat capacity check runs for SCHOOL and is skipped for COLL
           },
           course: { findFirst: async () => ({ id: "course-1" }) },
           academicYear: { findFirst: async () => ({ id: "ay-1" }) },
-          $queryRaw: async () => {
-            sectionForUpdateQueried = true;
-            return [{ id: SECTION_ID, name: "A", maxCapacity: 30, classId: "cls-1" }];
+          $queryRaw: async (strings: TemplateStringsArray) => {
+            const sql = Array.isArray(strings) ? strings.join(" ") : String(strings || "");
+            if (sql.includes('FROM "Section"') && sql.includes("FOR UPDATE")) {
+              sectionForUpdateQueried = true;
+              return [{ id: SECTION_ID, name: "A", maxCapacity: 30, classId: "cls-1" }];
+            }
+            if (sql.includes("information_schema.columns")) {
+              return [{ exists: false }];
+            }
+            if (sql.includes("pg_attribute")) {
+              return [];
+            }
+            return [];
           },
           student: {
             count: async () => 30,

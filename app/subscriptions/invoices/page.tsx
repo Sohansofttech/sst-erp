@@ -27,11 +27,11 @@ export default async function SubscriptionInvoicesPage({ searchParams }: { searc
           <td>{invoice.payments.length ? <>
             {invoice.payments.map((payment) => <div className="sc-invoice-payment" key={payment.id}>
               <span>{payment.status} · {payment.currency} {payment.amount.toFixed(2)} · {payment.providerReference ?? "No transaction reference"}</span>
-              {scope.role === "SUPER_ADMIN" && payment.status === "SUCCEEDED" && <span className="sc-document-actions"><Link className="sc-invoice-action sc-invoice-action-secondary sc-invoice-small-action" href={`/super-admin/payments/${payment.id}/receipt`} rel="noopener noreferrer" target="_blank"><Eye aria-hidden="true" size={14} /> View receipt</Link><a className="sc-invoice-action sc-invoice-action-secondary sc-invoice-small-action" href={`/api/super-admin/payments/${payment.id}/receipt/pdf`}><Download aria-hidden="true" size={14} /> Download receipt</a></span>}
+              {scope.role === "SUPER_ADMIN" && payment.status === "SUCCEEDED" && <span className="sc-document-actions"><Link className="sc-invoice-action sc-invoice-action-secondary sc-invoice-small-action" href={`/super-admin/payments/${payment.id}/receipt`}><Eye aria-hidden="true" size={14} /> View receipt</Link><a className="sc-invoice-action sc-invoice-action-secondary sc-invoice-small-action" href={`/api/super-admin/payments/${payment.id}/receipt/pdf`}><Download aria-hidden="true" size={14} /> Download receipt</a></span>}
             </div>)}
             {invoice._count.payments > 10 && (() => { const current = paymentInvoiceId === invoice.id ? register.selectedPaymentPage : 1; return <div>{current > 1 && <Link href={`?page=${register.page}&invoice=${invoice.id}&paymentsPage=${current - 1}`}>Previous payments</Link>} <span>Payments page {current} of {Math.ceil(invoice._count.payments / 10)}</span> {current * 10 < invoice._count.payments && <Link href={`?page=${register.page}&invoice=${invoice.id}&paymentsPage=${current + 1}`}>Next payments</Link>}</div>; })()}
           </> : "No payments"}</td>
-          <td><InvoiceDocumentActions canDownload={scope.role === "SUPER_ADMIN"} disabled={!documentsAvailable} invoiceId={invoice.id} invoiceNumber={invoice.invoiceNumber} /></td>
+          <td><InvoiceDocumentActions disabled={!documentsAvailable} invoiceId={invoice.id} /></td>
         </tr>)}</tbody>
       </table></div>
       {!register.invoices.length && <p>No invoice records found.</p>}

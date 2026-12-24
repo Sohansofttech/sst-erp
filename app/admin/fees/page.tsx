@@ -181,7 +181,7 @@ export default function FeesFinancePage() {
         searchParams.set("date", dateParam);
       }
       const query = searchParams.toString() ? `?${searchParams.toString()}` : "";
-      const res = await fetch(`/api/admin/fees${query}`);
+      const res = await adminFetch(`/api/admin/fees${query}`);
       const json = await res.json();
       if (!res.ok || !json.success) {
         // Surface the backend failure instead of showing a silent zeroed dashboard.
@@ -307,7 +307,7 @@ export default function FeesFinancePage() {
       setCollectionView(view === "counter" ? "counter" : "workspace");
     }
     fetchFeeData(activeDivisionId);
-    fetch("/api/admin/students/directory?take=200")
+    adminFetch("/api/admin/students/directory?take=200")
       .then((r) => r.json())
       .then((j) => {
         if (j.success && Array.isArray(j.data)) setDirectoryStudents(j.data);
@@ -320,7 +320,7 @@ export default function FeesFinancePage() {
     if (!invoiceStudentId || !invoiceTitle || !invoiceAmount) return;
 
     try {
-      const res = await fetch("/api/admin/fees", {
+      const res = await adminFetch("/api/admin/fees", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -406,7 +406,7 @@ export default function FeesFinancePage() {
       if (!paymentIdempotencyKeyRef.current) {
         paymentIdempotencyKeyRef.current = globalThis.crypto.randomUUID();
       }
-      const res = await fetch("/api/admin/fees/collection", {
+      const res = await adminFetch("/api/admin/fees/collection", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -593,28 +593,12 @@ export default function FeesFinancePage() {
             </CardHeader>
             <CardContent className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2 xl:grid-cols-6">
               <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-                <span className="text-[#64748B]">Total Billed</span>
-                <span className="font-bold text-[#1E293B]">₹{(summary.totalBilled || 0).toLocaleString()}</span>
-              </div>
-              <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-                <span className="text-[#64748B]">Total Collected</span>
-                <span className="font-bold text-[#16A34A]">₹{(summary.totalCollected || 0).toLocaleString()}</span>
-              </div>
-              <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-                <span className="text-[#64748B]">Total Outstanding</span>
-                <span className="font-bold text-[#D97706]">₹{(summary.totalOutstanding || 0).toLocaleString()}</span>
-              </div>
-              <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                 <span className="text-[#64748B]">Overdue Balance</span>
                 <span className="font-bold text-[#DC2626]">₹{(summary.totalOverdue || 0).toLocaleString()}</span>
               </div>
               <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                 <span className="text-[#64748B]">Refunds Processed</span>
                 <span className="font-bold text-[#123B5A]">₹{(summary.totalRefunded || 0).toLocaleString()}</span>
-              </div>
-              <div className="flex flex-col gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
-                <span className="text-[#64748B]">Collection Rate</span>
-                <span className="font-bold text-[#123B5A]">{summary.collectionRate}%</span>
               </div>
             </CardContent>
           </Card>
@@ -693,7 +677,7 @@ export default function FeesFinancePage() {
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (!concessionInvoiceId || !concessionAmount || !concessionReason.trim()) return;
-                const res = await fetch("/api/admin/fees", {
+                const res = await adminFetch("/api/admin/fees", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
@@ -771,7 +755,7 @@ export default function FeesFinancePage() {
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (!refundPaymentId || !refundAmount || !refundReason.trim()) return;
-                  const res = await fetch("/api/admin/fees", {
+                  const res = await adminFetch("/api/admin/fees", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
@@ -1062,7 +1046,7 @@ export default function FeesFinancePage() {
                             { label: "Instalment 3", percentage: 30, dueDate: new Date(baseDate.getTime() + 120 * 86400000).toISOString().slice(0, 10) },
                           ]
                         : [];
-                  const res = await fetch("/api/admin/fees", {
+                  const res = await adminFetch("/api/admin/fees", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
@@ -1285,7 +1269,7 @@ export default function FeesFinancePage() {
                         variant="primary"
                         onClick={async () => {
                           const dueDate = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
-                          const res = await fetch("/api/admin/fees", {
+                          const res = await adminFetch("/api/admin/fees", {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({
@@ -1482,7 +1466,7 @@ export default function FeesFinancePage() {
                         leftIcon={<Download className="w-4 h-4" />}
                         onClick={() => {
                           if (isSchool) {
-                            void fetch("/api/admin/fees/operations", {
+                            void adminFetch("/api/admin/fees/operations", {
                               method: "POST",
                               headers: { "Content-Type": "application/json" },
                               body: JSON.stringify({
@@ -1510,7 +1494,7 @@ export default function FeesFinancePage() {
                         leftIcon={<Printer className="w-4 h-4" />}
                         onClick={() => {
                           if (isSchool) {
-                            void fetch("/api/admin/fees/operations", {
+                            void adminFetch("/api/admin/fees/operations", {
                               method: "POST",
                               headers: { "Content-Type": "application/json" },
                               body: JSON.stringify({
@@ -1791,4 +1775,7 @@ export default function FeesFinancePage() {
       </Modal>
     </div>
   );
+}
+async function adminFetch(input: string, init?: RequestInit): Promise<Response> {
+  return fetch(input, { ...init, credentials: init?.credentials ?? "include" });
 }

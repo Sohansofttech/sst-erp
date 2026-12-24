@@ -53,7 +53,7 @@ export async function getDashboardSummary(filter?: {
 
   const activityPeriod = { createdAt: { gte: from, lt: until } };
   const paidPeriod = { paidAt: { gte: from, lt: until } };
-  const activeSubscriptionWhere = { status: "ACTIVE" as const, startsAt: { lte: now }, OR: [{ endsAt: null }, { endsAt: { gt: now } }] };
+  const activeSubscriptionWhere = { institutionId: { not: null }, status: "ACTIVE" as const, startsAt: { lte: now }, OR: [{ endsAt: null }, { endsAt: { gt: now } }] };
   const { granularity, buckets } = buildTimelineBuckets(from, until);
   const points: TimelinePoint[] = [];
   for (let i = 0; i < buckets.length && (granularity !== "month" || points.length < 24); i++) {
@@ -102,7 +102,7 @@ export async function getDashboardSummary(filter?: {
     periodFailedPayments,
   ] = await measureSuperAdminTask(correlationId, "dashboard.summary.query_fanout", () => Promise.all([
     measuredPrisma.student.count(),
-    measuredPrisma.institutionSubscription.count({ where: expiredSubscriptionWhere(now) }),
+    measuredPrisma.institutionSubscription.count({ where: { ...expiredSubscriptionWhere(now), institutionId: { not: null } } }),
     measuredPrisma.platformInstitution.findMany({
       where: activityPeriod,
       orderBy: { createdAt: "desc" },
@@ -166,7 +166,7 @@ export async function getDashboardSummary(filter?: {
       });
       return buildSubscriptionPlanMetrics(plans, distribution);
     }),
-    measuredPrisma.institutionSubscription.groupBy({ by: ["status"], _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.status, value: item._count._all }))),
+    measuredPrisma.institutionSubscription.groupBy({ by: ["status"], where: { institutionId: { not: null } }, _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.status, value: item._count._all }))),
     measuredPrisma.payment.groupBy({ by: ["status"], where: activityPeriod, _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.status, value: item._count._all }))),
     measuredPrisma.platformInstitution.groupBy({ by: ["status"], where: managedPlatformInstitutionWhere, _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.status, value: item._count._all }))),
     measuredPrisma.platformInstitution.groupBy({ by: ["onboardingStage"], _count: { _all: true } }).then((items) => items.map((item) => ({ label: item.onboardingStage, value: item._count._all }))),

@@ -29,7 +29,7 @@ test("invoice and receipt PDFs are valid A4 PDF documents", async () => {
     const pdf = await buildBillingPdf(title, "INV-TEST-001", [
       { label: "Institution", value: "SST Test Institution" },
       { label: "Status", value: title === "Invoice" ? "ISSUED" : "SUCCEEDED" },
-      { label: "Amount", value: "INR 1,000.00" },
+      { label: "Amount received", value: "₹1,000.00" },
     ]);
     const text = pdf.toString("latin1");
     assert.ok(text.startsWith("%PDF-"));
@@ -51,7 +51,7 @@ test("Super Admin receipt route rejects pending payments and generates only sett
   let pdfCalls = 0;
   const route = loadRoute("app/api/super-admin/payments/[id]/receipt/pdf/route.ts", {
     "next/server": { NextResponse: { json: (body: unknown, init: { status: number }) => ({ body, status: init.status }) } },
-    "@/lib/super-admin/prisma": { prisma: { payment: { findUnique: async () => ({ id: "payment-1", status, amount: 100, currency: "INR", paidAt: null, providerReference: "pay_ref", provider: "Razorpay", invoiceId: "invoice-1", invoice: { invoiceNumber: "INV-1", institution: { name: "Example Institution" } } }) } } },
+    "@/lib/super-admin/prisma": { prisma: { payment: { findUnique: async () => ({ id: "00000000-0000-4000-8000-000000000001", status, amount: 100, currency: "INR", paidAt: null, providerReference: "pay_ref", provider: "Razorpay", invoiceId: "invoice-1", invoice: { invoiceNumber: "INV-1", institution: { name: "Example Institution" }, subscription: null } }) } } },
     "@/lib/super-admin/require-super-admin": { requireSuperAdmin: async () => { authorizationChecks += 1; } },
     "@/lib/super-admin/billing-pdf": { buildBillingPdf: async (_title: string, _ref: string, fields: Array<{ label: string; value: string }>) => { pdfCalls += 1; assert.ok(fields.some((field) => field.label === "Transaction reference" && field.value === "pay_ref")); return Buffer.from("%PDF-receipt"); } },
     "@/lib/subscriptions/billing-documents": { isSuccessfulPayment },
@@ -66,7 +66,7 @@ test("Super Admin receipt route rejects pending payments and generates only sett
   const receipt = await route.GET({} as never, context as never) as Response;
   assert.equal(receipt.status, 200);
   assert.equal(receipt.headers.get("content-type"), "application/pdf");
-  assert.match(receipt.headers.get("content-disposition") ?? "", /receipt-INV-1\.pdf/);
+  assert.match(receipt.headers.get("content-disposition") ?? "", /filename="RCPT-00000000-0000-4000-8000-000000000001\.pdf"/);
   assert.equal(pdfCalls, 1);
   assert.equal(authorizationChecks, 2);
 });
@@ -77,7 +77,7 @@ test("Super Admin invoice PDF uses persisted institution, plan, invoice and due-
   let fetchedInvoiceId = "";
   const route = loadRoute("app/api/super-admin/invoices/[id]/pdf/route.ts", {
     "next/server": { NextResponse: { json: (body: unknown, init: { status: number }) => ({ body, status: init.status }) } },
-    "@/lib/super-admin/prisma": { prisma: { invoice: { findUnique: async ({ where }: { where: { id: string } }) => { fetchedInvoiceId = where.id; return ({ id: where.id, invoiceNumber: "INV-2", currency: "INR", subtotal: 90, tax: 10, total: 100, status: "ISSUED", issuedAt: new Date("2026-12-01T00:00:00.000Z"), dueAt: new Date("2026-12-15T00:00:00.000Z"), description: "Persisted subscription", institution: { name: "Example Institution", email: "billing@example.test", address: "12 Main Road", city: "Pune", state: "Maharashtra", postalCode: "411001", country: "India" }, subscription: { plan: { name: "Standard" } } }); } } } },
+    "@/lib/super-admin/prisma": { prisma: { invoice: { findUnique: async ({ where }: { where: { id: string } }) => { fetchedInvoiceId = where.id; return ({ id: where.id, invoiceNumber: "INV-2", currency: "INR", subtotal: 90, tax: 10, total: 100, status: "ISSUED", issuedAt: new Date("2026-12-01T00:00:00.000Z"), dueAt: new Date("2026-12-15T00:00:00.000Z"), description: "Persisted subscription", institution: { name: "Example Institution", email: "billing@example.test", address: "12 Main Road", city: "Pune", state: "Maharashtra", postalCode: "411001", country: "India" }, subscription: { startsAt: new Date("2026-12-01T00:00:00.000Z"), endsAt: new Date("2027-11-30T00:00:00.000Z"), plan: { name: "Standard" } }, payments: [] }); } } } },
     "@/lib/super-admin/require-super-admin": { requireSuperAdmin: async () => { authorizationChecks += 1; } },
     "@/lib/super-admin/billing-pdf": { buildBillingPdf: async (_title: string, _ref: string, fields: Array<{ label: string; value: string }>) => { captured.push(...fields); return Buffer.from("%PDF-invoice"); } },
   });
@@ -91,7 +91,7 @@ test("Super Admin invoice PDF uses persisted institution, plan, invoice and due-
   assert.equal(captured.find((field) => field.label === "Issue date")?.value, "1/12/2026");
   assert.equal(captured.find((field) => field.label === "Plan")?.value, "Standard");
   assert.equal(captured.find((field) => field.label === "Tax")?.value, "₹10.00");
-  assert.equal(captured.find((field) => field.label === "Status")?.value, "ISSUED");
+  assert.equal(captured.find((field) => field.label === "Invoice status")?.value, "ISSUED");
   assert.equal(captured.find((field) => field.label === "Due date")?.value, "15/12/2026");
   assert.equal(captured.find((field) => field.label === "Institution address")?.value, "12 Main Road, Pune, Maharashtra, 411001, India");
   assert.equal(authorizationChecks, 1);
@@ -152,18 +152,21 @@ test("invoice View / Print navigates in the same tab and prints the scoped invoi
   const actions = readFileSync(resolve(process.cwd(), "components/subscriptions/InvoiceDocumentActions.tsx"), "utf8");
   const printPage = readFileSync(resolve(process.cwd(), "app/subscriptions/invoices/[id]/page.tsx"), "utf8");
   const printButton = readFileSync(resolve(process.cwd(), "app/subscriptions/invoices/[id]/print-document-button.tsx"), "utf8");
-  assert.match(invoiceList, /<InvoiceDocumentActions canDownload=\{scope\.role === "SUPER_ADMIN"\} disabled=\{!documentsAvailable\} invoiceId=\{invoice\.id\}/);
+  assert.match(invoiceList, /<InvoiceDocumentActions disabled=\{!documentsAvailable\} invoiceId=\{invoice\.id\} \/>/);
+  assert.doesNotMatch(actions, /Download PDF|api\/super-admin\/invoices/);
   assert.match(actions, /href=\{`\/subscriptions\/invoices\/\$\{encodeURIComponent\(invoiceId\)\}`\}/);
   assert.doesNotMatch(actions, /target\s*=\s*["']_blank["']/);
   assert.doesNotMatch(actions, /window\.open\s*\(/);
-  assert.match(actions, /\/api\/super-admin\/invoices\/\$\{encodeURIComponent\(invoiceId\)\}\/pdf/);
-  assert.match(actions, /disabled=\{disabled \|\| downloading\}/);
+  assert.match(printPage, /\/api\/super-admin\/invoices\/\$\{invoice\.id\}\/pdf/);
   assert.match(printPage, /scope\.role === "INSTITUTION_ADMIN" \? \{ institutionId: scope\.institutionId \}/);
-  assert.match(printPage, /href="\/subscriptions\/invoices">Back to invoices/);
+  assert.match(printPage, /href="\/subscriptions\/invoices"/);
   assert.match(printPage, /<dt>Issue date<\/dt>/);
   assert.match(printPage, /<th>Tax<\/th>/);
   assert.match(printPage, /Payment history/);
   assert.match(printButton, /window\.print\(\)/);
+  const css = readFileSync(resolve(process.cwd(), "app/subscriptions/subscriptions.css"), "utf8");
+  assert.match(css, /\.sc-document-actions a \{[^}]*text-decoration:none/);
+  assert.match(css, /\.sc-document-controls \.sc-document-actions > \.sc-button/);
 });
 
 test("invoice and receipt pages provide A4 print styling and hide portal navigation", () => {

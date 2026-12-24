@@ -11,10 +11,19 @@ export interface CreateNotificationParams {
   institutionId: string;
   title: string;
   message: string;
-  category: "ACADEMIC" | "EXAMINATION" | "FEE" | "ANNOUNCEMENT" | "SYSTEM" | "EVENT" | "GENERAL";
+  category:
+    | "ACADEMIC"
+    | "EXAMINATION"
+    | "FEE"
+    | "ANNOUNCEMENT"
+    | "SYSTEM"
+    | "EVENT"
+    | "GENERAL"
+    | "ADMISSION_FOLLOWUP";
   audienceRole?: "ALL" | "STUDENT" | "PARENT" | "TEACHER" | "CLASS_TEACHER" | "HOD" | "STAFF";
   recipientUserIds?: string[];
   mandatory?: boolean;
+  suppressExternalEmail?: boolean;
 }
 
 const inFlightPlatformVisibility = new Map<
@@ -39,8 +48,12 @@ async function loadPlatformAnnouncementState(applicationInstitutionId: string) {
 
   const promise = (async () => {
     const isTransientPoolError = (err: unknown) => {
+      const name = err instanceof Error ? err.name : "";
       const msg = err instanceof Error ? err.message : String(err);
-      return /EMAXCONNSESSION|max clients|too many clients|timeout|pool|DatabaseConfigurationError|53300/i.test(msg);
+      return (
+        name === "DatabaseConfigurationError" ||
+        /EMAXCONNSESSION|max clients|too many clients|timeout|pool|DatabaseConfigurationError|Database configuration error|53300/i.test(msg)
+      );
     };
 
     let appInstitution: { id: string; name: string; code: string | null; isActive: boolean } | null = null;
@@ -94,9 +107,7 @@ async function loadPlatformAnnouncementState(applicationInstitutionId: string) {
     try {
       platformResult = await queryPlatformState(platformDb);
     } catch (platformErr) {
-      const msg = platformErr instanceof Error ? platformErr.message : String(platformErr);
-      const isTransientOrPoolErr = /EMAXCONNSESSION|max clients|too many clients|timeout|pool|DatabaseConfigurationError|53300/i.test(msg);
-      if (!isTransientOrPoolErr) {
+      if (!isTransientPoolError(platformErr)) {
         throw platformErr;
       }
       // Fall back to the already-warm primary pool before failing dashboard/portal reads
@@ -287,7 +298,7 @@ export async function sendNotification(params: CreateNotificationParams) {
       .filter((u) => emailAllowedIds.has(u.id) && Boolean(u.email) && !u.email!.endsWith(".internal"))
       .map((u) => ({ email: u.email!, name: u.name || undefined }));
 
-    if (emailRecipients.length > 0) {
+    if (emailRecipients.length > 0 && !params.suppressExternalEmail) {
       db.institution
         .findUnique({
           where: { id: params.institutionId },

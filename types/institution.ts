@@ -169,6 +169,7 @@ export interface DashboardStats {
   totalAdmissions?: number;
   totalGuardians?: number;
   totalFeesCollected?: number;
+  activeStudents?: number;
 }
 
 // -------------------------------------------------------------
@@ -188,10 +189,32 @@ export interface StatusHistoryEntry {
   remarks?: string;
 }
 
+export type AdmissionDocumentVerificationStatus = "PENDING" | "VERIFIED" | "REJECTED";
+
+export type AdmissionApplicationDocumentStatus =
+  | "PENDING"
+  | "SUBMITTED"
+  | "PARTIALLY_SUBMITTED"
+  | "PARTIALLY_VERIFIED"
+  | "VERIFIED"
+  | "REJECTED";
+
 export interface DocumentSubmissionStatus {
+  id?: string;
   documentName: string;
   isSubmitted: boolean;
+  verificationStatus?: AdmissionDocumentVerificationStatus;
+  rejectionReason?: string;
+  verifiedByUserId?: string;
+  verifiedByName?: string;
   verifiedAt?: string;
+  uploadedAt?: string;
+  fileName?: string;
+  mimeType?: string;
+  fileSizeBytes?: number;
+  hasFile?: boolean;
+  previewUrl?: string;
+  downloadUrl?: string;
 }
 
 export interface AdmissionApplication {
@@ -216,22 +239,32 @@ export interface AdmissionApplication {
   guardianEmail: string;
   guardianOccupation: string;
 
-  // Academic Program Choice
+  // Academic Program & Division Profile Choice
+  divisionId?: string;
+  divisionType?: "MONTESSORI" | "SCHOOL" | "HIGHER_SECONDARY" | "COLLEGE";
   academicYearId: string;
   academicYearName: string;
   departmentId: string;
   departmentName: string;
   courseId: string;
   courseName: string;
+  appliedClassId?: string;
+  classAppliedFor?: string;
+  stream?: string;
+  montessoriLevel?: string;
+  ageGroup?: string;
 
   // Previous Academics
   previousSchoolOrCollege: string;
+  previousClassCompleted?: string;
   previousBoardOrUniversity: string;
   previousScorePercentage: number;
   passingYear: number;
+  qualificationDetails?: string;
 
   // Documents Checklist
   documents: DocumentSubmissionStatus[];
+  documentStatus?: AdmissionApplicationDocumentStatus;
 
   // Status & Tracking
   status: AdmissionStatus;

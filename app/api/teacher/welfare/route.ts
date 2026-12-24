@@ -5,6 +5,7 @@ import { TEACHER_AUTH_COOKIE, verifyTeacherSession } from "@/lib/auth/teacher-se
 import { resolveTeacherAssignmentsFromDb } from "@/lib/security/tenant-context";
 import { PERMISSIONS } from "@/lib/security/rbac";
 import { requireSchoolInstitution } from "@/lib/security/school-gate";
+import { apiErrorResponse } from "@/lib/api/response";
 import db from "@/lib/db";
 import {
   listWelfareOverview,
@@ -195,16 +196,7 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (error: any) {
-    if (error instanceof ForbiddenError || error?.name === "ForbiddenError") {
-      return NextResponse.json(
-        { success: false, error: error.message },
-        { status: 403 }
-      );
-    }
-    return NextResponse.json(
-      { success: false, error: error?.message || "Failed to load teacher welfare records." },
-      { status: error?.statusCode || 500 }
-    );
+    return apiErrorResponse(error, "Failed to load teacher welfare records.");
   }
 }
 
@@ -288,15 +280,6 @@ export async function POST(req: NextRequest) {
         { status: 400 }
       );
     }
-    if (error instanceof ForbiddenError || error?.name === "ForbiddenError") {
-      return NextResponse.json(
-        { success: false, error: error.message },
-        { status: 403 }
-      );
-    }
-    return NextResponse.json(
-      { success: false, error: error?.message || "Failed to log student welfare incident." },
-      { status: error?.statusCode || 400 }
-    );
+    return apiErrorResponse(error, "Failed to log student welfare incident.");
   }
 }

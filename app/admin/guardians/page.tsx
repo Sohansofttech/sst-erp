@@ -385,7 +385,7 @@ export default function GuardiansPage() {
       errors.phone = "Enter a valid 10-15 digit phone number";
     }
     if (!formData.email.trim()) errors.email = "Email address is required";
-    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email.trim())) {
+    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(formData.email.trim())) {
       errors.email = "Enter a valid email address";
     }
     if (!formData.addressLine.trim()) errors.addressLine = "Residential address is required";

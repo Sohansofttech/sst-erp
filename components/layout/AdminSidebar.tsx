@@ -69,24 +69,28 @@ export interface AcademicNavItem {
   iconName: "Calendar" | "Building" | "BookOpen" | "Layers" | "BookMarked";
 }
 
-export function getVisibleAcademicNavItems(divType: string): AcademicNavItem[] {
-  if (divType === "ALL") return [];
+export function getVisibleAcademicNavItems(
+  divType: string,
+  institutionKind?: string | null,
+): AcademicNavItem[] {
+  const effectiveType =
+    divType === "ALL" ? (institutionKind || "COLLEGE").toUpperCase() : divType;
 
   const items: AcademicNavItem[] = [
     { href: "/admin/academics/academic-years", label: "Academic Years", iconName: "Calendar" },
   ];
 
-  if (divType === "COLLEGE" || divType === "ACADEMY") {
-    items.push({ href: "/admin/academics/departments", label: "Departments", iconName: "Building" });
+  if (effectiveType === "COLLEGE" || effectiveType === "ACADEMY") {
+    items.push({ href: "/admin/academics/departments", label: "Department & Sections", iconName: "Building" });
   }
 
-  if (divType === "COLLEGE") {
+  if (effectiveType === "COLLEGE") {
     items.push({ href: "/admin/academics/courses", label: "Programs & Courses", iconName: "BookOpen" });
   }
 
   items.push({ href: "/admin/academics/classes", label: "Classes & Sections", iconName: "Layers" });
 
-  if (divType !== "MONTESSORI") {
+  if (effectiveType !== "MONTESSORI") {
     items.push({ href: "/admin/academics/subjects", label: "Subject Master", iconName: "BookMarked" });
   }
 
@@ -158,7 +162,13 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   }, [profile?.name]);
 
   const isAcademicsActive = pathname.startsWith("/admin/academics");
-  const terms = getTerminology(institutionKind);
+  const effectiveSidebarKind =
+    divType === "MONTESSORI" || divType === "SCHOOL" || divType === "HIGHER_SECONDARY"
+      ? "SCHOOL"
+      : divType === "COLLEGE"
+      ? "COLLEGE"
+      : institutionKind;
+  const terms = getTerminology(effectiveSidebarKind);
   const showDepartments = isFeatureEnabled(institutionKind, "departments");
   const showInternalAssessment = isFeatureEnabled(institutionKind, "internalAssessment");
   const showPromotions = isFeatureEnabled(institutionKind, "promotions");
@@ -166,7 +176,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   const showLibrary = isFeatureEnabled(institutionKind, "library");
   const showInventory = isFeatureEnabled(institutionKind, "inventory");
   const showWelfare = isFeatureEnabled(institutionKind, "welfare");
-  const visibleAcademicItems = getVisibleAcademicNavItems(divType).filter(
+  const visibleAcademicItems = getVisibleAcademicNavItems(divType, institutionKind).filter(
     (item) => item.href !== "/admin/academics/departments" || showDepartments
   );
 
@@ -182,9 +192,6 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
       : []),
     ...(showInventory && hasPermission(userPermissions, PERMISSIONS.INVENTORY_READ, userRole)
       ? [{ href: "/admin/inventory", label: "Inventory & Assets", icon: Key }]
-      : []),
-    ...(hasPermission(userPermissions, PERMISSIONS.TRANSPORT_READ, userRole)
-      ? [{ href: "/admin/transport", label: "Transport", icon: Bus }]
       : []),
     { href: "/admin/events", label: "Events & Resources", icon: CalendarDays },
     { href: "/admin/communication", label: "Communication", icon: MessageSquare },

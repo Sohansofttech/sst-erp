@@ -8,6 +8,10 @@ import {
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { acquireInstitutionAdvisoryLock, generateSecureHexCode } from "@/lib/db/concurrency";
+import {
+  resolveCertificateTypeForDb,
+  resolveIssuedCertificateStatusForDb,
+} from "@/lib/db/enum-capabilities";
 
 function isMissingCertificateApplicationsTable(error: unknown) {
   if (!error || typeof error !== "object") return false;
@@ -144,12 +148,13 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
+      const resolvedTemplateType = await resolveCertificateTypeForDb(String(body.certificateType || "BONAFIDE"));
       const template = await db.certificateTemplate.create({
         data: {
           institutionId,
           name: body.name,
           code: body.code || `TMPL-${Date.now().toString().slice(-4)}`,
-          type: body.certificateType || "BONAFIDE",
+          type: resolvedTemplateType as any,
           templateBody: body.templateBody || "This is to certify that {{studentName}} has successfully completed...",
           isActive: true,
         },
@@ -169,6 +174,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const resolvedCertificateType = await resolveCertificateTypeForDb(
+      String(body.certificateType || "BONAFIDE")
+    );
+
     let templateId = body.templateId;
     if (!templateId) {
       let tmpl = await db.certificateTemplate.findFirst({
@@ -180,7 +189,7 @@ export async function POST(req: NextRequest) {
             institutionId,
             name: `${body.certificateType || "General"} Certificate Template`,
             code: `TMPL-${Date.now().toString().slice(-4)}`,
-            type: body.certificateType || "BONAFIDE",
+            type: resolvedCertificateType as any,
             templateBody: "This is to certify that {{studentName}} has...",
             isActive: true,
           },
@@ -202,7 +211,7 @@ export async function POST(req: NextRequest) {
           certificateNumber: certNumber,
           verificationCode: `VER-${Date.now()}-${generateSecureHexCode(4)}`,
           title: body.title || "Bonafide Certificate",
-          certificateType: body.certificateType || "BONAFIDE",
+          certificateType: resolvedCertificateType as any,
           contentSnapshot: typeof body.contentSnapshot === "string" ? body.contentSnapshot : JSON.stringify(body.certificateData || {}),
           issuedByUserId: userId || "system",
           status: "ACTIVE",
@@ -237,10 +246,11 @@ export async function PUT(req: NextRequest) {
         );
       }
 
+      const resolvedStatus = await resolveIssuedCertificateStatusForDb(String(status));
       const updated = await db.issuedCertificate.updateMany({
         where: { id, institutionId },
         data: {
-          status: status.toUpperCase(),
+          status: resolvedStatus as any,
         },
       });
 

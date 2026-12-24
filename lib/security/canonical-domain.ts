@@ -44,7 +44,10 @@ export function resolveAppBaseUrl(): string {
     try {
       const parsed = new URL(raw);
       if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-        if (!isProd || isCanonicalHost(parsed.hostname)) {
+        if (isProd && isCanonicalHost(parsed.hostname)) {
+          return CANONICAL_APP_BASE_URL;
+        }
+        if (!isProd) {
           return raw;
         }
         console.error(

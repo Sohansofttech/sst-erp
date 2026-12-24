@@ -119,7 +119,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
     }
   };
 
-  const markRead = async (id: string) => {
+  const markRead = async (id: string): Promise<boolean> => {
     try {
       const res = await fetch("/api/shared/notifications", {
         method: "POST",
@@ -130,15 +130,17 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
       const json = await res.json().catch(() => null);
       if (!res.ok || json?.success === false) {
         setFetchError(json?.error || "Unable to mark notification as read.");
-        return;
+        return false;
       }
       setNotifications((prev) =>
         prev.map((n) => (n.id === id ? { ...n, isRead: true } : n))
       );
       setUnreadOverride((prev) => (prev !== undefined ? Math.max(0, prev - 1) : undefined));
+      return true;
     } catch (err) {
       console.error(err);
       setFetchError("Unable to mark notification as read.");
+      return false;
     }
   };
 
@@ -168,6 +170,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
       const res = await fetch("/api/shared/notifications", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({ notificationRecipientId: id, action: "ACKNOWLEDGE" }),
       });
       if (res.ok) {
@@ -298,18 +301,66 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-1 flex-wrap">
-                        {getCategoryBadge(item.category)}
-                        {showSchoolAlerts && item.isEmergency && (
-                          <Badge variant="error" size="sm">Emergency</Badge>
-                        )}
-                        <span className="text-[13px] font-semibold text-[#202936] truncate">
-                          {item.title}
-                        </span>
-                      </div>
-                      <p className="text-xs text-[#788391] leading-relaxed break-words">
-                        {item.message}
-                      </p>
+                      {item.actionUrl ? (
+                        <Link
+                          href={item.actionUrl}
+                          onClick={async (e) => {
+                            e.preventDefault();
+                            if (!item.isRead) await markRead(item.id);
+                            setIsOpen(false);
+                            const href = item.actionUrl;
+                            if (href) router.push(href);
+                          }}
+                          className="block rounded-[4px] group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A]"
+                        >
+                          <div className="flex items-center gap-2 mb-1 flex-wrap">
+                            {getCategoryBadge(item.category)}
+                            {showSchoolAlerts && item.isEmergency && (
+                              <Badge variant="error" size="sm">Emergency</Badge>
+                            )}
+                            <span className="text-[13px] font-semibold text-[#202936] truncate group-hover:text-[#123B5A] group-hover:underline">
+                              {item.title}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#788391] leading-relaxed break-words">
+                            {item.message}
+                          </p>
+                          <span className="mt-2 inline-block text-xs font-semibold text-[#123B5A] group-hover:underline">
+                            {item.actionLabel || (item.actionUrl === "/admin/subscriptions" ? "Review subscription details" : "View Details")}
+                          </span>
+                          <span className="text-[11px] text-[#94A3B8] mt-1.5 block">
+                            {new Date(item.createdAt).toLocaleDateString(undefined, {
+                              month: "short",
+                              day: "numeric",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}
+                          </span>
+                        </Link>
+                      ) : (
+                        <>
+                          <div className="flex items-center gap-2 mb-1 flex-wrap">
+                            {getCategoryBadge(item.category)}
+                            {showSchoolAlerts && item.isEmergency && (
+                              <Badge variant="error" size="sm">Emergency</Badge>
+                            )}
+                            <span className="text-[13px] font-semibold text-[#202936] truncate">
+                              {item.title}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#788391] leading-relaxed break-words">
+                            {item.message}
+                          </p>
+                          <span className="text-[11px] text-[#94A3B8] mt-1.5 block">
+                            {new Date(item.createdAt).toLocaleDateString(undefined, {
+                              month: "short",
+                              day: "numeric",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}
+                          </span>
+                        </>
+                      )}
                       {showSchoolAlerts && item.requiresAcknowledgement && (
                         <div className="mt-2" onClick={(e) => e.stopPropagation()}>
                           {item.acknowledgedAt ? (
@@ -327,27 +378,6 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                           )}
                         </div>
                       )}
-                      {item.actionUrl && (
-                        <Link
-                          className="mt-2 inline-block text-xs font-semibold text-[#123B5A] underline"
-                          href={item.actionUrl}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (!item.isRead) void markRead(item.id);
-                            setIsOpen(false);
-                          }}
-                        >
-                          {item.actionLabel || (item.actionUrl === "/admin/subscriptions" ? "Review subscription details" : "View Details")}
-                        </Link>
-                      )}
-                      <span className="text-[11px] text-[#94A3B8] mt-1.5 block">
-                        {new Date(item.createdAt).toLocaleDateString(undefined, {
-                          month: "short",
-                          day: "numeric",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
-                      </span>
                     </div>
                     {!item.isRead && (
                       <button

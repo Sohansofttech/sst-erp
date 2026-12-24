@@ -328,6 +328,111 @@ export async function provisionInstitutionAdmin(
   }
 }
 
+export type ResendManagedInvitationDependencies = {
+  prisma: typeof prisma;
+  sendInstitutionInvitationEmail: typeof sendInstitutionInvitationEmail;
+  invitationBaseUrl: typeof invitationBaseUrl;
+};
+
+export async function resendManagedInstitutionAdminInvitation(
+  institutionId: string,
+  actorUserId: string,
+  dependencies: ResendManagedInvitationDependencies = { prisma, sendInstitutionInvitationEmail, invitationBaseUrl },
+): Promise<{ success: boolean; message: string }> {
+  const { prisma, sendInstitutionInvitationEmail, invitationBaseUrl } = dependencies;
+  const institution = await prisma.platformInstitution.findUnique({
+    where: { id: institutionId },
+    select: { id: true, name: true, code: true, slug: true, status: true, archivedAt: true, primaryAdminUserId: true },
+  });
+  if (!institution || institution.archivedAt) return { success: false, message: "This institution is archived or unavailable." };
+  if (institution.status === "SUSPENDED") return { success: false, message: "Reactivate the institution before sending an administrator invitation." };
+  if (!institution.primaryAdminUserId) return { success: false, message: "No primary administrator is assigned. Configure the administrator first." };
+
+  const [platformUser, appUser, membership, latestInvitation] = await Promise.all([
+    prisma.platformUser.findUnique({ where: { id: institution.primaryAdminUserId }, select: { id: true, name: true, email: true, emailVerifiedAt: true } }),
+    prisma.user.findUnique({ where: { id: institution.primaryAdminUserId }, select: { id: true, institutionId: true, role: true, email: true, fullName: true, name: true, emailVerifiedAt: true } }),
+    prisma.institutionMembership.findUnique({ where: { userId_institutionId: { userId: institution.primaryAdminUserId, institutionId } }, select: { id: true, status: true } }),
+    prisma.institutionAdminInvitation.findFirst({ where: { institutionId, platformUserId: institution.primaryAdminUserId }, orderBy: { createdAt: "desc" }, select: { id: true, email: true, status: true, acceptedAt: true } }),
+  ]);
+  if (!platformUser || !appUser || appUser.institutionId !== institutionId || appUser.role !== "ADMIN" || !membership) {
+    return { success: false, message: "The primary administrator is not correctly linked to this institution. Review administrator provisioning first." };
+  }
+  if (platformUser.emailVerifiedAt || appUser.emailVerifiedAt || latestInvitation?.status === "ACCEPTED" || latestInvitation?.acceptedAt) {
+    return { success: false, message: "The institution administrator is already activated. No invitation was sent." };
+  }
+  const email = (platformUser.email || appUser.email || "").trim().toLowerCase();
+  if (!email || !email.includes("@")) return { success: false, message: "No valid administrator email is configured. Update the administrator email before resending." };
+  if (appUser.email.trim().toLowerCase() !== email) {
+    return { success: false, message: "Platform and application administrator emails do not match. Reconcile the administrator account before resending." };
+  }
+
+  const rawToken = generateInvitationToken();
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  let invitationId: string;
+  try {
+    invitationId = await prisma.$transaction(async (tx) => {
+      const locked = await tx.platformInstitution.findUnique({ where: { id: institutionId }, select: { status: true, archivedAt: true, primaryAdminUserId: true } });
+      if (!locked || locked.archivedAt || locked.status === "SUSPENDED" || locked.primaryAdminUserId !== platformUser.id) {
+        throw new Error("Institution access changed. Refresh the page and review its status before resending.");
+      }
+      const accepted = await tx.institutionAdminInvitation.findFirst({ where: { institutionId, platformUserId: platformUser.id, status: "ACCEPTED" }, select: { id: true } });
+      if (accepted) throw new Error("The institution administrator is already activated. No invitation was sent.");
+      await tx.institutionAdminInvitation.updateMany({
+        where: { institutionId, platformUserId: platformUser.id, status: { in: ["PENDING", "SENT"] } },
+        data: { status: "REVOKED", revokedAt: new Date(), failedReason: "Superseded by a resent invitation." },
+      });
+      const invitation = await tx.institutionAdminInvitation.create({
+        data: { institutionId, platformUserId: platformUser.id, email, tokenHash: hashInvitationToken(rawToken), status: "PENDING", expiresAt, attemptCount: 1, lastAttemptAt: new Date() },
+        select: { id: true },
+      });
+      return invitation.id;
+    }, { isolationLevel: "Serializable" });
+  } catch (error) {
+    return { success: false, message: error instanceof Error ? error.message : "The invitation could not be prepared." };
+  }
+
+  let delivery: { sent: boolean; reason?: string };
+  try {
+    delivery = await sendInstitutionInvitationEmail({
+      to: email,
+      institutionId,
+      institutionName: institution.name,
+      institutionCode: institution.code || institution.slug,
+      administratorName: appUser.fullName || appUser.name || platformUser.name || "Administrator",
+      activationUrl: `${invitationBaseUrl()}/institution/activate?token=${encodeURIComponent(rawToken)}`,
+      expiresAt,
+    });
+  } catch {
+    delivery = { sent: false, reason: "Invitation delivery could not be completed. Check the application URL and email provider configuration." };
+  }
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.institutionAdminInvitation.update({
+        where: { id: invitationId },
+        data: delivery.sent ? { status: "SENT", sentAt: new Date(), failedReason: null } : { status: "FAILED", failedReason: delivery.reason ?? "Invitation delivery failed." },
+      });
+      await tx.platformAuditLog.create({
+        data: {
+          userId: actorUserId,
+          institutionId,
+          action: delivery.sent ? "ADMIN_INVITATION_RESENT" : "ADMIN_INVITATION_RESEND_FAILED",
+          entity: "InstitutionAdminInvitation",
+          entityId: invitationId,
+          result: delivery.sent ? "SUCCESS" : "FAILED",
+          metadata: { recipient: email, expiresAt: expiresAt.toISOString(), ...(delivery.sent ? {} : { reason: delivery.reason ?? "Delivery failed." }) },
+        },
+      });
+    });
+  } catch {
+    console.error("[InstitutionProvisioning] Could not persist the resend delivery result or audit record.");
+    return { success: false, message: "The email provider response could not be recorded. Review the invitation status before retrying." };
+  }
+  return delivery.sent
+    ? { success: true, message: `Invitation email was accepted by the provider for ${email}. The link expires in 24 hours.` }
+    : { success: false, message: delivery.reason ?? "Invitation email delivery failed." };
+}
+
 /**
  * Scoped compensation for a failed administrator-provisioning operation.
  *

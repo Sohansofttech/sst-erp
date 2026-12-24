@@ -16,37 +16,35 @@ import {
   Loader2,
 } from "lucide-react";
 import { useInstitution } from "@/lib/store";
+import {
+  analyzeCcRecipients,
+  areAllFilteredSelected,
+  buildEmailDispatchPayload,
+  canShowRoleFilterDropdown,
+  dedupeRecipientIds,
+  getRecipientRoleBadgeLabel,
+  pruneSelectedIdsForEmailType,
+  pruneSelectedIdsForRole,
+  resolveSelectedRecipients,
+  toggleRecipientId,
+  toggleSelectAllFilteredIds,
+  type EmailDispatchType,
+  type EmailRecipientOption as RecipientOption,
+  type EmailTargetRole,
+  type PreselectedEmailRecipient as PreselectedRecipient,
+} from "@/lib/email/recipient-selection";
 
-export type EmailTargetRole = "ALL" | "STUDENT" | "TEACHER" | "PARENT" | "STAFF";
-
-export interface PreselectedRecipient {
-  id: string;
-  name: string;
-  email: string;
-  role: string;
-}
+export type { EmailTargetRole, PreselectedRecipient };
 
 interface EmailDispatchModalProps {
   isOpen: boolean;
   onClose: () => void;
-  initialType?: "DIRECT" | "ANNOUNCEMENT" | "INVITATION";
+  initialType?: EmailDispatchType;
   initialRole?: EmailTargetRole;
   allowedRoles?: EmailTargetRole[];
   lockRole?: boolean;
   preselectedRecipients?: PreselectedRecipient[];
   onSuccess?: () => void;
-}
-
-interface RecipientOption {
-  id: string;
-  email: string;
-  name: string;
-  role: string;
-  identifier?: string;
-  department?: string;
-  designation?: string;
-  invitationStatus?: "ACTIVE" | "PENDING_SETUP" | "DISABLED";
-  hasPassword?: boolean;
 }
 
 const ROLE_OPTIONS: Array<{ value: EmailTargetRole; label: string }> = [
@@ -74,23 +72,7 @@ export const EmailDispatchModal: React.FC<EmailDispatchModalProps> = ({
     allowedRoles && allowedRoles.length > 0
       ? ROLE_OPTIONS.filter((option) => allowedRoles.includes(option.value))
       : ROLE_OPTIONS;
-  const getRoleLabel = (value: string) => {
-    switch (value) {
-      case "STUDENT":
-        return "Students";
-      case "TEACHER":
-        return "Faculty";
-      case "PARENT":
-      case "GUARDIAN":
-        return "Guardians";
-      case "STAFF":
-        return "Staff";
-      case "ALL":
-        return "All Roles";
-      default:
-        return value;
-    }
-  };
+  const getRoleLabel = getRecipientRoleBadgeLabel;
 
   // Mode & Content States (Strictly independent variables)
   const [emailType, setEmailType] = useState<"DIRECT" | "ANNOUNCEMENT" | "INVITATION">(initialType);
@@ -132,18 +114,28 @@ export const EmailDispatchModal: React.FC<EmailDispatchModalProps> = ({
     senderDomain?: string;
   } | null>(null);
 
+  const directoryRequestSeqRef = useRef(0);
+
   useEffect(() => {
-    if (isOpen) {
-      fetch("/api/admin/email?action=status")
-        .then((r) => r.json())
-        .then((j) => {
-          if (j?.success && j.data) {
-            setProviderStatus(j.data);
-          }
-        })
-        .catch(() => {});
+    if (!isOpen) {
+      setDeliveryResult(null);
+      setError(null);
+      setPreviewMode(false);
+      setPreviewData(null);
+      setSearchQuery("");
+      setRecipientsList([]);
+      return;
     }
-  }, [isOpen]);
+    setEmailType(initialType);
+    fetch("/api/admin/email?action=status", { credentials: "include" })
+      .then((r) => r.json())
+      .then((j) => {
+        if (j?.success && j.data) {
+          setProviderStatus(j.data);
+        }
+      })
+      .catch(() => {});
+  }, [isOpen, initialType]);
 
   // Sync roleFilter when modal opens or initialRole changes
   useEffect(() => {
@@ -159,8 +151,9 @@ export const EmailDispatchModal: React.FC<EmailDispatchModalProps> = ({
     );
   }, [allowedRoles, initialRole, initialType, isOpen]);
 
-  // Sync preselected recipients on mount or prop update
+  // Sync preselected recipients on open or prop update
   useEffect(() => {
+    if (!isOpen) return;
     if (preselectedRecipients.length > 0) {
       setRecipientMap((prev) => {
         const next = new Map(prev);
@@ -174,24 +167,21 @@ export const EmailDispatchModal: React.FC<EmailDispatchModalProps> = ({
         });
         return next;
       });
-      setSelectedIds(preselectedRecipients.map((r) => r.id));
+      setSelectedIds(dedupeRecipientIds(preselectedRecipients.map((r) => r.id)));
+    } else {
+      setSelectedIds([]);
     }
-  }, [preselectedRecipients]);
+  }, [isOpen, preselectedRecipients]);
 
   // When switching modes, enforce student-only for Credential Setup Link, or release for Direct/Announcement
-  const handleEmailTypeChange = (newType: "DIRECT" | "ANNOUNCEMENT" | "INVITATION") => {
+  const handleEmailTypeChange = (newType: EmailDispatchType) => {
     setEmailType(newType);
     setPreviewMode(false);
     setError(null);
     if (newType === "INVITATION") {
       setRoleFilter("STUDENT");
       // Prune non-students from selected recipients in Credential Setup mode
-      setSelectedIds((prev) =>
-        prev.filter((id) => {
-          const r = recipientMap.get(id);
-          return r ? r.role.toUpperCase() === "STUDENT" : false;
-        })
-      );
+      setSelectedIds((prev) => pruneSelectedIdsForEmailType(prev, recipientMap, newType));
     }
   };
 
@@ -201,99 +191,78 @@ export const EmailDispatchModal: React.FC<EmailDispatchModalProps> = ({
   // Fetch institution recipients directory (searchQuery strictly filters directory without altering subject)
   useEffect(() => {
     if (!isOpen) return;
+    const requestSeq = ++directoryRequestSeqRef.current;
+    const controller = new AbortController();
     setLoadingDirectory(true);
-    fetch(`/api/admin/email?action=recipients&role=${effectiveRole}&q=${encodeURIComponent(searchQuery)}`)
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.success && Array.isArray(data.data)) {
-          setRecipientMap((prev) => {
-            const next = new Map(prev);
-            data.data.forEach((r: RecipientOption) => {
-              next.set(r.id, r);
-            });
-            return next;
-          });
-          setRecipientsList(data.data);
+
+    fetch(
+      `/api/admin/email?action=recipients&role=${encodeURIComponent(effectiveRole)}&q=${encodeURIComponent(searchQuery)}`,
+      { credentials: "include", signal: controller.signal }
+    )
+      .then(async (res) => {
+        const data = await res.json().catch(() => null);
+        if (requestSeq !== directoryRequestSeqRef.current) return;
+        if (!res.ok || !data?.success || !Array.isArray(data.data)) {
+          setRecipientsList([]);
+          setError(data?.error || "Failed to load institution recipients.");
+          return;
         }
+        setRecipientMap((prev) => {
+          const next = new Map(prev);
+          data.data.forEach((r: RecipientOption) => {
+            next.set(r.id, r);
+          });
+          return next;
+        });
+        setRecipientsList(data.data);
       })
-      .catch((err) => console.error("Failed to load recipients:", err))
-      .finally(() => setLoadingDirectory(false));
+      .catch((err) => {
+        if (err?.name === "AbortError" || requestSeq !== directoryRequestSeqRef.current) return;
+        console.error("Failed to load recipients:", err);
+        setRecipientsList([]);
+        setError("Failed to load institution recipients.");
+      })
+      .finally(() => {
+        if (requestSeq === directoryRequestSeqRef.current) {
+          setLoadingDirectory(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
   }, [isOpen, effectiveRole, searchQuery]);
 
   // Handle Role Filter Change with Incompatible Selection Clearing
   const handleRoleChange = (newRole: string) => {
     setRoleFilter(newRole);
-    if (newRole !== "ALL") {
-      setSelectedIds((prev) => {
-        return prev.filter((id) => {
-          const recipient = recipientMap.get(id);
-          if (!recipient) return false;
-          const role = recipient.role.toUpperCase();
-          const normalizedRole = role === "GUARDIAN" ? "PARENT" : role;
-          return normalizedRole === newRole;
-        });
-      });
-    }
+    setSelectedIds((prev) => pruneSelectedIdsForRole(prev, recipientMap, newRole));
   };
 
   const selectedRecipients = useMemo(() => {
-    return selectedIds
-      .map((id) => recipientMap.get(id))
-      .filter((r): r is RecipientOption => Boolean(r));
+    return resolveSelectedRecipients(selectedIds, recipientMap);
   }, [selectedIds, recipientMap]);
 
   // CC Parsing & Validation (allows external recipients, prevents duplicate with To)
   const ccAnalysis = useMemo(() => {
-    if (!ccInput.trim()) {
-      return { valid: [] as string[], invalid: [] as string[], duplicatesWithTo: [] as string[] };
-    }
-    const tokens = ccInput
-      .split(/[,;]+/)
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    const toEmailSet = new Set(
-      selectedRecipients.map((r) => r.email?.trim().toLowerCase()).filter(Boolean)
-    );
-
-    const valid: string[] = [];
-    const invalid: string[] = [];
-    const duplicatesWithTo: string[] = [];
-    const seen = new Set<string>();
-
-    for (const token of tokens) {
-      if (!emailRegex.test(token)) {
-        invalid.push(token);
-      } else if (toEmailSet.has(token)) {
-        duplicatesWithTo.push(token);
-      } else if (!seen.has(token)) {
-        seen.add(token);
-        valid.push(token);
-      }
-    }
-    return { valid, invalid, duplicatesWithTo };
+    return analyzeCcRecipients(ccInput, selectedRecipients);
   }, [ccInput, selectedRecipients]);
 
   const filteredIds = useMemo(() => recipientsList.map((r) => r.id), [recipientsList]);
 
-  const isAllFilteredSelected =
-    filteredIds.length > 0 && filteredIds.every((id) => selectedIds.includes(id));
+  const isAllFilteredSelected = areAllFilteredSelected(selectedIds, filteredIds);
 
   // Toggle selection for all currently filtered directory results
   const toggleSelectAll = () => {
-    if (filteredIds.length === 0) return;
-    if (isAllFilteredSelected) {
-      setSelectedIds((prev) => prev.filter((id) => !filteredIds.includes(id)));
-    } else {
-      setSelectedIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
-    }
+    setSelectedIds((prev) => toggleSelectAllFilteredIds(prev, filteredIds));
   };
 
   const toggleRecipient = (id: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-    );
+    setSelectedIds((prev) => toggleRecipientId(prev, id));
+  };
+
+  const clearAllSelected = () => {
+    setSelectedIds([]);
   };
 
   const missingEmailRecipients = selectedRecipients.filter(
@@ -338,7 +307,9 @@ export const EmailDispatchModal: React.FC<EmailDispatchModalProps> = ({
         recipientName: previewName,
       });
 
-      const res = await fetch(`/api/admin/email?${params.toString()}`);
+      const res = await fetch(`/api/admin/email?${params.toString()}`, {
+        credentials: "include",
+      });
       const data = await res.json();
       if (data.success) {
         setPreviewData(data.data);
@@ -356,41 +327,18 @@ export const EmailDispatchModal: React.FC<EmailDispatchModalProps> = ({
   // Dispatch Handler
   const handleSendEmail = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (selectedIds.length === 0) {
-      setError("Please select at least one recipient.");
+    const prepared = buildEmailDispatchPayload({
+      emailType,
+      selectedIds,
+      recipientMap,
+      title,
+      message,
+      category,
+      ccInput,
+    });
+    if (!prepared.ok) {
+      setError(prepared.error);
       return;
-    }
-    if (hasMissingEmail) {
-      setError(
-        `Email address missing for: ${missingEmailRecipients
-          .map((r) => r.name || r.id)
-          .join(", ")}. Please update their profile before sending.`
-      );
-      return;
-    }
-
-    // Direct / Announcement requires Subject and Message
-    if (emailType !== "INVITATION" && (!title.trim() || !message.trim())) {
-      setError("Please provide both an email subject and message body.");
-      return;
-    }
-
-    // CC Validation for Direct / Announcement
-    let validCcList: string[] = [];
-    if (emailType !== "INVITATION" && ccInput.trim()) {
-      if (ccAnalysis.invalid.length > 0) {
-        setError(`Invalid CC email address format: ${ccAnalysis.invalid.join(", ")}`);
-        return;
-      }
-      if (ccAnalysis.duplicatesWithTo.length > 0) {
-        setError(
-          `Duplicate recipient detected: ${ccAnalysis.duplicatesWithTo.join(
-            ", "
-          )} is already in the primary To recipient list. Please remove from CC.`
-        );
-        return;
-      }
-      validCcList = ccAnalysis.valid;
     }
 
     try {
@@ -398,24 +346,11 @@ export const EmailDispatchModal: React.FC<EmailDispatchModalProps> = ({
       setError(null);
       setDeliveryResult(null);
 
-      const action =
-        emailType === "ANNOUNCEMENT"
-          ? "SEND_ANNOUNCEMENT"
-          : emailType === "INVITATION"
-          ? "SEND_INVITATION"
-          : "SEND_DIRECT";
-
       const res = await fetch("/api/admin/email", {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action,
-          recipientIds: selectedIds,
-          title: title || (emailType === "INVITATION" ? "Portal Access Invitation" : ""),
-          message: message || (emailType === "INVITATION" ? "Automated Invitation" : ""),
-          category,
-          cc: validCcList.length > 0 ? validCcList : undefined,
-        }),
+        body: JSON.stringify(prepared.payload),
       });
 
       const data = await res.json();
@@ -646,8 +581,13 @@ export const EmailDispatchModal: React.FC<EmailDispatchModalProps> = ({
                   Recipients ({selectedIds.length} selected)
                 </label>
                 <div className="flex items-center gap-2">
-                  {!lockRole && displayedRoleOptions.length > 1 && (!initialRole || initialRole === "ALL") && emailType !== "INVITATION" && (
+                  {canShowRoleFilterDropdown({
+                    lockRole,
+                    displayedRoleCount: displayedRoleOptions.length,
+                    emailType,
+                  }) && (
                     <select
+                      aria-label="Filter recipients by role"
                       value={roleFilter}
                       onChange={(e) => handleRoleChange(e.target.value)}
                       className="text-xs px-2.5 py-1 rounded-lg border border-[#CBD5E1] bg-white text-[#334155] cursor-pointer"
@@ -669,6 +609,16 @@ export const EmailDispatchModal: React.FC<EmailDispatchModalProps> = ({
                       {isAllFilteredSelected
                         ? `Deselect All Filtered (${filteredIds.length})`
                         : `Select All Filtered (${filteredIds.length})`}
+                    </button>
+                  )}
+
+                  {selectedIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearAllSelected}
+                      className="text-xs text-[#64748B] font-semibold hover:text-[#DC2626] hover:underline cursor-pointer"
+                    >
+                      Clear Selected ({selectedIds.length})
                     </button>
                   )}
                 </div>

@@ -118,13 +118,45 @@ function makeMockDb() {
     transportStop: makeCrud("transport_stops"),
     transportSchedule: makeCrud("transport_schedules"),
     transportAllocation: makeCrud("transport_allocations"),
+    staff: {
+      findFirst: async (q: any) => q.where?.institutionId === INST && q.where?.id === "staff-own"
+        ? { id: "staff-own" }
+        : null,
+    },
+    student: {
+      findFirst: async () => null,
+    },
     platformSetting: {
       findUnique: async () => null,
       upsert: async () => ({}),
     },
     $transaction: async (fn: any) => fn(mockDb),
     $executeRaw: async () => {},
-    $queryRaw: async () => [],
+    $queryRaw: async (strings: TemplateStringsArray) => {
+      const sql = strings.join("");
+      if (sql.includes("information_schema.columns")) {
+        return [
+          ...["startDate", "endDate", "status", "changeRequestReason", "changeRequestedAt", "changeApprovedBy", "changeApprovedAt", "routeId", "vehicleId", "stopId"]
+            .map((column_name) => ({ table_name: "transport_allocations", column_name })),
+          ...["routeNumber", "routeName", "driverId", "attendantId", "registrationExpiry"]
+            .map((column_name) => ({ table_name: "transport_vehicles", column_name })),
+          ...["id", "institutionId", "staffId", "employeeId", "fullName", "phone", "email", "licenseNumber", "licenseExpiry", "badgeNumber", "status", "createdAt", "updatedAt"]
+            .map((column_name) => ({ table_name: "transport_drivers", column_name })),
+          ...["id", "institutionId", "staffId", "employeeId", "fullName", "phone", "email", "badgeNumber", "status", "createdAt", "updatedAt"]
+            .map((column_name) => ({ table_name: "transport_attendants", column_name })),
+          ...["id", "routeId", "stopNumber", "stopName", "pickupTime", "dropTime", "createdAt"]
+            .map((column_name) => ({ table_name: "transport_stops", column_name })),
+          ...["id", "institutionId", "routeId", "vehicleId", "driverId", "attendantId", "effectiveFrom", "effectiveTo", "status", "createdAt", "updatedAt"]
+            .map((column_name) => ({ table_name: "transport_schedules", column_name })),
+          ...["id", "vehicleId", "documentType", "title", "fileName", "fileUrl", "fileSize", "expiryDate", "uploadedAt", "uploadedById"]
+            .map((column_name) => ({ table_name: "transport_vehicle_documents", column_name })),
+          ...["id", "institutionId", "routeId", "stopOrder", "stopName", "pickupTime", "dropTime", "landmark", "createdAt"]
+            .map((column_name) => ({ table_name: "transport_route_stops", column_name })),
+        ];
+      }
+      return ["transport_drivers", "transport_attendants", "transport_stops", "transport_schedules", "transport_vehicle_documents", "transport_route_stops"]
+        .map((table_name) => ({ table_name }));
+    },
   };
 
   return mockDb;
@@ -135,7 +167,7 @@ function installModuleMock(name: string, exportsObj: any) {
   require.cache[resolved] = { id: resolved, filename: resolved, loaded: true, exports: exportsObj } as any;
 }
 
-async function withIsolatedMocks(featureAllowed: boolean, body: (mod: any) => Promise<void>) {
+async function withIsolatedMocks(featureAllowed: boolean, body: (mod: any, mockDb: any) => Promise<void>) {
   const originalLoad = (Module as any)._load;
   const savedCache: Record<string, any> = {};
   const touched = [...MOCKED_MODULES.map((m) => require.resolve(m)), require.resolve(SERVICE_MODULE)];
@@ -183,7 +215,7 @@ async function withIsolatedMocks(featureAllowed: boolean, body: (mod: any) => Pr
     });
 
     const mod = require(SERVICE_MODULE);
-    await body(mod);
+    await body(mod, mockDb);
   } finally {
     (Module as any)._load = originalLoad;
     for (const key of touched) {
@@ -223,6 +255,58 @@ test("createTransportVehicle: institution isolation + duplicate rejection", asyn
     const list = await svc.getTransportVehicles(INST);
     assert.equal(list.length, 1);
     assert.equal(list[0].id, v1.id);
+  });
+});
+
+test("vehicle and route deletion blocks institution-scoped allocation references", async () => {
+  await withIsolatedMocks(true, async (svc, mockDb) => {
+    const freeVehicle = await mockDb.transportVehicle.create({ data: { institutionId: INST, vehicleNumber: "FREE-1" } });
+    await svc.deleteTransportVehicle(INST, freeVehicle.id);
+
+    const allocatedVehicle = await mockDb.transportVehicle.create({ data: { institutionId: INST, vehicleNumber: "ALLOC-1" } });
+    await mockDb.transportAllocation.create({ data: { institutionId: INST, vehicleNumber: "ALLOC-1" } });
+    await assert.rejects(
+      () => svc.deleteTransportVehicle(INST, allocatedVehicle.id),
+      (error: any) => error.statusCode === 409 && /allocations reference/i.test(error.message),
+    );
+    assert.ok(await mockDb.transportVehicle.findFirst({ where: { id: allocatedVehicle.id, institutionId: INST } }));
+
+    const freeRoute = await mockDb.transportRoute.create({ data: { institutionId: INST, routeNumber: "FREE-R", routeName: "Free Route" } });
+    await svc.deleteTransportRoute(INST, freeRoute.id);
+
+    const allocatedRoute = await mockDb.transportRoute.create({ data: { institutionId: INST, routeNumber: "ALLOC-R", routeName: "Allocated Route" } });
+    await mockDb.transportAllocation.create({ data: { institutionId: INST, routeNumber: "ALLOC-R" } });
+    await assert.rejects(
+      () => svc.deleteTransportRoute(INST, allocatedRoute.id),
+      (error: any) => error.statusCode === 409 && /allocations reference/i.test(error.message),
+    );
+    assert.ok(await mockDb.transportRoute.findFirst({ where: { id: allocatedRoute.id, institutionId: INST } }));
+  });
+});
+
+test("vehicle deletion returns migration-pending when schedule schema is unavailable", async () => {
+  await withIsolatedMocks(true, async (svc, mockDb) => {
+    mockDb.$queryRaw = async (strings: TemplateStringsArray) => {
+      const sql = strings.join("");
+      return sql.includes("information_schema.tables") ? [] : [];
+    };
+    await assert.rejects(
+      () => svc.deleteTransportVehicle(INST, "vehicle-1"),
+      (error: any) => error.statusCode === 503 && error.code === "SCHEMA_MIGRATION_PENDING",
+    );
+  });
+});
+
+test("transport catalog writes return migration-pending when route-stop schema is unavailable", async () => {
+  await withIsolatedMocks(true, async (svc, mockDb) => {
+    mockDb.$queryRaw = async () => [];
+    await assert.rejects(
+      () => svc.saveTransportCatalogItem(INST, {
+        routeNumber: "R-1", routeName: "Route 1", vehicleNumber: "V-1", capacity: 40,
+        driverName: "Driver", driverContact: "123",
+      }),
+      (error: any) => error.statusCode === 503 && error.code === "SCHEMA_MIGRATION_PENDING",
+    );
   });
 });
 
@@ -530,5 +614,66 @@ test("getTransportVehicles: cross-institution isolation", async () => {
     const inst2Vehicles = await svc.getTransportVehicles(INST2);
     assert.equal(inst2Vehicles.length, 1);
     assert.equal(inst2Vehicles[0].vehicleNumber, "V-INST2");
+  });
+});
+
+test("updateTransportSchedule rejects cross-institution route, vehicle, driver, and attendant references", async () => {
+  await withIsolatedMocks(true, async (svc) => {
+    const ownRoute = await svc.createTransportRoute(INST, { routeNumber: "OWN", routeName: "Own Route" });
+    const foreignRoute = await svc.createTransportRoute(INST2, { routeNumber: "FOREIGN", routeName: "Foreign Route" });
+    const ownVehicle = await svc.createTransportVehicle(INST, { vehicleNumber: "OWN-V" });
+    const foreignVehicle = await svc.createTransportVehicle(INST2, { vehicleNumber: "FOREIGN-V" });
+    const ownDriver = await svc.createTransportDriver(INST, { employeeId: "OWN-D", fullName: "Own", phone: "1", licenseNumber: "OWN-L" });
+    const foreignDriver = await svc.createTransportDriver(INST2, { employeeId: "FOREIGN-D", fullName: "Foreign", phone: "1", licenseNumber: "FOREIGN-L" });
+    const ownAttendant = await svc.createTransportAttendant(INST, { employeeId: "OWN-A", fullName: "Own A", phone: "1" });
+    const foreignAttendant = await svc.createTransportAttendant(INST2, { employeeId: "FOREIGN-A", fullName: "Foreign A", phone: "1" });
+    const schedule = await svc.createTransportSchedule(INST, {
+      routeId: ownRoute.id,
+      vehicleId: ownVehicle.id,
+      driverId: ownDriver.id,
+      attendantId: ownAttendant.id,
+      effectiveFrom: new Date("2027-01-01T08:00:00Z"),
+    });
+
+    for (const update of [
+      { routeId: foreignRoute.id },
+      { vehicleId: foreignVehicle.id },
+      { driverId: foreignDriver.id },
+      { attendantId: foreignAttendant.id },
+    ]) {
+      await assert.rejects(() => svc.updateTransportSchedule(INST, schedule.id, update), /not found for this institution/);
+    }
+  });
+});
+
+test("driver and attendant staff assignments must belong to the same institution", async () => {
+  await withIsolatedMocks(true, async (svc) => {
+    await assert.rejects(
+      () => svc.createTransportDriver(INST, { staffId: "staff-foreign", employeeId: "D-X", fullName: "D", phone: "1", licenseNumber: "L-X" }),
+      /Staff member not found for this institution/
+    );
+    await assert.rejects(
+      () => svc.createTransportAttendant(INST, { staffId: "staff-foreign", employeeId: "A-X", fullName: "A", phone: "1" }),
+      /Staff member not found for this institution/
+    );
+  });
+});
+
+test("transport allocation student validation is institution-scoped", async () => {
+  await withIsolatedMocks(true, async (svc) => {
+    const calls: any[] = [];
+    const tx = {
+      student: {
+        findFirst: async (args: any) => {
+          calls.push(args);
+          return null;
+        },
+      },
+    };
+    await assert.rejects(
+      () => svc.assertTransportStudentBelongsToInstitution(tx, "student-from-other-tenant", INST),
+      /Student not found for this institution/
+    );
+    assert.deepEqual(calls[0].where, { id: "student-from-other-tenant", institutionId: INST });
   });
 });

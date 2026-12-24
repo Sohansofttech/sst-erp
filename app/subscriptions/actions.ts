@@ -1,6 +1,6 @@
 "use server";
 
-import { InstitutionStatus, InstitutionType, Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { prisma } from "@/lib/super-admin/prisma";
@@ -20,6 +20,7 @@ import {
   type PlanExtendedConfig,
 } from "@/lib/billing/plan-catalog";
 import * as managementData from "@/lib/subscriptions/management-data";
+import { requireLegacyEnumValue } from "@/lib/subscriptions/legacy-institution-values";
 import {
   PLAN_EXTENDED_CONFIG_SETTING_KEY,
   hasBillingDocumentColumns,
@@ -553,10 +554,21 @@ export async function manageInstitutionSubscription(input: unknown): Promise<Act
             throw new ManagementError("The subscription start date cannot be in the past.");
           }
 
+          const requestedExpiry = command.endsAt
+            ? new Date(`${command.endsAt}T23:59:59.999Z`)
+            : null;
+          if (requestedExpiry && (
+            Number.isNaN(requestedExpiry.getTime()) ||
+            requestedExpiry.toISOString().slice(0, 10) !== command.endsAt ||
+            requestedExpiry <= startsAt ||
+            requestedExpiry <= now
+          )) {
+            throw new ManagementError("Expiry date must be a valid future date after the subscription start date.");
+          }
           let endsAt: Date | null = null;
           if (status === "ACTIVE" || status === "TRIALING") {
-            if (command.endsAt) {
-              endsAt = new Date(`${command.endsAt}T23:59:59.999Z`);
+            if (requestedExpiry) {
+              endsAt = requestedExpiry;
             } else if (isTargetTrial) {
               const durationDays =
                 targetExt?.trialDurationDays ?? plan.customCycleDays ?? DEFAULT_TRIAL_DURATION_DAYS;
@@ -590,6 +602,8 @@ export async function manageInstitutionSubscription(input: unknown): Promise<Act
                 planId: plan.id,
                 planCategory: targetCategory,
                 status,
+                requestedStartsAt: startsAt.toISOString(),
+                requestedEndsAt: requestedExpiry?.toISOString() ?? null,
                 previousSubscriptionId: current?.id ?? null,
               },
             },
@@ -686,14 +700,25 @@ export async function manageInstitutionSubscription(input: unknown): Promise<Act
           data = { status: "ACTIVE", endsAt, renewsAt: endsAt, cancelledAt: null };
         } else if (command.action === "extend") {
           if (
-            !command.days ||
             !current.endsAt ||
             current.endsAt <= now ||
             !["ACTIVE", "TRIALING", "SUSPENDED"].includes(current.status)
           ) {
             throw new ManagementError("Only a current subscription with an expiry date can be extended.");
           }
-          const endsAt = new Date(current.endsAt.getTime() + command.days * 86400000);
+          const endsAt = command.endsAt
+            ? new Date(`${command.endsAt}T23:59:59.999Z`)
+            : command.days
+              ? new Date(current.endsAt.getTime() + command.days * 86400000)
+              : new Date(Number.NaN);
+          if (
+            Number.isNaN(endsAt.getTime()) ||
+            (command.endsAt && endsAt.toISOString().slice(0, 10) !== command.endsAt) ||
+            endsAt <= current.endsAt ||
+            endsAt <= now
+          ) {
+            throw new ManagementError("Choose a valid new expiry date after the current subscription expiry.");
+          }
           await ensureNoOverlap(now, endsAt);
           data = { endsAt, renewsAt: endsAt };
         } else if (command.action === "activate") {
@@ -813,14 +838,17 @@ export async function reconcileLegacyInstitution(input: unknown): Promise<Action
       if (conflicts) {
         throw new ManagementError("A different platform institution already uses this institution's code or slug. Reconcile the records manually before linking.");
       }
+      const normalizedType = requireLegacyEnumValue("type", legacy.type, ["COLLEGE", "SCHOOL", "ACADEMY"], (message) => new ManagementError(message));
+      const normalizedStatus = requireLegacyEnumValue("status", legacy.status, ["PENDING", "ACTIVE", "SUSPENDED", "ARCHIVED"], (message) => new ManagementError(message));
+
       await tx.platformInstitution.create({
         data: {
           id: legacy.id,
           name: legacy.name,
           code: legacy.code,
           slug: legacy.slug,
-          type: (legacy.type as InstitutionType) || "COLLEGE",
-          status: (legacy.status as InstitutionStatus) || "PENDING",
+          type: normalizedType,
+          status: normalizedStatus,
           email: legacy.email,
           phone: legacy.phone,
           address: legacy.address,
