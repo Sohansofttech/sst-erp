@@ -2,7 +2,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
 import { getSubscriptionPortalScope } from "@/lib/subscriptions/portal-data";
-import { prisma } from "@/lib/super-admin/prisma";
+import db from "@/lib/db";
+import { prisma as superAdminDb } from "@/lib/super-admin/prisma";
 import { PrintDocumentButton } from "./print-document-button";
 import { z } from "zod";
 import {
@@ -17,8 +18,9 @@ export default async function SubscriptionInvoicePage({ params }: { params: Prom
   const scope = await getSubscriptionPortalScope();
   const { id } = await params;
   if (!z.uuid().safeParse(id).success) notFound();
-  const includeSnapshot = await hasInvoiceSnapshotColumn(prisma);
-  const invoice = await prisma.invoice.findFirst({
+  const client = scope.role === "INSTITUTION_ADMIN" ? db : superAdminDb;
+  const includeSnapshot = await hasInvoiceSnapshotColumn(client);
+  const invoice = await client.invoice.findFirst({
     where: { id, ...(scope.role === "INSTITUTION_ADMIN" ? { institutionId: scope.institutionId } : {}) },
     select: {
       id: true,

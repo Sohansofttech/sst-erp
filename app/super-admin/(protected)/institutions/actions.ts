@@ -16,7 +16,17 @@ import {
   deleteDivision,
 } from "@/lib/services/division.service";
 import { DivisionType, DivisionStatus } from "@prisma/client";
-import { describeInstitutionType, isPlanCompatible, schoolCategories } from "@/lib/institution-type-config";
+import {
+  describeInstitutionType,
+  isPlanCompatible,
+  schoolCategories,
+  validateInstitutionDivisionCombination,
+} from "@/lib/institution-type-config";
+import {
+  ensureAuthoritativeInstitutionDivision,
+  resolveCategoryForDivision,
+} from "@/lib/super-admin/institution-division";
+import { invalidateAdminSettingsProfileCache } from "@/lib/cache/settings-cache";
 import { getInstitutionPortalUrl } from "@/lib/super-admin/institution-portal";
 import { getPortalAccessIssue, type PortalAccessIssue } from "@/lib/super-admin/portal-access-message";
 import {
@@ -35,6 +45,7 @@ const institutionFields = z.object({
   code: z.string().trim().max(40).optional(),
   slug: z.string().trim().toLowerCase().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "Use lowercase letters, numbers and hyphens for the slug.").max(80),
   type: z.enum(["SCHOOL", "COLLEGE", "ACADEMY", "OTHER"]),
+  divisionType: z.string().trim().optional(),
   category: z.string().trim().max(160).optional(),
   email: z.union([z.email(), z.literal("")]).optional(),
   phone: z.string().trim().max(40).optional(),
@@ -90,7 +101,20 @@ export async function createInstitution(_previous: InstitutionFormState, formDat
   const parsed = readInput(formData);
   if (!parsed.success) return { error: parsed.error.issues[0]?.message ?? "Check the institution details.", success: null };
   const data = parsed.data;
-  const invalidCategory = categoryError(data.type, data.category);
+  const divisionValidation = validateInstitutionDivisionCombination(
+    data.type,
+    data.divisionType,
+    data.category
+  );
+  if (!divisionValidation.valid) {
+    return { error: divisionValidation.error || "Unsupported institution and educational division combination.", success: null };
+  }
+  const effectiveCategory = resolveCategoryForDivision(
+    data.type,
+    divisionValidation.divisionType,
+    data.category
+  );
+  const invalidCategory = categoryError(data.type, effectiveCategory ?? undefined);
   if (invalidCategory) return { error: invalidCategory, success: null };
   if (!data.adminName || !data.adminEmail) {
     return { error: "Administrator name and email are required.", success: null };
@@ -124,7 +148,7 @@ export async function createInstitution(_previous: InstitutionFormState, formDat
             code: collegeCode,
             slug: data.slug,
             type: data.type,
-            category: data.category || null,
+            category: effectiveCategory,
             status: "ACTIVE",
             email: data.email || null,
             phone: data.phone || null,
@@ -207,6 +231,8 @@ export async function createInstitution(_previous: InstitutionFormState, formDat
               metadata: {
                 slug: institution.slug,
                 code: collegeCode,
+                type: institution.type,
+                divisionType: divisionValidation.divisionType,
                 planId: subscriptionAssignment.planId,
                 subscriptionStatus: subscriptionAssignment.status,
               },
@@ -236,6 +262,16 @@ export async function createInstitution(_previous: InstitutionFormState, formDat
     revalidatePath("/subscriptions/institutions");
 
     if (created.institutionId) {
+      await syncInstitutionToAppDb(created.institutionId);
+      await ensureAuthoritativeInstitutionDivision({
+        institutionId: created.institutionId,
+        institutionName: created.institutionName || data.name,
+        institutionSlug: created.institutionSlug || data.slug,
+        institutionType: data.type,
+        divisionType: divisionValidation.divisionType,
+        category: effectiveCategory,
+      });
+
       const adminName = data.adminName || formData.get("adminName")?.toString().trim() || `${data.name} Administrator`;
       const adminEmail = data.adminEmail || formData.get("adminEmail")?.toString().trim() || data.email || undefined;
       const adminPhone = data.adminPhone;
@@ -459,6 +495,23 @@ export async function editInstitution(_previous: InstitutionFormState, formData:
   const invalidCategory = categoryError(parsed.data.type, parsed.data.category);
   if (invalidCategory) return { error: invalidCategory, success: null };
 
+  const divisionValidation = validateInstitutionDivisionCombination(
+    parsed.data.type,
+    parsed.data.divisionType,
+    parsed.data.category
+  );
+  if (!divisionValidation.valid) {
+    return {
+      error: divisionValidation.error || "Unsupported institution and educational division combination.",
+      success: null,
+    };
+  }
+  const effectiveCategory = resolveCategoryForDivision(
+    parsed.data.type,
+    divisionValidation.divisionType,
+    parsed.data.category
+  );
+
   const auditUserId = actor.id && UUID_REGEX.test(actor.id) ? actor.id : null;
   if (!actor.developmentMode && !auditUserId) {
     return { error: "A valid Super Admin UUID is required for platform audit attribution.", success: null };
@@ -482,14 +535,14 @@ export async function editInstitution(_previous: InstitutionFormState, formData:
       await tx.platformInstitution.update({ where: { id: id.data, archivedAt: null }, data: {
         name: parsed.data.name, code: parsed.data.code || null, slug: parsed.data.slug,
         type: parsed.data.type, email: parsed.data.email || null, phone: parsed.data.phone || null,
-        category: parsed.data.category || null,
+        category: effectiveCategory,
         address: parsed.data.address || null, city: parsed.data.city || null, state: parsed.data.state || null,
         postalCode: parsed.data.postalCode || null, country: parsed.data.country, website: parsed.data.website || null,
       } });
       try {
         await tx.institution.updateMany({
           where: { OR: [{ id: id.data }, { slug: parsed.data.slug }] },
-          data: { name: parsed.data.name, slug: parsed.data.slug, type: parsed.data.type, category: parsed.data.category || null },
+          data: { name: parsed.data.name, slug: parsed.data.slug, type: parsed.data.type, category: effectiveCategory },
         });
       } catch {}
 
@@ -523,11 +576,21 @@ export async function editInstitution(_previous: InstitutionFormState, formData:
     const message = error instanceof Error ? error.message : "The institution could not be updated. Check the database and try again.";
     return { error: message, success: null };
   }
-  // Keep the tenant (institutions) record in step so the portal reads the new type immediately.
+  // Keep the tenant (institutions) and authoritative educational division in step immediately.
   await syncInstitutionToAppDb(id.data);
+  await ensureAuthoritativeInstitutionDivision({
+    institutionId: id.data,
+    institutionName: parsed.data.name,
+    institutionSlug: parsed.data.slug,
+    institutionType: parsed.data.type,
+    divisionType: divisionValidation.divisionType,
+    category: effectiveCategory,
+  });
+  invalidateAdminSettingsProfileCache(id.data);
   revalidatePath("/super-admin");
   revalidatePath("/super-admin/institutions");
   revalidatePath(`/super-admin/institutions/${id.data}`);
+  revalidatePath("/admin", "layout");
   revalidatePath("/login");
   revalidatePath("/");
   revalidatePath("/subscriptions", "layout");
@@ -670,6 +733,22 @@ export async function createInstitutionDivision(formData: FormData) {
   const { institutionId, name, code, slug, type, description, logoUrl, brandColor, isDefault } = input.data;
   const auditUserId = actor.id && UUID_REGEX.test(actor.id) ? actor.id : null;
   await assertSupportAccess({ actorId: actor.id, institutionId, requiredAction: SUPPORT_WRITE, developmentMode: actor.developmentMode });
+
+  const parentInstitution = await prisma.platformInstitution.findUnique({
+    where: { id: institutionId },
+    select: { id: true, type: true, category: true },
+  });
+  if (!parentInstitution) {
+    throw new Error("Institution not found.");
+  }
+  const divisionCheck = validateInstitutionDivisionCombination(
+    parentInstitution.type,
+    type,
+    parentInstitution.category
+  );
+  if (!divisionCheck.valid) {
+    throw new Error(divisionCheck.error || "Unsupported institution and educational division combination.");
+  }
 
   const division = await createDivision(institutionId, {
     name,

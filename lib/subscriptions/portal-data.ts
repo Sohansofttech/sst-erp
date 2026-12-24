@@ -347,85 +347,83 @@ export async function getPortalInstitutionList(scope: SubscriptionPortalScope): 
     institution: { select: { name: true } },
   };
 
-  const [institutionsResult, legacyInstitutionsResult, legacyIdentityResult, subscriptionsResult, countsResult] = await Promise.all([
-    capture<Array<{
-      id: string;
-      name: string;
-      code: string | null;
-      slug: string;
-      type: string;
-      status: string;
-      archivedAt: Date | null;
-      primaryAdminUserId: string | null;
-    }>>(
-      "institution",
-      prisma.platformInstitution.findMany({
-        where: institutionId ? { id: institutionId } : undefined,
-        orderBy: { createdAt: "desc" },
-        select: {
-          id: true,
-          name: true,
-          code: true,
-          slug: true,
-          type: true,
-          status: true,
-          archivedAt: true,
-          primaryAdminUserId: true,
-        },
-      }),
-    ),
-    scope.role === "SUPER_ADMIN"
-      ? capture<Array<{ id: string; name: string; code: string | null; slug: string | null; type: string | null }>>(
-          "unlinked ERP institution",
-          prisma.$queryRaw`
-            SELECT e.id::text AS id, e.name, e.code, e.slug, e.type::text AS type
-            FROM institutions e
-            WHERE NOT EXISTS (SELECT 1 FROM "Institution" p WHERE p.id::text = e.id::text)
-            ORDER BY e.name
-          `,
+  const institutionsResult = await capture<Array<{
+    id: string;
+    name: string;
+    code: string | null;
+    slug: string;
+    type: string;
+    status: string;
+    archivedAt: Date | null;
+    primaryAdminUserId: string | null;
+  }>>(
+    "institution",
+    prisma.platformInstitution.findMany({
+      where: institutionId ? { id: institutionId } : undefined,
+      orderBy: { createdAt: "desc" },
+      select: {
+        id: true,
+        name: true,
+        code: true,
+        slug: true,
+        type: true,
+        status: true,
+        archivedAt: true,
+        primaryAdminUserId: true,
+      },
+    }),
+  );
+  const legacyInstitutionsResult = scope.role === "SUPER_ADMIN"
+    ? await capture<Array<{ id: string; name: string; code: string | null; slug: string | null; type: string | null }>>(
+        "unlinked ERP institution",
+        prisma.$queryRaw`
+          SELECT e.id::text AS id, e.name, e.code, e.slug, e.type::text AS type
+          FROM institutions e
+          WHERE NOT EXISTS (SELECT 1 FROM "Institution" p WHERE p.id::text = e.id::text)
+          ORDER BY e.name
+        `,
+      )
+    : { value: [] as Array<{ id: string; name: string; code: string | null; slug: string | null; type: string | null }>, error: null };
+  const legacyIdentityResult = await capture<Array<{ id: string }>>(
+    "ERP institution identity",
+    institutionId
+      ? prisma.$queryRaw`SELECT id::text AS id FROM institutions WHERE id = ${institutionId}::uuid`
+      : prisma.$queryRaw`SELECT id::text AS id FROM institutions`,
+  );
+  const subscriptionsResult = await capture<SubscriptionRow[]>(
+    "subscription",
+    (async () => {
+      const ids = await prisma.$queryRaw<Array<{ id: string }>>`
+        WITH ranked AS (
+          SELECT s.id, s.status,
+            row_number() OVER (PARTITION BY s."institutionId" ORDER BY
+              CASE WHEN s."startsAt" <= ${now} AND (s."endsAt" IS NULL OR s."endsAt" > ${now}) AND s.status IN ('ACTIVE', 'TRIALING') THEN 0
+                   WHEN s."startsAt" <= ${now} AND (s."endsAt" IS NULL OR s."endsAt" > ${now}) AND s.status NOT IN ('EXPIRED', 'CANCELED') THEN 1 ELSE 2 END,
+              s."startsAt" DESC, s."createdAt" DESC, s.id DESC) AS current_rank,
+            row_number() OVER (PARTITION BY s."institutionId", s.status ORDER BY s."startsAt" DESC, s."createdAt" DESC, s.id DESC) AS status_rank
+          FROM "InstitutionSubscription" s
+          ${institutionId ? Prisma.sql`WHERE s."institutionId" = ${institutionId}::uuid` : Prisma.empty}
         )
-      : Promise.resolve({ value: [] as Array<{ id: string; name: string; code: string | null; slug: string | null; type: string | null }>, error: null }),
-    capture<Array<{ id: string }>>(
-      "ERP institution identity",
-      institutionId
-        ? prisma.$queryRaw`SELECT id::text AS id FROM institutions WHERE id = ${institutionId}::uuid`
-        : prisma.$queryRaw`SELECT id::text AS id FROM institutions`,
-    ),
-    capture<SubscriptionRow[]>(
-      "subscription",
-      (async () => {
-        const ids = await prisma.$queryRaw<Array<{ id: string }>>`
-          WITH ranked AS (
-            SELECT s.id, s.status,
-              row_number() OVER (PARTITION BY s."institutionId" ORDER BY
-                CASE WHEN s."startsAt" <= ${now} AND (s."endsAt" IS NULL OR s."endsAt" > ${now}) AND s.status IN ('ACTIVE', 'TRIALING') THEN 0
-                     WHEN s."startsAt" <= ${now} AND (s."endsAt" IS NULL OR s."endsAt" > ${now}) AND s.status NOT IN ('EXPIRED', 'CANCELED') THEN 1 ELSE 2 END,
-                s."startsAt" DESC, s."createdAt" DESC, s.id DESC) AS current_rank,
-              row_number() OVER (PARTITION BY s."institutionId", s.status ORDER BY s."startsAt" DESC, s."createdAt" DESC, s.id DESC) AS status_rank
-            FROM "InstitutionSubscription" s
-            ${institutionId ? Prisma.sql`WHERE s."institutionId" = ${institutionId}::uuid` : Prisma.empty}
-          )
-          SELECT id FROM ranked WHERE current_rank = 1 OR (status = 'PAST_DUE' AND status_rank <= 2)
-        `;
-        return prisma.institutionSubscription.findMany({
-          where: { id: { in: ids.map((item) => item.id) } },
-          orderBy: [{ startsAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
-          select: subscriptionSelect,
-        }) as Promise<SubscriptionRow[]>;
-      })(),
-    ),
-    capture<Array<{ institutionId: string; count: number }>>(
-      "student count",
-      institutionId
-        ? prisma.student.count({ where: { institutionId } }).then((count: number) => [{ institutionId, count }])
-        : prisma.student.groupBy({
-            by: ["institutionId"],
-            _count: { _all: true },
-          }).then((groups: Array<{ institutionId: string; _count: { _all: number } }>) =>
-            groups.map((group) => ({ institutionId: group.institutionId, count: group._count._all })),
-          ),
-    ),
-  ]);
+        SELECT id FROM ranked WHERE current_rank = 1 OR (status = 'PAST_DUE' AND status_rank <= 2)
+      `;
+      return prisma.institutionSubscription.findMany({
+        where: { id: { in: ids.map((item) => item.id) } },
+        orderBy: [{ startsAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
+        select: subscriptionSelect,
+      }) as Promise<SubscriptionRow[]>;
+    })(),
+  );
+  const countsResult = await capture<Array<{ institutionId: string; count: number }>>(
+    "student count",
+    institutionId
+      ? prisma.student.count({ where: { institutionId } }).then((count: number) => [{ institutionId, count }])
+      : prisma.student.groupBy({
+          by: ["institutionId"],
+          _count: { _all: true },
+        }).then((groups: Array<{ institutionId: string; _count: { _all: number } }>) =>
+          groups.map((group) => ({ institutionId: group.institutionId, count: group._count._all })),
+        ),
+  );
 
   const institutions = institutionsResult.value ?? [];
   const legacyInstitutionIds = new Set((legacyIdentityResult.value ?? []).map((entry) => entry.id));
@@ -647,27 +645,29 @@ export async function getPortalOverview(scope: SubscriptionPortalScope): Promise
     ...(capabilities.subscriptionSnapshotAvailable ? { institutionSnapshot: true } : {}),
     institution: { select: { name: true } }, plan: { select: { name: true } },
   };
-  const [institutionData, institutionCount, recentPayments, subscriptionStats] = await Promise.all([
-    institutionId ? getPortalInstitutionList(scope) : Promise.resolve(null),
-    capture("institution overview", scope.role === "SUPER_ADMIN"
-      ? countManagedPlatformInstitutions(prisma.platformInstitution)
-      : prisma.platformInstitution.count({ where: { id: institutionId } })),
-    scope.role === "INSTITUTION_ADMIN"
-      ? queryPayments(scope, 5)
-      : Promise.resolve({ value: [] as PaymentRow[], error: null, orderIdAvailable: false }),
-    capture("subscription overview", Promise.all([
-      prisma.institutionSubscription.count({ where: { ...operationalSubscriptionScope, ...current } }),
-      prisma.institutionSubscription.count({ where: { ...operationalSubscriptionScope, status: "PAST_DUE" } }),
-      prisma.institutionSubscription.count({ where: { ...operationalSubscriptionScope, ...expiredSubscriptionWhere(now) } }),
-      Promise.all(months.map(({ start, end }) => prisma.institutionSubscription.count({ where: { ...subscriptionScope, createdAt: { gte: start, lt: end } } }))),
-      prisma.institutionSubscription.findMany({ where: { ...operationalSubscriptionScope, ...current, OR: [
-        { renewsAt: { gte: now, lte: renewalEnd } },
-        { renewsAt: null, endsAt: { gte: now, lte: renewalEnd, gt: now } },
-      ], AND: [{ OR: current.OR }] }, select }),
-      prisma.institutionSubscription.findMany({ where: { ...operationalSubscriptionScope, ...current, endsAt: { gt: now, lte: renewalEnd } }, orderBy: { endsAt: "asc" }, select }),
-      prisma.institutionSubscription.findMany({ where: subscriptionScope, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 5, select }),
-    ])),
-  ]);
+  const institutionData = institutionId ? await getPortalInstitutionList(scope) : null;
+  const institutionCount = await capture("institution overview", scope.role === "SUPER_ADMIN"
+    ? countManagedPlatformInstitutions(prisma.platformInstitution)
+    : prisma.platformInstitution.count({ where: { id: institutionId } }));
+  const recentPayments = await (scope.role === "INSTITUTION_ADMIN"
+    ? queryPayments(scope, 5)
+    : Promise.resolve({ value: [] as PaymentRow[], error: null, orderIdAvailable: false }));
+  const subscriptionStats = await capture("subscription overview", (async () => {
+    const activeCount = await prisma.institutionSubscription.count({ where: { ...operationalSubscriptionScope, ...current } });
+    const pastDueCount = await prisma.institutionSubscription.count({ where: { ...operationalSubscriptionScope, status: "PAST_DUE" } });
+    const expiredCount = await prisma.institutionSubscription.count({ where: { ...operationalSubscriptionScope, ...expiredSubscriptionWhere(now) } });
+    const monthlyCounts: number[] = [];
+    for (const { start, end } of months) {
+      monthlyCounts.push(await prisma.institutionSubscription.count({ where: { ...subscriptionScope, createdAt: { gte: start, lt: end } } }));
+    }
+    const renewalRows = await prisma.institutionSubscription.findMany({ where: { ...operationalSubscriptionScope, ...current, OR: [
+      { renewsAt: { gte: now, lte: renewalEnd } },
+      { renewsAt: null, endsAt: { gte: now, lte: renewalEnd, gt: now } },
+    ], AND: [{ OR: current.OR }] }, select });
+    const expiringRows = await prisma.institutionSubscription.findMany({ where: { ...operationalSubscriptionScope, ...current, endsAt: { gt: now, lte: renewalEnd } }, orderBy: { endsAt: "asc" }, select });
+    const recentRows = await prisma.institutionSubscription.findMany({ where: subscriptionScope, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 5, select });
+    return [activeCount, pastDueCount, expiredCount, monthlyCounts, renewalRows, expiringRows, recentRows] as const;
+  })());
   const stats = subscriptionStats.value;
   const upcoming = (stats?.[4] ?? []).sort((a, b) => ((a.renewsAt ?? a.endsAt)?.getTime() ?? 0) - ((b.renewsAt ?? b.endsAt)?.getTime() ?? 0));
   const transactionAvailable = !recentPayments.error;

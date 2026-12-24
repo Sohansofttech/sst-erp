@@ -1,16 +1,34 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
 import {
+  ExaminationServiceError,
   getExaminations,
   createExamination,
   createExamSlot,
+  updateExamSlot,
+  deleteExamSlot,
+  deleteExaminationSchedule,
   updateExamination,
   getExamHalls,
   createExamHall,
-} from "@/lib/services/institution-admin.service";
+} from "@/lib/services/examination.service";
 import db from "@/lib/db";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 
+function handleExaminationApiError(error: unknown) {
+  if (error instanceof ExaminationServiceError) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: error.message,
+        code: error.code,
+        ...(error.conflicts ? { conflicts: error.conflicts } : {}),
+      },
+      { status: error.statusCode }
+    );
+  }
+  return handleAdminApiError(error);
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -34,7 +52,7 @@ export async function GET(req: NextRequest) {
       },
     });
   } catch (error) {
-    return handleAdminApiError(error);
+    return handleExaminationApiError(error);
   }
 }
 
@@ -44,14 +62,20 @@ export async function POST(req: NextRequest) {
     await requireWriteReq(req, institutionId);
     const body = await req.json();
 
-    if (body.type === "HALL") {
-      if (!body.hallCode || !body.name || !body.capacity) {
+    if (body?.type === "HALL") {
+      if (!(body.hallCode || body.code) || !body.name || !body.capacity) {
         return NextResponse.json(
           { success: false, error: "Hall code, name, and capacity are required." },
           { status: 400 }
         );
       }
-      const hall = await createExamHall(institutionId, body);
+      const hall = await createExamHall(institutionId, {
+        code: body.code || body.hallCode,
+        name: body.name,
+        capacity: Number(body.capacity),
+        building: body.building,
+        floor: body.floor,
+      });
       return NextResponse.json({
         success: true,
         message: "Exam hall configured.",
@@ -59,22 +83,40 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    if (body.type === "SLOT") {
-      if (!body.examScheduleId || !body.subjectCode || !body.subjectName || !body.examDate || !body.startTime || !body.endTime || !body.roomNumber) {
+    if (body?.type === "SLOT") {
+      if (
+        !body.examScheduleId ||
+        (!body.subjectId && (!body.subjectCode || !body.subjectName)) ||
+        !body.examDate ||
+        !body.startTime ||
+        !body.endTime
+      ) {
         return NextResponse.json(
-          { success: false, error: "Schedule ID, subject code/name, date, start/end time, and room number are required." },
+          {
+            success: false,
+            error: "Schedule ID, subject, date, start time, and end time are required.",
+          },
           { status: 400 }
         );
       }
+
       const slot = await createExamSlot(institutionId, {
         examScheduleId: body.examScheduleId,
-        subjectCode: body.subjectCode,
-        subjectName: body.subjectName,
+        subjectId: body.subjectId,
+        subjectCode: body.subjectCode || "",
+        subjectName: body.subjectName || "",
         examDate: body.examDate,
         startTime: body.startTime,
         endTime: body.endTime,
-        roomNumber: body.roomNumber,
+        mode: body.mode,
+        hallId: body.hallId ?? body.examHallId,
+        roomNumber: body.roomNumber || "",
+        invigilatorId: body.invigilatorId,
+        maxMarks: body.maxMarks,
+        passingMarks: body.passingMarks,
+        instructions: body.instructions,
       });
+
       return NextResponse.json({
         success: true,
         message: "Examination slot scheduled successfully.",
@@ -82,28 +124,25 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    if (!body.name || !body.startDate || !body.endDate) {
+    if (!body?.name || !body?.startDate || !body?.endDate) {
       return NextResponse.json(
         { success: false, error: "Exam name and start/end dates are required." },
         { status: 400 }
       );
     }
 
-    let academicYearId = body.academicYearId;
-    if (!academicYearId) {
-      const ay = await db.academicYear.findFirst({
-        where: { institutionId },
-        orderBy: { startDate: "desc" },
-      });
-      academicYearId = ay?.id;
-    }
-
     const exam = await createExamination(institutionId, {
       name: body.name,
-      academicYearId: academicYearId || "",
-      academicTermId: body.academicTermId || academicYearId,
+      code: body.code,
+      academicYearId: body.academicYearId || "",
+      academicTermId: body.academicTermId || body.academicYearId,
       semester: body.semester ? parseInt(body.semester, 10) : 1,
-      type: body.examType || "FINAL",
+      courseId: body.courseId,
+      classId: body.classId,
+      sectionId: body.sectionId,
+      divisionId: body.divisionId,
+      description: body.description,
+      type: body.examType || body.type || "FINAL",
       startDate: new Date(body.startDate),
       endDate: new Date(body.endDate),
     });
@@ -114,7 +153,7 @@ export async function POST(req: NextRequest) {
       data: exam,
     });
   } catch (error) {
-    return handleAdminApiError(error);
+    return handleExaminationApiError(error);
   }
 }
 
@@ -123,16 +162,51 @@ export async function PUT(req: NextRequest) {
     const { institutionId } = await resolveAdminContext(req);
     await requireWriteReq(req, institutionId);
     const body = await req.json();
-    const { id } = body;
 
+    if (body?.type === "SLOT") {
+      const slotId = typeof body.id === "string" ? body.id : body.slotId;
+      if (!slotId) {
+        return NextResponse.json({ success: false, error: "Slot ID is required." }, { status: 400 });
+      }
+      const updatedSlot = await updateExamSlot(institutionId, slotId, {
+        examScheduleId: body.examScheduleId,
+        subjectId: body.subjectId,
+        subjectCode: body.subjectCode,
+        subjectName: body.subjectName,
+        examDate: body.examDate,
+        startTime: body.startTime,
+        endTime: body.endTime,
+        mode: body.mode,
+        hallId: body.hallId ?? body.examHallId,
+        roomNumber: body.roomNumber,
+        invigilatorId: body.invigilatorId,
+        maxMarks: body.maxMarks,
+        passingMarks: body.passingMarks,
+        instructions: body.instructions,
+      });
+
+      return NextResponse.json({
+        success: true,
+        message: "Examination slot updated successfully.",
+        data: updatedSlot,
+      });
+    }
+
+    const { id } = body || {};
     if (!id) {
       return NextResponse.json({ success: false, error: "Examination ID required." }, { status: 400 });
     }
 
     const updated = await updateExamination(institutionId, id, {
       name: body.name,
+      code: body.code,
       type: body.type,
       academicYearId: body.academicYearId,
+      courseId: body.courseId,
+      classId: body.classId,
+      sectionId: body.sectionId,
+      divisionId: body.divisionId,
+      description: body.description,
       startDate: body.startDate,
       endDate: body.endDate,
       status: body.status,
@@ -144,7 +218,7 @@ export async function PUT(req: NextRequest) {
       data: updated,
     });
   } catch (error) {
-    return handleAdminApiError(error);
+    return handleExaminationApiError(error);
   }
 }
 
@@ -160,19 +234,24 @@ export async function DELETE(req: NextRequest) {
     }
 
     if (type === "HALL") {
-      await db.examHall.deleteMany({ where: { id, institutionId } });
+      const hallRes = await db.examHall.deleteMany({ where: { id, institutionId } });
+      if (hallRes.count === 0) {
+        return NextResponse.json(
+          { success: false, error: "Exam hall not found or access denied." },
+          { status: 404 }
+        );
+      }
       return NextResponse.json({ success: true, message: "Exam hall deleted." });
     }
 
-    const res = await db.examSchedule.deleteMany({ where: { id, institutionId } });
-    if (res.count === 0) {
-      return NextResponse.json(
-        { success: false, error: "Examination not found or access denied." },
-        { status: 404 }
-      );
+    if (type === "SLOT") {
+      await deleteExamSlot(institutionId, id);
+      return NextResponse.json({ success: true, message: "Examination slot deleted." });
     }
+
+    await deleteExaminationSchedule(institutionId, id);
     return NextResponse.json({ success: true, message: "Examination deleted." });
   } catch (error) {
-    return handleAdminApiError(error);
+    return handleExaminationApiError(error);
   }
 }

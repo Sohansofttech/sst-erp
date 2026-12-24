@@ -148,18 +148,15 @@ export function validateAcademicSettings(settings: any): DivisionBrandingSetting
  * that join while preserving the `_count` response shape.
  */
 async function getDivisionCounts(institutionId: string, divisionId: string) {
-  const [classes, departments, courses, students, enrollments, feeInvoices, staffAssignments, memberships, enrollmentHistories] =
-    await Promise.all([
-      db.class.count({ where: { institutionId, divisionId } }),
-      db.department.count({ where: { institutionId, divisionId } }),
-      db.course.count({ where: { institutionId, divisionId } }),
-      db.student.count({ where: { institutionId, currentDivisionId: divisionId } }),
-      db.enrollment.count({ where: { institutionId, divisionId } }),
-      db.feeInvoice.count({ where: { institutionId, divisionId } }),
-      db.staffDivisionAssignment.count({ where: { institutionId, divisionId } }),
-      db.divisionMembership.count({ where: { institutionId, divisionId } }),
-      db.studentEnrollmentHistory.count({ where: { institutionId, divisionId } }),
-    ]);
+  const classes = await db.class.count({ where: { institutionId, divisionId } });
+  const departments = await db.department.count({ where: { institutionId, divisionId } });
+  const courses = await db.course.count({ where: { institutionId, divisionId } });
+  const students = await db.student.count({ where: { institutionId, currentDivisionId: divisionId } });
+  const enrollments = await db.enrollment.count({ where: { institutionId, divisionId } });
+  const feeInvoices = await db.feeInvoice.count({ where: { institutionId, divisionId } });
+  const staffAssignments = await db.staffDivisionAssignment.count({ where: { institutionId, divisionId } });
+  const memberships = await db.divisionMembership.count({ where: { institutionId, divisionId } });
+  const enrollmentHistories = await db.studentEnrollmentHistory.count({ where: { institutionId, divisionId } });
   return { classes, departments, courses, students, enrollments, feeInvoices, staffAssignments, memberships, enrollmentHistories };
 }
 
@@ -200,13 +197,15 @@ export async function listDivisions(
     return divisions;
   }
 
-  // Attach counts without any cross-type composite join.
-  return await Promise.all(
-    divisions.map(async (division) => ({
+  // Attach counts without any cross-type composite join or concurrent query bursts.
+  const enriched = [];
+  for (const division of divisions) {
+    enriched.push({
       ...division,
       _count: await getDivisionCounts(institutionId, division.id),
-    }))
-  );
+    });
+  }
+  return enriched;
 }
 
 /**

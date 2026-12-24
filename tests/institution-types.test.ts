@@ -125,9 +125,13 @@ test("isSchoolInstitution and School-only features/portal paths restrict School 
     assert.equal(isAdminPathAllowed("ACADEMY", p), false);
   }
 
+  assert.equal(isSchoolOnlyPortalPath("/student/certificates"), false);
+  assert.equal(isPortalPathAllowedForInstitution("SCHOOL", "/student/certificates"), true);
+  assert.equal(isPortalPathAllowedForInstitution("COLLEGE", "/student/certificates"), true);
+  assert.equal(isPortalPathAllowedForInstitution("ACADEMY", "/student/certificates"), true);
+
   for (const p of [
     "/student/library",
-    "/student/certificates",
     "/parent/homework",
     "/parent/study-materials",
     "/parent/examinations",

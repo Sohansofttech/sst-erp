@@ -551,3 +551,68 @@ export function calculateCohortAttendance(
 ): AttendanceCalculationResult {
   return calculateAttendance(allCohortRecords, options);
 }
+
+export interface DailyHeadcountSummary {
+  uniqueStudentCount: number;
+  sessionCount: number;
+  present: number;
+  absent: number;
+  late: number;
+  onLeave: number;
+}
+
+/**
+ * Aggregates attendance records into unique student headcounts (distinct per studentId)
+ * alongside total subject/period session count so multi-period sessions never inflate
+ * Present/Absent/Late/On-Leave totals beyond the enrolled student count.
+ */
+export function summarizeDailyStudentAttendanceHeadcount(
+  records: RawAttendanceRecord[],
+  options: Pick<AttendanceCalculationOptions, "holidayDates" | "weekendDays" | "deduplicate"> = {}
+): DailyHeadcountSummary {
+  const calendarFiltered = filterRecordsByAcademicCalendar(
+    records || [],
+    options.holidayDates,
+    options.weekendDays
+  );
+  const effective = options.deduplicate === false
+    ? calendarFiltered
+    : deduplicateRecords(calendarFiltered);
+
+  const byStudent = new Map<string, Set<StandardAttendanceStatus>>();
+  for (const rec of effective) {
+    if (!rec.studentId) continue;
+    let set = byStudent.get(rec.studentId);
+    if (!set) {
+      set = new Set<StandardAttendanceStatus>();
+      byStudent.set(rec.studentId, set);
+    }
+    set.add(normalizeAttendanceStatus(rec.status).standardStatus);
+  }
+
+  let present = 0;
+  let absent = 0;
+  let late = 0;
+  let onLeave = 0;
+
+  for (const statuses of byStudent.values()) {
+    if (statuses.has("PRESENT") || statuses.has("ON_DUTY") || statuses.has("HALF_DAY")) {
+      present += 1;
+    } else if (statuses.has("LATE")) {
+      late += 1;
+    } else if (statuses.has("ON_LEAVE") || statuses.has("EXCUSED")) {
+      onLeave += 1;
+    } else {
+      absent += 1;
+    }
+  }
+
+  return {
+    uniqueStudentCount: byStudent.size,
+    sessionCount: effective.length,
+    present,
+    absent,
+    late,
+    onLeave,
+  };
+}

@@ -2,7 +2,28 @@ import { NextRequest, NextResponse } from "next/server";
 import { handleAdminApiError } from "@/lib/security/admin-auth";
 import { requireExpensePermission } from "@/lib/security/expense-guard";
 import { PERMISSIONS } from "@/lib/security/rbac";
-import { importExpenseWorkbook, previewExpenseWorkbook } from "@/lib/services/expense.service";
+import {
+  buildExpenseImportTemplateWorkbook,
+  importExpenseWorkbook,
+  previewExpenseWorkbook,
+} from "@/lib/services/expense.service";
+
+export async function GET(req: NextRequest) {
+  try {
+    await requireExpensePermission(req, PERMISSIONS.EXPENSE_READ);
+    const buffer = buildExpenseImportTemplateWorkbook();
+    return new NextResponse(new Uint8Array(buffer), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Content-Disposition": 'attachment; filename="expenses-import-template.xlsx"',
+        "Cache-Control": "private, no-store, max-age=0",
+      },
+    });
+  } catch (error) {
+    return handleAdminApiError(error);
+  }
+}
 
 export async function POST(req: NextRequest) {
   try {
@@ -13,7 +34,7 @@ export async function POST(req: NextRequest) {
       const formData = await req.formData();
       const file = formData.get("file");
       if (!(file instanceof File)) {
-        return NextResponse.json({ success: false, error: "Choose an Excel workbook containing an Expenses worksheet." }, { status: 400 });
+        return NextResponse.json({ success: false, error: "Choose an Excel workbook (.xlsx or .xls)." }, { status: 400 });
       }
       const name = file.name.toLowerCase();
       if (!name.endsWith(".xlsx") && !name.endsWith(".xls")) {

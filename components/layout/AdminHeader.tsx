@@ -22,6 +22,8 @@ import { InstitutionLogo } from "@/components/shared/InstitutionLogo";
 import { ChangePasswordModal } from "../shared/ChangePasswordModal";
 import { getRoleLandingRoute, isFullAdminRole, ROLE_LABELS } from "@/lib/security/rbac";
 import { DivisionSwitcher } from "@/components/layout/DivisionSwitcher";
+import { useDivision } from "@/lib/division-store";
+import { resolvePortalKindFromConfig } from "@/lib/institution-type-config";
 
 interface AdminHeaderProps {
   onToggleSidebar: () => void;
@@ -38,6 +40,11 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
     setActiveAcademicYear,
     institutionKind,
   } = useInstitution();
+  const { activeDivision } = useDivision();
+  const effectivePortalKind = resolvePortalKindFromConfig(
+    institutionKind,
+    activeDivision?.type
+  );
   const [showYearMenu, setShowYearMenu] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
@@ -105,15 +112,16 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
   const portalHomeHref = resolvedRole ? getRoleLandingRoute(resolvedRole) : "/admin";
   const isInstitutionAdminRole =
     resolvedRole === "ADMIN" || resolvedRole === "INSTITUTION_ADMIN";
-  const isAccountantRole = resolvedRole === "ACCOUNTANT";
   const erpSubtitle =
-    institutionKind === "SCHOOL"
-      ? "School ERP"
-      : institutionKind === "ACADEMY"
-        ? "Academy ERP"
-        : institutionKind === "COLLEGE"
-          ? "College ERP"
-          : "School ERP";
+    activeDivision?.type === "MONTESSORI"
+      ? "Montessori School ERP"
+      : activeDivision?.type === "HIGHER_SECONDARY"
+        ? "Higher Secondary School ERP"
+        : effectivePortalKind === "SCHOOL"
+          ? "School ERP"
+          : effectivePortalKind === "ACADEMY"
+            ? "Academy ERP"
+            : "College ERP";
   const hideAdminProfileOptions =
     resolvedRole === "ACCOUNTANT" || resolvedRole === "TRANSPORT_OFFICER";
 
@@ -181,9 +189,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
                 <LayoutDashboard className="w-3 h-3 text-[#1E293B]" />
               </div>
               <p className="text-[11px] text-[#64748B] font-medium hidden sm:block">
-                {isAccountantRole
-                  ? `${profile.code ? `${profile.code} • ` : ""}${erpSubtitle}`
-                  : `${profile.code} • ${profile.type}`}
+                {profile.code ? `${profile.code} • ${erpSubtitle}` : erpSubtitle}
               </p>
             </div>
           </div>
@@ -269,7 +275,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({ onToggleSidebar, userR
         <DivisionSwitcher />
 
         {/* Live Notification Dropdown */}
-        <NotificationDropdown showSchoolAlerts={institutionKind === "SCHOOL"} />
+        <NotificationDropdown showSchoolAlerts={effectivePortalKind === "SCHOOL"} />
 
         {/* User Profile */}
         <div className="relative" ref={profileMenuRef}>

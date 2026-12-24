@@ -747,6 +747,11 @@ function TeacherPortalShellInner({
               href: `${base}/class-teacher/notices`,
               icon: <Megaphone className="size-4" />,
             },
+            {
+              label: "Certificates",
+              href: `${base}/certificates`,
+              icon: <Award className="size-4" />,
+            },
           ],
         },
         {
@@ -890,6 +895,11 @@ function TeacherPortalShellInner({
               href: `${base}/communication`,
               icon: <Megaphone className="size-4" />,
             },
+            {
+              label: "Certificates",
+              href: `${base}/certificates`,
+              icon: <Award className="size-4" />,
+            },
           ],
         },
       ]
@@ -1014,6 +1024,11 @@ function TeacherPortalShellInner({
             label: "Communication",
             href: `${base}/communication`,
             icon: <Megaphone className="size-4" />,
+          },
+          {
+            label: "Certificates",
+            href: `${base}/certificates`,
+            icon: <Award className="size-4" />,
           },
         ],
       },

@@ -58,7 +58,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Invalid request payload." }, { status: 400 });
     }
 
-    const divisionType = context.activeDivisionType || (body?.divisionType as string) || "COLLEGE";
+    const divisionType =
+      context.activeDivisionType ||
+      (context.institutionType === "SCHOOL" ? "SCHOOL" : "COLLEGE");
     const isNonCollege =
       divisionType === "SCHOOL" ||
       divisionType === "HIGHER_SECONDARY" ||

@@ -103,6 +103,8 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
             </div>
             <Link
               href="/admin/subscriptions"
+              target="_blank"
+              rel="noopener noreferrer"
               data-variant="danger"
               className="sst-action-button inline-flex items-center justify-center rounded-full bg-red-700 hover:bg-red-800 text-white font-semibold text-xs h-9 px-4 transition-all"
             >
@@ -174,6 +176,8 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
             <div className="flex flex-wrap items-center gap-2.5 shrink-0 self-end md:self-center">
               <Link
                 href="/admin/subscriptions"
+                target="_blank"
+                rel="noopener noreferrer"
                 className="inline-flex items-center justify-center rounded-[6px] bg-[#F5A000] hover:bg-[#D98E00] text-white font-bold text-xs h-9 px-4 shadow-sm transition-colors"
               >
                 <CreditCard className="w-4 h-4 mr-1.5" /> Upgrade / Activate Subscription
@@ -230,6 +234,8 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
             <div className="flex flex-wrap items-center gap-2.5 shrink-0 self-start lg:self-center">
               <Link
                 href="/admin/subscriptions"
+                target="_blank"
+                rel="noopener noreferrer"
                 data-variant="primary"
                 className="sst-action-button inline-flex items-center justify-center rounded-full bg-[#F5A000] hover:bg-[#D98E00] text-white font-bold text-xs h-9 px-4 shadow-sm transition-all"
               >
@@ -256,7 +262,7 @@ export const TrialSubscriptionBanner: React.FC<TrialSubscriptionBannerProps> = (
               {subscription.statusLabel}
             </Badge>
           </div>
-          <Link href="/admin/subscriptions" className="text-[#F5A000] hover:underline font-semibold flex items-center gap-1">
+          <Link href="/admin/subscriptions" target="_blank" rel="noopener noreferrer" className="text-[#F5A000] hover:underline font-semibold flex items-center gap-1">
             Manage Subscription <ArrowRight className="w-3 h-3" />
           </Link>
         </div>

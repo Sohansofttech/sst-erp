@@ -48,40 +48,65 @@ async function resolveSessionUncached(req?: NextRequest): Promise<SessionUser | 
   }
 
   let token: string | undefined;
+  let billingToken: string | undefined;
+  let erpCookieToken: string | undefined;
 
   if (req) {
     const authHeader = req.headers.get("Authorization");
     if (authHeader && authHeader.startsWith("Bearer ")) {
       token = authHeader.substring(7);
     } else {
-      if (isBillingPortal) token = req.cookies.get(BILLING_SESSION_COOKIE_NAME)?.value;
-      token ||= req.cookies.get(AUTH_COOKIE_NAME)?.value || req.cookies.get("sst_session")?.value;
-    }
+      if (isBillingPortal) billingToken = req.cookies.get(BILLING_SESSION_COOKIE_NAME)?.value;
+      erpCookieToken = req.cookies.get(AUTH_COOKIE_NAME)?.value || req.cookies.get("sst_session")?.value;
 
-    if (!token) {
-      const rawCookie = req.headers.get("cookie");
-      if (rawCookie) {
-        const names = isBillingPortal
-          ? `${BILLING_SESSION_COOKIE_NAME}|${AUTH_COOKIE_NAME}|sst_session`
-          : `${AUTH_COOKIE_NAME}|sst_session`;
-        const match = rawCookie.match(new RegExp(`(?:^|; )(?:${names})=([^;]*)`));
-        if (match) token = decodeURIComponent(match[1]);
+      if (!billingToken || !erpCookieToken) {
+        const rawCookie = req.headers.get("cookie");
+        if (rawCookie) {
+          if (isBillingPortal && !billingToken) {
+            const billingMatch = rawCookie.match(new RegExp(`(?:^|; )${BILLING_SESSION_COOKIE_NAME}=([^;]*)`));
+            if (billingMatch) billingToken = decodeURIComponent(billingMatch[1]);
+          }
+          if (!erpCookieToken) {
+            const erpMatch = rawCookie.match(new RegExp(`(?:^|; )(?:${AUTH_COOKIE_NAME}|sst_session)=([^;]*)`));
+            if (erpMatch) erpCookieToken = decodeURIComponent(erpMatch[1]);
+          }
+        }
       }
+      token = billingToken || erpCookieToken;
     }
   }
 
   if (!token && !req) {
     try {
       const cookieStore = await cookies();
-      if (isBillingPortal) token = cookieStore.get(BILLING_SESSION_COOKIE_NAME)?.value;
-      token ||= cookieStore.get(AUTH_COOKIE_NAME)?.value || cookieStore.get("sst_session")?.value;
+      if (isBillingPortal) billingToken = cookieStore.get(BILLING_SESSION_COOKIE_NAME)?.value;
+      erpCookieToken = cookieStore.get(AUTH_COOKIE_NAME)?.value || cookieStore.get("sst_session")?.value;
+      token = billingToken || erpCookieToken;
     } catch {
       // In non-request contexts
     }
   }
 
   if (!token) return null;
-  const session = await verifyToken(token);
+  let session = await verifyToken(token);
+  if (
+    isBillingPortal &&
+    billingToken &&
+    erpCookieToken &&
+    billingToken === token &&
+    session &&
+    session.role?.toUpperCase() !== "SUPER_ADMIN"
+  ) {
+    const erpSession = await verifyToken(erpCookieToken);
+    if (
+      erpSession &&
+      erpSession.role?.toUpperCase() !== "SUPER_ADMIN" &&
+      (erpSession.userId !== session.userId || erpSession.institutionId !== session.institutionId)
+    ) {
+      // Reject stale billing session left behind after switching ERP accounts in another tab.
+      session = erpSession;
+    }
+  }
   if (
     session?.institutionId &&
     session.role?.toUpperCase() !== "SUPER_ADMIN" &&

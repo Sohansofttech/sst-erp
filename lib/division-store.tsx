@@ -29,22 +29,10 @@ import type { DivisionOption } from "@/components/layout/DivisionSwitcher";
 export const ALL_DIVISIONS_ID = "__ALL__";
 
 // ---------------------------------------------------------------------------
-// Cookie helpers
+// Cookie constants (cleared automatically to prevent stale client overrides)
 // ---------------------------------------------------------------------------
 
 const COOKIE_NAME = "sst_active_division";
-const COOKIE_MAX_AGE = 60 * 60 * 24 * 7; // 7 days
-
-function readCookie(name: string): string | undefined {
-  if (typeof document === "undefined") return undefined;
-  const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
-  return match ? decodeURIComponent(match[1]) : undefined;
-}
-
-function writeCookie(name: string, value: string) {
-  if (typeof document === "undefined") return;
-  document.cookie = `${name}=${encodeURIComponent(value)}; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax`;
-}
 
 // ---------------------------------------------------------------------------
 // Context shape
@@ -119,33 +107,23 @@ export function DivisionProvider({ children }: { children: React.ReactNode }) {
       setDivisions(list);
       setIsInstitutionWideAdmin(wideAdmin);
 
-      // Determine initial active division
-      const savedCookie = readCookie(COOKIE_NAME);
+      // Authoritative resolution driven strictly by Super Admin configuration.
+      // Any stale browser cookie override is cleared so refreshes and logins reflect DB state.
+      const authoritativeDiv =
+        (typeof json.authoritativeDivisionId === "string"
+          ? list.find((d) => d.id === json.authoritativeDivisionId)
+          : undefined) ||
+        list.find((d) => d.isDefault) ||
+        list[0];
 
-      if (savedCookie === ALL_DIVISIONS_ID && wideAdmin) {
-        // Restore "All Divisions" view for wide admins
-        setActiveDivisionId(ALL_DIVISIONS_ID);
-        return;
-      }
-
-      if (savedCookie && list.some((d) => d.id === savedCookie)) {
-        // Restore previously selected division if it's still in the authorized list
-        setActiveDivisionId(savedCookie);
-        return;
-      }
-
-      // Fall back to the default division or the first available
-      const defaultDiv = list.find((d) => d.isDefault) || list[0];
-      if (defaultDiv) {
-        setActiveDivisionId(defaultDiv.id);
-        writeCookie(COOKIE_NAME, defaultDiv.id);
-      } else if (wideAdmin) {
-        // Wide admin with no active divisions — go to "All" view
-        setActiveDivisionId(ALL_DIVISIONS_ID);
-        writeCookie(COOKIE_NAME, ALL_DIVISIONS_ID);
-      } else if (typeof document !== "undefined") {
-        setActiveDivisionId(undefined);
+      if (typeof document !== "undefined") {
         document.cookie = `${COOKIE_NAME}=; path=/; max-age=0; SameSite=Lax`;
+      }
+
+      if (authoritativeDiv) {
+        setActiveDivisionId(authoritativeDiv.id);
+      } else {
+        setActiveDivisionId(undefined);
       }
     } catch (err: any) {
       setDivisionsError(err.message || "Failed to load divisions.");
@@ -158,26 +136,10 @@ export function DivisionProvider({ children }: { children: React.ReactNode }) {
     fetchDivisions();
   }, [fetchDivisions]);
 
-  const setActiveDivision = useCallback(
-    (id: string) => {
-      // Validate that the selected ID is in the authorized list (or is ALL for wide admins)
-      if (id === ALL_DIVISIONS_ID) {
-        if (!isInstitutionWideAdmin) return; // Cannot select ALL without wide admin
-        setActiveDivisionId(ALL_DIVISIONS_ID);
-        writeCookie(COOKIE_NAME, ALL_DIVISIONS_ID);
-        return;
-      }
-      const found = divisions.find((d) => d.id === id);
-      if (!found) {
-        // Unauthorized division ID rejected silently — no state update
-        console.warn("[DivisionSwitcher] Rejected unauthorized division ID:", id);
-        return;
-      }
-      setActiveDivisionId(id);
-      writeCookie(COOKIE_NAME, id);
-    },
-    [divisions, isInstitutionWideAdmin]
-  );
+  const setActiveDivision = useCallback((_id: string) => {
+    // Educational divisions are controlled centrally by Super Admin; ignore client switches.
+    console.warn("[DivisionProvider] Educational Division selection is centrally controlled by Super Admin.");
+  }, []);
 
   const activeDivision =
     activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID

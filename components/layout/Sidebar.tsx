@@ -96,7 +96,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { label: "Fees & Receipts", href: "/student/fees", icon: CreditCard },
     { label: "LMS & Assignments", href: "/student/lms", icon: BookOpen },
     { label: "Library", href: "/student/library", icon: BookOpen, schoolOnly: true },
-    { label: "Certificates & Downloads", href: "/student/certificates", icon: FileText, schoolOnly: true },
+    { label: "Certificates & Downloads", href: "/student/certificates", icon: FileText },
     { label: "Campus Services", href: "/student/campus-services", icon: Building2 },
     { label: "Mentoring & Log Book", href: "/student/mentoring", icon: Users2, collegeOnly: true },
     { label: "Feedback & Inquiries", href: "/student/feedback", icon: MessageSquare },

@@ -3,16 +3,29 @@
 import { useActionState, useState } from "react";
 import { InlineBrandSpinner } from "@/components/shared/BrandLoadingScreen";
 import { editInstitution, type InstitutionFormState } from "@/app/super-admin/(protected)/institutions/actions";
-import { schoolCategories } from "@/lib/institution-type-config";
+import {
+  DIVISION_TYPE_LABELS,
+  getAllowedDivisionTypesForInstitution,
+  getDefaultDivisionTypeForInstitution,
+  schoolCategories,
+  type AuthoritativeDivisionType,
+} from "@/lib/institution-type-config";
 
 const initial: InstitutionFormState = { error: null, success: null };
-type InstitutionData = { id: string; name: string; code: string | null; slug: string; type: "SCHOOL" | "COLLEGE" | "ACADEMY" | "OTHER"; category: string | null; email: string | null; phone: string | null; address: string | null; city: string | null; state: string | null; postalCode: string | null; country: string; website: string | null };
+type InstitutionData = { id: string; name: string; code: string | null; slug: string; type: "SCHOOL" | "COLLEGE" | "ACADEMY" | "OTHER"; category: string | null; defaultDivisionType?: AuthoritativeDivisionType | null; email: string | null; phone: string | null; address: string | null; city: string | null; state: string | null; postalCode: string | null; country: string; website: string | null };
 
 export function EditInstitutionForm({ institution }: { institution: InstitutionData }) {
   const [state, action, pending] = useActionState(editInstitution, initial);
   const [type, setType] = useState<InstitutionData["type"]>(institution.type);
+  const initialDivisionType =
+    institution.defaultDivisionType &&
+    getAllowedDivisionTypesForInstitution(institution.type).includes(institution.defaultDivisionType)
+      ? institution.defaultDivisionType
+      : getDefaultDivisionTypeForInstitution(institution.type, institution.category);
+  const [divisionType, setDivisionType] = useState<AuthoritativeDivisionType>(initialDivisionType);
+  const allowedDivisions = getAllowedDivisionTypesForInstitution(type);
   const existingSchoolCategory = (schoolCategories as readonly string[]).includes(institution.category ?? "") ? institution.category! : "School";
-  return <form className="sa-card sa-institution-edit-form" action={action} onReset={() => setType(institution.type)}>
+  return <form className="sa-card sa-institution-edit-form" action={action} onReset={() => { setType(institution.type); setDivisionType(initialDivisionType); }}>
     <input type="hidden" name="id" value={institution.id} />
     <section className="sa-institution-form-section" aria-labelledby="institution-identity-heading">
       <div className="sa-institution-form-section-heading">
@@ -31,7 +44,38 @@ export function EditInstitutionForm({ institution }: { institution: InstitutionD
         <p>Institution type and its associated category.</p>
       </div>
       <div className="sa-form-grid sa-institution-form-grid">
-        <label>Institution type<select name="type" value={type} onChange={(event) => setType(event.target.value as InstitutionData["type"])}><option value="COLLEGE">College</option><option value="SCHOOL">School / Montessori</option><option value="ACADEMY">Academy</option><option value="OTHER">Other</option></select></label>
+        <label>Institution type
+          <select
+            name="type"
+            value={type}
+            onChange={(event) => {
+              const nextType = event.target.value as InstitutionData["type"];
+              setType(nextType);
+              const nextAllowed = getAllowedDivisionTypesForInstitution(nextType);
+              if (!nextAllowed.includes(divisionType)) {
+                setDivisionType(getDefaultDivisionTypeForInstitution(nextType));
+              }
+            }}
+          >
+            <option value="COLLEGE">College</option>
+            <option value="SCHOOL">School / Montessori</option>
+            <option value="ACADEMY">Academy</option>
+            <option value="OTHER">Other</option>
+          </select>
+        </label>
+        <label>Educational division
+          <select
+            name="divisionType"
+            value={divisionType}
+            onChange={(event) => setDivisionType(event.target.value as AuthoritativeDivisionType)}
+          >
+            {allowedDivisions.map((div) => (
+              <option key={div} value={div}>
+                {DIVISION_TYPE_LABELS[div]}
+              </option>
+            ))}
+          </select>
+        </label>
         {type === "SCHOOL"
           ? <label>School category<select name="category" defaultValue={existingSchoolCategory}>{schoolCategories.map((category) => <option key={category} value={category}>{category}</option>)}</select></label>
           : <label>{type === "ACADEMY" ? "Academy / course category" : type === "COLLEGE" ? "University / affiliation" : "Category"}<input name="category" defaultValue={institution.category ?? ""} maxLength={160} /></label>}

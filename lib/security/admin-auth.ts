@@ -16,9 +16,13 @@ import {
 } from "./rbac";
 import { getInstitutionTypeById } from "./school-gate";
 import {
+  isFeatureEnabled,
   normalizeInstitutionType,
+  resolvePortalKindFromConfig,
   type InstitutionTypeKey,
+  type PortalFeature,
 } from "@/lib/institution-type-config";
+import { getDefaultInstitutionDivisionSummary } from "@/lib/super-admin/institution-division";
 import { resolveUserPermissionsFromDb } from "./rbac-server";
 import { isTemporaryPasswordActive } from "@/lib/services/credential-management.service";
 import { isInternalDatabaseError } from "@/lib/api/response";
@@ -27,6 +31,10 @@ export interface ResolvedAdminContext {
   institutionId: string;
   institutionName?: string;
   institutionType?: InstitutionTypeKey;
+  defaultDivisionId?: string;
+  defaultDivisionCode?: string;
+  defaultDivisionName?: string;
+  defaultDivisionType?: string;
   userId?: string;
   actorDisplayName?: string | null;
   userRole: string;
@@ -63,6 +71,8 @@ export interface AdminContextOptions {
   requiredPermission?: string;
   /** When set, restricts access strictly to SCHOOL / Montessori institutions (HTTP 403 otherwise) */
   requireSchool?: boolean | string;
+  /** When set, enforces that the given portal feature is enabled for the resolved institution type */
+  requiredFeature?: PortalFeature;
 }
 
 export async function resolveAdminContext(
@@ -98,11 +108,18 @@ export async function resolveAdminContext(
       throw new ForbiddenError("Super Admin support access is no longer valid.");
     }
 
-    const supportKind = normalizeInstitutionType(supportInstitution.type);
+    const baseSupportKind = normalizeInstitutionType(supportInstitution.type);
+    const supportDefaultDivision = await getDefaultInstitutionDivisionSummary(supportInstitution.id);
+    const supportKind = resolvePortalKindFromConfig(baseSupportKind, supportDefaultDivision?.type);
     if (options?.requireSchool && supportKind !== "SCHOOL") {
       const label = typeof options.requireSchool === "string" ? options.requireSchool : "This School ERP feature";
       throw new ForbiddenError(
         `Forbidden: ${label} is only available for School / Montessori institutions.`
+      );
+    }
+    if (options?.requiredFeature && !isFeatureEnabled(supportKind, options.requiredFeature)) {
+      throw new ForbiddenError(
+        `Forbidden: The ${options.requiredFeature} module is not enabled for ${supportKind} institutions.`
       );
     }
 
@@ -110,6 +127,10 @@ export async function resolveAdminContext(
       institutionId: supportInstitution.id,
       institutionName: supportInstitution.name,
       institutionType: supportKind,
+      defaultDivisionId: supportDefaultDivision?.id,
+      defaultDivisionCode: supportDefaultDivision?.code,
+      defaultDivisionName: supportDefaultDivision?.name,
+      defaultDivisionType: supportDefaultDivision?.type,
       userId: session.userId,
       actorDisplayName: sanitizeServerDisplayName(session.fullName, session.name),
       userRole: "ADMIN",
@@ -183,8 +204,9 @@ export async function resolveAdminContext(
     institutionId = dbUser.institutionId;
 
     // For standard ADMIN and departmental staff, tenant is strictly bound to live account (anti-spoofing)
-    const headerInstId = req.headers.get("x-institution-id");
-    if (headerInstId && headerInstId !== institutionId) {
+    const headerInstId = req.headers.get("x-institution-id")?.trim();
+    const queryInstId = req.nextUrl?.searchParams?.get("institutionId")?.trim();
+    if ((headerInstId && headerInstId !== institutionId) || (queryInstId && queryInstId !== institutionId)) {
       throw new ForbiddenError("Tenant violation: Cross-institution administrative access is forbidden.");
     }
 
@@ -199,60 +221,40 @@ export async function resolveAdminContext(
     pathname.startsWith("/api/auth/me") ||
     pathname.startsWith("/api/auth/logout");
 
-  const checkTempPasswordPromise =
+  const mustChangePwd =
     session.mustChangePassword && !isPasswordExemptPath
-      ? (session.userId ? isTemporaryPasswordActive(session.userId) : Promise.resolve(true))
-      : Promise.resolve(false);
-
-  const checkMembershipPromise =
-    liveRoleUpper !== "SUPER_ADMIN" && isFullAdminRole(liveRoleUpper)
-      ? assertInstitutionAdminMembership(
-          { email: dbUser.email || session.email, userInstitutionId: dbUser.institutionId },
-          institutionId
-        )
-      : Promise.resolve();
-
-  const permissionsPromise = resolveUserPermissionsFromDb(
-    session.userId,
-    institutionId,
-    liveRoleUpper
-  );
-
-  const enforceSubscription = shouldEnforceActiveSubscription(req, options);
-  const subscriptionPromise = enforceSubscription
-    ? assertActiveSubscription(institutionId, liveRoleUpper)
-    : Promise.resolve();
-  const institutionTypePromise = getInstitutionTypeById(institutionId);
-
-  const [tempPwdOutcome, membershipOutcome, permissionsOutcome, subscriptionOutcome, institutionTypeOutcome] =
-    await Promise.allSettled([
-      checkTempPasswordPromise,
-      checkMembershipPromise,
-      permissionsPromise,
-      subscriptionPromise,
-      institutionTypePromise,
-    ]);
-
-  if (tempPwdOutcome.status === "rejected") {
-    throw tempPwdOutcome.reason;
-  }
-  if (tempPwdOutcome.value) {
+      ? (session.userId ? await isTemporaryPasswordActive(session.userId) : true)
+      : false;
+  if (mustChangePwd) {
     throw new ForbiddenError(
       "Password change required: You must change your temporary password before accessing admin features."
     );
   }
 
-  if (membershipOutcome.status === "rejected") {
-    throw membershipOutcome.reason;
+  if (liveRoleUpper !== "SUPER_ADMIN" && isFullAdminRole(liveRoleUpper)) {
+    await assertInstitutionAdminMembership(
+      { email: dbUser.email || session.email, userInstitutionId: dbUser.institutionId },
+      institutionId
+    );
   }
 
-  if (permissionsOutcome.status === "rejected") {
-    throw permissionsOutcome.reason;
+  const permissionsValue = await resolveUserPermissionsFromDb(
+    session.userId,
+    institutionId,
+    liveRoleUpper
+  );
+
+  const defaultDivision = await getDefaultInstitutionDivisionSummary(institutionId);
+  let baseInstitutionType: InstitutionTypeKey = "COLLEGE";
+  try {
+    baseInstitutionType = await getInstitutionTypeById(institutionId);
+  } catch {
+    baseInstitutionType = "COLLEGE";
   }
-  const institutionType: InstitutionTypeKey =
-    institutionTypeOutcome.status === "fulfilled"
-      ? institutionTypeOutcome.value
-      : "COLLEGE";
+  const institutionType: InstitutionTypeKey = resolvePortalKindFromConfig(
+    baseInstitutionType,
+    defaultDivision?.type
+  );
 
   if (!isRoleAllowedForInstitutionType(liveRoleUpper, institutionType)) {
     throw new ForbiddenError(
@@ -267,7 +269,13 @@ export async function resolveAdminContext(
     );
   }
 
-  const { assignedRoles, permissions: rawPermissions } = permissionsOutcome.value;
+  if (options?.requiredFeature && !isFeatureEnabled(institutionType, options.requiredFeature)) {
+    throw new ForbiddenError(
+      `Forbidden: The ${options.requiredFeature} module is not enabled for ${institutionType} institutions.`
+    );
+  }
+
+  const { assignedRoles, permissions: rawPermissions } = permissionsValue;
   const permissions = isFullAdminRole(liveRoleUpper)
     ? rawPermissions
     : filterPermissionsForInstitutionType(rawPermissions, institutionType);
@@ -286,14 +294,18 @@ export async function resolveAdminContext(
     }
   }
 
-  if (subscriptionOutcome.status === "rejected") {
-    throw subscriptionOutcome.reason;
+  if (shouldEnforceActiveSubscription(req, options)) {
+    await assertActiveSubscription(institutionId, liveRoleUpper);
   }
 
   const resolvedContext: ResolvedAdminContext = {
     institutionId,
     institutionName: session.institutionName,
     institutionType,
+    defaultDivisionId: defaultDivision?.id,
+    defaultDivisionCode: defaultDivision?.code,
+    defaultDivisionName: defaultDivision?.name,
+    defaultDivisionType: defaultDivision?.type,
     userId: session.userId,
     actorDisplayName: sanitizeServerDisplayName(
       dbUser.fullName,

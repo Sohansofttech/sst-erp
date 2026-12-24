@@ -4,6 +4,7 @@ import { connection } from "next/server";
 import { requireRole, UnauthorizedError, ForbiddenError } from "@/lib/auth/session";
 import db from "@/lib/db";
 import { PrintInvoiceButton } from "@/components/admin/PrintInvoiceButton";
+import { z } from "zod";
 import styles from "./invoice.module.css";
 import {
   getHistoricalInstitutionName,
@@ -26,6 +27,9 @@ export default async function InstitutionInvoicePage({
     throw error;
   }
   const { id } = await params;
+  if (!z.uuid().safeParse(id).success || !z.uuid().safeParse(session.institutionId).success) {
+    notFound();
+  }
   const includeSnapshot = await hasInvoiceSnapshotColumn(db);
   const invoice = await db.invoice.findFirst({
     where: { id, institutionId: session.institutionId },

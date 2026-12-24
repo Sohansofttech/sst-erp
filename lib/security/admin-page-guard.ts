@@ -15,9 +15,11 @@ import {
   isRoleAllowedForInstitutionType,
 } from "@/lib/security/rbac";
 import { getInstitutionTypeById } from "@/lib/security/school-gate";
+import { getDefaultInstitutionDivisionSummary } from "@/lib/super-admin/institution-division";
 import {
   isAdminPathAllowed,
   normalizeInstitutionType,
+  resolvePortalKindFromConfig,
   type InstitutionTypeKey,
 } from "@/lib/institution-type-config";
 import {
@@ -163,7 +165,7 @@ export async function verifyAdminPageAccess(): Promise<VerifiedAdminPageAuth | n
     }
   }
 
-  const [{ permissions: rawPermissions }, resolvedBranding, resolvedInstitutionType] =
+  const [{ permissions: rawPermissions }, resolvedBranding, resolvedInstitutionType, defaultDivision] =
     await Promise.all([
       resolveUserPermissionsFromDb(dbUser.id, institutionId, liveRole),
       resolveInstitutionBranding(institutionId).catch((err) => {
@@ -171,9 +173,13 @@ export async function verifyAdminPageAccess(): Promise<VerifiedAdminPageAuth | n
         return null;
       }),
       getInstitutionTypeById(institutionId),
+      getDefaultInstitutionDivisionSummary(institutionId),
     ]);
   const branding = resolvedBranding;
-  const institutionType = resolvedInstitutionType;
+  const institutionType = resolvePortalKindFromConfig(
+    resolvedInstitutionType,
+    defaultDivision?.type
+  );
 
   if (!isRoleAllowedForInstitutionType(liveRole, institutionType)) {
     redirect("/admin/login?error=forbidden");
@@ -199,6 +205,8 @@ export async function verifyAdminPageAccess(): Promise<VerifiedAdminPageAuth | n
     sessionClaims.exp ?? null,
     branding?.institutionId || institutionId,
     institutionType,
+    defaultDivision?.id || null,
+    defaultDivision?.type || null,
     liveRole,
     [...permissions].sort(),
   ]);

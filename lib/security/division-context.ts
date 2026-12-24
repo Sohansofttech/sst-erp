@@ -118,11 +118,17 @@ export async function resolveDivisionContext(
   const userId = adminContext.userId!;
   const institutionId = adminContext.institutionId;
 
-  // Determine requested division ID, treating "__ALL__" as unscoped sentinel
+  // Determine requested division ID, treating "__ALL__" as unscoped sentinel.
+  // Ambient browser cookies are ignored for institution admins because Super Admin
+  // controls the authoritative division centrally.
   const selection = extractRequestedDivisionWithSource(req);
   const hasExplicitParam = Boolean(requestedDivisionId && requestedDivisionId.trim() !== "");
   const isExplicitRequest = hasExplicitParam || selection.source === "header" || selection.source === "query";
-  const rawDivisionId = (hasExplicitParam ? requestedDivisionId : selection.divisionId)?.trim();
+  const rawDivisionId = hasExplicitParam
+    ? requestedDivisionId?.trim()
+    : selection.source === "header" || selection.source === "query"
+    ? selection.divisionId?.trim()
+    : undefined;
   let targetDivisionId = normalizeDivisionSelection(rawDivisionId);
 
   if (targetDivisionId && !isValidUuid(targetDivisionId)) {

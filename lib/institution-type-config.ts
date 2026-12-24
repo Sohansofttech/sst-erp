@@ -77,7 +77,6 @@ const featurePaths: Record<PortalFeature, readonly string[]> = {
 
 export const SCHOOL_ONLY_STUDENT_PATHS = [
   "/student/library",
-  "/student/certificates",
 ] as const;
 
 export const SCHOOL_ONLY_PARENT_PATHS = [
@@ -185,4 +184,169 @@ export function applyDatabaseAuthority<T extends object>(
   const merged: T = { ...databaseProfile, ...(cached ?? {}) };
   for (const key of authoritativeKeys) merged[key] = databaseProfile[key];
   return merged;
+}
+
+export type AuthoritativeDivisionType =
+  | "MONTESSORI"
+  | "SCHOOL"
+  | "HIGHER_SECONDARY"
+  | "COLLEGE"
+  | "ACADEMY";
+
+export const ALLOWED_DIVISION_TYPES_BY_INSTITUTION: Record<
+  InstitutionTypeKey,
+  readonly AuthoritativeDivisionType[]
+> = {
+  COLLEGE: ["COLLEGE"],
+  SCHOOL: ["SCHOOL", "HIGHER_SECONDARY", "MONTESSORI"],
+  ACADEMY: ["ACADEMY"],
+};
+
+export const DIVISION_TYPE_LABELS: Record<AuthoritativeDivisionType, string> = {
+  MONTESSORI: "Montessori (Early Childhood)",
+  SCHOOL: "School (K-10)",
+  HIGHER_SECONDARY: "Higher Secondary (+1/+2)",
+  COLLEGE: "College (Higher Education)",
+  ACADEMY: "Academy (Vocational / Training)",
+};
+
+const VALID_DIVISION_TYPES = new Set<string>([
+  "MONTESSORI",
+  "SCHOOL",
+  "HIGHER_SECONDARY",
+  "COLLEGE",
+  "ACADEMY",
+]);
+
+export function normalizeDivisionTypeKey(
+  value?: string | null
+): AuthoritativeDivisionType | null {
+  const normalized = (value ?? "").trim().toUpperCase();
+  if (!normalized || !VALID_DIVISION_TYPES.has(normalized)) return null;
+  return normalized as AuthoritativeDivisionType;
+}
+
+export function getAllowedDivisionTypesForInstitution(
+  institutionType?: string | null
+): readonly AuthoritativeDivisionType[] {
+  const kind = normalizeInstitutionType(institutionType);
+  return ALLOWED_DIVISION_TYPES_BY_INSTITUTION[kind];
+}
+
+export function getDefaultDivisionTypeForInstitution(
+  institutionType?: string | null,
+  category?: string | null
+): AuthoritativeDivisionType {
+  const kind = normalizeInstitutionType(institutionType);
+  if (kind === "SCHOOL") {
+    const cleanCategory = (category ?? "").trim().toLowerCase();
+    if (cleanCategory === "montessori") return "MONTESSORI";
+    if (cleanCategory === "higher secondary" || cleanCategory === "puc") return "HIGHER_SECONDARY";
+    return "SCHOOL";
+  }
+  if (kind === "ACADEMY") return "ACADEMY";
+  return "COLLEGE";
+}
+
+export function isDivisionTypeAllowedForInstitution(
+  institutionType?: string | null,
+  divisionType?: string | null
+): boolean {
+  const normalizedDiv = normalizeDivisionTypeKey(divisionType);
+  if (!normalizedDiv) return false;
+  return getAllowedDivisionTypesForInstitution(institutionType).includes(normalizedDiv);
+}
+
+export function validateInstitutionDivisionCombination(
+  institutionType?: string | null,
+  divisionType?: string | null,
+  category?: string | null
+): {
+  valid: boolean;
+  institutionKind: InstitutionTypeKey;
+  divisionType: AuthoritativeDivisionType;
+  error?: string;
+} {
+  const institutionKind = normalizeInstitutionType(institutionType);
+  const rawProvided = typeof divisionType === "string" ? divisionType.trim() : "";
+  const resolvedDivision = rawProvided
+    ? normalizeDivisionTypeKey(rawProvided)
+    : getDefaultDivisionTypeForInstitution(institutionKind, category);
+
+  if (!resolvedDivision) {
+    return {
+      valid: false,
+      institutionKind,
+      divisionType: getDefaultDivisionTypeForInstitution(institutionKind, category),
+      error: `Unsupported educational division "${rawProvided}". Allowed values: ${Object.keys(DIVISION_TYPE_LABELS).join(", ")}.`,
+    };
+  }
+
+  const allowed = ALLOWED_DIVISION_TYPES_BY_INSTITUTION[institutionKind];
+  if (!allowed.includes(resolvedDivision)) {
+    const allowedText = allowed.map((d) => `${DIVISION_TYPE_LABELS[d]} (${d})`).join(", ");
+    return {
+      valid: false,
+      institutionKind,
+      divisionType: resolvedDivision,
+      error: `Educational division "${DIVISION_TYPE_LABELS[resolvedDivision]}" is not supported for ${institutionTypeLabels[institutionKind]} institutions. Allowed divisions: ${allowedText}.`,
+    };
+  }
+
+  return {
+    valid: true,
+    institutionKind,
+    divisionType: resolvedDivision,
+  };
+}
+
+export function resolvePortalKindFromConfig(
+  institutionType?: string | null,
+  divisionType?: string | null
+): InstitutionTypeKey {
+  const normalizedDiv = normalizeDivisionTypeKey(divisionType);
+  if (
+    normalizedDiv === "SCHOOL" ||
+    normalizedDiv === "HIGHER_SECONDARY" ||
+    normalizedDiv === "MONTESSORI"
+  ) {
+    return "SCHOOL";
+  }
+  if (normalizedDiv === "COLLEGE") return "COLLEGE";
+  if (normalizedDiv === "ACADEMY") return "ACADEMY";
+  return normalizeInstitutionType(institutionType);
+}
+
+export interface AcademicNavItem {
+  href: string;
+  label: string;
+  iconName: "Calendar" | "Building" | "BookOpen" | "Layers" | "BookMarked";
+}
+
+export function getVisibleAcademicNavItems(
+  divType: string,
+  institutionKind?: string | null
+): AcademicNavItem[] {
+  const effectiveType =
+    divType === "ALL" ? (institutionKind || "COLLEGE").toUpperCase() : divType;
+
+  const items: AcademicNavItem[] = [
+    { href: "/admin/academics/academic-years", label: "Academic Years", iconName: "Calendar" },
+  ];
+
+  if (effectiveType === "COLLEGE" || effectiveType === "ACADEMY") {
+    items.push({ href: "/admin/academics/departments", label: "Department & Sections", iconName: "Building" });
+  }
+
+  if (effectiveType === "COLLEGE") {
+    items.push({ href: "/admin/academics/courses", label: "Programs & Courses", iconName: "BookOpen" });
+  }
+
+  items.push({ href: "/admin/academics/classes", label: "Classes & Sections", iconName: "Layers" });
+
+  if (effectiveType !== "MONTESSORI") {
+    items.push({ href: "/admin/academics/subjects", label: "Subject Master", iconName: "BookMarked" });
+  }
+
+  return items;
 }

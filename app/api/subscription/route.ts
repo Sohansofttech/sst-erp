@@ -40,9 +40,13 @@ export async function GET(req: NextRequest) {
       institutionId = user?.institutionId || undefined;
     }
 
+    const requestedInstId =
+      req.nextUrl.searchParams.get("institutionId")?.trim() ||
+      req.headers.get("x-institution-id")?.trim() ||
+      "";
+
     // Super Admin override for inspection
     if (roleUpper === "SUPER_ADMIN") {
-      const requestedInstId = req.nextUrl.searchParams.get("institutionId") || req.headers.get("x-institution-id");
       if (requestedInstId) {
         // SAF-007: cross-institution inspection by a Super Admin requires an
         // approved READ_SUPPORT_CONTEXT session for that institution.
@@ -53,6 +57,17 @@ export async function GET(req: NextRequest) {
         });
         institutionId = requestedInstId;
       }
+    } else if (requestedInstId && requestedInstId !== institutionId) {
+      return NextResponse.json(
+        { success: false, error: "Forbidden: Cross-institution subscription access is not permitted." },
+        {
+          status: 403,
+          headers: {
+            "Cache-Control": "private, no-store, max-age=0",
+            "Vary": "Cookie, Authorization",
+          },
+        }
+      );
     }
 
     const parsedInstitutionId = z.uuid().safeParse(institutionId);
@@ -70,6 +85,11 @@ export async function GET(req: NextRequest) {
     // 2. All Available Active Plans
     const availablePlans = await getAvailableSubscriptionPlans(resolvedInstId);
 
+    const institutionRecord = await db.platformInstitution.findUnique({
+      where: { id: resolvedInstId },
+      select: { name: true },
+    });
+
     // 3. Optional Selected Plan Resolution by planId
     const planIdParam = req.nextUrl.searchParams.get("planId")?.trim();
     let selectedPlan = null;
@@ -84,17 +104,25 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    return NextResponse.json({
-      success: true,
-      institutionId: resolvedInstId,
-      institutionName: session.institutionName || "Current Institution",
-      data: {
-        currentSubscription,
-        availablePlans,
-        selectedPlan,
-        selectedPlanError,
+    return NextResponse.json(
+      {
+        success: true,
+        institutionId: resolvedInstId,
+        institutionName: institutionRecord?.name || session.institutionName || "Current Institution",
+        data: {
+          currentSubscription,
+          availablePlans,
+          selectedPlan,
+          selectedPlanError,
+        },
       },
-    });
+      {
+        headers: {
+          "Cache-Control": "private, no-store, max-age=0",
+          "Vary": "Cookie, Authorization",
+        },
+      }
+    );
   } catch (error: unknown) {
     if (error instanceof UnauthorizedError) {
       return NextResponse.json(
