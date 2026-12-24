@@ -49,10 +49,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import {
-  getHodIaApprovalsPageData,
-  updateInternalAssessmentStatus,
-} from "@/lib/services/teacher.service"
+import { getHodIaApprovalsPageData } from "@/lib/services/teacher.service"
+import { updateInternalAssessmentStatusAction } from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
 import type { InternalAssessment } from "@/types/teacher"
 import type { ApprovalStatus } from "@/types/common"
 import { useTeacherRole } from "../../teacher-role-context"
@@ -118,7 +117,9 @@ export function HodIaApprovalsClient({
     if (!targetIA || submitting) return
     setSubmitting(true)
     try {
-      const updated = await updateInternalAssessmentStatus(targetIA.id, actionType, actionNotes)
+      const updated = unwrapTeacherAction(
+        await updateInternalAssessmentStatusAction(targetIA.id, actionType, actionNotes)
+      )
       setAssessments((prev) => prev.map((ia) => (ia.id === updated.id ? updated : ia)))
       const refreshed = await getHodIaApprovalsPageData(slug)
       setAssessments(refreshed.assessments)
@@ -166,15 +167,22 @@ export function HodIaApprovalsClient({
   return (
     <div className="space-y-6">
       <PageHeader
-        title={`IA Approval & Lock Queue — ${deptName}`}
-        subtitle="Departmental leadership review: approve verified internal assessment scores, return sheets for moderation corrections, or permanently lock marks for report card compilation."
+        title={`Internal Assessments Oversight — ${deptName}`}
+        subtitle="Teachers now publish and update internal assessment marks directly without HoD approval. HoD approval remains required only for Section Results & Report Cards."
         action={
-          <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
-            <Link href={`/campus/${slug}/teacher/hod`} prefetch={false}>
-              <ArrowLeft className="mr-1.5 size-4 text-[#123B5A]" />
-              Dept Dashboard
-            </Link>
-          </Button>
+          <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+            <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5] hover:text-[#123B5A]">
+              <Link href={`/campus/${slug}/teacher/hod/result-approvals`} prefetch={false}>
+                Section Result Approvals
+              </Link>
+            </Button>
+            <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5] hover:text-[#123B5A]">
+              <Link href={`/campus/${slug}/teacher/hod`} prefetch={false}>
+                <ArrowLeft className="mr-1.5 size-4 text-[#123B5A]" />
+                Dept Dashboard
+              </Link>
+            </Button>
+          </div>
         }
       />
 

@@ -7,15 +7,19 @@ import { useTeacherRole } from "../teacher-role-context";
 
 export function TeacherWelfareClient() {
   const router = useRouter();
-  const { isSchoolMode, slug } = useTeacherRole();
+  const { isSchoolMode, role, slug } = useTeacherRole();
 
   useEffect(() => {
-    if (!isSchoolMode) {
-      router.replace(`/campus/${slug}/teacher`);
+    if (!isSchoolMode || role !== "class_teacher") {
+      const target =
+        role === "hod"
+          ? `/campus/${slug}/teacher/hod`
+          : `/campus/${slug}/teacher`;
+      router.replace(target);
     }
-  }, [isSchoolMode, router, slug]);
+  }, [isSchoolMode, role, router, slug]);
 
-  if (!isSchoolMode) {
+  if (!isSchoolMode || role !== "class_teacher") {
     return null;
   }
 

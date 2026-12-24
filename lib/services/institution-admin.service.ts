@@ -5280,6 +5280,7 @@ export async function markStudentAttendance(
     studentId: string;
     subjectId: string;
     date: Date;
+    periodNumber?: number;
     status: "PRESENT" | "ABSENT" | "LATE" | "HALF_DAY" | "ON_DUTY" | "EXCUSED" | "ON_LEAVE";
     remarks?: string;
   }[]
@@ -5325,7 +5326,7 @@ export async function markStudentAttendance(
               subjectId: { in: subjectIds },
               date: { in: dates },
             },
-            select: { id: true, studentId: true, subjectId: true, date: true },
+            select: { id: true, studentId: true, subjectId: true, date: true, periodNumber: true },
           })
         : Promise.resolve([]),
     ]);
@@ -5339,7 +5340,8 @@ export async function markStudentAttendance(
     const studentById = new Map(studentsList.map((s) => [s.id, s]));
     const existingAttMap = new Map<string, string>();
     for (const att of existingAttendance) {
-      existingAttMap.set(`${att.studentId}|${att.subjectId}|${att.date.getTime()}`, att.id);
+      const pNum = (att as any).periodNumber ?? 1;
+      existingAttMap.set(`${att.studentId}|${att.subjectId}|${att.date.getTime()}|${pNum}`, att.id);
     }
 
     const enrollmentsToCreate: Array<{
@@ -5381,6 +5383,7 @@ export async function markStudentAttendance(
       enrollmentId: string;
       subjectId: string;
       date: Date;
+      periodNumber: number;
       status: string;
       remarks?: string;
     }> = [];
@@ -5390,12 +5393,15 @@ export async function markStudentAttendance(
       const enrollmentId = enrollmentByStudent.get(r.studentId);
       if (!enrollmentId) continue;
 
-      const existingId = existingAttMap.get(`${r.studentId}|${r.subjectId}|${r.date.getTime()}`);
+      const resolvedPeriod = Math.max(1, Number(r.periodNumber ?? 1));
+      const existingId = existingAttMap.get(
+        `${r.studentId}|${r.subjectId}|${r.date.getTime()}|${resolvedPeriod}`
+      );
       if (existingId) {
         results.push(
           await tx.attendanceRecord.update({
             where: { id: existingId },
-            data: { status: r.status, remarks: r.remarks },
+            data: { status: r.status, remarks: r.remarks, periodNumber: resolvedPeriod },
           })
         );
       } else {
@@ -5405,6 +5411,7 @@ export async function markStudentAttendance(
           enrollmentId,
           subjectId: r.subjectId,
           date: r.date,
+          periodNumber: resolvedPeriod,
           status: r.status,
           remarks: r.remarks,
         });

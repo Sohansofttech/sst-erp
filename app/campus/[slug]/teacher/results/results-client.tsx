@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
+import { useSearchParams } from "next/navigation"
 import {
   CheckCircle2,
   ClipboardList,
@@ -52,11 +53,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import { getResultsPageData } from "@/lib/services/teacher.service"
 import {
-  getResultsPageData,
-  publishResultEntry,
-  saveResultMarks,
-} from "@/lib/services/teacher.service"
+  publishResultEntryAction,
+  saveResultMarksAction,
+} from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
 import type { ApprovalStatus } from "@/types/common"
 import type { ResultEntry } from "@/types/teacher"
 import { useTeacherRole } from "../teacher-role-context"
@@ -135,9 +137,11 @@ export function TeacherResultsClient({
   initialEntryId?: string
 }) {
   const { slug, role } = useTeacherRole()
+  const searchParams = useSearchParams()
+  const targetEntryId = searchParams.get("entryId") ?? initialEntryId
   const initialFirstEntry =
-    (initialEntryId
-      ? initialData?.entries?.find((e) => e.id === initialEntryId)
+    (targetEntryId
+      ? initialData?.entries?.find((e) => e.id === targetEntryId)
       : null) ?? initialData?.entries?.[0]
   const [entries, setEntries] = React.useState<ResultEntry[]>(
     initialData?.entries ?? []
@@ -150,13 +154,18 @@ export function TeacherResultsClient({
   )
   const [searchQuery, setSearchQuery] = React.useState("")
   const [loading, setLoading] = React.useState(!initialData)
-  const [saving, setSaving] = React.useState(false)
+  const [savingAction, setSavingAction] = React.useState<
+    null | "draft" | "submitted" | "publish" | "lock"
+  >(null)
+  const saving = savingAction !== null
   const [error, setError] = React.useState<string | null>(null)
 
   const syncSelection = React.useCallback(
     (list: ResultEntry[], preferredId?: string) => {
       const target =
-        list.find((e) => e.id === preferredId) ?? list[0] ?? undefined
+        (preferredId ? list.find((e) => e.id === preferredId) : undefined) ??
+        list[0] ??
+        undefined
       if (target) {
         setSelectedId(target.id)
         setDraftRows(buildRowsFromEntry(target))
@@ -165,13 +174,22 @@ export function TeacherResultsClient({
     []
   )
 
+  React.useEffect(() => {
+    if (!targetEntryId || entries.length === 0) return
+    const matched = entries.find((e) => e.id === targetEntryId)
+    if (matched && matched.id !== selectedId) {
+      setSelectedId(matched.id)
+      setDraftRows(buildRowsFromEntry(matched))
+    }
+  }, [targetEntryId, entries, selectedId])
+
   const loadData = React.useCallback(() => {
     setLoading(true)
     setError(null)
     getResultsPageData(slug)
       .then((res) => {
         setEntries(res.entries)
-        syncSelection(res.entries)
+        syncSelection(res.entries, targetEntryId)
       })
       .catch((err) => {
         setError(
@@ -181,7 +199,7 @@ export function TeacherResultsClient({
       .finally(() => {
         setLoading(false)
       })
-  }, [slug, syncSelection])
+  }, [slug, syncSelection, targetEntryId])
 
   React.useEffect(() => {
     if (initialData) return
@@ -190,7 +208,7 @@ export function TeacherResultsClient({
       .then((res) => {
         if (!active) return
         setEntries(res.entries)
-        syncSelection(res.entries)
+        syncSelection(res.entries, targetEntryId)
       })
       .catch((err) => {
         if (!active) return
@@ -205,7 +223,7 @@ export function TeacherResultsClient({
     return () => {
       active = false
     }
-  }, [slug, syncSelection, initialData])
+  }, [slug, syncSelection, initialData, targetEntryId])
 
   const activeEntry = entries.find((e) => e.id === selectedId) ?? null
 
@@ -305,89 +323,89 @@ export function TeacherResultsClient({
       )
       if (missingMarks) {
         toast.error(
-          "Enter theory marks or mark Absent for every student before submitting for moderation."
+          "Enter theory marks or mark Absent for every student before sending for approval."
         )
         return
       }
     }
 
-    setSaving(true)
+    setSavingAction(targetStatus === "submitted" ? "submitted" : "draft")
     try {
-      const updated = await saveResultMarks({
-        resultEntryId: activeEntry.id,
-        entryStatus: targetStatus,
-        rows: draftRows.map((row) => ({
-          studentId: row.studentId,
-          theoryMarks:
-            row.isAbsent || row.theoryMarks.trim() === ""
-              ? null
-              : Number(row.theoryMarks),
-          practicalMarks:
-            activeEntry.maxPracticalMarks === 0 || row.isAbsent
-              ? activeEntry.maxPracticalMarks === 0
-                ? 0
-                : null
-              : row.practicalMarks.trim() === ""
+      const updated = unwrapTeacherAction(
+        await saveResultMarksAction({
+          resultEntryId: activeEntry.id,
+          entryStatus: targetStatus,
+          rows: draftRows.map((row) => ({
+            studentId: row.studentId,
+            theoryMarks:
+              row.isAbsent || row.theoryMarks.trim() === ""
                 ? null
-                : Number(row.practicalMarks),
-          isAbsent: row.isAbsent,
-          remarks: row.remarks.trim() || undefined,
-        })),
-      })
+                : Number(row.theoryMarks),
+            practicalMarks:
+              activeEntry.maxPracticalMarks === 0 || row.isAbsent
+                ? activeEntry.maxPracticalMarks === 0
+                  ? 0
+                  : null
+                : row.practicalMarks.trim() === ""
+                  ? null
+                  : Number(row.practicalMarks),
+            isAbsent: row.isAbsent,
+            remarks: row.remarks.trim() || undefined,
+          })),
+        })
+      )
 
       setEntries((prev) => prev.map((e) => (e.id === updated.id ? updated : e)))
       setDraftRows(buildRowsFromEntry(updated))
       toast.success(
         targetStatus === "submitted"
-          ? "Marks submitted for Examination Moderation."
+          ? "Marks sent to HoD for approval."
           : "Result draft saved."
       )
+      window.dispatchEvent(new Event("notificationsUpdated"))
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : "Failed to save result marks."
       )
     } finally {
-      setSaving(false)
+      setSavingAction(null)
     }
   }
 
   const handlePublish = async () => {
-    if (!activeEntry) return
-    setSaving(true)
+    if (!activeEntry || saving) return
+    setSavingAction("publish")
     try {
-      const updated = await publishResultEntry(
-        activeEntry.id,
-        "published",
-        "approved"
+      const updated = unwrapTeacherAction(
+        await publishResultEntryAction(activeEntry.id, "published", "approved")
       )
       setEntries((prev) => prev.map((e) => (e.id === updated.id ? updated : e)))
       toast.success(
         `Results published for ${updated.className} - ${updated.section} (${updated.subjectName}).`
       )
+      window.dispatchEvent(new Event("notificationsUpdated"))
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : "Could not publish results."
       )
     } finally {
-      setSaving(false)
+      setSavingAction(null)
     }
   }
 
   const handleLock = async () => {
-    if (!activeEntry) return
-    setSaving(true)
+    if (!activeEntry || saving) return
+    setSavingAction("lock")
     try {
-      const updated = await publishResultEntry(
-        activeEntry.id,
-        "locked",
-        "locked"
+      const updated = unwrapTeacherAction(
+        await publishResultEntryAction(activeEntry.id, "locked", "locked")
       )
       setEntries((prev) => prev.map((e) => (e.id === updated.id ? updated : e)))
       toast.success("Result register locked permanently for transcript issue.")
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not lock results.")
     } finally {
-      setSaving(false)
+      setSavingAction(null)
     }
   }
 
@@ -395,7 +413,7 @@ export function TeacherResultsClient({
     return (
       <LoadingState
         title="Loading final result registers"
-        description="Fetching permitted mark entry sheets and moderation trackers..."
+        description="Fetching assigned subject mark sheets and approval status..."
       />
     )
   }
@@ -413,8 +431,8 @@ export function TeacherResultsClient({
   if (!activeEntry) {
     return (
       <EmptyState
-        title="No permitted result sheets"
-        description="No final examination mark entry registers are currently assigned to you."
+        title="No assigned subject mark sheets"
+        description="No examination mark entry sheets are currently assigned to you."
       />
     )
   }
@@ -422,6 +440,8 @@ export function TeacherResultsClient({
   const isLocked =
     activeEntry.entryStatus === "locked" ||
     activeEntry.publicationStatus === "locked"
+  const isPublished = activeEntry.publicationStatus === "published"
+  const isMarksReadOnly = isLocked || isPublished
 
   const filteredRows = draftRows.filter(
     (r) =>
@@ -458,17 +478,17 @@ export function TeacherResultsClient({
 
   const pipelineSteps = [
     "Draft Marks Entry",
-    "Submitted for Moderation",
-    "Moderated & Approved",
-    "Published to Portal",
-    "Locked Register",
+    "Sent to HoD",
+    "Approved by HoD",
+    "Published to Students",
+    "Finalized & Locked",
   ]
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Final Results & Moderation Tracker"
-        subtitle="Enter subject-wise theory & practical marks, track moderation status, and feed into section-level report card compilation."
+        title="Subject Marks Entry & Approval Status"
+        subtitle="Enter subject-wise theory & practical marks, send sheets to your HoD for approval, and feed into class report cards."
         action={
           <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
             {role === "class_teacher" && (
@@ -481,29 +501,23 @@ export function TeacherResultsClient({
             )}
             {role === "hod" && (
               <Button asChild className="w-full sm:w-auto rounded-xl bg-[#F5A000] font-bold text-[#123B5A] hover:bg-[#E09200]">
-                <Link href={`/campus/${slug}/teacher/hod/result-approvals`} prefetch={false}>
+                <Link href={`/campus/${slug}/teacher/hod/results`} prefetch={false}>
                   <ShieldCheck className="size-4 mr-1.5" />
-                  Section Result Approvals
+                  Subject Results Approval
                 </Link>
               </Button>
             )}
-            <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
-              <Link href={role === "hod" ? `/campus/${slug}/teacher/hod` : role === "class_teacher" ? `/campus/${slug}/teacher/class-teacher` : `/campus/${slug}/teacher`} prefetch={false}>
-                <ClipboardList className="size-4 mr-1.5" />
-                Back to Dashboard
-              </Link>
-            </Button>
           </div>
         }
       />
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
-          label="Permitted Registers"
+          label="Assigned Subject Sheets"
           value={entries.length}
           icon={<ClipboardList />}
           tone="neutral"
-          description="Assigned final subjects"
+          description="Available for marks entry"
         />
         <StatCard
           label="Students Entered"
@@ -529,7 +543,7 @@ export function TeacherResultsClient({
       </div>
 
       {/* Selector & Pipeline Status Card */}
-      <Card className="bg-white rounded-2xl border-[#E5E9EF] shadow-xs">
+      <Card id="results-register-selector" className="bg-white rounded-2xl border-[#E5E9EF] shadow-xs">
         <CardHeader className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between border-b border-[#E5E9EF] pb-4">
           <div className="space-y-1">
             <CardTitle className="text-lg font-bold text-[#202936]">
@@ -560,7 +574,7 @@ export function TeacherResultsClient({
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-1.5">
                 <span className="text-xs font-medium text-[#788391]">
-                  Moderation:
+                  HoD Review:
                 </span>
                 <StatusBadge
                   status={mapModerationBadge(activeEntry.entryStatus)}
@@ -568,7 +582,7 @@ export function TeacherResultsClient({
               </div>
               <div className="flex items-center gap-1.5">
                 <span className="text-xs font-medium text-[#788391]">
-                  Publication:
+                  Student Visibility:
                 </span>
                 <StatusBadge
                   status={mapPublicationBadge(activeEntry.publicationStatus)}
@@ -609,18 +623,30 @@ export function TeacherResultsClient({
         </CardContent>
       </Card>
 
+      {activeEntry.entryStatus === "returned" && activeEntry.reviewerRemarks && (
+        <div className="flex items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+          <ShieldCheck className="mt-0.5 size-4 shrink-0 text-rose-600" />
+          <div>
+            <p className="font-bold">
+              Returned by {activeEntry.reviewedByName || "HoD"} for correction
+            </p>
+            <p className="text-xs mt-0.5">{activeEntry.reviewerRemarks}</p>
+          </div>
+        </div>
+      )}
+
       {isLocked && (
         <div className="flex items-center gap-3 rounded-xl border border-brand/25 bg-brand/8 px-4 py-3 text-sm text-brand">
           <Lock className="size-4 shrink-0" />
           <span>
-            This final result register is <strong>Locked</strong> for official
-            transcript printing. Contact the Examination Controller to reopen.
+            This result register is <strong>Finalized</strong> for official
+            report cards and transcripts. Contact the Examination Controller to reopen.
           </span>
         </div>
       )}
 
       {/* Final Marks Table */}
-      <Card className="bg-white rounded-2xl border-[#E5E9EF] shadow-xs">
+      <Card id="results-marksheet-table" className="bg-white rounded-2xl border-[#E5E9EF] shadow-xs">
         <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-[#E5E9EF] pb-4">
           <div>
             <CardTitle className="text-lg font-bold text-[#202936]">
@@ -659,7 +685,7 @@ export function TeacherResultsClient({
                   <TableHead className="w-24 font-bold text-[#788391]">Total</TableHead>
                   <TableHead className="w-20 font-bold text-[#788391]">Grade</TableHead>
                   <TableHead className="w-24 text-center font-bold text-[#788391]">Absent</TableHead>
-                  <TableHead className="font-bold text-[#788391]">Moderator / Teacher Remarks</TableHead>
+                  <TableHead className="font-bold text-[#788391]">Reviewer / Teacher Remarks</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody className="divide-y divide-[#E5E9EF]">
@@ -702,7 +728,7 @@ export function TeacherResultsClient({
                             type="number"
                             min={0}
                             max={activeEntry.maxTheoryMarks}
-                            disabled={isLocked || row.isAbsent}
+                            disabled={isMarksReadOnly || row.isAbsent}
                             value={row.isAbsent ? "" : row.theoryMarks}
                             placeholder={row.isAbsent ? "AB" : "0"}
                             className={cn(
@@ -729,7 +755,7 @@ export function TeacherResultsClient({
                               type="number"
                               min={0}
                               max={activeEntry.maxPracticalMarks}
-                              disabled={isLocked || row.isAbsent}
+                              disabled={isMarksReadOnly || row.isAbsent}
                               value={row.isAbsent ? "" : row.practicalMarks}
                               placeholder={row.isAbsent ? "AB" : "0"}
                               className={cn(
@@ -775,7 +801,7 @@ export function TeacherResultsClient({
                         <div className="inline-flex items-center justify-center">
                           <Checkbox
                             aria-label={`Mark ${row.studentName} absent`}
-                            disabled={isLocked}
+                            disabled={isMarksReadOnly}
                             checked={row.isAbsent}
                             onCheckedChange={(checked) =>
                               updateRow(row.studentId, {
@@ -796,9 +822,9 @@ export function TeacherResultsClient({
                         </Label>
                         <Input
                           id={`remarks-${row.studentId}`}
-                          disabled={isLocked}
+                          disabled={isMarksReadOnly}
                           value={row.remarks}
-                          placeholder="Optional moderation note..."
+                          placeholder="Optional remark..."
                           className="h-8 min-w-36 rounded-lg text-xs"
                           onChange={(e) =>
                             updateRow(row.studentId, { remarks: e.target.value })
@@ -814,49 +840,53 @@ export function TeacherResultsClient({
         </CardContent>
         <CardFooter className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-[#E5E9EF] bg-[#EEF1F5]/40 px-4 sm:px-6 py-4">
           <div className="text-xs text-[#788391]">
-            Grade calculation follows institutional CBSE / Term standard slabs.
+            {isLocked
+              ? "Register is locked. Contact Examination Cell / Principal for post-lock corrections."
+              : isMarksReadOnly
+                ? "Marks are already published for this register. Only Subject Results Approval by HoD can reopen or modify published results."
+                : "Grade calculation follows institutional CBSE / Term standard slabs."}
           </div>
           <div className="flex w-full sm:w-auto flex-wrap items-center gap-2">
             <Button
               variant="outline"
-              disabled={isLocked || saving}
+              disabled={isMarksReadOnly || saving}
               onClick={() => handleSave("draft")}
               className="flex-1 sm:flex-initial rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-white"
             >
-              {saving ? (
+              {savingAction === "draft" ? (
                 <Loader2 className="size-4 mr-1.5 animate-spin" />
               ) : (
                 <Save className="size-4 mr-1.5" />
               )}
-              {saving ? "Saving..." : "Save Draft"}
+              {savingAction === "draft" ? "Saving..." : "Save Draft"}
             </Button>
             <Button
               variant="secondary"
-              disabled={isLocked || saving}
+              disabled={isMarksReadOnly || saving}
               onClick={() => handleSave("submitted")}
               className="flex-1 sm:flex-initial rounded-xl"
             >
-              {saving ? (
+              {savingAction === "submitted" ? (
                 <Loader2 className="size-4 mr-1.5 animate-spin" />
               ) : (
                 <Send className="size-4 mr-1.5" />
               )}
-              {saving ? "Submitting..." : "Submit for Moderation"}
+              {savingAction === "submitted" ? "Sending..." : "Send to HoD for Approval"}
             </Button>
             {role === "hod" &&
               activeEntry.publicationStatus !== "published" &&
               activeEntry.publicationStatus !== "locked" && (
                 <Button
-                  disabled={isLocked || saving}
+                  disabled={isMarksReadOnly || saving}
                   onClick={handlePublish}
                   className="w-full sm:w-auto rounded-xl bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]"
                 >
-                  {saving ? (
+                  {savingAction === "publish" ? (
                     <Loader2 className="size-4 mr-1.5 animate-spin" />
                   ) : (
                     <Globe className="size-4 mr-1.5" />
                   )}
-                  {saving ? "Publishing..." : "Publish Results"}
+                  {savingAction === "publish" ? "Publishing..." : "Publish to Students"}
                 </Button>
               )}
             {role === "hod" && activeEntry.publicationStatus === "published" && (
@@ -866,12 +896,12 @@ export function TeacherResultsClient({
                 disabled={saving}
                 onClick={handleLock}
               >
-                {saving ? (
+                {savingAction === "lock" ? (
                   <Loader2 className="size-4 mr-1.5 animate-spin" />
                 ) : (
                   <Lock className="size-4 mr-1.5" />
                 )}
-                {saving ? "Locking..." : "Lock Register"}
+                {savingAction === "lock" ? "Finalizing..." : "Finalize & Lock Sheet"}
               </Button>
             )}
           </div>

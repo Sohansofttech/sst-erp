@@ -128,7 +128,7 @@ export function TeacherDivisionSwitcher({
             <DropdownMenuItem
               key={div.id}
               onClick={() => handleSelectDivision(div.id)}
-              className="flex items-center justify-between px-2.5 py-2 rounded-lg cursor-pointer text-xs font-medium text-[#202936] hover:bg-[#EEF1F5] focus:bg-[#EEF1F5]"
+              className="flex items-center justify-between px-2.5 py-2 rounded-lg cursor-pointer text-xs font-medium text-[#202936] hover:bg-[#EEF1F5] hover:text-[#123B5A] focus:bg-[#EEF1F5] focus:text-[#123B5A]"
             >
               <div className="flex flex-col gap-0.5 truncate pr-2">
                 <span className="font-semibold truncate">{div.name}</span>

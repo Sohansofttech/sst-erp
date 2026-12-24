@@ -76,6 +76,7 @@ export async function GET(req: NextRequest) {
           institutionId: true,
           subjectId: true,
           date: true,
+          periodNumber: true,
           status: true,
           remarks: true,
           recordedAt: true,
@@ -99,6 +100,7 @@ export async function GET(req: NextRequest) {
       subjectCode: r.subject?.code || "SUB",
       subjectName: r.subject?.name || "Subject",
       date: r.date,
+      periodNumber: (r as any).periodNumber ?? 1,
       status: r.status,
       remarks: r.remarks,
       recordedAt: r.recordedAt,
@@ -129,6 +131,7 @@ export async function GET(req: NextRequest) {
       .map((r) => ({
         id: r.id,
         date: r.date,
+        periodNumber: (r as any).periodNumber ?? 1,
         subjectCode: r.subject?.code || "SUB",
         subjectName: r.subject?.name || "Subject",
         status: r.status,
@@ -161,6 +164,7 @@ export async function GET(req: NextRequest) {
         dailyHistory: records.map((r) => ({
           id: r.id,
           date: r.date,
+          periodNumber: (r as any).periodNumber ?? 1,
           subjectCode: r.subject?.code || "SUB",
           subjectName: r.subject?.name || "Subject",
           status: r.status,

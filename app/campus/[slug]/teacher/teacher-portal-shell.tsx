@@ -328,7 +328,9 @@ function SidebarContent({
       {/* Profile banner inside sidebar */}
       <div className="mx-3 mt-2 mb-1 flex items-center gap-3 rounded-xl bg-white/[0.06] p-3 border border-white/10">
         <Avatar className="size-10 shrink-0 ring-2 ring-[var(--portal-accent,#F5A000)]/60">
-          <AvatarImage src={user.photoUrl} alt={user.name} className="object-cover" />
+          {user.photoUrl ? (
+            <AvatarImage src={user.photoUrl} alt={user.name} className="object-cover" />
+          ) : null}
           <AvatarFallback className="bg-[var(--portal-accent,#F5A000)] text-[var(--portal-accent-text,#FFFFFF)] font-bold text-xs">
             {userInitials}
           </AvatarFallback>
@@ -517,18 +519,20 @@ function TeacherPortalShellInner({
     signOut,
   } = useTeacherRole()
   const [activeBranding, setActiveBranding] = React.useState(branding)
-  const [avatarUrl, setAvatarUrl] = React.useState<string | undefined>(user.photoUrl)
+  const [avatarUrl, setAvatarUrl] = React.useState<string | undefined>(
+    user.photoUrl?.trim() ? user.photoUrl : undefined
+  )
   const [ownPresence, setOwnPresence] = React.useState<TeacherOwnPresence | null>(null)
   const [presenceLoadFailed, setPresenceLoadFailed] = React.useState(false)
 
   React.useEffect(() => {
-    setAvatarUrl(user.photoUrl)
+    setAvatarUrl(user.photoUrl?.trim() ? user.photoUrl : undefined)
   }, [user.photoUrl])
 
   React.useEffect(() => {
     const handleAvatarUpdated = (event: Event) => {
       const detail = (event as CustomEvent<{ avatarUrl?: string | null }>).detail
-      setAvatarUrl(detail?.avatarUrl ?? undefined)
+      setAvatarUrl(detail?.avatarUrl?.trim() ? detail.avatarUrl : undefined)
     }
     window.addEventListener("teacherAvatarUpdated", handleAvatarUpdated)
     return () => {
@@ -673,11 +677,6 @@ function TeacherPortalShellInner({
   }, [mobileOpen])
 
   React.useEffect(() => {
-    if (initialKpis) {
-      setUnreadCount(initialKpis.unreadNotificationsCount || 0)
-      setPendingApprovals(initialKpis.pendingApprovalsCount || 0)
-      return
-    }
     let active = true
     getTeacherPortalKpis(slug)
       .then((kpis) => {
@@ -693,7 +692,7 @@ function TeacherPortalShellInner({
     return () => {
       active = false
     }
-  }, [slug, initialKpis])
+  }, [slug, role, initialKpis])
 
   const base = `/campus/${slug}/teacher`
 
@@ -718,6 +717,11 @@ function TeacherPortalShellInner({
               icon: <Users className="size-4" />,
             },
             {
+              label: "Section Full-Day Attendance",
+              href: `${base}/class-teacher/attendance`,
+              icon: <CalendarCheck className="size-4" />,
+            },
+            {
               label: "Attendance Defaulters",
               href: `${base}/class-teacher/defaulters`,
               icon: <ShieldAlert className="size-4" />,
@@ -731,7 +735,7 @@ function TeacherPortalShellInner({
           defaultOpen: true,
           items: [
             {
-              label: "Student Leave & OD",
+              label: "Student Leave Approvals",
               href: `${base}/class-teacher/leave-approvals`,
               icon: <CheckCircle2 className="size-4" />,
               badge: pendingApprovals > 0 ? `${pendingApprovals} Pending` : undefined,
@@ -816,6 +820,21 @@ function TeacherPortalShellInner({
                   },
                 ]
               : []),
+            {
+              label: "Log Book",
+              href: `${base}/logbook`,
+              icon: <BookMarked className="size-4" />,
+            },
+            {
+              label: "Leave & Substitution",
+              href: `${base}/leave`,
+              icon: <BookOpen className="size-4" />,
+            },
+            {
+              label: "Communication",
+              href: `${base}/communication`,
+              icon: <Megaphone className="size-4" />,
+            },
           ],
         },
       ]
@@ -837,11 +856,9 @@ function TeacherPortalShellInner({
               exact: true,
             },
             {
-              label: "IA Approval & Lock Queue",
-              href: `${base}/hod/ia-approvals`,
+              label: "Lecture Log Reviews",
+              href: `${base}/hod/logbook`,
               icon: <ClipboardCheck className="size-4" />,
-              badge: pendingApprovals > 0 ? `${pendingApprovals} Pending` : undefined,
-              badgeTone: "warning",
             },
             {
               label: "Faculty Workload",
@@ -859,8 +876,8 @@ function TeacherPortalShellInner({
               icon: <Calendar className="size-4" />,
             },
             {
-              label: "Results Moderation",
-              href: `${base}/results`,
+              label: "Subject Results Approval",
+              href: `${base}/hod/results`,
               icon: <FileSpreadsheet className="size-4" />,
             },
             {
@@ -968,15 +985,6 @@ function TeacherPortalShellInner({
             href: `${base}/mentoring`,
             icon: <HeartHandshake className="size-4" />,
           },
-          ...(isSchoolMode
-            ? [
-                {
-                  label: "Health & Welfare",
-                  href: `${base}/welfare`,
-                  icon: <ShieldCheck className="size-4" />,
-                },
-              ]
-            : []),
           {
             label: "Log Book",
             href: `${base}/logbook`,
@@ -1001,15 +1009,6 @@ function TeacherPortalShellInner({
             href: `${base}/duties`,
             icon: <Briefcase className="size-4" />,
           },
-          ...(isSchoolMode
-            ? [
-                {
-                  label: "Library",
-                  href: `${base}/library`,
-                  icon: <BookOpen className="size-4" />,
-                },
-              ]
-            : []),
           {
             label: "Communication",
             href: `${base}/communication`,
@@ -1179,7 +1178,7 @@ function TeacherPortalShellInner({
                     <SelectItem
                       key={year}
                       value={year}
-                      className="text-[13px] font-medium text-[#202936] focus:bg-[#EEF1F5]"
+                      className="text-[13px] font-medium text-[#202936] focus:bg-[#EEF1F5] focus:text-[#123B5A]"
                     >
                       {year}
                     </SelectItem>
@@ -1193,6 +1192,7 @@ function TeacherPortalShellInner({
               buttonClassName="size-9 shrink-0 rounded-xl border border-[#E5E9EF] bg-white text-[#788391] hover:text-[#202936] hover:bg-[#EEF1F5] flex items-center justify-center p-0"
               initialNotifications={initialNotifications}
               initialUnreadCount={unreadCount}
+              teacherRole={role}
             />
 
             {(() => {
@@ -1222,42 +1222,38 @@ function TeacherPortalShellInner({
               )
             })()}
 
-            {/* User Profile Dropdown */}
+            {/* User Profile Dropdown (Text-only button; photo lives solely in Sidebar Profile Card & Profile Page) */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
                   type="button"
                   variant="ghost"
-                  className="size-9 shrink-0 p-0 rounded-full hover:bg-transparent focus-visible:ring-[#F5A000]"
+                  className="h-9 shrink-0 rounded-xl border border-[#E5E9EF] bg-white px-2.5 py-1 text-left hover:bg-[#EEF1F5] focus-visible:ring-[#F5A000] flex items-center gap-1.5"
                   aria-label="User account menu"
                 >
-                  <Avatar className="size-8 sm:size-9 ring-2 ring-[var(--portal-accent,#F5A000)]/60">
-                    <AvatarFallback className="bg-[var(--portal-sidebar-bg,#123B5A)] text-xs font-bold text-[var(--portal-sidebar-text,#FFFFFF)]">
-                      {userInitials}
-                    </AvatarFallback>
-                  </Avatar>
+                  <div className="min-w-0 text-left">
+                    <p className="truncate text-[12px] font-bold text-[#202936] leading-tight max-w-[96px] sm:max-w-[140px]">
+                      {user.name}
+                    </p>
+                    <p className="hidden md:block truncate text-[10.5px] text-[#788391] leading-tight max-w-[140px]">
+                      {user.role}
+                    </p>
+                  </div>
+                  <ChevronDown className="size-3.5 text-[#788391] shrink-0" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent
                 align="end"
-                className="w-64 rounded-2xl border-[#E5E9EF] bg-white p-2 shadow-lg"
+                className="w-60 rounded-2xl border-[#E5E9EF] bg-white p-2 shadow-lg"
               >
-                <DropdownMenuLabel className="p-2">
-                  <div className="flex items-center gap-2.5">
-                    <Avatar className="size-9 ring-1 ring-[var(--portal-accent,#F5A000)]/40">
-                      <AvatarImage src={avatarUrl} alt={user.name} className="object-cover" />
-                      <AvatarFallback className="bg-[var(--portal-sidebar-bg,#123B5A)] text-xs font-bold text-[var(--portal-sidebar-text,#FFFFFF)]">
-                        {userInitials}
-                      </AvatarFallback>
-                    </Avatar>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[13px] font-bold text-[#202936]">
-                        {user.name}
-                      </p>
-                      <p className="truncate text-[11px] text-[#788391]">
-                        {user.role}
-                      </p>
-                    </div>
+                <DropdownMenuLabel className="px-2.5 py-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-[13px] font-bold text-[#202936]">
+                      {user.name}
+                    </p>
+                    <p className="truncate text-[11px] text-[#788391]">
+                      {user.role}
+                    </p>
                   </div>
                 </DropdownMenuLabel>
 
@@ -1290,14 +1286,14 @@ function TeacherPortalShellInner({
 
                 <DropdownMenuSeparator className="bg-[#E5E9EF] sm:hidden" />
 
-                <DropdownMenuItem asChild className="rounded-xl text-[13px] font-medium text-[#202936] focus:bg-[#EEF1F5]">
+                <DropdownMenuItem asChild className="rounded-xl text-[13px] font-medium text-[#202936] focus:bg-[#EEF1F5] focus:text-[#123B5A]">
                   <Link href={`${base}/profile`} prefetch={false} className="flex items-center gap-2">
                     <User className="size-4 text-[#788391]" />
                     <span>My Profile</span>
                   </Link>
                 </DropdownMenuItem>
 
-                <DropdownMenuItem asChild className="rounded-xl text-[13px] font-medium text-[#202936] focus:bg-[#EEF1F5]">
+                <DropdownMenuItem asChild className="rounded-xl text-[13px] font-medium text-[#202936] focus:bg-[#EEF1F5] focus:text-[#123B5A]">
                   <Link href={`${base}/settings`} prefetch={false} className="flex items-center gap-2">
                     <Settings className="size-4 text-[#788391]" />
                     <span>Settings</span>

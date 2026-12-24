@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import {
   AlertTriangle,
   ArrowRight,
@@ -57,10 +58,13 @@ import { Separator } from "@/components/ui/separator"
 import {
   getSectionStudents,
   getTeacherDashboardOverview,
-  reviewStudentLeaveRequest,
-  submitAttendance,
   type TeacherDashboardOverview,
 } from "@/lib/services/teacher.service"
+import {
+  reviewStudentLeaveRequestAction,
+  submitAttendanceAction,
+} from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
 import type {
   AttendanceStatus,
   InternalAssessment,
@@ -78,7 +82,6 @@ const ATTENDANCE_STATUS_OPTIONS: Array<{
   { value: "present", label: "Present" },
   { value: "absent", label: "Absent" },
   { value: "late", label: "Late" },
-  { value: "on_duty", label: "On-Duty" },
 ]
 
 export function TeacherDashboardClient({
@@ -88,6 +91,7 @@ export function TeacherDashboardClient({
   initialOverview: TeacherDashboardOverview | null
   initialError?: string | null
 }) {
+  const router = useRouter()
   const { role, academicYear, slug, user } = useTeacherRole()
 
   const [loading, setLoading] = React.useState(!initialOverview && !initialError)
@@ -209,24 +213,27 @@ export function TeacherDashboardClient({
     setSubmittingAttendance(true)
     const todayDate = new Date().toLocaleDateString("en-CA")
     try {
-      await submitAttendance({
-        institutionId: dashboard.profile.institutionId,
-        academicYearId: academicYear,
-        classId: attendanceSlot.classId,
-        className: attendanceSlot.className,
-        sectionId: attendanceSlot.sectionId,
-        section: attendanceSlot.section,
-        subjectName: attendanceSlot.subject,
-        date: todayDate,
-        period: attendanceSlot.period,
-        status: "submitted",
-        records: slotRoster.map((student) => ({
-          studentId: student.studentId,
-          rollNo: student.rollNo,
-          studentName: student.fullName,
-          status: slotStatuses[student.studentId] ?? "present",
-        })),
-      })
+      unwrapTeacherAction(
+        await submitAttendanceAction({
+          institutionId: dashboard.profile.institutionId,
+          academicYearId: academicYear,
+          classId: attendanceSlot.classId,
+          className: attendanceSlot.className,
+          sectionId: attendanceSlot.sectionId,
+          section: attendanceSlot.section,
+          subjectId: attendanceSlot.subjectId,
+          subjectName: attendanceSlot.subject,
+          date: todayDate,
+          period: attendanceSlot.period,
+          status: "submitted",
+          records: slotRoster.map((student) => ({
+            studentId: student.studentId,
+            rollNo: student.rollNo,
+            studentName: student.fullName,
+            status: slotStatuses[student.studentId] ?? "present",
+          })),
+        })
+      )
 
       setCompletedSectionIds((prev) => {
         const next = new Set(prev)
@@ -251,12 +258,14 @@ export function TeacherDashboardClient({
   ) => {
     setProcessingLeaveId(requestId)
     try {
-      await reviewStudentLeaveRequest(
-        requestId,
-        decision,
-        decision === "approved"
-          ? "Approved by Class Teacher."
-          : "Requires parent confirmation."
+      unwrapTeacherAction(
+        await reviewStudentLeaveRequestAction(
+          requestId,
+          decision,
+          decision === "approved"
+            ? "Approved by Class Teacher."
+            : "Requires parent confirmation."
+        )
       )
       setDashboard((prev) =>
         prev
@@ -351,28 +360,6 @@ export function TeacherDashboardClient({
               </p>
             </div>
           </div>
-
-          <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3 w-full lg:w-auto">
-            <Button
-              variant="outline"
-              asChild
-              className="w-full sm:w-auto rounded-xl border-white/20 bg-white/10 text-white hover:bg-white/20 hover:text-white"
-            >
-              <Link href={`${base}/timetable`} prefetch={false}>
-                <Clock className="size-4" />
-                View Timetable
-              </Link>
-            </Button>
-            <Button
-              asChild
-              className="w-full sm:w-auto rounded-xl bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200] shadow-sm"
-            >
-              <Link href={`${base}/attendance`} prefetch={false}>
-                <ClipboardCheck className="size-4" />
-                Take Today&apos;s Attendance
-              </Link>
-            </Button>
-          </div>
         </div>
       </section>
 
@@ -386,12 +373,14 @@ export function TeacherDashboardClient({
           icon={<BookOpen />}
           tone="neutral"
           description={`${todaySlots.length - pendingAttendanceCount} attendance done`}
+          onClick={() => router.push(`${base}/timetable`)}
         />
         <StatCard
           label="Pending Attendance Slots"
           value={pendingAttendanceCount}
           icon={<ClipboardCheck />}
           tone={pendingAttendanceCount > 0 ? "warning" : "success"}
+          onClick={() => router.push(`${base}/attendance`)}
           trend={
             pendingAttendanceCount === 0
               ? { value: "All Clear", direction: "up", label: "for today" }
@@ -408,12 +397,14 @@ export function TeacherDashboardClient({
           icon={<FileCheck2 />}
           tone="primary"
           description="Submissions awaiting grading"
+          onClick={() => router.push(`${base}/assignments`)}
         />
         <StatCard
           label="Today's Lectures"
           value={dashboard.todayTimetable.length}
           icon={<Calendar />}
           tone="brand"
+          onClick={() => router.push(`${base}/logbook`)}
           description={
             dashboard.todayTimetable[0]
               ? `Next: ${formatTime12h(dashboard.todayTimetable[0].startTime)} · ${formatShortRoom(dashboard.todayTimetable[0].room)}`
@@ -471,7 +462,7 @@ export function TeacherDashboardClient({
               variant="ghost"
               size="sm"
               asChild
-              className="text-[#F5A000] hover:text-[#E09200] hover:bg-amber-50"
+              className="text-[#123B5A] hover:text-[#0D2D46] hover:bg-[#EEF1F5]"
             >
               <Link href={`${base}/timetable`} prefetch={false} className="gap-1 font-bold">
                 Full Timetable
@@ -586,88 +577,94 @@ export function TeacherDashboardClient({
           <CardHeader className="flex-col items-stretch gap-1 border-b border-[#E5E9EF] pb-4">
             <CardTitle className="text-[#202936]">Action Required</CardTitle>
             <CardDescription className="text-[#788391]">
-              Pending approvals, IA corrections, and log book reviews.
+              {role === "teacher"
+                ? "Pending IA updates and log book status."
+                : "Pending approvals, IA corrections, and log book reviews."}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4 pt-5">
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <p className="text-[13px] font-bold text-[#202936]">
-                  Student Leave Requests
-                </p>
-                <Badge
-                  variant="secondary"
-                  className="rounded-full bg-[#EEF1F5] text-[#202936]"
-                >
-                  {dashboard.pendingStudentLeaves.length} pending
-                </Badge>
-              </div>
-
-              {dashboard.pendingStudentLeaves.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-[#E5E9EF] p-3 text-[13px] text-[#788391]">
-                  All student leave requests have been reviewed.
-                </p>
-              ) : (
+            {role !== "teacher" && (
+              <>
                 <div className="space-y-2.5">
-                  {dashboard.pendingStudentLeaves.map((leave) => (
-                    <div
-                      key={leave.id}
-                      className="rounded-xl border border-[#E5E9EF] bg-[#EEF1F5]/40 p-3"
+                  <div className="flex items-center justify-between">
+                    <p className="text-[13px] font-bold text-[#202936]">
+                      Student Leave Requests
+                    </p>
+                    <Badge
+                      variant="secondary"
+                      className="rounded-full bg-[#EEF1F5] text-[#202936]"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <p className="text-[13.5px] font-bold text-[#202936]">
-                            {leave.studentName}
-                          </p>
-                          <p className="text-[12px] text-[#788391]">
-                            {leave.className}-{leave.section} · {leave.leaveType}{" "}
-                            ({leave.daysCount}d · {leave.fromDate})
-                          </p>
-                        </div>
-                        <StatusBadge status="Pending" />
-                      </div>
-                      <p className="mt-1.5 text-[12.5px] text-[#788391]">
-                        {leave.reason}
-                      </p>
-                      <div className="mt-2.5 flex items-center gap-2">
-                        <Button
-                          type="button"
-                          size="xs"
-                          className="rounded-lg bg-[#123B5A] text-white font-bold hover:bg-[#1B4D70]"
-                          disabled={processingLeaveId === leave.id}
-                          onClick={() =>
-                            void handleLeaveDecision(leave.id, "approved")
-                          }
-                        >
-                          {processingLeaveId === leave.id ? (
-                            <>
-                              <Loader2 className="size-3 animate-spin" />
-                              Saving...
-                            </>
-                          ) : (
-                            "Approve"
-                          )}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          className="rounded-lg border-[#E5E9EF] text-[#788391] hover:text-[#202936] hover:bg-white"
-                          disabled={processingLeaveId === leave.id}
-                          onClick={() =>
-                            void handleLeaveDecision(leave.id, "rejected")
-                          }
-                        >
-                          Reject
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+                      {dashboard.pendingStudentLeaves.length} pending
+                    </Badge>
+                  </div>
 
-            <Separator />
+                  {dashboard.pendingStudentLeaves.length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-[#E5E9EF] p-3 text-[13px] text-[#788391]">
+                      All student leave requests have been reviewed.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {dashboard.pendingStudentLeaves.map((leave) => (
+                        <div
+                          key={leave.id}
+                          className="rounded-xl border border-[#E5E9EF] bg-[#EEF1F5]/40 p-3"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <p className="text-[13.5px] font-bold text-[#202936]">
+                                {leave.studentName}
+                              </p>
+                              <p className="text-[12px] text-[#788391]">
+                                {leave.className}-{leave.section} · {leave.leaveType}{" "}
+                                ({leave.daysCount}d · {leave.fromDate})
+                              </p>
+                            </div>
+                            <StatusBadge status="Pending" />
+                          </div>
+                          <p className="mt-1.5 text-[12.5px] text-[#788391]">
+                            {leave.reason}
+                          </p>
+                          <div className="mt-2.5 flex items-center gap-2">
+                            <Button
+                              type="button"
+                              size="xs"
+                              className="rounded-lg bg-[#123B5A] text-white font-bold hover:bg-[#1B4D70]"
+                              disabled={processingLeaveId === leave.id}
+                              onClick={() =>
+                                void handleLeaveDecision(leave.id, "approved")
+                              }
+                            >
+                              {processingLeaveId === leave.id ? (
+                                <>
+                                  <Loader2 className="size-3 animate-spin" />
+                                  Saving...
+                                </>
+                              ) : (
+                                "Approve"
+                              )}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              className="rounded-lg border-[#E5E9EF] text-[#788391] hover:text-[#202936] hover:bg-white"
+                              disabled={processingLeaveId === leave.id}
+                              onClick={() =>
+                                void handleLeaveDecision(leave.id, "rejected")
+                              }
+                            >
+                              Reject
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <Separator />
+              </>
+            )}
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -855,7 +852,7 @@ export function TeacherDashboardClient({
               variant="ghost"
               size="sm"
               asChild
-              className="text-[#F5A000] hover:text-[#E09200] hover:bg-amber-50"
+              className="text-[#123B5A] hover:text-[#0D2D46] hover:bg-[#EEF1F5]"
             >
               <Link href={`${base}/classes`} prefetch={false} className="gap-1 font-bold">
                 Rosters

@@ -1,6 +1,6 @@
 import { Suspense } from "react"
 import { connection } from "next/server"
-import { getClassTeacherStudentsPageData } from "@/lib/services/teacher.service"
+import { getClassTeacherDefaultersPageData } from "@/lib/services/teacher.service"
 import { AttendanceDefaultersClient } from "./defaulters-client"
 
 async function AttendanceDefaultersPageContent({
@@ -10,7 +10,7 @@ async function AttendanceDefaultersPageContent({
 }) {
   await connection()
   const { slug } = await params
-  const initialData = await getClassTeacherStudentsPageData(slug).catch(() => null)
+  const initialData = await getClassTeacherDefaultersPageData(slug).catch(() => null)
 
   return <AttendanceDefaultersClient initialData={initialData} />
 }

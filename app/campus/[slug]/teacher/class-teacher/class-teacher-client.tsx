@@ -2,15 +2,11 @@
 
 import * as React from "react"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import {
-  AlertTriangle,
   ArrowRight,
   Award,
   CheckCircle2,
-  Clock,
-  FileBarChart2,
-  Megaphone,
-  ShieldAlert,
   Users,
 } from "lucide-react"
 
@@ -54,6 +50,7 @@ export function ClassTeacherDashboardClient({
   initialData?: ClassTeacherDashboardInitialData | null
   initialError?: string | null
 }) {
+  const router = useRouter()
   const { slug, user } = useTeacherRole()
   const homeroomName = user.homeroomClass || "Assigned Homeroom"
   const [students, setStudents] = React.useState<StudentRosterItem[]>(
@@ -140,32 +137,17 @@ export function ClassTeacherDashboardClient({
       <PageHeader
         title={`Homeroom Workspace — ${homeroomName}`}
         subtitle="Dedicated homeroom section management: student roster, attendance shortage alerts, student leave approvals, and parent communications."
-        action={
-          <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2 w-full sm:w-auto">
-            <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
-              <Link href={`${base}/leave-approvals`} prefetch={false}>
-                <CheckCircle2 className="mr-1.5 size-4 text-[#123B5A]" />
-                Leave Approvals ({pendingLeaves.length})
-              </Link>
-            </Button>
-            <Button asChild className="w-full sm:w-auto rounded-xl bg-[#F5A000] font-bold text-[#123B5A] hover:bg-[#E09200]">
-              <Link href={`${base}/notices`} prefetch={false}>
-                <Megaphone className="mr-1.5 size-4" />
-                Broadcast Parent Notice
-              </Link>
-            </Button>
-          </div>
-        }
       />
 
-      {/* 5 Core KPIs */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+      {/* 3 Core KPIs */}
+      <div className="grid gap-4 sm:grid-cols-3">
         <StatCard
           label="Section Strength"
           value={students.length}
           icon={<Users />}
           tone="neutral"
           description={`${homeroomName} (Homeroom)`}
+          onClick={() => router.push(`${base}/students`)}
         />
         <StatCard
           label="Average Attendance"
@@ -173,13 +155,7 @@ export function ClassTeacherDashboardClient({
           icon={<CheckCircle2 />}
           tone="success"
           description="Target ≥85% CBSE norm"
-        />
-        <StatCard
-          label="Attendance Defaulters"
-          value={defaulters.length}
-          icon={<AlertTriangle />}
-          tone="error"
-          description={`${borderline.length} borderline (75–82%)`}
+          onClick={() => router.push(`${base}/attendance`)}
         />
         <StatCard
           label="Section IA Mean"
@@ -187,13 +163,7 @@ export function ClassTeacherDashboardClient({
           icon={<Award />}
           tone="primary"
           description="Cross-subject aggregate"
-        />
-        <StatCard
-          label="Pending Leaves"
-          value={pendingLeaves.length}
-          icon={<Clock />}
-          tone={pendingLeaves.length > 0 ? "warning" : "primary"}
-          description="Requires CT approval"
+          onClick={() => router.push(`${base}/results`)}
         />
       </div>
 
@@ -209,7 +179,7 @@ export function ClassTeacherDashboardClient({
                 Students under 75% require immediate parent notice for exam eligibility.
               </CardDescription>
             </div>
-            <Button asChild variant="ghost" size="sm" className="text-xs font-bold text-[#F5A000] hover:bg-amber-50">
+            <Button asChild variant="ghost" size="sm" className="text-xs font-bold text-[#123B5A] hover:bg-[#EEF1F5] hover:text-[#0D2D46]">
               <Link href={`${base}/defaulters`} prefetch={false} className="gap-1">
                 View All
                 <ArrowRight className="size-3.5" />
@@ -239,10 +209,16 @@ export function ClassTeacherDashboardClient({
                     {[...defaulters, ...borderline].slice(0, 4).map((s) => {
                       const isCritical =
                         s.attendancePercent !== null && s.attendancePercent < 75
+                      const displayRoll =
+                        /^(PDF-)?TEMP-/i.test(String(s.rollNo || ""))
+                          ? s.admissionNo && !/^(PDF-)?TEMP-/i.test(s.admissionNo)
+                            ? s.admissionNo
+                            : `#${String(s.rollNo).slice(-5).toUpperCase()}`
+                          : s.rollNo
                       return (
                         <TableRow key={s.studentId} className="hover:bg-[#EEF1F5]/50">
-                          <TableCell className="font-mono text-xs font-bold text-[#123B5A]">
-                            {s.rollNo}
+                          <TableCell className="font-mono text-xs font-bold text-[#123B5A] whitespace-nowrap" title={s.rollNo}>
+                            {displayRoll}
                           </TableCell>
                           <TableCell className="font-bold text-[#202936]">
                             {s.fullName}
@@ -292,13 +268,13 @@ export function ClassTeacherDashboardClient({
           <CardHeader className="flex flex-row items-center justify-between border-b border-[#E5E9EF] pb-4">
             <div>
               <CardTitle className="text-base font-bold text-[#202936]">
-                Pending Leave / OD Queue
+                Pending Leave Queue
               </CardTitle>
               <CardDescription className="text-xs text-[#788391]">
-                Approving automatically records On-Duty attendance credit.
+                Approving converts any Absent record in that date range to Approved Leave (Excused).
               </CardDescription>
             </div>
-            <Button asChild variant="ghost" size="sm" className="text-xs font-bold text-[#F5A000] hover:bg-amber-50">
+            <Button asChild variant="ghost" size="sm" className="text-xs font-bold text-[#123B5A] hover:bg-[#EEF1F5] hover:text-[#0D2D46]">
               <Link href={`${base}/leave-approvals`} prefetch={false} className="gap-1">
                 Manage Queue
                 <ArrowRight className="size-3.5" />
@@ -310,7 +286,7 @@ export function ClassTeacherDashboardClient({
               <div className="p-6">
                 <EmptyState
                   title="No pending leave applications"
-                  description="All student leave and on-duty requests have been processed."
+                  description="All student leave requests have been processed."
                 />
               </div>
             ) : (
@@ -336,58 +312,6 @@ export function ClassTeacherDashboardClient({
               </div>
             )}
           </CardContent>
-        </Card>
-      </div>
-
-      {/* Homeroom Action Center */}
-      <div className="grid gap-4 grid-cols-1 sm:grid-cols-3">
-        <Card className="rounded-2xl border-[#E5E9EF] bg-white p-5 shadow-xs hover:border-[#123B5A] transition-colors">
-          <div className="flex items-center gap-3">
-            <div className="flex size-10 items-center justify-center rounded-xl bg-[#123B5A]/10 text-[#123B5A]">
-              <Users className="size-5" />
-            </div>
-            <div>
-              <p className="font-bold text-sm text-[#202936]">Roster Directory</p>
-              <p className="text-xs text-[#788391]">{students.length} students &amp; contacts</p>
-            </div>
-          </div>
-          <Button asChild variant="outline" className="mt-4 w-full rounded-xl border-[#E5E9EF] text-xs font-bold text-[#123B5A] hover:bg-[#EEF1F5]">
-            <Link href={`${base}/students`} prefetch={false}>Open Section Students</Link>
-          </Button>
-        </Card>
-
-        <Card className="rounded-2xl border-[#E5E9EF] bg-white p-5 shadow-xs hover:border-[#123B5A] transition-colors">
-          <div className="flex items-center gap-3">
-            <div className="flex size-10 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
-              <FileBarChart2 className="size-5" />
-            </div>
-            <div>
-              <p className="font-bold text-sm text-[#202936]">Section Results &amp; Report Cards</p>
-              <p className="text-xs text-[#788391]">
-                {sectionResultSummary
-                  ? `${sectionResultSummary.subjectsReadyCount}/${sectionResultSummary.totalSubjectsCount} subjects · ${sectionResultSummary.status.toUpperCase()}`
-                  : "Compile all subjects, remarks & submit to HoD"}
-              </p>
-            </div>
-          </div>
-          <Button asChild variant="outline" className="mt-4 w-full rounded-xl border-[#E5E9EF] text-xs font-bold text-[#123B5A] hover:bg-[#EEF1F5]">
-            <Link href={`${base}/results`} prefetch={false}>Open Section Results</Link>
-          </Button>
-        </Card>
-
-        <Card className="rounded-2xl border-[#E5E9EF] bg-white p-5 shadow-xs hover:border-[#123B5A] transition-colors">
-          <div className="flex items-center gap-3">
-            <div className="flex size-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
-              <Megaphone className="size-5" />
-            </div>
-            <div>
-              <p className="font-bold text-sm text-[#202936]">Parent Notices</p>
-              <p className="text-xs text-[#788391]">Broadcast announcements</p>
-            </div>
-          </div>
-          <Button asChild variant="outline" className="mt-4 w-full rounded-xl border-[#E5E9EF] text-xs font-bold text-[#123B5A] hover:bg-[#EEF1F5]">
-            <Link href={`${base}/notices`} prefetch={false}>Open Parent Broadcasts</Link>
-          </Button>
         </Card>
       </div>
     </div>

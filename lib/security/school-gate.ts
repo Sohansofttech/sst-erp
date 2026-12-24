@@ -6,6 +6,8 @@ import {
   type InstitutionTypeKey,
 } from "@/lib/institution-type-config";
 
+const inFlightInstitutionTypes = new Map<string, Promise<InstitutionTypeKey>>();
+
 /**
  * Resolves the authoritative InstitutionTypeKey for an institution from the database.
  * Checks tenant `db.institution` first and falls back to `platformDb.platformInstitution`.
@@ -15,39 +17,53 @@ export async function getInstitutionTypeById(
 ): Promise<InstitutionTypeKey> {
   if (!institutionId) return "COLLEGE";
 
-  try {
-    if (typeof (db as any)?.institution?.findUnique === "function") {
-      const inst = await (db as any).institution
-        .findUnique({
-          where: { id: institutionId },
-          select: { type: true },
-        })
-        .catch(() => null);
-      if (inst?.type !== undefined && inst?.type !== null) {
-        return normalizeInstitutionType(inst.type);
-      }
-    }
-  } catch {
-    // Unit tests or minimal environments without DATABASE_URL fall through safely
-  }
+  const inFlight = inFlightInstitutionTypes.get(institutionId);
+  if (inFlight) return inFlight;
 
-  try {
-    if (typeof (platformDb as any)?.platformInstitution?.findUnique === "function") {
-      const platInst = await (platformDb as any).platformInstitution
-        .findUnique({
-          where: { id: institutionId },
-          select: { type: true },
-        })
-        .catch(() => null);
-      if (platInst?.type !== undefined && platInst?.type !== null) {
-        return normalizeInstitutionType(platInst.type);
+  const lookup = (async (): Promise<InstitutionTypeKey> => {
+    try {
+      if (typeof (db as any)?.institution?.findUnique === "function") {
+        const inst = await (db as any).institution
+          .findUnique({
+            where: { id: institutionId },
+            select: { type: true },
+          })
+          .catch(() => null);
+        if (inst?.type !== undefined && inst?.type !== null) {
+          return normalizeInstitutionType(inst.type);
+        }
       }
+    } catch {
+      // Unit tests or minimal environments without DATABASE_URL fall through safely
     }
-  } catch {
-    // Unit tests without SUPER_ADMIN_DATABASE_URL fall through safely
-  }
 
-  return "COLLEGE";
+    try {
+      if (typeof (platformDb as any)?.platformInstitution?.findUnique === "function") {
+        const platInst = await (platformDb as any).platformInstitution
+          .findUnique({
+            where: { id: institutionId },
+            select: { type: true },
+          })
+          .catch(() => null);
+        if (platInst?.type !== undefined && platInst?.type !== null) {
+          return normalizeInstitutionType(platInst.type);
+        }
+      }
+    } catch {
+      // Unit tests without SUPER_ADMIN_DATABASE_URL fall through safely
+    }
+
+    return "COLLEGE";
+  })();
+
+  inFlightInstitutionTypes.set(institutionId, lookup);
+  try {
+    return await lookup;
+  } finally {
+    if (inFlightInstitutionTypes.get(institutionId) === lookup) {
+      inFlightInstitutionTypes.delete(institutionId);
+    }
+  }
 }
 
 export async function isSchoolInstitutionId(

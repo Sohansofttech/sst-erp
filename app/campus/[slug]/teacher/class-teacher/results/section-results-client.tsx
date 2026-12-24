@@ -7,6 +7,8 @@ import {
   ArrowLeft,
   Award,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Clock,
   ExternalLink,
@@ -63,12 +65,13 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { Textarea } from "@/components/ui/textarea"
+import { getSectionResultsWorkspaceData } from "@/lib/services/teacher.service"
 import {
-  getSectionResultsWorkspaceData,
-  publishApprovedSectionResult,
-  saveSectionResultDraft,
-  submitSectionResultToHod,
-} from "@/lib/services/teacher.service"
+  publishApprovedSectionResultAction,
+  saveSectionResultDraftAction,
+  submitSectionResultToHodAction,
+} from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
 import type {
   SectionExamOption,
   SectionResultCompilation,
@@ -167,7 +170,11 @@ export function SectionResultsClient({
 
   const [loading, setLoading] = React.useState(!initialData)
   const [switchingExam, setSwitchingExam] = React.useState(false)
-  const [saving, setSaving] = React.useState(false)
+  const [savingAction, setSavingAction] = React.useState<
+    null | "draft" | "submit" | "publish"
+  >(null)
+  const saving = savingAction !== null
+  const [showAllAuditLog, setShowAllAuditLog] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const [previewCard, setPreviewCard] = React.useState<StudentReportCard | null>(null)
 
@@ -247,63 +254,71 @@ export function SectionResultsClient({
 
   const handleSaveDraft = async () => {
     if (!compilation || saving) return
-    setSaving(true)
+    setSavingAction("draft")
     try {
-      const updated = await saveSectionResultDraft({
-        slug,
-        examScheduleId: compilation.examScheduleId,
-        sectionId: compilation.sectionId,
-        overallNote,
-        entries: buildPayloadEntries(),
-      })
+      const updated = unwrapTeacherAction(
+        await saveSectionResultDraftAction({
+          slug,
+          examScheduleId: compilation.examScheduleId,
+          sectionId: compilation.sectionId,
+          overallNote,
+          entries: buildPayloadEntries(),
+        })
+      )
       syncFromCompilation(updated)
       toast.success("Section result draft, standing tags, and remarks saved.")
     } catch (err: any) {
       toast.error(err?.message || "Failed to save section result draft.")
     } finally {
-      setSaving(false)
+      setSavingAction(null)
     }
   }
 
   const handleSubmitToHod = async () => {
     if (!compilation || saving) return
-    setSaving(true)
+    setSavingAction("submit")
     try {
-      const updated = await submitSectionResultToHod({
-        slug,
-        examScheduleId: compilation.examScheduleId,
-        sectionId: compilation.sectionId,
-        overallNote,
-        entries: buildPayloadEntries(),
-      })
+      const updated = unwrapTeacherAction(
+        await submitSectionResultToHodAction({
+          slug,
+          examScheduleId: compilation.examScheduleId,
+          sectionId: compilation.sectionId,
+          overallNote,
+          entries: buildPayloadEntries(),
+        })
+      )
       syncFromCompilation(updated)
       toast.success(
         `Submitted ${updated.className}-${updated.section} results (${updated.examName}) to HoD for approval.`
       )
+      window.dispatchEvent(new Event("notificationsUpdated"))
     } catch (err: any) {
       toast.error(err?.message || "Could not submit section result to HoD.")
     } finally {
-      setSaving(false)
+      setSavingAction(null)
     }
   }
 
   const handlePublishApproved = async () => {
     if (!compilation || saving) return
-    setSaving(true)
+    setSavingAction("publish")
     try {
-      const updated = await publishApprovedSectionResult({
-        slug,
-        sectionResultKey: compilation.key,
-        note: overallNote,
-      })
+      const updated = unwrapTeacherAction(
+        await publishApprovedSectionResultAction({
+          slug,
+          sectionResultKey: compilation.key,
+          note: overallNote,
+        })
+      )
       syncFromCompilation(updated)
       toast.success(
         `Report cards published for ${updated.className}-${updated.section}! Students and parents have been notified.`
       )
+      window.dispatchEvent(new Event("notificationsUpdated"))
     } catch (err: any) {
       toast.error(err?.message || "Failed to publish report cards.")
     } finally {
-      setSaving(false)
+      setSavingAction(null)
     }
   }
 
@@ -389,14 +404,6 @@ export function SectionResultsClient({
         <PageHeader
           title={`Section Results & Report Cards — ${sectionLabel}`}
           subtitle="Compile all subjects' examination results, review student standing & remarks, and submit to HoD for report card publication."
-          action={
-            <Button asChild variant="outline" className="rounded-xl border-[#E5E9EF]">
-              <Link href={`/campus/${slug}/teacher/class-teacher`} prefetch={false}>
-                <ArrowLeft className="mr-1.5 size-4" />
-                Section Dashboard
-              </Link>
-            </Button>
-          }
         />
         <EmptyState
           title="No Examination Schedule Found"
@@ -431,11 +438,11 @@ export function SectionResultsClient({
               : 0
 
   const pipelineSteps = [
-    "Subject Marks Entry",
-    "CT Compilation & Remarks",
-    "Submitted to HoD",
-    "HoD Approved",
-    "Published Report Cards",
+    "Collected Subject Marks",
+    "Remarks Saved",
+    "Sent to HoD",
+    "Approved by HoD",
+    "Published to Students",
   ]
 
   const filteredStudents = compilation.students.filter((s) => {
@@ -472,22 +479,12 @@ export function SectionResultsClient({
                 Subject Marks Tracker
               </Link>
             </Button>
-            <Button
-              asChild
-              variant="outline"
-              className="rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]"
-            >
-              <Link href={`/campus/${slug}/teacher/class-teacher`} prefetch={false}>
-                <ArrowLeft className="mr-1.5 size-4 text-[#123B5A]" />
-                Section Dashboard
-              </Link>
-            </Button>
           </div>
         }
       />
 
       {/* Exam Selector & Pipeline Bar */}
-      <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
+      <Card id="ct-results-pipeline" className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
         <CardHeader className="flex flex-col gap-4 border-b border-[#E5E9EF] pb-4 md:flex-row md:items-center md:justify-between">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -636,10 +633,12 @@ export function SectionResultsClient({
           value={compilation.summary.totalStudents}
           icon={<Users />}
           tone="neutral"
-          description={`${compilation.summary.evaluatedStudents} evaluated`}
+          description={`${compilation.summary.evaluatedStudents} evaluated · show all`}
+          active={statusFilter === "ALL"}
+          onClick={() => setStatusFilter("ALL")}
         />
         <StatCard
-          label="Subjects Ready"
+          label="Subjects Marked"
           value={`${compilation.summary.subjectsReadyCount}/${compilation.summary.totalSubjectsCount}`}
           icon={<ClipboardCheck />}
           tone={
@@ -648,21 +647,41 @@ export function SectionResultsClient({
               ? "success"
               : "warning"
           }
-          description="All marks entered"
+          description="With marks entered"
         />
         <StatCard
           label="Section Pass Rate"
-          value={`${compilation.summary.passRate}%`}
+          value={
+            compilation.summary.isPartialCompilation
+              ? `${compilation.summary.partialPassRate ?? compilation.summary.passRate}%`
+              : `${compilation.summary.passRate}%`
+          }
           icon={<Award />}
-          tone={compilation.summary.passRate >= 75 ? "success" : "warning"}
-          description={`${compilation.summary.passedStudents} passed · ${compilation.summary.failedStudents} attention`}
+          tone={
+            (compilation.summary.isPartialCompilation
+              ? compilation.summary.partialPassRate ?? compilation.summary.passRate
+              : compilation.summary.passRate) >= 75
+              ? "success"
+              : "warning"
+          }
+          description={
+            compilation.summary.isPartialCompilation
+              ? `Entered subjects (${compilation.summary.subjectsReadyCount}/${compilation.summary.totalSubjectsCount} ready)`
+              : `${compilation.summary.passedStudents} passed · filter Pass`
+          }
+          active={statusFilter === "PASS"}
+          onClick={() => setStatusFilter((f) => (f === "PASS" ? "ALL" : "PASS"))}
         />
         <StatCard
           label="Class Average"
           value={`${compilation.summary.classAveragePercent}%`}
           icon={<CheckCircle2 />}
           tone="primary"
-          description="Across compiled subjects"
+          description="Filter Needs Attention"
+          active={statusFilter === "ATTENTION"}
+          onClick={() =>
+            setStatusFilter((f) => (f === "ATTENTION" ? "ALL" : "ATTENTION"))
+          }
         />
         <StatCard
           label="Student Visibility"
@@ -674,7 +693,7 @@ export function SectionResultsClient({
       </div>
 
       {/* Subject Readiness Matrix */}
-      <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
+      <Card id="ct-subject-collection" className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
         <CardHeader className="border-b border-[#E5E9EF] pb-4">
           <CardTitle className="text-base font-bold text-[#202936]">
             Subject-Wise Marks Collection ({compilation.subjects.length} Subjects)
@@ -700,8 +719,8 @@ export function SectionResultsClient({
                     <TableHead className="font-bold text-[#788391]">Faculty</TableHead>
                     <TableHead className="font-bold text-[#788391]">Marks Entered</TableHead>
                     <TableHead className="font-bold text-[#788391]">Avg / Pass %</TableHead>
-                    <TableHead className="font-bold text-[#788391]">Moderation</TableHead>
-                    <TableHead className="font-bold text-[#788391]">Publication</TableHead>
+                    <TableHead className="font-bold text-[#788391]">HoD Review</TableHead>
+                    <TableHead className="font-bold text-[#788391]">Student Visibility</TableHead>
                     <TableHead className="text-right font-bold text-[#788391]">Subject Step</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -770,7 +789,7 @@ export function SectionResultsClient({
       </Card>
 
       {/* Consolidated Student Marksheet + Standing Tags + Remarks */}
-      <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
+      <Card id="ct-consolidated-marksheet" className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
         <CardHeader className="flex flex-col gap-3 border-b border-[#E5E9EF] pb-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <CardTitle className="text-lg font-bold text-[#202936]">
@@ -831,10 +850,10 @@ export function SectionResultsClient({
               <Table className="min-w-[1120px]">
                 <TableHeader className="bg-[#EEF1F5]/80">
                   <TableRow>
-                    <TableHead className="sticky left-0 z-10 w-24 bg-[#EEF1F5] font-bold text-[#788391]">
+                    <TableHead className="w-32 min-w-[125px] font-bold text-[#788391]">
                       Roll No
                     </TableHead>
-                    <TableHead className="sticky left-24 z-10 min-w-[170px] bg-[#EEF1F5] font-bold text-[#788391]">
+                    <TableHead className="min-w-[180px] font-bold text-[#788391]">
                       Student Name
                     </TableHead>
                     <TableHead className="font-bold text-[#788391]">Att %</TableHead>
@@ -863,12 +882,18 @@ export function SectionResultsClient({
                   {filteredStudents.map((row) => {
                     const currentStanding = standingTags[row.studentId] || row.standingTag
                     const currentRemark = remarks[row.studentId] ?? row.classTeacherRemark
+                    const displayRoll =
+                      /^(PDF-)?TEMP-/i.test(String(row.rollNo || ""))
+                        ? row.admissionNo && !/^(PDF-)?TEMP-/i.test(row.admissionNo)
+                          ? row.admissionNo
+                          : `#${String(row.rollNo).slice(-5).toUpperCase()}`
+                        : row.rollNo
                     return (
                       <TableRow key={row.studentId} className="hover:bg-[#EEF1F5]/40">
-                        <TableCell className="sticky left-0 z-10 bg-white font-mono text-xs font-bold text-[#123B5A]">
-                          {row.rollNo}
+                        <TableCell className="font-mono text-xs font-bold text-[#123B5A] max-w-[145px] truncate" title={row.rollNo}>
+                          {displayRoll}
                         </TableCell>
-                        <TableCell className="sticky left-24 z-10 bg-white">
+                        <TableCell>
                           <p className="font-bold text-xs text-[#202936] whitespace-nowrap">
                             {row.fullName}
                           </p>
@@ -933,7 +958,7 @@ export function SectionResultsClient({
                           <Badge
                             variant="outline"
                             className={cn(
-                              "rounded-full text-[11px] font-bold",
+                              "rounded-full text-[11px] font-bold whitespace-nowrap",
                               row.resultStatus === "PASS"
                                 ? "border-emerald-300 bg-emerald-50 text-emerald-700"
                                 : row.resultStatus === "INCOMPLETE"
@@ -941,7 +966,11 @@ export function SectionResultsClient({
                                   : "border-rose-300 bg-rose-50 text-rose-700"
                             )}
                           >
-                            {row.resultStatus}
+                            {row.resultStatus === "INCOMPLETE"
+                              ? "Marks Pending"
+                              : row.resultStatus === "NEEDS_REVIEW"
+                                ? "Needs Review"
+                                : row.resultStatus}
                           </Badge>
                         </TableCell>
                         <TableCell>
@@ -1032,12 +1061,12 @@ export function SectionResultsClient({
                     onClick={handleSaveDraft}
                     className="rounded-xl border-[#E5E9EF] bg-white text-xs font-bold text-[#202936]"
                   >
-                    {saving ? (
+                    {savingAction === "draft" ? (
                       <Loader2 className="mr-1.5 size-4 animate-spin" />
                     ) : (
                       <Save className="mr-1.5 size-4" />
                     )}
-                    Save Draft & Remarks
+                    {savingAction === "draft" ? "Saving..." : "Save Draft & Remarks"}
                   </Button>
                   <Button
                     type="button"
@@ -1045,14 +1074,16 @@ export function SectionResultsClient({
                     onClick={handleSubmitToHod}
                     className="rounded-xl bg-[#123B5A] text-xs font-bold text-white hover:bg-[#1B4D70]"
                   >
-                    {saving ? (
+                    {savingAction === "submit" ? (
                       <Loader2 className="mr-1.5 size-4 animate-spin" />
                     ) : (
                       <Send className="mr-1.5 size-4" />
                     )}
-                    {compilation.status === "submitted"
-                      ? "Re-Submit to HoD"
-                      : "Send Section Result to HoD"}
+                    {savingAction === "submit"
+                      ? "Submitting..."
+                      : compilation.status === "submitted"
+                        ? "Re-Submit to HoD"
+                        : "Send Section Result to HoD"}
                   </Button>
                 </>
               )}
@@ -1064,12 +1095,14 @@ export function SectionResultsClient({
                   onClick={handlePublishApproved}
                   className="rounded-xl bg-[#F5A000] text-xs font-bold text-[#123B5A] hover:bg-[#E09200]"
                 >
-                  {saving ? (
+                  {savingAction === "publish" ? (
                     <Loader2 className="mr-1.5 size-4 animate-spin" />
                   ) : (
                     <Globe className="mr-1.5 size-4" />
                   )}
-                  Publish Report Cards & Notify Parents
+                  {savingAction === "publish"
+                    ? "Publishing..."
+                    : "Publish Report Cards & Notify Parents"}
                 </Button>
               )}
             </div>
@@ -1082,7 +1115,7 @@ export function SectionResultsClient({
         <CardHeader className="border-b border-[#E5E9EF] pb-3">
           <CardTitle className="flex items-center gap-2 text-base font-bold text-[#202936]">
             <History className="size-4 text-[#123B5A]" />
-            Status Change & Audit Log ({compilation.auditLog.length})
+            Status Change &amp; Audit Log ({compilation.auditLog.length})
           </CardTitle>
           <CardDescription className="text-xs text-[#788391]">
             Immutable trail of draft saves, HoD submissions, returns, approvals, and report card publications.
@@ -1094,32 +1127,60 @@ export function SectionResultsClient({
               No status changes recorded yet. Save a draft or submit to HoD to begin the audit trail.
             </div>
           ) : (
-            <div className="divide-y divide-[#E5E9EF]">
-              {compilation.auditLog.map((entry) => (
-                <div
-                  key={entry.id}
-                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-5 py-3 text-xs"
-                >
-                  <div className="space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-[#123B5A]">{entry.action}</span>
-                      {entry.previousStatus && (
-                        <span className="text-[#788391]">
-                          {entry.previousStatus} →{" "}
-                          <strong className="text-[#202936]">{entry.newStatus}</strong>
-                        </span>
-                      )}
+            <div>
+              <div className="divide-y divide-[#E5E9EF]">
+                {(showAllAuditLog
+                  ? compilation.auditLog
+                  : compilation.auditLog.slice(0, 5)
+                ).map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-5 py-3 text-xs"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-[#123B5A]">{entry.action}</span>
+                        {entry.previousStatus && (
+                          <span className="text-[#788391]">
+                            {entry.previousStatus} →{" "}
+                            <strong className="text-[#202936]">{entry.newStatus}</strong>
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[#788391]">
+                        By <strong className="text-[#202936]">{entry.actorName}</strong> ({entry.actorRole})
+                        {entry.note ? ` — "${entry.note}"` : ""}
+                      </p>
                     </div>
-                    <p className="text-[#788391]">
-                      By <strong className="text-[#202936]">{entry.actorName}</strong> ({entry.actorRole})
-                      {entry.note ? ` — "${entry.note}"` : ""}
-                    </p>
+                    <span className="shrink-0 font-mono text-[11px] text-[#788391]">
+                      {new Date(entry.timestamp).toLocaleString()}
+                    </span>
                   </div>
-                  <span className="shrink-0 font-mono text-[11px] text-[#788391]">
-                    {new Date(entry.timestamp).toLocaleString()}
-                  </span>
+                ))}
+              </div>
+              {compilation.auditLog.length > 5 && (
+                <div className="flex justify-center border-t border-[#E5E9EF] px-5 py-3">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setShowAllAuditLog((prev) => !prev)}
+                    className="rounded-xl text-xs font-semibold"
+                  >
+                    {showAllAuditLog ? (
+                      <>
+                        <ChevronUp className="mr-1.5 size-3.5" />
+                        Show Less
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="mr-1.5 size-3.5" />
+                        View More ({compilation.auditLog.length - 5} more)
+                      </>
+                    )}
+                  </Button>
                 </div>
-              ))}
+              )}
             </div>
           )}
         </CardContent>

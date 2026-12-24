@@ -68,13 +68,16 @@ import {
 } from "@/components/ui/table"
 import { Textarea } from "@/components/ui/textarea"
 import {
-  createAssignment,
   getAssignmentsPageData,
   getAssignmentSubmissions,
-  gradeAssignmentSubmission,
-  publishAssignment,
-  updateAssignment,
 } from "@/lib/services/teacher.service"
+import {
+  createAssignmentAction,
+  gradeAssignmentSubmissionAction,
+  publishAssignmentAction,
+  updateAssignmentAction,
+} from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
 import type {
   Assignment,
   AssignmentSubmission,
@@ -151,6 +154,9 @@ export function TeacherAssignmentsClient({
   const [submissions, setSubmissions] = React.useState<AssignmentSubmission[]>(
     []
   )
+  const [submissionFilter, setSubmissionFilter] = React.useState<
+    "all" | "needs_grading" | "graded" | "pending"
+  >("all")
   const [loadingSubmissions, setLoadingSubmissions] = React.useState(false)
   const [gradeInputs, setGradeInputs] = React.useState<
     Record<string, { marks: string; feedback: string }>
@@ -161,6 +167,10 @@ export function TeacherAssignmentsClient({
   const [savingSubmissionId, setSavingSubmissionId] = React.useState<
     string | null
   >(null)
+  const [submitMode, setSubmitMode] = React.useState<
+    null | "draft" | "published" | "edit"
+  >(null)
+  const isBusySubmit = submitMode !== null
 
   const {
     register,
@@ -262,7 +272,8 @@ export function TeacherAssignmentsClient({
     targetStatus: "draft" | "published" = "published"
   ) => {
     const alloc = subjectAllocs.find((s) => s.id === values.subjectAllocationId)
-    if (!alloc) return
+    if (!alloc || isBusySubmit) return
+    setSubmitMode(editingAssignment ? "edit" : targetStatus)
     try {
       let resolvedAttachmentUrl: string | undefined = undefined
       if (attachmentFile) {
@@ -281,18 +292,20 @@ export function TeacherAssignmentsClient({
       }
 
       if (editingAssignment) {
-        const updated = await updateAssignment(editingAssignment.id, {
-          title: values.title,
-          unit: values.unit?.trim() || undefined,
-          description: values.description,
-          dueDate: values.dueDate,
-          maxMarks: values.maxMarks,
-          allowLateSubmission: values.allowLateSubmission,
-          ...(isSchoolMode ? { allowResubmission: values.allowResubmission } : {}),
-          attachmentName: attachmentName || undefined,
-          attachmentUrl: resolvedAttachmentUrl,
-          clearAttachment: clearAttachment && !attachmentFile,
-        })
+        const updated = unwrapTeacherAction(
+          await updateAssignmentAction(editingAssignment.id, {
+            title: values.title,
+            unit: values.unit?.trim() || undefined,
+            description: values.description,
+            dueDate: values.dueDate,
+            maxMarks: values.maxMarks,
+            allowLateSubmission: values.allowLateSubmission,
+            ...(isSchoolMode ? { allowResubmission: values.allowResubmission } : {}),
+            attachmentName: attachmentName || undefined,
+            attachmentUrl: resolvedAttachmentUrl,
+            clearAttachment: clearAttachment && !attachmentFile,
+          })
+        )
         setAssignments((prev) => prev.map((item) => item.id === updated.id ? updated : item))
         const refreshed = await getAssignmentsPageData(slug)
         setActivity(refreshed.activity)
@@ -304,24 +317,26 @@ export function TeacherAssignmentsClient({
         return
       }
 
-      const created = await createAssignment({
-        classId: alloc.classId,
-        className: alloc.className,
-        sectionId: alloc.sectionId,
-        section: alloc.section,
-        subjectId: alloc.subjectId,
-        subjectName: alloc.subjectName,
-        title: values.title,
-        unit: values.unit?.trim() || undefined,
-        description: values.description,
-        dueDate: values.dueDate,
-        maxMarks: values.maxMarks,
-        allowLateSubmission: values.allowLateSubmission,
-        ...(isSchoolMode ? { allowResubmission: values.allowResubmission } : {}),
-        attachmentName: attachmentName || undefined,
-        attachmentUrl: resolvedAttachmentUrl,
-        status: targetStatus,
-      })
+      const created = unwrapTeacherAction(
+        await createAssignmentAction({
+          classId: alloc.classId,
+          className: alloc.className,
+          sectionId: alloc.sectionId,
+          section: alloc.section,
+          subjectId: alloc.subjectId,
+          subjectName: alloc.subjectName,
+          title: values.title,
+          unit: values.unit?.trim() || undefined,
+          description: values.description,
+          dueDate: values.dueDate,
+          maxMarks: values.maxMarks,
+          allowLateSubmission: values.allowLateSubmission,
+          ...(isSchoolMode ? { allowResubmission: values.allowResubmission } : {}),
+          attachmentName: attachmentName || undefined,
+          attachmentUrl: resolvedAttachmentUrl,
+          status: targetStatus,
+        })
+      )
       setAssignments((prev) => [created, ...prev])
       const refreshed = await getAssignmentsPageData(slug)
       setActivity(refreshed.activity)
@@ -346,6 +361,8 @@ export function TeacherAssignmentsClient({
       )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to create assignment.")
+    } finally {
+      setSubmitMode(null)
     }
   }
 
@@ -381,7 +398,9 @@ export function TeacherAssignmentsClient({
 
   const handlePublishAssignment = async (assignment: Assignment) => {
     try {
-      const updated = await publishAssignment(assignment.id)
+      const updated = unwrapTeacherAction(
+        await publishAssignmentAction(assignment.id)
+      )
       setAssignments((prev) => prev.map((item) => item.id === updated.id ? updated : item))
       const refreshed = await getAssignmentsPageData(slug)
       setActivity(refreshed.activity)
@@ -393,6 +412,7 @@ export function TeacherAssignmentsClient({
 
   const openReviewSubmissions = async (assignment: Assignment) => {
     setReviewingAssignment(assignment)
+    setSubmissionFilter("all")
     setLoadingSubmissions(true)
     setGradeErrors({})
     try {
@@ -437,10 +457,12 @@ export function TeacherAssignmentsClient({
 
     setSavingSubmissionId(sub.id)
     try {
-      const updated = await gradeAssignmentSubmission(
-        sub.id,
-        parsed,
-        input?.feedback?.trim() || undefined
+      const updated = unwrapTeacherAction(
+        await gradeAssignmentSubmissionAction(
+          sub.id,
+          parsed,
+          input?.feedback?.trim() || undefined
+        )
       )
       setSubmissions((prev) =>
         prev.map((item) => (item.id === updated.id ? updated : item))
@@ -498,6 +520,20 @@ export function TeacherAssignmentsClient({
 
   // Review Submissions Screen
   if (reviewingAssignment) {
+    const needsGradingCount = submissions.filter(
+      (s) => s.status === "submitted" || s.status === "late" || s.status === "returned"
+    ).length
+    const gradedSubsCount = submissions.filter((s) => s.status === "graded").length
+    const pendingSubsCount = submissions.filter((s) => s.status === "pending").length
+    const visibleSubmissions = submissions.filter((s) => {
+      if (submissionFilter === "needs_grading") {
+        return s.status === "submitted" || s.status === "late" || s.status === "returned"
+      }
+      if (submissionFilter === "graded") return s.status === "graded"
+      if (submissionFilter === "pending") return s.status === "pending"
+      return true
+    })
+
     return (
       <div className="space-y-6">
         <PageHeader
@@ -528,47 +564,76 @@ export function TeacherAssignmentsClient({
         />
 
         <Card>
-          <CardHeader className="flex-col items-stretch gap-1">
-            <CardTitle>Student Submissions</CardTitle>
-            <CardDescription>
-              {reviewingAssignment.submittedCount}/
-              {reviewingAssignment.totalStudents} submitted ·{" "}
-              {reviewingAssignment.gradedCount} graded
-            </CardDescription>
+          <CardHeader className="flex flex-col gap-3 border-b border-[#E5E9EF] pb-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle>Student Submissions</CardTitle>
+              <CardDescription>
+                {reviewingAssignment.submittedCount}/
+                {reviewingAssignment.totalStudents} submitted ·{" "}
+                {reviewingAssignment.gradedCount} graded · {pendingSubsCount} not submitted
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "all", label: `All (${submissions.length})` },
+                  { id: "needs_grading", label: `Needs Grading (${needsGradingCount})` },
+                  { id: "graded", label: `Graded (${gradedSubsCount})` },
+                  { id: "pending", label: `Pending (${pendingSubsCount})` },
+                ] as const
+              ).map((tab) => (
+                <Button
+                  key={tab.id}
+                  type="button"
+                  size="xs"
+                  variant={submissionFilter === tab.id ? "default" : "outline"}
+                  onClick={() => setSubmissionFilter(tab.id)}
+                >
+                  {tab.label}
+                </Button>
+              ))}
+            </div>
           </CardHeader>
-          <CardContent>
+          <CardContent className="pt-4">
             {loadingSubmissions ? (
               <LoadingState compact title="Loading submissions..." />
+            ) : visibleSubmissions.length === 0 ? (
+              <EmptyState
+                compact
+                title="No submissions in this filter"
+                description="Switch filters above to view submitted or pending student rows."
+              />
             ) : (
               <div className="overflow-x-auto rounded-lg border">
-                <Table className="min-w-[720px]">
+                <Table className="min-w-[820px]">
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="w-24 sticky left-0 bg-white z-10 shadow-xs">Roll No</TableHead>
-                      <TableHead>Student</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead>Attachment</TableHead>
-                      <TableHead className="w-36">
+                      <TableHead className="w-32 min-w-[120px] font-bold">Roll No</TableHead>
+                      <TableHead className="min-w-[180px] font-bold">Student</TableHead>
+                      <TableHead className="w-28 font-bold">Status</TableHead>
+                      <TableHead className="min-w-[190px] font-bold">Submission / File</TableHead>
+                      <TableHead className="w-32 font-bold">
                         Marks (/{reviewingAssignment.maxMarks})
                       </TableHead>
-                      <TableHead>Teacher Feedback</TableHead>
-                      <TableHead className="text-right">Action</TableHead>
+                      <TableHead className="min-w-[190px] font-bold">Teacher Feedback</TableHead>
+                      <TableHead className="text-right w-28 font-bold">Action</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {submissions.map((sub) => {
+                    {visibleSubmissions.map((sub) => {
                       const entry = gradeInputs[sub.id] ?? {
                         marks: "",
                         feedback: "",
                       }
                       const err = gradeErrors[sub.id]
                       const isPending = sub.status === "pending"
+                      const hasText = Boolean(sub.submissionText?.trim())
                       return (
                         <TableRow key={sub.id}>
-                          <TableCell className="font-mono text-[13px] font-semibold sticky left-0 bg-white z-10 shadow-xs">
+                          <TableCell className="font-mono text-[12.5px] font-semibold text-[#123B5A] max-w-[150px] truncate" title={sub.rollNo}>
                             {sub.rollNo}
                           </TableCell>
-                          <TableCell className="font-medium">
+                          <TableCell className="font-medium text-[#202936] whitespace-nowrap">
                             {sub.studentName}
                           </TableCell>
                           <TableCell>
@@ -583,30 +648,38 @@ export function TeacherAssignmentsClient({
                             )}
                           </TableCell>
                           <TableCell>
-                            {sub.fileName ? (
-                              <button
-                                type="button"
-                                data-button-style="preserve"
-                                onClick={() => {
-                                  if (sub.fileUrl) {
-                                    window.open(sub.fileUrl, "_blank", "noopener,noreferrer")
-                                  } else {
-                                    toast.info(`No downloadable file URL for ${sub.fileName}`)
-                                  }
-                                }}
-                                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-primary hover:underline"
-                              >
-                                <FileText className="size-3.5" />
-                                <span className="max-w-36 truncate">
-                                  {sub.fileName}
+                            <div className="space-y-1 max-w-[230px]">
+                              {sub.fileName && (
+                                <button
+                                  type="button"
+                                  data-button-style="preserve"
+                                  onClick={() => {
+                                    if (sub.fileUrl) {
+                                      window.open(sub.fileUrl, "_blank", "noopener,noreferrer")
+                                    } else {
+                                      toast.info(`No downloadable file URL for ${sub.fileName}`)
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-primary hover:underline"
+                                >
+                                  <FileText className="size-3.5 shrink-0" />
+                                  <span className="max-w-36 truncate">
+                                    {sub.fileName}
+                                  </span>
+                                  <ExternalLink className="size-3 shrink-0" />
+                                </button>
+                              )}
+                              {hasText && (
+                                <p className="text-xs text-[#202936] line-clamp-2" title={sub.submissionText}>
+                                  {sub.submissionText}
+                                </p>
+                              )}
+                              {!sub.fileName && !hasText && (
+                                <span className="text-xs text-muted-foreground">
+                                  {isPending ? "Not submitted" : "Submitted (no attachment)"}
                                 </span>
-                                <ExternalLink className="size-3" />
-                              </button>
-                            ) : (
-                              <span className="text-xs text-muted-foreground">
-                                Not uploaded
-                              </span>
-                            )}
+                              )}
+                            </div>
                           </TableCell>
                           <TableCell>
                             <div className="space-y-1">
@@ -1044,15 +1117,15 @@ export function TeacherAssignmentsClient({
               <Button
                 type="button"
                 variant="outline"
-                disabled={isSubmitting}
+                disabled={isBusySubmit}
                 className="w-full sm:w-auto"
                 onClick={() => setCreateOpen(false)}
               >
                 Cancel
               </Button>
               {editingAssignment ? (
-                <Button type="submit" disabled={isSubmitting} className="w-full sm:w-auto">
-                  {isSubmitting ? (
+                <Button type="submit" disabled={isBusySubmit} className="w-full sm:w-auto">
+                  {submitMode === "edit" ? (
                     <>
                       <Loader2 className="size-4 animate-spin" />
                       Saving...
@@ -1069,19 +1142,28 @@ export function TeacherAssignmentsClient({
                   <Button
                     type="button"
                     variant="outline"
-                    disabled={isSubmitting}
+                    disabled={isBusySubmit}
                     className="w-full sm:w-auto"
                     onClick={() => void handleSubmit((vals) => onCreateAssignment(vals, "draft"))()}
                   >
-                    <Save className="size-4" />
-                    Save Draft
+                    {submitMode === "draft" ? (
+                      <>
+                        <Loader2 className="size-4 animate-spin" />
+                        Saving Draft...
+                      </>
+                    ) : (
+                      <>
+                        <Save className="size-4" />
+                        Save Draft
+                      </>
+                    )}
                   </Button>
                   <Button
                     type="submit"
-                    disabled={isSubmitting}
+                    disabled={isBusySubmit}
                     className="w-full sm:w-auto"
                   >
-                    {isSubmitting ? (
+                    {submitMode === "published" ? (
                       <>
                         <Loader2 className="size-4 animate-spin" />
                         Publishing...

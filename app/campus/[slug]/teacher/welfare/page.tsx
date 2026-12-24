@@ -7,6 +7,6 @@ export default async function TeacherWelfarePage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  await requireSchoolTeacherPage(slug);
+  await requireSchoolTeacherPage(slug, { allowedRoles: ["class_teacher"] });
   return <TeacherWelfareClient />;
 }

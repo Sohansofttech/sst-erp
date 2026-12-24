@@ -183,7 +183,7 @@ export async function POST(req: NextRequest) {
       const exclusions = await loadInstitutionCalendarExclusions(institutionId);
       const records = await db.attendanceRecord.findMany({
         where: { institutionId },
-        select: { studentId: true, date: true, status: true, subjectId: true, recordedAt: true },
+        select: { studentId: true, date: true, status: true, subjectId: true, recordedAt: true, periodNumber: true },
         take: 25000,
       });
 
@@ -196,6 +196,7 @@ export async function POST(req: NextRequest) {
           date: r.date,
           status: r.status,
           recordedAt: r.recordedAt,
+          periodNumber: (r as any).periodNumber ?? 1,
         });
         byStudent.set(r.studentId, list);
       }

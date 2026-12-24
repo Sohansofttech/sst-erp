@@ -14,20 +14,45 @@ test("platform announcement IDs are stable and tenant scoped", () => {
 
 test("visibility filter includes active mapped announcements and hides deactivated or untargeted ones", async () => {
   const originalLoad = Reflect.get(Module, "_load");
+  const originalWarn = console.warn;
+  console.warn = () => {};
   const platformAnnouncements = [
     { id: announcementId, status: "PUBLISHED", targetAll: false, targets: [{ institutionId: appId }] },
     { id: "55555555-5555-4555-8555-555555555555", status: "DEACTIVATED", targetAll: true, targets: [] },
     { id: "66666666-6666-4666-8666-666666666666", status: "PUBLISHED", targetAll: false, targets: [{ institutionId: otherPlatformId }] },
   ];
   let applicationName = "Test Institute";
+  let simulatePlatformPoolErr = false;
+  let simulatePrimaryPoolErr = false;
   let readUpdateWhere: unknown;
   let platformAnnouncementWhere: unknown;
   const dbStub = {
     institution: { findUnique: async () => ({ id: appId, name: applicationName, code: "TST", isActive: true }) },
+    platformInstitution: {
+      findUnique: async ({ where }: { where: { id: string } }) => {
+        if (simulatePrimaryPoolErr) throw new Error("(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15");
+        return { id: where.id, name: "Test Institute", code: "TST", status: "ACTIVE", archivedAt: null };
+      },
+    },
+    platformNotification: {
+      findMany: async () => {
+        if (simulatePrimaryPoolErr) throw new Error("(EMAXCONNSESSION) max clients reached in session mode");
+        return platformAnnouncements;
+      },
+    },
     notificationRecipient: { updateMany: async ({ where }: { where: unknown }) => { readUpdateWhere = where; return { count: 1 }; } },
   };
   const platformDbStub = {
-    platformInstitution: { findUnique: async ({ where }: { where: { id: string } }) => ({ id: where.id, name: "Test Institute", code: "TST", status: "ACTIVE", archivedAt: null }) },
+    platformInstitution: {
+      findUnique: async ({ where }: { where: { id: string } }) => {
+        if (simulatePlatformPoolErr) {
+          throw new Error(
+            "Invalid `prisma.platformInstitution.findUnique()` invocation: Database error. Code: `XX000`. Message: `(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15`"
+          );
+        }
+        return { id: where.id, name: "Test Institute", code: "TST", status: "ACTIVE", archivedAt: null };
+      },
+    },
     platformNotification: { findMany: async ({ where }: { where: unknown }) => { platformAnnouncementWhere = where; return platformAnnouncements; } },
   };
 
@@ -58,7 +83,30 @@ test("visibility filter includes active mapped announcements and hides deactivat
     assert.deepEqual(await filterVisiblePlatformAnnouncements(rows, appId), [], "a mismatched registered name must hide targeted platform notices");
     await markNotificationAsRead("recipient-id", "user-id", appId);
     assert.deepEqual(readUpdateWhere, { id: "recipient-id", userId: "user-id", notification: { institutionId: appId } }, "read updates are constrained to the authenticated institution");
+
+    // EMAXCONNSESSION resilience: primary pool fallback + graceful non-crash degradation
+    applicationName = "Test Institute";
+    simulatePlatformPoolErr = true;
+    const mixedRows = [
+      { id: getAnnouncementNotificationId(announcementId, appId), category: "ANNOUNCEMENT", institutionId: appId },
+      { id: "exam-notif-1", category: "EXAMINATION", institutionId: appId },
+    ];
+    const fallbackVisible = await filterVisiblePlatformAnnouncements(mixedRows, appId);
+    assert.deepEqual(
+      fallbackVisible.map((r) => r.id),
+      [getAnnouncementNotificationId(announcementId, appId), "exam-notif-1"],
+      "primary db pool fallback resolves active announcements when platformDb hits EMAXCONNSESSION"
+    );
+
+    simulatePrimaryPoolErr = true;
+    const degradedVisible = await filterVisiblePlatformAnnouncements(mixedRows, appId);
+    assert.deepEqual(
+      degradedVisible.map((r) => r.id),
+      ["exam-notif-1"],
+      "total pool exhaustion degrades gracefully without crashing dashboard reads"
+    );
   } finally {
+    console.warn = originalWarn;
     Reflect.set(Module, "_load", originalLoad);
   }
 });

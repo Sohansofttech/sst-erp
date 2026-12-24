@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import {
   ArrowLeft,
   CheckCircle2,
@@ -47,10 +48,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import {
-  getClassTeacherLeavesPageData,
-  reviewStudentLeaveRequest,
-} from "@/lib/services/teacher.service"
+import { getClassTeacherLeavesPageData } from "@/lib/services/teacher.service"
+import { reviewStudentLeaveRequestAction } from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
 import type { StudentLeaveRequest } from "@/types/teacher"
 import { useTeacherRole } from "../../teacher-role-context"
 
@@ -63,6 +63,7 @@ export function StudentLeaveApprovalsClient({
 }: {
   initialData?: StudentLeaveApprovalsInitialData | null
 }) {
+  const router = useRouter()
   const { slug, user } = useTeacherRole()
   const homeroomName = user?.homeroomClass || "Assigned Homeroom"
   const [leaveRequests, setLeaveRequests] = React.useState<StudentLeaveRequest[]>(
@@ -100,7 +101,7 @@ export function StudentLeaveApprovalsClient({
     setDecision(action)
     setRemarks(
       action === "approved"
-        ? "Approved. Official On-Duty / medical attendance credit recorded."
+        ? "Approved. Absence marked as Approved Leave (Excused)."
         : "Rejected. Prior academic approval was not obtained."
     )
   }
@@ -109,7 +110,9 @@ export function StudentLeaveApprovalsClient({
     if (!selectedLeave || submitting) return
     setSubmitting(true)
     try {
-      const updated = await reviewStudentLeaveRequest(selectedLeave.id, decision, remarks)
+      const updated = unwrapTeacherAction(
+        await reviewStudentLeaveRequestAction(selectedLeave.id, decision, remarks)
+      )
       setLeaveRequests((prev) => prev.map((r) => (r.id === updated.id ? updated : r)))
       toast.success(
         decision === "approved"
@@ -117,6 +120,8 @@ export function StudentLeaveApprovalsClient({
           : `Leave rejected for ${selectedLeave.studentName}.`
       )
       setSelectedLeave(null)
+      window.dispatchEvent(new Event("notificationsUpdated"))
+      router.refresh()
     } catch (err: any) {
       toast.error(err?.message || "Failed to process leave request.")
     } finally {
@@ -128,7 +133,7 @@ export function StudentLeaveApprovalsClient({
     return (
       <LoadingState
         title="Loading Leave Applications"
-        description={`Fetching ${homeroomName} student leave and On-Duty requests...`}
+        description={`Fetching ${homeroomName} student leave requests...`}
       />
     )
   }
@@ -146,20 +151,17 @@ export function StudentLeaveApprovalsClient({
   const pendingCount = leaveRequests.filter((l) => l.status === "pending").length
   const approvedCount = leaveRequests.filter((l) => l.status === "approved").length
   const rejectedCount = leaveRequests.filter((l) => l.status === "rejected").length
+  const [statusFilter, setStatusFilter] = React.useState<"all" | "pending" | "approved" | "rejected">("all")
+  const filteredLeaveRequests =
+    statusFilter === "all"
+      ? leaveRequests
+      : leaveRequests.filter((l) => l.status === statusFilter)
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Student Leave & On-Duty (OD) Approvals"
-        subtitle={`Review parent-submitted medical and official co-curricular absence applications for ${homeroomName}. Approving updates attendance records atomically in one DB transaction.`}
-        action={
-          <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
-            <Link href={`/campus/${slug}/teacher/class-teacher`} prefetch={false}>
-              <ArrowLeft className="mr-1.5 size-4 text-[#123B5A]" />
-              Section Dashboard
-            </Link>
-          </Button>
-        }
+        title="Student Leave Approvals"
+        subtitle={`Review parent-submitted medical and family leave applications for ${homeroomName}. Approving updates any Absent attendance on those dates to Approved Leave (Excused) without affecting attendance percentage.`}
       />
 
       <div className="grid gap-4 grid-cols-1 sm:grid-cols-3">
@@ -168,35 +170,54 @@ export function StudentLeaveApprovalsClient({
           value={pendingCount}
           icon={<Clock />}
           tone={pendingCount > 0 ? "warning" : "neutral"}
-          description="Action required by Class Teacher"
+          description="Click to filter pending requests"
+          active={statusFilter === "pending"}
+          onClick={() => setStatusFilter((f) => (f === "pending" ? "all" : "pending"))}
         />
         <StatCard
           label="Approved YTD"
           value={approvedCount}
           icon={<CheckCircle2 />}
           tone="success"
-          description="Attendance credits credited"
+          description="Click to filter approved requests"
+          active={statusFilter === "approved"}
+          onClick={() => setStatusFilter((f) => (f === "approved" ? "all" : "approved"))}
         />
         <StatCard
           label="Rejected"
           value={rejectedCount}
           icon={<XCircle />}
           tone="error"
-          description="Unauthorized absence recorded"
+          description="Click to filter rejected requests"
+          active={statusFilter === "rejected"}
+          onClick={() => setStatusFilter((f) => (f === "rejected" ? "all" : "rejected"))}
         />
       </div>
 
       <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
-        <CardHeader className="flex-col items-stretch gap-1 border-b border-[#E5E9EF] pb-4">
-          <CardTitle className="text-lg font-bold text-[#202936]">
-            Application Queue ({leaveRequests.length})
-          </CardTitle>
-          <CardDescription className="text-xs text-[#788391]">
-            Approving automatically marks the student as Present (On-Duty) in the official institutional attendance register.
-          </CardDescription>
+        <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#E5E9EF] pb-4">
+          <div>
+            <CardTitle className="text-lg font-bold text-[#202936]">
+              Application Queue ({filteredLeaveRequests.length})
+            </CardTitle>
+            <CardDescription className="text-xs text-[#788391]">
+              Approving updates any Absent attendance records on those dates to Approved Leave (Excused), which does not reduce attendance percentage.
+            </CardDescription>
+          </div>
+          {statusFilter !== "all" && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="rounded-xl border-[#E5E9EF] text-xs font-semibold"
+              onClick={() => setStatusFilter("all")}
+            >
+              Show All ({leaveRequests.length})
+            </Button>
+          )}
         </CardHeader>
         <CardContent className="p-0">
-          {leaveRequests.length === 0 ? (
+          {filteredLeaveRequests.length === 0 ? (
             <div className="p-6">
               <EmptyState
                 title="No student leave requests"
@@ -218,7 +239,7 @@ export function StudentLeaveApprovalsClient({
                   </TableRow>
                 </TableHeader>
                 <TableBody className="divide-y divide-[#E5E9EF]">
-                  {leaveRequests.map((leave) => {
+                  {filteredLeaveRequests.map((leave) => {
                     const isPending = leave.status === "pending"
 
                     return (

@@ -2828,6 +2828,7 @@ model AttendanceRecord {
   enrollmentId  String
   subjectId     String
   date          DateTime
+  periodNumber  Int              @default(1)
   status        String           @default("PRESENT") // PRESENT, ABSENT, LATE, EXCUSED
   remarks       String?
   recordedAt    DateTime         @default(now())
@@ -2837,9 +2838,10 @@ model AttendanceRecord {
   enrollment    Enrollment       @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
   subject       Subject          @relation(fields: [subjectId], references: [id], onDelete: Cascade)
 
+  @@unique([institutionId, studentId, date, subjectId, periodNumber])
   @@index([institutionId, studentId, date])
   @@index([studentId, subjectId])
-  @@index([institutionId, date, subjectId])
+  @@index([institutionId, date, subjectId, periodNumber])
   @@index([institutionId, subjectId, date])
   @@index([institutionId, date(sort: Desc)])
   @@map("attendance_records")

@@ -110,20 +110,12 @@ export function HodFacultyLoadClient({
         title="Course Allocation & Faculty Workload"
         subtitle={`${deptName} faculty roster: lecture load balancing, weekly teaching hours, curriculum syllabus completion, and course section coverage.`}
         action={
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
-            <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
-              <Link href={`/campus/${slug}/teacher/hod`}>
-                <ArrowLeft className="mr-1.5 size-4 text-[#123B5A]" />
-                Dept Dashboard
-              </Link>
-            </Button>
-            <Button asChild className="w-full sm:w-auto rounded-xl bg-[#F5A000] font-bold text-[#123B5A] hover:bg-[#E09200]">
-              <Link href={`/campus/${slug}/teacher/timetable`}>
-                <Calendar className="mr-1.5 size-4" />
-                Department Timetable
-              </Link>
-            </Button>
-          </div>
+          <Button asChild className="w-full sm:w-auto rounded-xl bg-[#F5A000] font-bold text-[#123B5A] hover:bg-[#E09200]">
+            <Link href={`/campus/${slug}/teacher/timetable`}>
+              <Calendar className="mr-1.5 size-4" />
+              Department Timetable
+            </Link>
+          </Button>
         }
       />
 

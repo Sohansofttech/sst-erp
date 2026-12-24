@@ -187,6 +187,9 @@ export interface StudentRosterItem {
   houseOrGroup?: string
   standingTag?: StandingTag
   standingRemark?: string
+  manualDefaulterStatus?: "defaulter" | "shortage"
+  manualDefaulterReason?: string
+  manualDefaulterUpdatedBy?: string
 }
 
 // ---------------------------------------------------------------------------
@@ -204,6 +207,7 @@ export interface TimetableSlot {
   periodNumberRecorded?: boolean
   startTime: string
   endTime: string
+  subjectId?: string
   subjectCode?: string
   subject: string
   classId: string
@@ -233,7 +237,64 @@ export interface TeacherTimetablePeriod {
 // ---------------------------------------------------------------------------
 // 5. Attendance (teacher_attendance_records)
 // ---------------------------------------------------------------------------
-export type AttendanceStatus = "present" | "absent" | "late" | "on_duty"
+export type AttendanceStatus = "present" | "absent" | "late" | "excused"
+
+export type FinalDayAttendanceStatus =
+  | "present"
+  | "absent"
+  | "partial"
+  | "pending"
+  | "excused"
+  | "holiday"
+
+export interface DailyPeriodAttendanceColumn {
+  key: string
+  subjectId: string
+  subjectCode?: string
+  subjectName: string
+  periodNumber?: number
+  startTime?: string
+  endTime?: string
+  markedCount: number
+  totalStudents: number
+}
+
+export interface DailyStudentAttendanceCell {
+  subjectId: string
+  status: AttendanceStatus | "unmarked"
+}
+
+export interface DailyStudentAttendanceRow {
+  studentId: string
+  rollNo: string
+  admissionNo: string
+  fullName: string
+  cells: Record<string, DailyStudentAttendanceCell>
+  attendedCount: number
+  totalClasses: number
+  finalDayStatus: FinalDayAttendanceStatus
+  finalDayLabel: string
+}
+
+export interface ClassTeacherDailyAttendanceReport {
+  date: string
+  dayOfWeek: string
+  sectionId: string
+  className: string
+  section: string
+  isHoliday: boolean
+  holidayLabel?: string
+  columns: DailyPeriodAttendanceColumn[]
+  rows: DailyStudentAttendanceRow[]
+  summary: {
+    totalStudents: number
+    presentCount: number
+    partialCount: number
+    absentCount: number
+    pendingCount: number
+    excusedCount: number
+  }
+}
 
 export interface AttendanceAuditEntry {
   id: string
@@ -318,6 +379,10 @@ export interface AssessmentMark {
   obtainedMarks: number | null
   isAbsent?: boolean
   remarks?: string
+  recheckFlagged?: boolean
+  recheckReason?: string
+  recheckRequested?: boolean
+  recheckNote?: string
   status: ApprovalStatus
 }
 
@@ -349,6 +414,7 @@ export interface InternalAssessment {
   correctionRequestNote?: string
   totalStudents?: number
   marksEnteredCount?: number
+  recheckCount?: number
   marks: AssessmentMark[]
 }
 
@@ -391,8 +457,12 @@ export interface SaveIAMarksInput {
     obtainedMarks: number | null
     isAbsent?: boolean
     remarks?: string
+    recheckFlagged?: boolean
+    recheckReason?: string
+    recheckRequested?: boolean
+    recheckNote?: string
   }>
-  nextStatus?: ApprovalStatus
+  nextStatus?: ApprovalStatus | "published"
 }
 
 // ---------------------------------------------------------------------------
@@ -705,6 +775,10 @@ export interface ResultEntry {
   publicationStatus: "draft" | "published" | "locked"
   submissionDeadline: string
   lastUpdatedAt: string
+  submittedByUserId?: string
+  submittedByName?: string
+  reviewedByName?: string
+  reviewerRemarks?: string
   rows: ResultMarkRow[]
 }
 
@@ -784,6 +858,7 @@ export interface LogBookEntry {
   institutionId: string
   academicYearId: string
   teacherId: string
+  teacherName?: string
   date: string
   period: number
   classId: string
@@ -805,6 +880,7 @@ export interface LogBookEntry {
   syllabusProgressPercent: number
   status: ApprovalStatus
   verifiedBy?: string
+  reviewerRemarks?: string
 }
 
 export interface StudentLogReview {
@@ -928,7 +1004,7 @@ export interface Announcement {
   academicYearId: string
   title: string
   content: string
-  audience: "All Staff" | "Class Teachers" | "Class & Parents" | "Department"
+  audience: "All Staff" | "Class Teachers" | "Class & Parents" | "Parents" | "Department"
   targetClasses?: string[]
   authorName: string
   authorRole: string
@@ -1163,6 +1239,8 @@ export interface SectionResultCompilation {
     failedStudents: number
     incompleteStudents: number
     passRate: number
+    partialPassRate?: number
+    isPartialCompilation?: boolean
     classAveragePercent: number
     subjectsReadyCount: number
     totalSubjectsCount: number

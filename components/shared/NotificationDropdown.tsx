@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { Bell, Check, CheckCheck } from "lucide-react";
 import { Badge } from "./Badge";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 
 export interface NotificationDropdownItem {
   id: string;
@@ -25,6 +26,7 @@ interface NotificationDropdownProps {
   initialNotifications?: NotificationDropdownItem[];
   initialUnreadCount?: number;
   showSchoolAlerts?: boolean;
+  teacherRole?: "teacher" | "class_teacher" | "hod";
 }
 
 export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
@@ -33,7 +35,9 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
   initialNotifications,
   initialUnreadCount,
   showSchoolAlerts = true,
+  teacherRole,
 }) => {
+  const router = useRouter();
   const hasInitialData = initialNotifications !== undefined;
   const [isOpen, setIsOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationDropdownItem[]>(
@@ -45,12 +49,16 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
   const dropdownRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
+  const notificationsApiUrl = teacherRole
+    ? `/api/shared/notifications?teacherRole=${encodeURIComponent(teacherRole)}`
+    : "/api/shared/notifications";
+
   const fetchNotifications = async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const res = await fetch("/api/shared/notifications", {
+      const res = await fetch(notificationsApiUrl, {
         credentials: "include",
         signal: controller.signal,
       });
@@ -60,6 +68,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
       }
       setNotifications(json.data);
       setUnreadOverride(undefined);
+      setFetchError(null);
     } catch (err: any) {
       if (err?.name === "AbortError") return;
       setFetchError(err?.message || "Unable to load notifications.");
@@ -72,7 +81,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
 
   useEffect(() => {
     let initialLoadTimer: number | undefined;
-    if (!hasInitialData) {
+    if (!hasInitialData || teacherRole !== undefined) {
       initialLoadTimer = window.setTimeout(() => { void fetchNotifications(); }, 0);
     }
 
@@ -98,7 +107,8 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
       window.removeEventListener("activeChildChanged", handleRefresh);
       window.removeEventListener("focus", handleRefresh);
     };
-  }, [hasInitialData]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasInitialData, teacherRole]);
 
   const handleToggle = () => {
     const nextState = !isOpen;
@@ -138,7 +148,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ markAll: true }),
+        body: JSON.stringify({ markAll: true, ...(teacherRole ? { teacherRole } : {}) }),
       });
       const json = await res.json().catch(() => null);
       if (!res.ok || json?.success === false) {
@@ -257,11 +267,34 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                 No notifications to display.
               </div>
             ) : (
-              notifications.map((item) => (
+              notifications.map((item) => {
+                const handleOpenNotification = () => {
+                  if (!item.actionUrl) return;
+                  if (!item.isRead) {
+                    void markRead(item.id);
+                  }
+                  setIsOpen(false);
+                  router.push(item.actionUrl);
+                };
+
+                return (
                 <div
                   key={item.id}
+                  role={item.actionUrl ? "button" : undefined}
+                  tabIndex={item.actionUrl ? 0 : undefined}
+                  onClick={item.actionUrl ? handleOpenNotification : undefined}
+                  onKeyDown={
+                    item.actionUrl
+                      ? (e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            handleOpenNotification();
+                          }
+                        }
+                      : undefined
+                  }
                   className={`p-3.5 hover:bg-[#EEF1F5] transition-colors ${!item.isRead ? "bg-[#FFFBEB]/40" : ""
-                    }`}
+                    } ${item.actionUrl ? "cursor-pointer focus-visible:outline-none focus-visible:bg-[#EEF1F5]" : ""}`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex-1 min-w-0">
@@ -278,7 +311,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                         {item.message}
                       </p>
                       {showSchoolAlerts && item.requiresAcknowledgement && (
-                        <div className="mt-2">
+                        <div className="mt-2" onClick={(e) => e.stopPropagation()}>
                           {item.acknowledgedAt ? (
                             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
                               <Check className="w-3.5 h-3.5" /> Acknowledged
@@ -298,7 +331,11 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                         <Link
                           className="mt-2 inline-block text-xs font-semibold text-[#123B5A] underline"
                           href={item.actionUrl}
-                          onClick={() => { void markRead(item.id); setIsOpen(false); }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!item.isRead) void markRead(item.id);
+                            setIsOpen(false);
+                          }}
                         >
                           {item.actionLabel || (item.actionUrl === "/admin/subscriptions" ? "Review subscription details" : "View Details")}
                         </Link>
@@ -317,7 +354,10 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                         type="button"
                         data-icon-only="true"
                         data-button-style="preserve"
-                        onClick={() => markRead(item.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void markRead(item.id);
+                        }}
                         title="Mark as read"
                         aria-label="Mark notification as read"
                         className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[#E2E8F0] bg-white p-0 text-[#64748B] transition-colors hover:border-[#16A34A]/40 hover:bg-emerald-50 hover:text-[#16A34A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#123B5A] cursor-pointer leading-none"
@@ -327,7 +367,8 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
                     )}
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>

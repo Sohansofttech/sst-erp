@@ -372,7 +372,7 @@ function buildAttendanceSession(params: {
       : lateSet.has(idx)
         ? ("late" as const)
         : onDutySet.has(idx)
-          ? ("on_duty" as const)
+          ? ("excused" as const)
           : ("present" as const)
     return {
       id: `${params.id}-rec-${idx + 1}`,
@@ -382,8 +382,8 @@ function buildAttendanceSession(params: {
       studentName: student.fullName,
       status,
       remarks:
-        status === "on_duty"
-          ? "Inter-school Science Quiz"
+        status === "excused"
+          ? "Approved Leave (Excused)"
           : status === "late"
             ? "Arrived 10 mins late"
             : undefined,
@@ -394,7 +394,7 @@ function buildAttendanceSession(params: {
   const presentCount = records.filter((r) => r.status === "present").length
   const absentCount = records.filter((r) => r.status === "absent").length
   const lateCount = records.filter((r) => r.status === "late").length
-  const onDutyCount = records.filter((r) => r.status === "on_duty").length
+  const onDutyCount = records.filter((r) => r.status === "excused").length
 
   return {
     id: params.id,

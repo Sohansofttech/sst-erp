@@ -186,16 +186,6 @@ export function HodFacultyAttendanceClient({
       <PageHeader
         title={`Department Faculty Attendance — ${deptName}`}
         subtitle={`Daily faculty attendance register (${activeDay}, ${todayDate}) synced with approved leaves, substitutions, and live periods.`}
-        action={
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
-            <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
-            <Link href={`/campus/${slug}/teacher/hod`} prefetch={false}>
-              <ArrowLeft className="mr-1.5 size-4 text-[#123B5A]" />
-              Dept Dashboard
-            </Link>
-            </Button>
-          </div>
-        }
       />
 
       <div className="grid gap-4 grid-cols-1 sm:grid-cols-4">

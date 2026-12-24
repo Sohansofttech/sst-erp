@@ -135,6 +135,9 @@ export function TeacherTimetableClient({
     initialData?.calendarConfig ?? null
   )
   const [viewMode, setViewMode] = React.useState<"weekly" | "day" | "department">("weekly")
+  const [highlightFilter, setHighlightFilter] = React.useState<
+    "all" | "teaching" | "lab_mentoring" | "substituted" | null
+  >(null)
   const [selectedDay, setSelectedDay] = React.useState<TimetableDay>(() =>
     getDefaultDay()
   )
@@ -302,9 +305,29 @@ export function TeacherTimetableClient({
 
   const goToToday = () => {
     const today = new Date()
+    const targetDay = getDefaultDay(today)
+    const todayStr = isoDateString(today)
     setWeekStart(getWeekStartMonday(today))
-    setSelectedDay(getDefaultDay(today))
-    setTodayIso(isoDateString(today))
+    setSelectedDay(targetDay)
+    setTodayIso(todayStr)
+    if (viewMode === "department") {
+      setViewMode("weekly")
+    }
+    const liveId = detectLivePeriodId(teachingSlots)
+    const dayFallback =
+      teachingSlots.find((s) => s.day === targetDay && s.status !== "cancelled") ??
+      teachingSlots.find((s) => s.status !== "cancelled") ??
+      null
+    const targetSlotId = liveId ?? dayFallback?.id ?? null
+    if (targetSlotId) {
+      setActiveSlotId(targetSlotId)
+    }
+    window.requestAnimationFrame(() => {
+      const targetEl =
+        (targetSlotId ? document.getElementById(`tt-slot-${targetSlotId}`) : null) ??
+        document.getElementById(`tt-day-col-${targetDay}`)
+      targetEl?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" })
+    })
   }
   const shiftWeek = (amount: number) => {
     setWeekStart((current) => shiftWeekDate(current, amount))
@@ -313,6 +336,20 @@ export function TeacherTimetableClient({
     const next = shiftDaySelection(weekStart, selectedDay, amount)
     setWeekStart(next.weekStart)
     setSelectedDay(next.selectedDay)
+  }
+  const handleSelectHighlightSlot = (val: string) => {
+    setActiveSlotId(val)
+    const matched = teachingSlots.find((s) => s.id === val)
+    if (matched) {
+      setSelectedDay(matched.day)
+      if (viewMode === "department") {
+        setViewMode("weekly")
+      }
+    }
+    window.requestAnimationFrame(() => {
+      const el = document.getElementById(`tt-slot-${val}`)
+      el?.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" })
+    })
   }
   const openWeekPicker = () => {
     const input = weekPickerRef.current
@@ -330,6 +367,36 @@ export function TeacherTimetableClient({
     input.click()
   }
   const printTimetable = () => window.print()
+
+  const toggleHighlightFilter = (
+    nextFilter: "all" | "teaching" | "lab_mentoring" | "substituted"
+  ) => {
+    setHighlightFilter((current) => {
+      const resolved = current === nextFilter ? null : nextFilter
+      if (resolved && viewMode === "department") {
+        setViewMode("weekly")
+      }
+      return resolved
+    })
+    window.requestAnimationFrame(() => {
+      document
+        .getElementById("teacher-timetable-matrix-card")
+        ?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+    })
+  }
+
+  const slotMatchesHighlight = (slot: TimetableSlot): boolean => {
+    if (!highlightFilter) return false
+    const isLabOrMentor =
+      getSlotLocationInfo(slot).isLab ||
+      slot.subjectCode === "MENTOR" ||
+      /mentor/i.test(slot.subject)
+    if (highlightFilter === "all") return true
+    if (highlightFilter === "teaching") return !isLabOrMentor && slot.status !== "cancelled"
+    if (highlightFilter === "lab_mentoring") return isLabOrMentor
+    if (highlightFilter === "substituted") return Boolean(slot.isSubstituted)
+    return false
+  }
 
   const classSectionSummary = buildClassSectionSummary(allocations, teachingSlots)
   const summarySubtitleParts = [
@@ -479,6 +546,47 @@ export function TeacherTimetableClient({
         </table>
       </div>
 
+      {/* Workload Summary KPI Strip (Clickable only where filtering highlights slots) */}
+      <section
+        aria-label="Workload Summary"
+        className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4"
+      >
+        <StatCard
+          label="Weekly Periods"
+          value={totalPeriods}
+          icon={<Calendar />}
+          tone="brand"
+          description="Click to highlight all periods"
+          active={highlightFilter === "all"}
+          onClick={() => toggleHighlightFilter("all")}
+        />
+        <StatCard
+          label="Teaching Hours / Week"
+          value={`${totalHours} hrs`}
+          icon={<Clock />}
+          tone="primary"
+          description="Scheduled weekly teaching hours"
+        />
+        <StatCard
+          label="Lab & Mentoring Slots"
+          value={labPeriods + mentoringPeriods}
+          icon={<Layers />}
+          tone="teal"
+          description={`${labPeriods} Lab · ${mentoringPeriods} Mentorship`}
+          active={labPeriods + mentoringPeriods > 0 ? highlightFilter === "lab_mentoring" : undefined}
+          onClick={labPeriods + mentoringPeriods > 0 ? () => toggleHighlightFilter("lab_mentoring") : undefined}
+        />
+        <StatCard
+          label="Substitutions Assigned"
+          value={substitutedCount}
+          icon={<RefreshCw />}
+          tone="warning"
+          description={substitutedCount > 0 ? "Click to highlight coverage slots" : "No substitutions assigned"}
+          active={substitutedCount > 0 ? highlightFilter === "substituted" : undefined}
+          onClick={substitutedCount > 0 ? () => toggleHighlightFilter("substituted") : undefined}
+        />
+      </section>
+
       {/* Main Timetable Card */}
       <Tabs
         value={viewMode}
@@ -489,7 +597,10 @@ export function TeacherTimetableClient({
         }}
         className="w-full space-y-4"
       >
-        <Card className="overflow-hidden rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
+        <Card
+          id="teacher-timetable-matrix-card"
+          className="overflow-hidden rounded-2xl border-[#E5E9EF] bg-white shadow-xs"
+        >
           <CardHeader className="flex flex-col gap-4 border-b border-[#E5E9EF] bg-white px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
             <div className="flex items-start gap-3.5">
               <div className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-[#123B5A]/15 bg-[#123B5A]/8 text-[#123B5A]">
@@ -547,10 +658,10 @@ export function TeacherTimetableClient({
                 type="button"
                 size="icon-sm"
                 variant="outline"
-                onClick={() => shiftWeek(-1)}
-                aria-label="Previous week"
-                title="Previous week"
-                className="rounded-lg border-[#D7DEE8] bg-white hover:bg-[#EEF2F6]"
+                onClick={() => (viewMode === "day" ? shiftDay(-1) : shiftWeek(-1))}
+                aria-label={viewMode === "day" ? "Previous day" : "Previous week"}
+                title={viewMode === "day" ? "Previous day" : "Previous week"}
+                className="rounded-lg border-[#D7DEE8] bg-white hover:bg-[#EEF2F6] hover:text-[#123B5A]"
               >
                 <ChevronLeft className="size-4" />
               </Button>
@@ -585,10 +696,10 @@ export function TeacherTimetableClient({
                 type="button"
                 size="icon-sm"
                 variant="outline"
-                onClick={() => shiftWeek(1)}
-                aria-label="Next week"
-                title="Next week"
-                className="rounded-lg border-[#D7DEE8] bg-white hover:bg-[#EEF2F6]"
+                onClick={() => (viewMode === "day" ? shiftDay(1) : shiftWeek(1))}
+                aria-label={viewMode === "day" ? "Next day" : "Next week"}
+                title={viewMode === "day" ? "Next day" : "Next week"}
+                className="rounded-lg border-[#D7DEE8] bg-white hover:bg-[#EEF2F6] hover:text-[#123B5A]"
               >
                 <ChevronRight className="size-4" />
               </Button>
@@ -597,33 +708,10 @@ export function TeacherTimetableClient({
                 size="sm"
                 variant="outline"
                 onClick={goToToday}
-                className="rounded-lg border-[#D7DEE8] bg-white text-xs font-semibold text-[#123B5A] hover:bg-[#123B5A]/5"
+                className="rounded-lg border-[#D7DEE8] bg-white text-xs font-semibold text-[#123B5A] hover:bg-[#EEF1F5] hover:text-[#123B5A]"
               >
                 Today
               </Button>
-              {teachingSlots.length > 0 && (
-                <div className="hidden md:flex items-center pl-1">
-                  <Select
-                    value={activeSlotId ?? ""}
-                    onValueChange={(val) => setActiveSlotId(val)}
-                  >
-                    <SelectTrigger
-                      size="sm"
-                      aria-label="Highlight scheduled slot"
-                      className="h-8 w-52 rounded-lg border-[#D7DEE8] bg-white text-xs"
-                    >
-                      <SelectValue placeholder="Highlight slot" />
-                    </SelectTrigger>
-                    <SelectContent align="start">
-                      {teachingSlots.map((slot) => (
-                        <SelectItem key={slot.id} value={slot.id}>
-                          {slot.day.slice(0, 3)} P{slot.period} · {formatShortSubject(slot.subject, slot.subjectCode)} ({formatShortClassSection(slot.className, slot.section)})
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -667,6 +755,17 @@ export function TeacherTimetableClient({
                 <Download className="size-3.5" aria-hidden="true" />
                 Download PDF
               </Button>
+              {highlightFilter && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setHighlightFilter(null)}
+                  className="rounded-lg bg-amber-50 text-xs font-semibold text-[#123B5A] hover:bg-amber-100"
+                >
+                  Clear Highlight
+                </Button>
+              )}
             </div>
           </div>
 
@@ -686,7 +785,7 @@ export function TeacherTimetableClient({
                   <Table className="w-full min-w-[920px] table-fixed border-collapse">
                     <TableHeader>
                       <TableRow className="border-b border-[#E5E9EF] bg-[#F8FAFC] hover:bg-[#F8FAFC]">
-                        <TableHead className="w-[72px] border-r border-[#E5E9EF] bg-[#F8FAFC] px-2 py-3 text-center text-xs font-bold uppercase tracking-wide text-[#202936]">
+                        <TableHead className="w-[74px] border-r border-[#E5E9EF] bg-[#F8FAFC] px-2 py-3 text-center text-xs font-bold uppercase tracking-wide text-[#202936]">
                           Period
                         </TableHead>
                         <TableHead className="w-[126px] border-r border-[#E5E9EF] bg-[#F8FAFC] px-2.5 py-3 text-center text-xs font-bold uppercase tracking-wide text-[#202936]">
@@ -698,14 +797,22 @@ export function TeacherTimetableClient({
                           return (
                             <TableHead
                               key={day}
+                              id={`tt-day-col-${day}`}
                               className={cn(
                                 "border-r border-[#E5E9EF] px-2 py-2.5 last:border-r-0 text-center",
                                 isTodayColumn
-                                  ? "bg-[#123B5A]/8 text-[#123B5A]"
+                                  ? "bg-[#123B5A]/10 text-[#123B5A]"
                                   : "text-[#202936]"
                               )}
                             >
-                              <div className="text-xs font-bold">{day}</div>
+                              <div className="flex items-center justify-center gap-1.5 text-xs font-bold">
+                                <span>{day}</span>
+                                {isTodayColumn && (
+                                  <span className="rounded-full bg-[#F5A000] px-1.5 py-0.5 text-[9.5px] font-bold leading-none text-[#123B5A] uppercase">
+                                    Today
+                                  </span>
+                                )}
+                              </div>
                               <div
                                 className={cn(
                                   "mt-0.5 text-[11px] font-medium",
@@ -738,14 +845,14 @@ export function TeacherTimetableClient({
                             className="border-b border-[#E5E9EF] last:border-b-0 hover:bg-transparent"
                           >
                             <TableCell
-                              className="border-r border-[#E5E9EF] bg-[#F8FAFC]/80 px-2 py-3 text-center align-middle"
+                              className="border-r border-[#E5E9EF] bg-[#F8FAFC]/90 px-2 py-3 text-center align-middle"
                               title={row.name}
                             >
                               <span className="inline-flex rounded-md bg-[#123B5A]/8 px-2 py-0.5 text-xs font-bold text-[#123B5A]">
                                 {periodLabel}
                               </span>
                             </TableCell>
-                            <TableCell className="border-r border-[#E5E9EF] bg-white px-2.5 py-3 text-center align-middle text-[11.5px] font-medium text-[#475569] whitespace-nowrap">
+                            <TableCell className="border-r border-[#E5E9EF] bg-white px-2 py-3 text-center align-middle text-[11.5px] font-medium text-[#475569] whitespace-nowrap">
                               {compactTime}
                             </TableCell>
                             {DAYS_OF_WEEK.map((day) => {
@@ -756,9 +863,9 @@ export function TeacherTimetableClient({
                                   <TableCell
                                     key={day}
                                     title={holidayInfo.label || "Holiday"}
-                                    className="border-r border-[#E5E9EF] last:border-r-0 bg-slate-50/90 p-2 text-center align-middle"
+                                    className="border-r border-[#E5E9EF] last:border-r-0 bg-rose-50/40 p-2 text-center align-middle"
                                   >
-                                    <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-[10.5px] font-bold tracking-wider text-slate-600 uppercase">
+                                    <span className="inline-flex items-center rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-[10.5px] font-semibold tracking-wide text-rose-700">
                                       HOLIDAY
                                     </span>
                                   </TableCell>
@@ -772,7 +879,7 @@ export function TeacherTimetableClient({
                                     key={day}
                                     className="border-r border-[#E5E9EF] last:border-r-0 p-2 text-center align-middle"
                                   >
-                                    <span className="inline-flex rounded-md border border-dashed border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-400">
+                                    <span className="text-[11px] font-medium text-slate-400">
                                       Free
                                     </span>
                                   </TableCell>
@@ -782,11 +889,15 @@ export function TeacherTimetableClient({
                               return (
                                 <TableCell
                                   key={day}
-                                  className="border-r border-[#E5E9EF] last:border-r-0 p-1.5 align-top"
+                                  className="border-r border-[#E5E9EF] last:border-r-0 p-1.5 align-middle"
                                 >
                                   <div className="space-y-1.5">
                                     {cellSlots.map((slot) => {
-                                      const isActiveSlot = slot.id === activeSlotId
+                                      const filterMatch = slotMatchesHighlight(slot)
+                                      const isHighlighted = highlightFilter
+                                        ? filterMatch
+                                        : slot.id === activeSlotId
+                                      const isDimmed = Boolean(highlightFilter && !filterMatch)
                                       const subjectTitle = getPrimarySubjectLabel(
                                         slot.subjectCode,
                                         slot.subject,
@@ -801,41 +912,43 @@ export function TeacherTimetableClient({
                                       return (
                                         <button
                                           key={slot.id}
+                                          id={`tt-slot-${slot.id}`}
                                           type="button"
                                           data-button-style="preserve"
                                           title={`${slot.subject || subjectTitle}${slot.subjectCode ? ` (${slot.subjectCode})` : ""} · ${slot.className}-${slot.section}${roomLabel ? ` · ${roomLabel}` : ""}`}
-                                          onClick={() => setActiveSlotId(slot.id)}
+                                          onClick={() => {
+                                            setHighlightFilter(null)
+                                            setActiveSlotId(slot.id)
+                                          }}
                                           className={cn(
-                                            "flex w-full flex-col items-start gap-1 rounded-xl border p-2.5 text-left transition-all",
+                                            "flex w-full flex-col items-center justify-center gap-0.5 rounded-lg border px-2 py-2 text-center transition-all",
+                                            isDimmed && "opacity-40",
                                             slot.status === "cancelled"
                                               ? "border-rose-200 bg-rose-50/80 text-rose-950"
                                               : slot.status === "rescheduled"
                                                 ? "border-violet-200 bg-violet-50/80 text-violet-950"
-                                                : isActiveSlot
-                                                  ? "border-[#F5A000] bg-amber-50/75 ring-2 ring-[#F5A000]/30 shadow-2xs"
+                                                : isHighlighted
+                                                  ? "border-[#F5A000] bg-amber-50/90 ring-2 ring-[#F5A000]/40 shadow-2xs"
                                                   : slot.isSubstituted
                                                     ? "border-teal-200 bg-teal-50/60 text-teal-950"
-                                                    : "border-[#E2E8F0] bg-[#FAFBFD] hover:border-[#123B5A]/45 hover:bg-white hover:shadow-2xs"
+                                                    : "border-transparent bg-transparent hover:border-[#123B5A]/30 hover:bg-[#F8FAFC]"
                                           )}
                                         >
-                                          <span className="line-clamp-2 text-[12px] font-bold leading-snug text-[#1E293B]">
+                                          <span className="line-clamp-2 text-[12.5px] font-bold leading-snug text-[#1E293B]">
                                             {subjectTitle}
                                           </span>
                                           <span className="text-[11px] font-semibold text-[#123B5A]">
                                             {shortClassSec}
                                           </span>
                                           {roomLabel && (
-                                            <div className="flex flex-wrap items-center gap-1 pt-0.5 text-[10.5px] text-[#64748B]">
-                                              <span className="inline-flex items-center gap-1 font-medium text-[#475569]">
-                                                <MapPin className="size-3 shrink-0 text-[#64748B]" aria-hidden="true" />
-                                                <span className="line-clamp-1">{roomLabel}</span>
-                                              </span>
-                                            </div>
+                                            <span className="line-clamp-1 text-[10.5px] font-medium text-[#64748B]">
+                                              {roomLabel}
+                                            </span>
                                           )}
                                           {(slot.status === "cancelled" ||
                                             slot.status === "rescheduled" ||
                                             slot.isSubstituted) && (
-                                            <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                                            <div className="mt-0.5 flex flex-wrap items-center justify-center gap-1">
                                               {slot.status === "cancelled" && (
                                                 <Badge className="h-4 rounded-full bg-rose-100 px-1.5 text-[9.5px] font-bold text-rose-800">
                                                   Cancelled
@@ -1204,41 +1317,6 @@ export function TeacherTimetableClient({
           </CardContent>
         </Card>
       </Tabs>
-
-      {/* Workload Summary KPI Strip */}
-      <section
-        aria-label="Workload Summary"
-        className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4"
-      >
-        <StatCard
-          label="Weekly Periods"
-          value={totalPeriods}
-          icon={<Calendar />}
-          tone="brand"
-          description="Across Monday – Sunday"
-        />
-        <StatCard
-          label="Teaching Hours / Week"
-          value={`${totalHours} hrs`}
-          icon={<Clock />}
-          tone="primary"
-          description="Computed from scheduled slots"
-        />
-        <StatCard
-          label="Lab & Mentoring Slots"
-          value={labPeriods + mentoringPeriods}
-          icon={<Layers />}
-          tone="teal"
-          description={`${labPeriods} Lab · ${mentoringPeriods} Mentorship`}
-        />
-        <StatCard
-          label="Substitutions Assigned"
-          value={substitutedCount}
-          icon={<RefreshCw />}
-          tone="warning"
-          description="Active schedule coverage"
-        />
-      </section>
 
       {/* Subject Workload Breakdown */}
       {allocations.length > 0 && (

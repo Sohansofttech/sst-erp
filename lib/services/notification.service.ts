@@ -12,9 +12,132 @@ export interface CreateNotificationParams {
   title: string;
   message: string;
   category: "ACADEMIC" | "EXAMINATION" | "FEE" | "ANNOUNCEMENT" | "SYSTEM" | "EVENT" | "GENERAL";
-  audienceRole?: "ALL" | "STUDENT" | "PARENT" | "TEACHER";
+  audienceRole?: "ALL" | "STUDENT" | "PARENT" | "TEACHER" | "CLASS_TEACHER" | "HOD" | "STAFF";
   recipientUserIds?: string[];
   mandatory?: boolean;
+}
+
+const inFlightPlatformVisibility = new Map<
+  string,
+  Promise<{
+    exactMapping: boolean;
+    appActive: boolean;
+    platformActive: boolean;
+    platformInstitutionId: string | null;
+    platformAnnouncements: Array<{
+      id: string;
+      status: string;
+      targetAll: boolean;
+      targets: Array<{ institutionId: string }>;
+    }>;
+  } | null>
+>();
+
+async function loadPlatformAnnouncementState(applicationInstitutionId: string) {
+  const existing = inFlightPlatformVisibility.get(applicationInstitutionId);
+  if (existing) return existing;
+
+  const promise = (async () => {
+    const isTransientPoolError = (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      return /EMAXCONNSESSION|max clients|too many clients|timeout|pool|DatabaseConfigurationError|53300/i.test(msg);
+    };
+
+    let appInstitution: { id: string; name: string; code: string | null; isActive: boolean } | null = null;
+    try {
+      appInstitution = await db.institution.findUnique({
+        where: { id: applicationInstitutionId },
+        select: { id: true, name: true, code: true, isActive: true },
+      });
+    } catch (instErr) {
+      if (!isTransientPoolError(instErr)) throw instErr;
+      console.warn("[filterVisiblePlatformAnnouncements] Transient institution lookup skipped:", instErr instanceof Error ? instErr.message : instErr);
+      return null;
+    }
+
+    const queryPlatformState = async (client: any) => {
+      const platformInstitution = appInstitution
+        ? await client.platformInstitution.findUnique({
+            where: { id: appInstitution.id },
+            select: { id: true, name: true, code: true, status: true, archivedAt: true },
+          })
+        : null;
+      const platformAnnouncements = await client.platformNotification.findMany({
+        where: {
+          status: { in: ["PUBLISHED", "DEACTIVATED"] },
+          OR: [
+            { targetAll: true },
+            ...(platformInstitution ? [{ targets: { some: { institutionId: platformInstitution.id } } }] : []),
+          ],
+        },
+        select: { id: true, status: true, targetAll: true, targets: { select: { institutionId: true } } },
+      });
+      return { platformInstitution, platformAnnouncements };
+    };
+
+    type PlatformAnnouncementStateRow = {
+      id: string;
+      status: string;
+      targetAll: boolean;
+      targets: Array<{ institutionId: string }>;
+    };
+    let platformResult: {
+      platformInstitution: {
+        id: string;
+        name: string;
+        code: string | null;
+        status: string;
+        archivedAt: Date | null;
+      } | null;
+      platformAnnouncements: PlatformAnnouncementStateRow[];
+    } | null = null;
+    try {
+      platformResult = await queryPlatformState(platformDb);
+    } catch (platformErr) {
+      const msg = platformErr instanceof Error ? platformErr.message : String(platformErr);
+      const isTransientOrPoolErr = /EMAXCONNSESSION|max clients|too many clients|timeout|pool|DatabaseConfigurationError|53300/i.test(msg);
+      if (!isTransientOrPoolErr) {
+        throw platformErr;
+      }
+      // Fall back to the already-warm primary pool before failing dashboard/portal reads
+      try {
+        if (typeof (db as any)?.platformInstitution?.findUnique === "function") {
+          platformResult = await queryPlatformState(db);
+        }
+      } catch (fallbackErr) {
+        console.warn("[filterVisiblePlatformAnnouncements] Transient platform lookup skipped:", fallbackErr instanceof Error ? fallbackErr.message : fallbackErr);
+        return null;
+      }
+    }
+
+    if (!platformResult) return null;
+
+    const { platformInstitution, platformAnnouncements } = platformResult;
+    const exactMapping = Boolean(
+      platformInstitution &&
+        appInstitution &&
+        platformInstitution.id === appInstitution.id &&
+        platformInstitution.name.trim() === appInstitution.name.trim() &&
+        (!platformInstitution.code || !appInstitution.code || platformInstitution.code === appInstitution.code)
+    );
+
+    return {
+      exactMapping,
+      appActive: Boolean(appInstitution?.isActive),
+      platformActive: Boolean(platformInstitution?.status === "ACTIVE" && !platformInstitution.archivedAt),
+      platformInstitutionId: platformInstitution?.id ?? null,
+      platformAnnouncements,
+    };
+  })();
+
+  inFlightPlatformVisibility.set(applicationInstitutionId, promise);
+  try {
+    return await promise;
+  } finally {
+    if (inFlightPlatformVisibility.get(applicationInstitutionId) === promise) {
+      inFlightPlatformVisibility.delete(applicationInstitutionId);
+    }
+  }
 }
 
 /** Keeps platform notices tied to the real app/platform registry mapping and current publish state. */
@@ -22,30 +145,28 @@ export async function filterVisiblePlatformAnnouncements<T extends { id: string;
   const announcementRows = rows.filter((row) => row.category === "ANNOUNCEMENT");
   if (announcementRows.length === 0) return rows;
 
-  const appInstitution = await db.institution.findUnique({ where: { id: applicationInstitutionId }, select: { id: true, name: true, code: true, isActive: true } });
-  const platformInstitution = appInstitution
-    ? await platformDb.platformInstitution.findUnique({ where: { id: appInstitution.id }, select: { id: true, name: true, code: true, status: true, archivedAt: true } })
-    : null;
-  const exactMapping = Boolean(platformInstitution
-    && appInstitution
-    && platformInstitution.id === appInstitution.id
-    && platformInstitution.name.trim() === appInstitution.name.trim()
-    && (!platformInstitution.code || !appInstitution.code || platformInstitution.code === appInstitution.code));
-  const platformAnnouncements = await platformDb.platformNotification.findMany({
-    where: {
-      status: { in: ["PUBLISHED", "DEACTIVATED"] },
-      OR: [
-        { targetAll: true },
-        ...(platformInstitution ? [{ targets: { some: { institutionId: platformInstitution.id } } }] : []),
-      ],
-    },
-    select: { id: true, status: true, targetAll: true, targets: { select: { institutionId: true } } },
-  });
+  const state = await loadPlatformAnnouncementState(applicationInstitutionId);
+  if (!state) {
+    // Graceful degradation on transient pool exhaustion: hide unverified platform announcements while keeping non-announcement notifications intact
+    return rows.filter((row) => row.category !== "ANNOUNCEMENT");
+  }
+
   const platformStateByAppNotificationId = new Map<string, { isVisible: boolean }>();
-  for (const announcement of platformAnnouncements) {
-    const isTargeted = announcement.targetAll || Boolean(exactMapping && platformInstitution && announcement.targets.some((target) => target.institutionId === platformInstitution.id));
+  for (const announcement of state.platformAnnouncements) {
+    const isTargeted =
+      announcement.targetAll ||
+      Boolean(
+        state.exactMapping &&
+          state.platformInstitutionId &&
+          announcement.targets.some((target) => target.institutionId === state.platformInstitutionId)
+      );
     platformStateByAppNotificationId.set(getAnnouncementNotificationId(announcement.id, applicationInstitutionId), {
-      isVisible: announcement.status === "PUBLISHED" && isTargeted && exactMapping && Boolean(appInstitution?.isActive) && platformInstitution?.status === "ACTIVE" && !platformInstitution.archivedAt,
+      isVisible:
+        announcement.status === "PUBLISHED" &&
+        isTargeted &&
+        state.exactMapping &&
+        state.appActive &&
+        state.platformActive,
     });
   }
   return rows.filter((row) => {

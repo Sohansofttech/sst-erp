@@ -66,6 +66,7 @@ export const TEACHER_ROLE_CONFIGS: Record<TeacherRole, TeacherRoleConfig> = {
       `/campus/${slug}/teacher/classes`,
       `/campus/${slug}/teacher/results`,
       `/campus/${slug}/teacher/mentoring`,
+      `/campus/${slug}/teacher/welfare`,
       `/campus/${slug}/teacher/timetable`,
       `/campus/${slug}/teacher/profile`,
     ],

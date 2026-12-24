@@ -57,6 +57,7 @@ export interface StatCardProps {
   badgeText?: string
   badgeVariant?: "success" | "warning" | "error" | "info" | "brand" | "neutral"
   onClick?: () => void
+  active?: boolean
   className?: string
 }
 
@@ -75,19 +76,34 @@ export function StatCard({
   badgeText,
   badgeVariant = "info",
   onClick,
+  active = false,
   className,
 }: StatCardProps) {
   const displayTitle = title ?? label ?? ""
   const displaySubtitle = subtitle ?? description ?? helperText
   const direction = trend?.direction ?? "neutral"
 
+  const handleKeyDown = onClick
+    ? (event: React.KeyboardEvent<HTMLDivElement>) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault()
+          onClick()
+        }
+      }
+    : undefined
+
   return (
     <Card
+      role={onClick ? "button" : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      aria-pressed={onClick ? active : undefined}
       onClick={onClick}
+      onKeyDown={handleKeyDown}
       className={cn(
         "gap-0 rounded-2xl border border-border bg-card py-5 text-card-foreground shadow-xs transition-all hover:shadow-sm",
         onClick &&
-          "cursor-pointer hover:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          "cursor-pointer hover:-translate-y-0.5 hover:border-[#F5A000]/70 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A000]",
+        active && "border-[#F5A000] ring-2 ring-[#F5A000]/30 bg-amber-50/20",
         className
       )}
     >

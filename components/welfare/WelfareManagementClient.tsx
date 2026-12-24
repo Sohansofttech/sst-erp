@@ -50,7 +50,7 @@ export function WelfareManagementClient({ mode, title }: WelfareProps) {
   const apiBase = mode === "admin" ? "/api/admin/welfare" : "/api/teacher/welfare";
 
   const [tab, setTab] = useState<"health" | "discipline">("health");
-  const [scope, setScope] = useState<"all" | "homeroom">(mode === "teacher" ? "homeroom" : "all");
+  const scope = mode === "teacher" ? "homeroom" : "all";
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -230,28 +230,6 @@ export function WelfareManagementClient({ mode, title }: WelfareProps) {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          {mode === "teacher" && (
-            <div className="flex rounded-md border border-[#E2E8F0] overflow-hidden bg-white">
-              <button
-                type="button"
-                onClick={() => setScope("homeroom")}
-                className={`px-3 py-1.5 text-xs font-medium ${
-                  scope === "homeroom" ? "bg-[#16466C] text-white" : "text-[#475569]"
-                }`}
-              >
-                Homeroom Section
-              </button>
-              <button
-                type="button"
-                onClick={() => setScope("all")}
-                className={`px-3 py-1.5 text-xs font-medium ${
-                  scope === "all" ? "bg-[#16466C] text-white" : "text-[#475569]"
-                }`}
-              >
-                School Referrals
-              </button>
-            </div>
-          )}
           <Button variant="outline" size="sm" onClick={loadData} disabled={loading}>
             <RefreshCw className={`w-3.5 h-3.5 mr-1 ${loading ? "animate-spin" : ""}`} />
             Refresh

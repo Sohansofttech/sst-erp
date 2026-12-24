@@ -259,6 +259,7 @@ export function compileSectionResultData(params: {
     status: string
     date: Date
     subjectId: string
+    periodNumber?: number | null
   }>
   standingMap: Map<string, { standing: StandingTag; remark?: string }>
   savedSectionMeta: {
@@ -549,6 +550,14 @@ export function compileSectionResultData(params: {
     evaluatedStudents.length > 0
       ? Math.round((passedStudents / evaluatedStudents.length) * 1000) / 10
       : 0
+  const partialPassedStudents = evaluatedStudents.filter((s) => {
+    const entered = s.subjectMarks.filter((m) => m.totalMarks !== null || m.isAbsent)
+    return entered.length > 0 && entered.every((m) => m.isPassed)
+  }).length
+  const partialPassRate =
+    evaluatedStudents.length > 0
+      ? Math.round((partialPassedStudents / evaluatedStudents.length) * 1000) / 10
+      : 0
   const classAveragePercent =
     evaluatedStudents.length > 0
       ? Math.round(
@@ -557,8 +566,19 @@ export function compileSectionResultData(params: {
             10
         ) / 10
       : 0
+  const isPartialCompilation =
+    subjectStatuses.length > 0 &&
+    subjectStatuses.filter(
+      (s) =>
+        s.totalStudents > 0 &&
+        s.enteredCount > 0 &&
+        (s.entryStatus !== "draft" || s.enteredCount >= s.totalStudents)
+    ).length < subjectStatuses.length
   const subjectsReadyCount = subjectStatuses.filter(
-    (s) => s.totalStudents > 0 && s.enteredCount >= s.totalStudents
+    (s) =>
+      s.totalStudents > 0 &&
+      s.enteredCount > 0 &&
+      (s.entryStatus !== "draft" || s.enteredCount >= s.totalStudents)
   ).length
 
   // Merge DB audit logs and stored statusHistory
@@ -632,6 +652,8 @@ export function compileSectionResultData(params: {
       failedStudents,
       incompleteStudents,
       passRate,
+      partialPassRate,
+      isPartialCompilation,
       classAveragePercent,
       subjectsReadyCount,
       totalSubjectsCount: subjectStatuses.length,
@@ -789,7 +811,7 @@ export async function getStudentPublishedReportCards(
     }),
     db.attendanceRecord.findMany({
       where: { institutionId, studentId },
-      select: { studentId: true, status: true, date: true, subjectId: true },
+      select: { studentId: true, status: true, date: true, subjectId: true, periodNumber: true },
       take: 1000,
     }),
     isSchool

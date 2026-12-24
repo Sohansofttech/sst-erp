@@ -53,10 +53,9 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { Textarea } from "@/components/ui/textarea"
-import {
-  getHodSectionResultApprovalsPageData,
-  reviewSectionResultAsHod,
-} from "@/lib/services/teacher.service"
+import { getHodSectionResultApprovalsPageData } from "@/lib/services/teacher.service"
+import { reviewSectionResultAsHodAction } from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
 import type {
   SectionResultCompilation,
   SectionResultStatus,
@@ -150,12 +149,14 @@ export function HodResultApprovalsClient({
     }
     setSubmitting(true)
     try {
-      const updated = await reviewSectionResultAsHod({
-        slug,
-        sectionResultKey: actionTarget.comp.key,
-        action: actionTarget.action,
-        hodRemarks,
-      })
+      const updated = unwrapTeacherAction(
+        await reviewSectionResultAsHodAction({
+          slug,
+          sectionResultKey: actionTarget.comp.key,
+          action: actionTarget.action,
+          hodRemarks,
+        })
+      )
       setCompilations((prev) => prev.map((c) => (c.key === updated.key ? updated : c)))
       if (inspectTarget?.key === updated.key) setInspectTarget(updated)
       toast.success(
@@ -250,18 +251,6 @@ export function HodResultApprovalsClient({
       <PageHeader
         title={`Section Result Approvals & Publish Gate — ${deptName}`}
         subtitle="Review consolidated section results submitted by Class Teachers, verify all subjects, approve or return for corrections, and publish report cards."
-        action={
-          <Button
-            asChild
-            variant="outline"
-            className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]"
-          >
-            <Link href={`/campus/${slug}/teacher/hod`} prefetch={false}>
-              <ArrowLeft className="mr-1.5 size-4 text-[#123B5A]" />
-              Dept Dashboard
-            </Link>
-          </Button>
-        }
       />
 
       <div className="grid gap-4 sm:grid-cols-3">
@@ -342,10 +331,23 @@ export function HodResultApprovalsClient({
                         </span>
                       </TableCell>
                       <TableCell className="font-mono text-xs">
-                        <span className="font-bold text-emerald-700">{comp.summary.passRate}% pass</span>
-                        <span className="block text-[11px] text-[#788391]">
-                          Avg {comp.summary.classAveragePercent}%
-                        </span>
+                        {comp.summary.isPartialCompilation ? (
+                          <>
+                            <span className="font-bold text-amber-700">
+                              {comp.summary.partialPassRate ?? comp.summary.passRate}% pass (entered)
+                            </span>
+                            <span className="block text-[11px] text-[#788391]">
+                              Partial ({comp.summary.subjectsReadyCount}/{comp.summary.totalSubjectsCount}) · Avg {comp.summary.classAveragePercent}%
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="font-bold text-emerald-700">{comp.summary.passRate}% pass</span>
+                            <span className="block text-[11px] text-[#788391]">
+                              Avg {comp.summary.classAveragePercent}%
+                            </span>
+                          </>
+                        )}
                       </TableCell>
                       <TableCell>
                         <StatusBadge status={mapSectionStatusBadge(comp.status)} />
@@ -372,14 +374,6 @@ export function HodResultApprovalsClient({
                               </Button>
                               <Button
                                 size="sm"
-                                onClick={() => openActionModal(comp, "publish")}
-                                className="h-8 rounded-lg bg-[#F5A000] px-2.5 text-xs font-bold text-[#123B5A] hover:bg-[#E09200]"
-                              >
-                                <Globe className="mr-1 size-3.5" />
-                                Approve & Publish
-                              </Button>
-                              <Button
-                                size="sm"
                                 variant="outline"
                                 onClick={() => openActionModal(comp, "return")}
                                 className="h-8 rounded-lg border-rose-200 px-2.5 text-xs text-rose-600 hover:bg-rose-50"
@@ -396,7 +390,7 @@ export function HodResultApprovalsClient({
                                 className="h-8 rounded-lg bg-[#F5A000] px-2.5 text-xs font-bold text-[#123B5A] hover:bg-[#E09200]"
                               >
                                 <Globe className="mr-1 size-3.5" />
-                                Publish Report Cards
+                                Publish to Students
                               </Button>
                               <Button
                                 size="sm"
@@ -415,7 +409,7 @@ export function HodResultApprovalsClient({
                               className="h-8 rounded-lg bg-[#123B5A] px-2.5 text-xs font-bold text-white hover:bg-[#1B4D70]"
                             >
                               <Lock className="mr-1 size-3.5" />
-                              Lock
+                              Finalize &amp; Lock
                             </Button>
                           )}
                         </div>
@@ -441,7 +435,10 @@ export function HodResultApprovalsClient({
                 </DialogTitle>
                 <DialogDescription className="text-xs text-[#788391]">
                   {inspectTarget.summary.evaluatedStudents}/{inspectTarget.summary.totalStudents} students evaluated ·{" "}
-                  {inspectTarget.summary.passRate}% pass rate · Class Average {inspectTarget.summary.classAveragePercent}%
+                  {inspectTarget.summary.isPartialCompilation
+                    ? `${inspectTarget.summary.partialPassRate ?? inspectTarget.summary.passRate}% pass in entered subjects (${inspectTarget.summary.subjectsReadyCount}/${inspectTarget.summary.totalSubjectsCount} ready)`
+                    : `${inspectTarget.summary.passRate}% pass rate`}{" "}
+                  · Class Average {inspectTarget.summary.classAveragePercent}%
                 </DialogDescription>
               </DialogHeader>
 
@@ -545,12 +542,39 @@ export function HodResultApprovalsClient({
                   Close
                 </Button>
                 {inspectTarget.status === "submitted" && (
+                  <>
+                    <Button
+                      variant="outline"
+                      onClick={() => openActionModal(inspectTarget, "return")}
+                      className="rounded-xl border-rose-200 text-rose-600 hover:bg-rose-50"
+                    >
+                      Return for Correction
+                    </Button>
+                    <Button
+                      onClick={() => openActionModal(inspectTarget, "approve")}
+                      className="rounded-xl bg-emerald-600 font-bold text-white hover:bg-emerald-700"
+                    >
+                      <CheckCircle2 className="mr-1.5 size-4" />
+                      Approve Results
+                    </Button>
+                  </>
+                )}
+                {inspectTarget.status === "approved" && (
                   <Button
                     onClick={() => openActionModal(inspectTarget, "publish")}
                     className="rounded-xl bg-[#F5A000] font-bold text-[#123B5A] hover:bg-[#E09200]"
                   >
                     <Globe className="mr-1.5 size-4" />
-                    Approve & Publish Report Cards
+                    Publish to Students
+                  </Button>
+                )}
+                {inspectTarget.status === "published" && (
+                  <Button
+                    onClick={() => openActionModal(inspectTarget, "lock")}
+                    className="rounded-xl bg-[#123B5A] font-bold text-white hover:bg-[#1B4D70]"
+                  >
+                    <Lock className="mr-1.5 size-4" />
+                    Finalize &amp; Lock
                   </Button>
                 )}
               </DialogFooter>
@@ -567,14 +591,17 @@ export function HodResultApprovalsClient({
               {actionTarget?.action === "approve"
                 ? "Approve Section Results"
                 : actionTarget?.action === "publish"
-                  ? "Publish Section Report Cards"
+                  ? "Publish Report Cards to Students"
                   : actionTarget?.action === "lock"
-                    ? "Lock Section Results Permanently"
+                    ? "Finalize & Lock Official Result Register"
                     : "Return Section Results for Correction"}
             </DialogTitle>
             <DialogDescription className="text-xs text-[#788391]">
               {actionTarget?.comp.className}-{actionTarget?.comp.section} ·{" "}
               {actionTarget?.comp.examName}
+              {actionTarget?.action === "lock"
+                ? " — Locking freezes all report cards and marks permanently for official transcripts and prevents further edits."
+                : ""}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 py-2">
@@ -628,7 +655,7 @@ export function HodResultApprovalsClient({
               ) : actionTarget?.action === "approve" ? (
                 "Confirm Approval"
               ) : actionTarget?.action === "lock" ? (
-                "Confirm Lock"
+                "Confirm Finalize & Lock"
               ) : (
                 "Return to Class Teacher"
               )}

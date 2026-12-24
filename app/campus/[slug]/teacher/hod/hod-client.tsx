@@ -2,19 +2,13 @@
 
 import * as React from "react"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import {
   ArrowRight,
-  BarChart3,
   BookOpen,
-  Calendar,
   CheckCircle2,
   ClipboardCheck,
   Clock,
-  Lock,
-  Megaphone,
-  RotateCcw,
-  ShieldCheck,
-  UserCheck2,
   Users,
 } from "lucide-react"
 
@@ -47,6 +41,7 @@ import { getHodDashboardData } from "@/lib/services/teacher.service"
 import type {
   DepartmentFacultyLoad,
   InternalAssessment,
+  LogBookEntry,
   TeacherLeaveRequest,
 } from "@/types/teacher"
 import { useTeacherRole } from "../teacher-role-context"
@@ -60,24 +55,14 @@ export function HodDashboardClient({
   initialData?: HodDashboardInitialData | null
   initialError?: string | null
 }) {
+  const router = useRouter()
   const { slug, user } = useTeacherRole()
   const deptName = user?.department || "Department"
   const [facultyLoad, setFacultyLoad] = React.useState<DepartmentFacultyLoad[]>(
     initialData?.facultyLoad ?? []
   )
-  const [assessments, setAssessments] = React.useState<InternalAssessment[]>(
-    initialData?.assessments ?? []
-  )
-  const [facultyLeaves, setFacultyLeaves] = React.useState<TeacherLeaveRequest[]>(() => {
-    if (!initialData?.allLeaves) return []
-    return initialData.allLeaves.filter(
-      (l) =>
-        l.teacherId !== user.employeeId &&
-        l.teacherName?.toLowerCase() !== user.name.toLowerCase()
-    )
-  })
-  const [sectionResults, setSectionResults] = React.useState(
-    initialData?.sectionResults ?? []
+  const [logbookEntries, setLogbookEntries] = React.useState<LogBookEntry[]>(
+    initialData?.logbookEntries ?? []
   )
   const [loading, setLoading] = React.useState(!initialData && !initialError)
   const [error, setError] = React.useState<string | null>(initialError)
@@ -88,28 +73,17 @@ export function HodDashboardClient({
     try {
       const {
         facultyLoad: facs,
-        assessments: ias,
-        allLeaves,
-        sectionResults: secRes,
+        logbookEntries: logs,
       } = await getHodDashboardData(slug)
 
-      // HoD's own leave must not appear in their own approval queue (route to Principal)
-      const deptLeaves = allLeaves.filter(
-        (l) =>
-          l.teacherId !== user.employeeId &&
-          l.teacherName?.toLowerCase() !== user.name.toLowerCase()
-      )
-
       setFacultyLoad(facs)
-      setAssessments(ias)
-      setFacultyLeaves(deptLeaves)
-      setSectionResults(secRes ?? [])
+      setLogbookEntries(logs ?? [])
     } catch (err: any) {
       setError(err?.message || "Failed to load department dashboard.")
     } finally {
       setLoading(false)
     }
-  }, [slug, user.employeeId, user.name])
+  }, [slug])
 
   React.useEffect(() => {
     if (initialData || initialError) return
@@ -131,11 +105,7 @@ export function HodDashboardClient({
   }
 
   const base = `/campus/${slug}/teacher/hod`
-  const pendingIA = assessments.filter(
-    (a) => a.status === "submitted" || a.status === "in_review" || a.status === "draft"
-  )
-  const pendingSectionResults = sectionResults.filter((s) => s.status === "submitted")
-  const pendingLeaves = facultyLeaves.filter(
+  const pendingLogs = logbookEntries.filter(
     (l) => l.status === "submitted" || l.status === "in_review"
   )
   const totalWeeklyHours = Number(
@@ -167,29 +137,7 @@ export function HodDashboardClient({
     <div className="space-y-6">
       <PageHeader
         title={`${deptName} — HoD Leadership`}
-        subtitle="Departmental leadership workspace: internal assessment approvals & locking, faculty workload balancing, and faculty leave substitution allocations."
-        action={
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
-            <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
-              <Link href={`${base}/result-approvals`} prefetch={false}>
-                <ShieldCheck className="mr-1.5 size-4 text-[#123B5A]" />
-                Section Results ({pendingSectionResults.length})
-              </Link>
-            </Button>
-            <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
-              <Link href={`${base}/ia-approvals`} prefetch={false}>
-                <ClipboardCheck className="mr-1.5 size-4 text-[#123B5A]" />
-                IA Approval Queue ({pendingIA.length})
-              </Link>
-            </Button>
-            <Button asChild className="w-full sm:w-auto rounded-xl bg-[#F5A000] font-bold text-[#123B5A] hover:bg-[#E09200]">
-              <Link href={`${base}/leave-approvals`} prefetch={false}>
-                <BookOpen className="mr-1.5 size-4" />
-                Faculty Leave ({pendingLeaves.length})
-              </Link>
-            </Button>
-          </div>
-        }
+        subtitle="Departmental leadership workspace: section result approvals, lecture log verification, faculty workload balancing, and faculty leave substitution allocations."
       />
 
       {/* 5 Core KPIs Matching Demo Metrics */}
@@ -200,6 +148,7 @@ export function HodDashboardClient({
           icon={<Users />}
           tone="neutral"
           description={deptName}
+          onClick={() => router.push(`${base}/faculty-attendance`)}
         />
         <StatCard
           label="Total Weekly Load"
@@ -207,13 +156,15 @@ export function HodDashboardClient({
           icon={<Clock />}
           tone="primary"
           description={`${totalWeeklyHours} clock hrs/wk`}
+          onClick={() => router.push(`${base}/faculty-load`)}
         />
         <StatCard
-          label="IA Approval Queue"
-          value={pendingIA.length}
+          label="Lecture Log Reviews"
+          value={pendingLogs.length}
           icon={<ClipboardCheck />}
-          tone={pendingIA.length > 0 ? "warning" : "primary"}
-          description="Pending HoD moderation"
+          tone={pendingLogs.length > 0 ? "warning" : "primary"}
+          description="Pending HoD verification"
+          onClick={() => router.push(`${base}/logbook`)}
         />
         <StatCard
           label="Average Attendance"
@@ -221,6 +172,7 @@ export function HodDashboardClient({
           icon={<CheckCircle2 />}
           tone="success"
           description="Dept-wide student average"
+          onClick={() => router.push(`${base}/analytics`)}
         />
         <StatCard
           label="Average Syllabus"
@@ -228,34 +180,35 @@ export function HodDashboardClient({
           icon={<BookOpen />}
           tone="primary"
           description="Published syllabus progress"
+          onClick={() => router.push(`${base}/analytics`)}
         />
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
-        {/* IA Review Snapshot */}
+        {/* Lecture Log Review Snapshot */}
         <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
           <CardHeader className="flex flex-row items-center justify-between border-b border-[#E5E9EF] pb-4">
             <div>
               <CardTitle className="text-base font-bold text-[#202936]">
-                IA Marks Sheet Queue
+                Lecture Log Verification Queue
               </CardTitle>
               <CardDescription className="text-xs text-[#788391]">
-                Moderation queue for Periodic Tests, Lab journals, and Portfolios.
+                Submitted faculty lecture & lab logs awaiting HoD review.
               </CardDescription>
             </div>
-            <Button asChild variant="ghost" size="sm" className="text-xs font-bold text-[#F5A000] hover:bg-amber-50">
-              <Link href={`${base}/ia-approvals`} prefetch={false} className="gap-1">
+            <Button asChild variant="ghost" size="sm" className="text-xs font-bold text-[#123B5A] hover:bg-[#EEF1F5] hover:text-[#0D2D46]">
+              <Link href={`${base}/logbook`} prefetch={false} className="gap-1">
                 View All Queue
                 <ArrowRight className="size-3.5" />
               </Link>
             </Button>
           </CardHeader>
           <CardContent className="p-0">
-            {pendingIA.length === 0 ? (
+            {pendingLogs.length === 0 ? (
               <div className="p-6">
                 <EmptyState
-                  title="No pending IA marks sheets"
-                  description="All submitted assessment sheets have been approved and locked."
+                  title="No pending lecture logs"
+                  description="All submitted faculty lecture and lab logs have been reviewed."
                 />
               </div>
             ) : (
@@ -263,27 +216,27 @@ export function HodDashboardClient({
                 <Table className="min-w-[500px]">
                   <TableHeader className="bg-[#EEF1F5]/80">
                     <TableRow>
-                      <TableHead className="font-bold text-[#788391]">Assessment</TableHead>
-                      <TableHead className="font-bold text-[#788391]">Section</TableHead>
-                      <TableHead className="font-bold text-[#788391]">Max Marks</TableHead>
+                      <TableHead className="font-bold text-[#788391]">Topic</TableHead>
+                      <TableHead className="font-bold text-[#788391]">Faculty & Section</TableHead>
+                      <TableHead className="font-bold text-[#788391]">Date</TableHead>
                       <TableHead className="text-right font-bold text-[#788391]">Action</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody className="divide-y divide-[#E5E9EF]">
-                    {pendingIA.slice(0, 4).map((ia) => (
-                      <TableRow key={ia.id} className="hover:bg-[#EEF1F5]/50">
+                    {pendingLogs.slice(0, 4).map((entry) => (
+                      <TableRow key={entry.id} className="hover:bg-[#EEF1F5]/50">
                         <TableCell className="font-bold text-[#202936]">
-                          {ia.title}
+                          {entry.topicCovered}
                         </TableCell>
                         <TableCell className="font-semibold text-xs text-[#123B5A]">
-                          {ia.className} - {ia.section}
+                          {entry.teacherName || "Faculty"} · {entry.className}-{entry.section}
                         </TableCell>
                         <TableCell className="font-mono text-xs text-[#788391]">
-                          {ia.maxMarks} marks
+                          {entry.date}
                         </TableCell>
                         <TableCell className="text-right">
                           <Button asChild size="sm" className="h-8 rounded-lg bg-[#123B5A] text-xs font-bold text-white hover:bg-[#1B4D70]">
-                            <Link href={`${base}/ia-approvals`} prefetch={false}>Review</Link>
+                            <Link href={`${base}/logbook`} prefetch={false}>Review</Link>
                           </Button>
                         </TableCell>
                       </TableRow>
@@ -306,7 +259,7 @@ export function HodDashboardClient({
                 Weekly lecture hours allocated across {deptName} faculty.
               </CardDescription>
             </div>
-            <Button asChild variant="ghost" size="sm" className="text-xs font-bold text-[#F5A000] hover:bg-amber-50">
+            <Button asChild variant="ghost" size="sm" className="text-xs font-bold text-[#123B5A] hover:bg-[#EEF1F5] hover:text-[#0D2D46]">
               <Link href={`${base}/faculty-load`} prefetch={false} className="gap-1">
                 Full Workload
                 <ArrowRight className="size-3.5" />
@@ -333,84 +286,6 @@ export function HodDashboardClient({
               ))}
             </div>
           </CardContent>
-        </Card>
-      </div>
-
-      {/* Leadership Quick Hub */}
-      <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
-        <Card className="rounded-2xl border-[#E5E9EF] bg-white p-5 shadow-xs hover:border-[#123B5A] transition-colors">
-          <div className="flex items-center gap-3">
-            <div className="flex size-10 items-center justify-center rounded-xl bg-[#123B5A]/10 text-[#123B5A]">
-              <ShieldCheck className="size-5" />
-            </div>
-            <div>
-              <p className="font-bold text-sm text-[#202936]">Section Results</p>
-              <p className="text-xs text-[#788391]">{pendingSectionResults.length} pending approval</p>
-            </div>
-          </div>
-          <Button asChild variant="outline" className="mt-4 w-full rounded-xl border-[#E5E9EF] text-xs font-bold text-[#123B5A] hover:bg-[#EEF1F5]">
-            <Link href={`${base}/result-approvals`} prefetch={false}>Open Result Queue</Link>
-          </Button>
-        </Card>
-
-        <Card className="rounded-2xl border-[#E5E9EF] bg-white p-5 shadow-xs hover:border-[#123B5A] transition-colors">
-          <div className="flex items-center gap-3">
-            <div className="flex size-10 items-center justify-center rounded-xl bg-[#123B5A]/10 text-[#123B5A]">
-              <ClipboardCheck className="size-5" />
-            </div>
-            <div>
-              <p className="font-bold text-sm text-[#202936]">IA Approvals</p>
-              <p className="text-xs text-[#788391]">{pendingIA.length} sheets pending</p>
-            </div>
-          </div>
-          <Button asChild variant="outline" className="mt-4 w-full rounded-xl border-[#E5E9EF] text-xs font-bold text-[#123B5A] hover:bg-[#EEF1F5]">
-            <Link href={`${base}/ia-approvals`} prefetch={false}>Open IA Queue</Link>
-          </Button>
-        </Card>
-
-        <Card className="rounded-2xl border-[#E5E9EF] bg-white p-5 shadow-xs hover:border-[#123B5A] transition-colors">
-          <div className="flex items-center gap-3">
-            <div className="flex size-10 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
-              <Users className="size-5" />
-            </div>
-            <div>
-              <p className="font-bold text-sm text-[#202936]">Faculty Attendance</p>
-              <p className="text-xs text-[#788391]">{facultyLoad.length} faculty · {totalWeeklyPeriods} periods/wk</p>
-            </div>
-          </div>
-          <Button asChild variant="outline" className="mt-4 w-full rounded-xl border-[#E5E9EF] text-xs font-bold text-[#123B5A] hover:bg-[#EEF1F5]">
-            <Link href={`${base}/faculty-attendance`} prefetch={false}>Open Attendance</Link>
-          </Button>
-        </Card>
-
-        <Card className="rounded-2xl border-[#E5E9EF] bg-white p-5 shadow-xs hover:border-[#123B5A] transition-colors">
-          <div className="flex items-center gap-3">
-            <div className="flex size-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
-              <BookOpen className="size-5" />
-            </div>
-            <div>
-              <p className="font-bold text-sm text-[#202936]">Substitutions</p>
-              <p className="text-xs text-[#788391]">{pendingLeaves.length} leave requests</p>
-            </div>
-          </div>
-          <Button asChild variant="outline" className="mt-4 w-full rounded-xl border-[#E5E9EF] text-xs font-bold text-[#123B5A] hover:bg-[#EEF1F5]">
-            <Link href={`${base}/leave-approvals`} prefetch={false}>Open Leaves</Link>
-          </Button>
-        </Card>
-
-        <Card className="rounded-2xl border-[#E5E9EF] bg-white p-5 shadow-xs hover:border-[#123B5A] transition-colors">
-          <div className="flex items-center gap-3">
-            <div className="flex size-10 items-center justify-center rounded-xl bg-sky-50 text-sky-700">
-              <BarChart3 className="size-5" />
-            </div>
-            <div>
-              <p className="font-bold text-sm text-[#202936]">Dept Analytics</p>
-              <p className="text-xs text-[#788391]">Attendance & syllabus</p>
-            </div>
-          </div>
-          <Button asChild variant="outline" className="mt-4 w-full rounded-xl border-[#E5E9EF] text-xs font-bold text-[#123B5A] hover:bg-[#EEF1F5]">
-            <Link href={`${base}/analytics`} prefetch={false}>Open Analytics</Link>
-          </Button>
         </Card>
       </div>
     </div>

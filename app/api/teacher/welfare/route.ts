@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { ForbiddenError, getSession } from "@/lib/auth/session";
 import { TEACHER_AUTH_COOKIE, verifyTeacherSession } from "@/lib/auth/teacher-session";
-import { isSchoolExecutiveRole, PERMISSIONS } from "@/lib/security/rbac";
+import { resolveTeacherAssignmentsFromDb } from "@/lib/security/tenant-context";
+import { PERMISSIONS } from "@/lib/security/rbac";
 import { requireSchoolInstitution } from "@/lib/security/school-gate";
 import db from "@/lib/db";
 import {
@@ -51,7 +52,10 @@ async function resolveTeacherAuth(req: NextRequest) {
         role: "TEACHER",
         activeRole: tSession.activeRole,
         fullName: tSession.fullName,
+        department: tSession.department,
+        designation: tSession.designation,
         permissions: [] as string[],
+        fromTeacherCookie: true,
       };
     }
   }
@@ -61,13 +65,18 @@ async function resolveTeacherAuth(req: NextRequest) {
     return null;
   }
   const roleUpper = (mainSession.role || "").toUpperCase();
-  if (roleUpper !== "TEACHER" && !isSchoolExecutiveRole(roleUpper) && roleUpper !== "ADMIN" && roleUpper !== "SUPER_ADMIN") {
+  if (roleUpper !== "TEACHER") {
     return { forbidden: true } as const;
   }
 
   const teacher = await db.teacher.findFirst({
     where: { institutionId: mainSession.institutionId, userId: mainSession.userId },
-    select: { id: true, user: { select: { fullName: true } } },
+    select: {
+      id: true,
+      department: true,
+      designation: true,
+      user: { select: { fullName: true } },
+    },
   });
 
   return {
@@ -75,44 +84,79 @@ async function resolveTeacherAuth(req: NextRequest) {
     teacherId: teacher?.id || null,
     institutionId: mainSession.institutionId,
     role: roleUpper,
-    activeRole: "teacher",
+    activeRole: null as string | null,
     fullName: teacher?.user?.fullName || mainSession.fullName || mainSession.email,
+    department: teacher?.department || undefined,
+    designation: teacher?.designation || undefined,
     permissions: mainSession.permissions || [],
+    fromTeacherCookie: false,
   };
 }
 
-async function resolveTeacherSectionIds(
+async function resolveClassTeacherSectionIds(
   institutionId: string,
   teacherId: string | null,
   userId: string
 ): Promise<string[]> {
-  const [staffRows, slotRows] = await Promise.all([
-    db.staff.findMany({
+  const staffRows = await db.staff
+    .findMany({
       where: { institutionId, userId },
       select: { id: true },
-    }),
-    teacherId
-      ? db.timetableSlot.findMany({
-          where: { institutionId, teacherId, sectionId: { not: null } },
-          select: { sectionId: true },
-        })
-      : Promise.resolve([]),
-  ]);
+    })
+    .catch(() => [] as Array<{ id: string }>);
 
-  const staffIds = staffRows.map((s) => s.id);
-  const classTeacherSections = staffIds.length
-    ? await db.section.findMany({
-        where: { institutionId, classTeacherStaffId: { in: staffIds } },
-        select: { id: true },
-      })
-    : [];
-
-  return Array.from(
-    new Set([
-      ...classTeacherSections.map((s) => s.id),
-      ...slotRows.map((s) => s.sectionId).filter((id): id is string => Boolean(id)),
-    ])
+  const candidateIds = Array.from(
+    new Set([...staffRows.map((s) => s.id), teacherId, userId].filter((id): id is string => Boolean(id)))
   );
+  if (candidateIds.length === 0) return [];
+
+  const classTeacherSections = await db.section.findMany({
+    where: {
+      institutionId,
+      classTeacherStaffId: { in: candidateIds },
+      status: "ACTIVE",
+    },
+    select: { id: true },
+  });
+
+  return Array.from(new Set(classTeacherSections.map((s) => s.id)));
+}
+
+async function assertClassTeacherWelfareAccess(
+  auth: Exclude<Awaited<ReturnType<typeof resolveTeacherAuth>>, null | { forbidden: true }>
+): Promise<string[]> {
+  if (auth.fromTeacherCookie && auth.activeRole !== "class_teacher") {
+    throw new ForbiddenError(
+      "Forbidden: Health & Welfare can only be managed in the Class Teacher workspace."
+    );
+  }
+
+  const assignments = await resolveTeacherAssignmentsFromDb(
+    auth.teacherId || auth.userId,
+    auth.userId,
+    auth.institutionId,
+    auth.department,
+    auth.designation
+  );
+
+  if (!assignments.roles.includes("class_teacher")) {
+    throw new ForbiddenError(
+      "Forbidden: Health & Welfare can only be managed by an assigned Class Teacher."
+    );
+  }
+
+  const sectionIds = await resolveClassTeacherSectionIds(
+    auth.institutionId,
+    auth.teacherId,
+    auth.userId
+  );
+  if (sectionIds.length === 0) {
+    throw new ForbiddenError(
+      "Forbidden: No active homeroom section is assigned for Health & Welfare access."
+    );
+  }
+
+  return sectionIds;
 }
 
 export async function GET(req: NextRequest) {
@@ -122,14 +166,10 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Authentication required." }, { status: 401 });
     }
     if ("forbidden" in auth) {
-      return NextResponse.json({ success: false, error: "Only faculty or authorized welfare staff may access this view." }, { status: 403 });
+      return NextResponse.json({ success: false, error: "Only Class Teachers may manage Student Health & Welfare here." }, { status: 403 });
     }
     await requireSchoolInstitution(auth.institutionId, "Student Welfare");
-
-    const homeroomOnly = req.nextUrl.searchParams.get("scope") === "homeroom";
-    const sectionIds = homeroomOnly
-      ? await resolveTeacherSectionIds(auth.institutionId, auth.teacherId, auth.userId)
-      : null;
+    const sectionIds = await assertClassTeacherWelfareAccess(auth);
 
     const studentId = req.nextUrl.searchParams.get("studentId")?.trim() || null;
 
@@ -149,7 +189,7 @@ export async function GET(req: NextRequest) {
       data: {
         ...data,
         privacyNotice:
-          auth.permissions.includes(PERMISSIONS.WELFARE_READ) || isSchoolExecutiveRole(auth.role)
+          auth.permissions.includes(PERMISSIONS.WELFARE_READ)
             ? "Executive Welfare View — confidential counsellor notes visible."
             : "Class-Teacher Welfare View — confidential medical & safeguarding notes are automatically redacted.",
       },
@@ -175,12 +215,31 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, error: "Authentication required." }, { status: 401 });
     }
     if ("forbidden" in auth) {
-      return NextResponse.json({ success: false, error: "Only faculty may submit welfare referrals." }, { status: 403 });
+      return NextResponse.json({ success: false, error: "Only Class Teachers may submit Health & Welfare referrals." }, { status: 403 });
     }
     await requireSchoolInstitution(auth.institutionId, "Student Welfare");
+    const sectionIds = await assertClassTeacherWelfareAccess(auth);
 
     const body = await req.json().catch(() => ({}));
     const parsed = teacherCreateSchema.parse(body);
+
+    const homeroomStudent = await db.student.findFirst({
+      where: {
+        id: parsed.studentId,
+        institutionId: auth.institutionId,
+        currentSectionId: { in: sectionIds },
+      },
+      select: { id: true },
+    });
+    if (!homeroomStudent) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "Forbidden: Class Teachers can only log Health & Welfare records for students in their homeroom section.",
+        },
+        { status: 403 }
+      );
+    }
 
     const viewer = { userId: auth.userId, role: auth.role, permissions: auth.permissions };
 

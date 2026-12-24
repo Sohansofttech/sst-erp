@@ -137,6 +137,7 @@ export async function GET(req: NextRequest) {
           status: true,
           remarks: true,
           recordedAt: true,
+          periodNumber: true,
           subject: { select: { code: true, name: true } },
         },
         orderBy: { date: "desc" },
@@ -380,6 +381,7 @@ export async function GET(req: NextRequest) {
       status: a.status,
       remarks: a.remarks,
       recordedAt: a.recordedAt,
+      periodNumber: (a as any).periodNumber ?? 1,
     }));
 
     const attendanceCalc = calculateAttendance(attendanceItems);
