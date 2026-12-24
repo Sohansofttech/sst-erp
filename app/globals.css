@@ -314,14 +314,20 @@
   color: var(--admin-primary-btn-text, var(--portal-primary-button-text, #123B5A)) !important;
 }
 
-.sst-action-button[data-variant="secondary"],
 .sst-action-button[data-variant="outline"],
 .sst-action-button[data-variant="ghost"],
 .sst-action-button[data-variant="link"] {
   border-color: color-mix(in srgb, var(--foreground) 16%, transparent) !important;
   background-color: color-mix(in srgb, var(--card) 78%, transparent) !important;
   background-image: linear-gradient(180deg, rgb(255 255 255 / 46%), rgb(255 255 255 / 10%)) !important;
-  color: var(--foreground);
+  color: var(--foreground) !important;
+}
+
+.sst-action-button[data-variant="secondary"] {
+  border-color: color-mix(in srgb, var(--secondary, #123B5A) white 35%, transparent) !important;
+  background-color: var(--secondary, #123B5A) !important;
+  background-image: linear-gradient(180deg, rgb(255 255 255 / 22%), rgb(255 255 255 / 5%) 50%, rgb(0 0 0 / 10%)) !important;
+  color: var(--secondary-foreground, #FFFFFF) !important;
 }
 
 .sst-action-button[data-variant="navy"] {
@@ -488,7 +494,6 @@ button:not([data-slot="button"]):not([data-button-style="preserve"]):not([role="
   outline-offset: 2px;
 }
 
-.dark .sst-action-button[data-variant="secondary"],
 .dark .sst-action-button[data-variant="outline"],
 .dark .sst-action-button[data-variant="ghost"],
 .dark .sst-action-button[data-variant="link"] {
@@ -496,6 +501,12 @@ button:not([data-slot="button"]):not([data-button-style="preserve"]):not([role="
   background-color: rgb(30 41 59 / 78%) !important;
   background-image: linear-gradient(180deg, rgb(255 255 255 / 14%), rgb(255 255 255 / 3%)) !important;
   color: var(--foreground) !important;
+}
+
+.dark .sst-action-button[data-variant="secondary"] {
+  border-color: rgb(255 255 255 / 24%) !important;
+  background-color: var(--secondary, #123B5A) !important;
+  color: var(--secondary-foreground, #FFFFFF) !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

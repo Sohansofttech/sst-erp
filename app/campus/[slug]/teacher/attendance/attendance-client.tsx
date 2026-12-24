@@ -1,11 +1,13 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
 import {
   AlertCircle,
   CalendarCheck,
   CheckCheck,
   Clock,
+  LayoutGrid,
   Loader2,
   Lock,
   Save,
@@ -63,8 +65,9 @@ import { Textarea } from "@/components/ui/textarea"
 import {
   getAttendancePageData,
   getSectionStudents,
-  submitAttendance,
 } from "@/lib/services/teacher.service"
+import { submitAttendanceAction } from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
 import type {
   AttendanceSession,
   AttendanceStatus,
@@ -99,23 +102,66 @@ const STATUS_PILLS: Array<{
     activeClass: "border-amber-500 bg-[#F5A000] text-[#123B5A] font-bold shadow-xs",
     hoverClass: "hover:border-[#F5A000] hover:text-amber-800",
   },
-  {
-    value: "on_duty",
-    label: "On-Duty",
-    activeClass: "border-[#123B5A] bg-[#123B5A] text-white shadow-xs",
-    hoverClass: "hover:border-[#123B5A] hover:text-[#123B5A]",
-  },
 ]
 
-const PERIOD_OPTIONS = [
-  { period: 1, label: "Period 1 (08:30 – 09:15)" },
-  { period: 2, label: "Period 2 (09:15 – 10:00)" },
-  { period: 3, label: "Period 3 (10:15 – 11:00)" },
-  { period: 4, label: "Period 4 (11:00 – 11:45)" },
-  { period: 5, label: "Period 5 (11:45 – 12:30)" },
-  { period: 6, label: "Period 6 (13:15 – 14:00)" },
-  { period: 7, label: "Period 7 (14:00 – 14:45)" },
-]
+const WEEKDAYS = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+] as const
+
+function getDayNameFromIso(isoDate: string): string {
+  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (!match) return ""
+  const d = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])))
+  return WEEKDAYS[d.getUTCDay()] ?? ""
+}
+
+function resolveAutoSlots(
+  timetable: TimetableSlot[],
+  activeClass: ClassAllocation | undefined,
+  activeSubject: SubjectAllocation | undefined,
+  dateIso: string
+): TimetableSlot[] {
+  if (!timetable.length) return []
+  const sectionMatches = timetable.filter((slot) => {
+    if (slot.isBreak || slot.periodType === "break" || slot.periodType === "assembly") {
+      return false
+    }
+    if (!activeClass) return true
+    if (slot.sectionId === activeClass.sectionId) return true
+    return (
+      slot.className.toLowerCase() === activeClass.className.toLowerCase() &&
+      slot.section.toLowerCase() === activeClass.section.toLowerCase()
+    )
+  })
+
+  const subjectMatches = activeSubject
+    ? sectionMatches.filter((slot) => {
+        if (slot.subjectId && slot.subjectId === activeSubject.subjectId) return true
+        if (
+          slot.subjectCode &&
+          activeSubject.subjectCode &&
+          slot.subjectCode.toLowerCase() === activeSubject.subjectCode.toLowerCase()
+        ) {
+          return true
+        }
+        return (
+          slot.subject.trim().toLowerCase() ===
+          activeSubject.subjectName.trim().toLowerCase()
+        )
+      })
+    : sectionMatches
+
+  const dayName = getDayNameFromIso(dateIso)
+  const dayMatches = subjectMatches.filter((s) => s.day === dayName)
+  const chosen = dayMatches.length > 0 ? dayMatches : subjectMatches
+  return [...chosen].sort((a, b) => (a.period ?? 1) - (b.period ?? 1))
+}
 
 function getTodayIsoDate(): string {
   const d = new Date()
@@ -154,6 +200,29 @@ function buildDefaultStatuses(
   return next
 }
 
+function findMatchingAttendanceSession(
+  sessions: AttendanceSession[],
+  sectionId: string,
+  date: string,
+  periodNum: number,
+  subjectId: string
+): AttendanceSession | undefined {
+  const exact = sessions.find(
+    (s) =>
+      s.sectionId === sectionId &&
+      s.date === date &&
+      (s.period ?? 1) === periodNum &&
+      (!s.subjectId || s.subjectId === subjectId)
+  )
+  if (exact) return exact
+  return sessions.find(
+    (s) =>
+      s.sectionId === sectionId &&
+      s.date === date &&
+      (s.period ?? 1) === periodNum
+  )
+}
+
 export type AttendanceInitialData = Awaited<ReturnType<typeof getAttendancePageData>>
 
 export function TeacherAttendanceClient({
@@ -161,19 +230,28 @@ export function TeacherAttendanceClient({
 }: {
   initialData?: AttendanceInitialData | null
 }) {
-  const { academicYear, academicYears, slug } = useTeacherRole()
+  const { academicYear, academicYears, role, slug } = useTeacherRole()
 
   const initSectionId = initialData?.initialSectionId || initialData?.classes[0]?.sectionId || ""
-  const initSubjectId =
-    initialData?.subjects.find((s) => s.sectionId === initSectionId)?.subjectId ||
-    initialData?.subjects[0]?.subjectId ||
-    ""
+  const initClass = initialData?.classes.find((c) => c.sectionId === initSectionId)
+  const initSubject =
+    initialData?.subjects.find((s) => s.sectionId === initSectionId) ||
+    initialData?.subjects[0]
+  const initSubjectId = initSubject?.subjectId || ""
   const initTodayDate = getTodayIsoDate()
+  const initResolvedSlots = resolveAutoSlots(
+    initialData?.tt ?? [],
+    initClass,
+    initSubject,
+    initTodayDate
+  )
+  const initPeriod = String(initResolvedSlots[0]?.period ?? 1)
   const initMatchingSession = initialData?.allSessions.find(
     (s) =>
       s.sectionId === initSectionId &&
       s.date === initTodayDate &&
-      (s.period ?? 1) === 1
+      (s.period ?? 1) === Number(initPeriod) &&
+      (!s.subjectId || s.subjectId === initSubjectId)
   )
 
   const [loading, setLoading] = React.useState(!initialData)
@@ -195,7 +273,7 @@ export function TeacherAttendanceClient({
   const [selectedSectionId, setSelectedSectionId] = React.useState(initSectionId)
   const [selectedSubjectId, setSelectedSubjectId] = React.useState(initSubjectId)
   const [selectedDate, setSelectedDate] = React.useState(initTodayDate)
-  const [selectedPeriod, setSelectedPeriod] = React.useState("1")
+  const [selectedPeriod, setSelectedPeriod] = React.useState(initPeriod)
 
   // Student roster & marking state
   const [students, setStudents] = React.useState<StudentRosterItem[]>(
@@ -214,7 +292,10 @@ export function TeacherAttendanceClient({
   // Submission & confirmation modal state
   const [confirmOpen, setConfirmOpen] = React.useState(false)
   const [correctionReason, setCorrectionReason] = React.useState("")
-  const [submitting, setSubmitting] = React.useState(false)
+  const [savingAction, setSavingAction] = React.useState<
+    null | "draft" | "submitted"
+  >(null)
+  const submitting = savingAction !== null
 
   const fetchInitialData = React.useCallback(async () => {
     return getAttendancePageData(slug)
@@ -233,21 +314,25 @@ export function TeacherAttendanceClient({
       setStudents(initialRoster)
 
       const defaultSec = initialSectionId || classes[0]?.sectionId || ""
-      const defaultSub =
-        subjects.find((s) => s.sectionId === defaultSec)?.subjectId ||
-        subjects[0]?.subjectId ||
-        ""
+      const defaultCls = classes.find((c) => c.sectionId === defaultSec)
+      const defaultSubObj =
+        subjects.find((s) => s.sectionId === defaultSec) || subjects[0]
+      const defaultSub = defaultSubObj?.subjectId || ""
       setSelectedSectionId(defaultSec)
       setSelectedSubjectId(defaultSub)
 
       const todayDate = getTodayIsoDate()
       setSelectedDate(todayDate)
+      const autoSlots = resolveAutoSlots(tt, defaultCls, defaultSubObj, todayDate)
+      const autoPeriod = autoSlots[0]?.period ?? 1
+      setSelectedPeriod(String(autoPeriod))
 
-      const matching = allSessions.find(
-        (s) =>
-          s.sectionId === defaultSec &&
-          s.date === todayDate &&
-          (s.period ?? 1) === 1
+      const matching = findMatchingAttendanceSession(
+        allSessions,
+        defaultSec,
+        todayDate,
+        autoPeriod,
+        defaultSub
       )
       setStatuses(buildDefaultStatuses(initialRoster, matching))
     } catch (err) {
@@ -274,21 +359,31 @@ export function TeacherAttendanceClient({
         setStudents(initialRoster)
 
         const defaultSec = initialSectionId || classes[0]?.sectionId || ""
-        const defaultSub =
-          subjects.find((s) => s.sectionId === defaultSec)?.subjectId ||
-          subjects[0]?.subjectId ||
-          ""
+        const defaultCls = classes.find((c) => c.sectionId === defaultSec)
+        const defaultSubObj =
+          subjects.find(
+            (s) =>
+              s.sectionId === defaultSec ||
+              (defaultCls &&
+                s.className.toLowerCase() === defaultCls.className.toLowerCase() &&
+                s.section.toLowerCase() === defaultCls.section.toLowerCase())
+          ) || subjects[0]
+        const defaultSub = defaultSubObj?.subjectId || ""
         setSelectedSectionId(defaultSec)
         setSelectedSubjectId(defaultSub)
 
         const todayDate = getTodayIsoDate()
         setSelectedDate(todayDate)
+        const autoSlots = resolveAutoSlots(tt, defaultCls, defaultSubObj, todayDate)
+        const autoPeriod = autoSlots[0]?.period ?? 1
+        setSelectedPeriod(String(autoPeriod))
 
-        const matching = allSessions.find(
-          (s) =>
-            s.sectionId === defaultSec &&
-            s.date === todayDate &&
-            (s.period ?? 1) === 1
+        const matching = findMatchingAttendanceSession(
+          allSessions,
+          defaultSec,
+          todayDate,
+          autoPeriod,
+          defaultSub
         )
         setStatuses(buildDefaultStatuses(initialRoster, matching))
         setError(null)
@@ -311,29 +406,49 @@ export function TeacherAttendanceClient({
 
   const matchingSession = React.useMemo(() => {
     const periodNum = Number(selectedPeriod)
+    const exactMatch = sessions.find(
+      (s) =>
+        s.sectionId === selectedSectionId &&
+        s.date === selectedDate &&
+        (s.period ?? 1) === periodNum &&
+        (!s.subjectId || s.subjectId === selectedSubjectId)
+    )
+    if (exactMatch) return exactMatch
     return sessions.find(
       (s) =>
         s.sectionId === selectedSectionId &&
         s.date === selectedDate &&
         (s.period ?? 1) === periodNum
     )
-  }, [sessions, selectedSectionId, selectedDate, selectedPeriod])
+  }, [sessions, selectedSectionId, selectedDate, selectedPeriod, selectedSubjectId])
 
   const handleSectionChange = async (nextSectionId: string) => {
     setSelectedSectionId(nextSectionId)
-    const sectionSub = subjectAllocs.find((s) => s.sectionId === nextSectionId)
+    const nextClass = classAllocs.find((c) => c.sectionId === nextSectionId)
+    const sectionSub =
+      subjectAllocs.find(
+        (s) =>
+          s.sectionId === nextSectionId ||
+          (nextClass &&
+            s.className.toLowerCase() === nextClass.className.toLowerCase() &&
+            s.section.toLowerCase() === nextClass.section.toLowerCase())
+      ) || subjectAllocs[0]
+    const nextSubjectId = sectionSub?.subjectId ?? selectedSubjectId
     if (sectionSub) {
       setSelectedSubjectId(sectionSub.subjectId)
     }
+    const autoSlots = resolveAutoSlots(timetable, nextClass, sectionSub, selectedDate)
+    const autoPeriod = autoSlots[0]?.period ?? 1
+    setSelectedPeriod(String(autoPeriod))
     setLoadingStudents(true)
     try {
       const roster = await getSectionStudents(nextSectionId)
-      const periodNum = Number(selectedPeriod)
-      const match = sessions.find(
-        (s) =>
-          s.sectionId === nextSectionId &&
-          s.date === selectedDate &&
-          (s.period ?? 1) === periodNum
+      const match = findMatchingAttendanceSession(
+        sessions,
+        nextSectionId,
+        selectedDate,
+        autoPeriod,
+        nextSubjectId
       )
       setStudents(roster)
       setStatuses(buildDefaultStatuses(roster, match))
@@ -344,16 +459,42 @@ export function TeacherAttendanceClient({
     }
   }
 
-  // Re-sync default statuses whenever date or period changes
-  const handleSlotOrDateChange = (nextDate: string, nextPeriod: string) => {
+  const handleSubjectChange = (nextSubjectId: string) => {
+    setSelectedSubjectId(nextSubjectId)
+    const nextClass = classAllocs.find((c) => c.sectionId === selectedSectionId)
+    const nextSub = subjectAllocs.find(
+      (s) => s.sectionId === selectedSectionId && s.subjectId === nextSubjectId
+    )
+    const autoSlots = resolveAutoSlots(timetable, nextClass, nextSub, selectedDate)
+    const autoPeriod = autoSlots[0]?.period ?? 1
+    setSelectedPeriod(String(autoPeriod))
+    const match = findMatchingAttendanceSession(
+      sessions,
+      selectedSectionId,
+      selectedDate,
+      autoPeriod,
+      nextSubjectId
+    )
+    setStatuses(buildDefaultStatuses(students, match))
+  }
+
+  // Re-sync default statuses whenever date or resolved period changes
+  const handleSlotOrDateChange = (nextDate: string, nextPeriodOverride?: string) => {
+    const nextClass = classAllocs.find((c) => c.sectionId === selectedSectionId)
+    const nextSub = subjectAllocs.find(
+      (s) => s.sectionId === selectedSectionId && s.subjectId === selectedSubjectId
+    )
+    const autoSlots = resolveAutoSlots(timetable, nextClass, nextSub, nextDate)
+    const resolvedPeriod = nextPeriodOverride ?? String(autoSlots[0]?.period ?? 1)
     setSelectedDate(nextDate)
-    setSelectedPeriod(nextPeriod)
-    const periodNum = Number(nextPeriod)
-    const match = sessions.find(
-      (s) =>
-        s.sectionId === selectedSectionId &&
-        s.date === nextDate &&
-        (s.period ?? 1) === periodNum
+    setSelectedPeriod(resolvedPeriod)
+    const periodNum = Number(resolvedPeriod)
+    const match = findMatchingAttendanceSession(
+      sessions,
+      selectedSectionId,
+      nextDate,
+      periodNum,
+      selectedSubjectId
     )
     setStatuses(buildDefaultStatuses(students, match))
   }
@@ -392,10 +533,10 @@ export function TeacherAttendanceClient({
     if (isReadOnly) return
     const next: Record<string, AttendanceStatus> = {}
     for (const s of students) {
-      next[s.studentId] = "present"
+      next[s.studentId] = statuses[s.studentId] === "excused" ? "excused" : "present"
     }
     setStatuses(next)
-    toast.success(`Marked all ${students.length} students Present`)
+    toast.success(`Marked ${students.length} students Present`)
   }
 
   const unmarkedStudents = students.filter((s) => !statuses[s.studentId])
@@ -409,9 +550,6 @@ export function TeacherAttendanceClient({
   )
   const lateCount = students.filter(
     (s) => statuses[s.studentId] === "late"
-  ).length
-  const onDutyCount = students.filter(
-    (s) => statuses[s.studentId] === "on_duty"
   ).length
 
   const performSave = async (targetStatus: "draft" | "submitted") => {
@@ -438,31 +576,33 @@ export function TeacherAttendanceClient({
       return
     }
 
-    setSubmitting(true)
+    setSavingAction(targetStatus)
     try {
-      const saved = await submitAttendance({
-        sessionId: matchingSession?.id,
-        institutionId: activeClass.institutionId,
-        academicYearId: academicYear,
-        classId: activeClass.classId,
-        className: activeClass.className,
-        sectionId: activeClass.sectionId,
-        section: activeClass.section,
-        subjectId: activeSubject?.subjectId,
-        subjectName: activeSubject?.subjectName ?? "General Subject",
-        date: selectedDate,
-        period: Number(selectedPeriod),
-        status: targetStatus,
-        correctionReason: isAlreadySubmittedEditable
-          ? correctionReason.trim()
-          : undefined,
-        records: students.map((student) => ({
-          studentId: student.studentId,
-          rollNo: student.rollNo,
-          studentName: student.fullName,
-          status: statuses[student.studentId] ?? "present",
-        })),
-      })
+      const saved = unwrapTeacherAction(
+        await submitAttendanceAction({
+          sessionId: matchingSession?.id,
+          institutionId: activeClass.institutionId,
+          academicYearId: academicYear,
+          classId: activeClass.classId,
+          className: activeClass.className,
+          sectionId: activeClass.sectionId,
+          section: activeClass.section,
+          subjectId: activeSubject?.subjectId,
+          subjectName: activeSubject?.subjectName ?? "General Subject",
+          date: selectedDate,
+          period: Number(selectedPeriod),
+          status: targetStatus,
+          correctionReason: isAlreadySubmittedEditable
+            ? correctionReason.trim()
+            : undefined,
+          records: students.map((student) => ({
+            studentId: student.studentId,
+            rollNo: student.rollNo,
+            studentName: student.fullName,
+            status: statuses[student.studentId] ?? "present",
+          })),
+        })
+      )
 
       setSessions((prev) => {
         const idx = prev.findIndex((s) => s.id === saved.id)
@@ -486,7 +626,7 @@ export function TeacherAttendanceClient({
         err instanceof Error ? err.message : "Failed to save attendance."
       )
     } finally {
-      setSubmitting(false)
+      setSavingAction(null)
     }
   }
 
@@ -509,13 +649,17 @@ export function TeacherAttendanceClient({
     )
   }
 
-  const sectionSubjects = subjectAllocs.filter(
-    (s) => s.sectionId === selectedSectionId
-  )
-  const sectionSlots = timetable.filter(
-    (t) => t.sectionId === selectedSectionId
-  )
-
+  const activeClass = classAllocs.find((c) => c.sectionId === selectedSectionId)
+  const sectionSubjects = React.useMemo(() => {
+    const matched = subjectAllocs.filter(
+      (s) =>
+        s.sectionId === selectedSectionId ||
+        (activeClass &&
+          s.className.toLowerCase() === activeClass.className.toLowerCase() &&
+          s.section.toLowerCase() === activeClass.section.toLowerCase())
+    )
+    return matched.length > 0 ? matched : subjectAllocs
+  }, [subjectAllocs, selectedSectionId, activeClass])
   const filteredStudents = students.filter((student) => {
     const q = searchQuery.trim().toLowerCase()
     if (!q) return true
@@ -525,17 +669,27 @@ export function TeacherAttendanceClient({
     )
   })
 
-  const activeClass = classAllocs.find((c) => c.sectionId === selectedSectionId)
-  const activeSubject = subjectAllocs.find(
+  const activeSubject = sectionSubjects.find(
+    (s) => s.subjectId === selectedSubjectId
+  ) || subjectAllocs.find(
     (s) =>
       s.sectionId === selectedSectionId && s.subjectId === selectedSubjectId
   )
+  const resolvedDaySlots = resolveAutoSlots(
+    timetable,
+    activeClass,
+    activeSubject,
+    selectedDate
+  )
+  const activeSlotObj =
+    resolvedDaySlots.find((s) => String(s.period ?? 1) === selectedPeriod) ??
+    resolvedDaySlots[0]
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Mark Daily Attendance"
-        subtitle="Select class, subject, date, and timetable slot to record student attendance."
+        subtitle="Select class, subject, and date to record student attendance."
         badge={
           matchingSession ? (
             <StatusBadge
@@ -551,11 +705,25 @@ export function TeacherAttendanceClient({
             <Badge variant="outline">New Session</Badge>
           )
         }
+        action={
+          role === "class_teacher" ? (
+            <Button
+              asChild
+              variant="outline"
+              className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#123B5A] hover:bg-[#EEF1F5] hover:text-[#123B5A]"
+            >
+              <Link href={`/campus/${slug}/teacher/class-teacher/attendance`} prefetch={false}>
+                <LayoutGrid className="mr-1.5 size-4" />
+                Section Full-Day Attendance
+              </Link>
+            </Button>
+          ) : undefined
+        }
       />
 
       {/* Top Filter Bar */}
       <Card className="py-4">
-        <CardContent className="grid gap-4 px-5 sm:grid-cols-2 lg:grid-cols-4">
+        <CardContent className="grid gap-4 px-5 sm:grid-cols-3">
           <div className="space-y-1.5">
             <Label htmlFor="att-section">Class & Section</Label>
             <Select
@@ -582,7 +750,7 @@ export function TeacherAttendanceClient({
             <Label htmlFor="att-subject">Subject</Label>
             <Select
               value={selectedSubjectId}
-              onValueChange={setSelectedSubjectId}
+              onValueChange={handleSubjectChange}
             >
               <SelectTrigger id="att-subject" className="w-full">
                 <SelectValue placeholder="Select subject" />
@@ -606,36 +774,9 @@ export function TeacherAttendanceClient({
               type="date"
               value={selectedDate}
               onChange={(e) =>
-                handleSlotOrDateChange(e.target.value, selectedPeriod)
+                handleSlotOrDateChange(e.target.value)
               }
             />
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="att-slot">Timetable Slot</Label>
-            <Select
-              value={selectedPeriod}
-              onValueChange={(val) =>
-                handleSlotOrDateChange(selectedDate, val)
-              }
-            >
-              <SelectTrigger id="att-slot" className="w-full">
-                <SelectValue placeholder="Select slot" />
-              </SelectTrigger>
-              <SelectContent>
-                {PERIOD_OPTIONS.map((opt) => {
-                  const mapped = sectionSlots.find(
-                    (s) => s.period === opt.period
-                  )
-                  return (
-                    <SelectItem key={opt.period} value={String(opt.period)}>
-                      {opt.label}
-                      {mapped ? ` · ${mapped.day.slice(0, 3)}` : ""}
-                    </SelectItem>
-                  )
-                })}
-              </SelectContent>
-            </Select>
           </div>
         </CardContent>
       </Card>
@@ -700,10 +841,94 @@ export function TeacherAttendanceClient({
         </div>
       )}
 
-      {/* Quick Actions Bar + Live Summary Counter */}
-      <Card className="py-4">
-        <CardContent className="flex flex-col gap-4 px-5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5 w-full lg:w-auto">
+      {/* Live Summary Cards */}
+      <div
+        aria-label="Live Attendance Summary"
+        className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5"
+      >
+        <Card className="rounded-xl border-[#E5E9EF] bg-white px-4 py-3 shadow-xs">
+          <p className="text-xs font-semibold text-[#788391]">Total</p>
+          <p className="mt-1 text-2xl font-bold text-[#202936]">{totalCount}</p>
+        </Card>
+        <Card
+          className={cn(
+            "rounded-xl px-4 py-3 shadow-xs",
+            unmarkedCount > 0
+              ? "border-amber-300 bg-amber-50/70"
+              : "border-[#E5E9EF] bg-white"
+          )}
+        >
+          <p className="text-xs font-semibold text-[#788391]">Unmarked</p>
+          <p
+            className={cn(
+              "mt-1 text-2xl font-bold",
+              unmarkedCount > 0 ? "text-amber-800" : "text-[#202936]"
+            )}
+          >
+            {unmarkedCount}
+          </p>
+        </Card>
+        <Card className="rounded-xl border-emerald-200 bg-emerald-50/50 px-4 py-3 shadow-xs">
+          <p className="text-xs font-semibold text-emerald-700">Present</p>
+          <p className="mt-1 text-2xl font-bold text-emerald-700">{presentCount}</p>
+        </Card>
+        <Card className="rounded-xl border-rose-200 bg-rose-50/50 px-4 py-3 shadow-xs">
+          <p className="text-xs font-semibold text-rose-700">Absent</p>
+          <p className="mt-1 text-2xl font-bold text-rose-700">{absentStudents.length}</p>
+        </Card>
+        <Card className="col-span-2 sm:col-span-1 rounded-xl border-amber-200 bg-amber-50/50 px-4 py-3 shadow-xs">
+          <p className="text-xs font-semibold text-amber-700">Late</p>
+          <p className="mt-1 text-2xl font-bold text-amber-700">{lateCount}</p>
+        </Card>
+      </div>
+
+      {/* Fast Student Grid / Table */}
+      <Card>
+        <CardHeader className="space-y-4 border-b border-[#E5E9EF] pb-4">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <CalendarCheck className="size-4 text-primary" />
+                {activeClass
+                  ? `${activeClass.className} - Section ${activeClass.section}`
+                  : "Section Register"}{" "}
+                · {activeSubject?.subjectName ?? "Subject"}
+              </CardTitle>
+              <CardDescription className="mt-1">
+                {selectedDate} · Period {selectedPeriod}
+                {activeSlotObj?.startTime && activeSlotObj?.endTime
+                  ? ` (${activeSlotObj.startTime} – ${activeSlotObj.endTime})`
+                  : ""}
+                {" "}· Each student must be explicitly marked. Use &apos;Mark All Present&apos; to expedite, then adjust exceptions.
+              </CardDescription>
+            </div>
+            {resolvedDaySlots.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {resolvedDaySlots.map((sl) => {
+                  const pStr = String(sl.period ?? 1)
+                  const isActiveP = selectedPeriod === pStr
+                  return (
+                    <Button
+                      key={sl.id}
+                      type="button"
+                      size="sm"
+                      variant={isActiveP ? "default" : "outline"}
+                      className={cn(
+                        "h-8 rounded-lg text-xs",
+                        isActiveP && "bg-[#123B5A] text-white"
+                      )}
+                      onClick={() => handleSlotOrDateChange(selectedDate, pStr)}
+                    >
+                      Period {pStr}
+                      {sl.startTime ? ` (${sl.startTime})` : ""}
+                    </Button>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
             <Button
               type="button"
               variant="outline"
@@ -715,7 +940,7 @@ export function TeacherAttendanceClient({
               Mark All Present
             </Button>
 
-            <div className="relative w-full sm:w-64">
+            <div className="relative w-full sm:w-72">
               <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={searchQuery}
@@ -724,68 +949,6 @@ export function TeacherAttendanceClient({
                 className="pl-9 w-full"
               />
             </div>
-          </div>
-
-          <div
-            aria-label="Live Attendance Summary"
-            className="flex flex-wrap items-center gap-2"
-          >
-            <Badge variant="secondary" className="px-2.5 py-1 text-xs rounded-full bg-[#EEF1F5] text-[#202936]">
-              Total: {totalCount}
-            </Badge>
-            <Badge
-              variant="outline"
-              className={cn(
-                "rounded-full px-2.5 py-1 text-xs font-bold",
-                unmarkedCount > 0
-                  ? "border-amber-400 bg-amber-50 text-amber-900"
-                  : "border-slate-200 bg-slate-50 text-slate-700"
-              )}
-            >
-              Unmarked: {unmarkedCount}
-            </Badge>
-            <Badge
-              variant="outline"
-              className="rounded-full border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700"
-            >
-              Present: {presentCount}
-            </Badge>
-            <Badge
-              variant="outline"
-              className="rounded-full border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700"
-            >
-              Absent: {absentStudents.length}
-            </Badge>
-            <Badge
-              variant="outline"
-              className="rounded-full border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-700"
-            >
-              Late: {lateCount}
-            </Badge>
-            <Badge
-              variant="outline"
-              className="rounded-full border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-bold text-[#123B5A]"
-            >
-              On-Duty: {onDutyCount}
-            </Badge>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Fast Student Grid / Table */}
-      <Card>
-        <CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <CardTitle className="flex items-center gap-2">
-              <CalendarCheck className="size-4 text-primary" />
-              {activeClass
-                ? `${activeClass.className} - Section ${activeClass.section}`
-                : "Section Register"}{" "}
-                · {activeSubject?.subjectName ?? "Subject"}
-            </CardTitle>
-            <CardDescription>
-              {selectedDate} · Period {selectedPeriod} · Each student must be explicitly marked. Use &apos;Mark All Present&apos; to expedite, then adjust exceptions.
-            </CardDescription>
           </div>
         </CardHeader>
 
@@ -871,8 +1034,16 @@ export function TeacherAttendanceClient({
                           <div
                             role="group"
                             aria-label={`Attendance status for ${student.fullName}`}
-                            className="inline-flex flex-wrap justify-end gap-1.5"
+                            className="inline-flex flex-wrap items-center justify-end gap-1.5"
                           >
+                            {current === "excused" && (
+                              <Badge
+                                variant="outline"
+                                className="rounded-full border-blue-200 bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-[#123B5A]"
+                              >
+                                Approved Leave (Excused)
+                              </Badge>
+                            )}
                             {STATUS_PILLS.map((pill) => {
                               const active = current === pill.value
                               return (
@@ -922,12 +1093,12 @@ export function TeacherAttendanceClient({
                 disabled={submitting || loadingStudents}
                 onClick={() => void performSave("draft")}
               >
-                {submitting ? (
+                {savingAction === "draft" ? (
                   <Loader2 className="size-4 animate-spin text-muted-foreground" />
                 ) : (
                   <Save className="size-4" />
                 )}
-                Save Draft
+                {savingAction === "draft" ? "Saving..." : "Save Draft"}
               </Button>
             )}
             <Button
@@ -991,7 +1162,7 @@ export function TeacherAttendanceClient({
               </div>
             </div>
 
-            <div className="grid grid-cols-4 gap-2 rounded-xl border bg-muted/40 p-3 text-center text-xs">
+            <div className="grid grid-cols-3 gap-2 rounded-xl border bg-muted/40 p-3 text-center text-xs">
               <div>
                 <p className="text-muted-foreground">Present</p>
                 <p className="mt-0.5 text-lg font-bold text-success">
@@ -1008,12 +1179,6 @@ export function TeacherAttendanceClient({
                 <p className="text-muted-foreground">Late</p>
                 <p className="mt-0.5 text-lg font-bold text-amber-600">
                   {lateCount}
-                </p>
-              </div>
-              <div>
-                <p className="text-muted-foreground">On-Duty</p>
-                <p className="mt-0.5 text-lg font-bold text-primary">
-                  {onDutyCount}
                 </p>
               </div>
             </div>
@@ -1057,7 +1222,7 @@ export function TeacherAttendanceClient({
                   rows={2}
                   value={correctionReason}
                   onChange={(e) => setCorrectionReason(e.target.value)}
-                  placeholder="e.g., Student arrived with medical slip / On-Duty verification updated"
+                  placeholder="e.g., Student arrived late / Approved leave record updated"
                 />
               </div>
             )}
@@ -1083,7 +1248,7 @@ export function TeacherAttendanceClient({
               disabled={submitting}
               onClick={() => void performSave("submitted")}
             >
-              {submitting ? (
+              {savingAction === "submitted" ? (
                 <>
                   <Loader2 className="size-4 animate-spin" />
                   Submitting...

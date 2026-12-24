@@ -195,7 +195,7 @@ function RequestList({ requests }: { requests: TeacherProfileCorrectionRequest[]
 }
 
 export function TeacherProfileClient({ initialData = null }: { initialData?: ProfileInitialData | null }) {
-  const { slug } = useTeacherRole()
+  const { slug, role, availableRoles, user: roleUser } = useTeacherRole()
   const [loading, setLoading] = React.useState(!initialData)
   const [error, setError] = React.useState<string | null>(null)
   const [profile, setProfile] = React.useState<TeacherProfile | null>(initialData?.profile ?? null)
@@ -477,6 +477,17 @@ export function TeacherProfileClient({ initialData = null }: { initialData?: Pro
   const documents = profile.documents ?? []
   const qualifications = profile.qualifications ?? []
   const responsibilities = profile.academicResponsibilities ?? []
+  const assignedClassesSummary = Array.from(
+    new Set(
+      responsibilities
+        .filter((item) => item.className || item.section)
+        .map((item) => `${display(item.className)} - Section ${display(item.section)}`)
+    )
+  ).join(", ")
+  const portalRolesSummary = (availableRoles.length > 0 ? availableRoles : [role])
+    .map((r) => (r === "hod" ? "HoD" : r === "class_teacher" ? "Class Teacher" : "Subject Teacher"))
+    .join(" · ")
+  const homeroomLabel = profile.classTeacherOf || roleUser?.homeroomClass || null
   const updateField = (key: keyof EditableProfileValues, value: string) =>
     setFormValues((current) => ({ ...current, [key]: value }))
 
@@ -544,12 +555,6 @@ export function TeacherProfileClient({ initialData = null }: { initialData?: Pro
           >
             {editing ? "Done Editing" : "Edit Profile"}
           </Button>
-          <Button asChild variant="navy" size="sm">
-            <Link href={`/campus/${slug}/teacher`} prefetch={false}>
-              <ChevronsLeft className="size-3.5" />
-              <span>Back To Dashboard</span>
-            </Link>
-          </Button>
         </div>
       </div>
 
@@ -568,11 +573,13 @@ export function TeacherProfileClient({ initialData = null }: { initialData?: Pro
             />
             <div className="group relative">
               <Avatar className="size-28 rounded-2xl border border-slate-200 shadow-sm">
-                <AvatarImage
-                  src={profile.photoUrl}
-                  alt={profile.fullName}
-                  className="rounded-2xl object-cover"
-                />
+                {profile.photoUrl ? (
+                  <AvatarImage
+                    src={profile.photoUrl}
+                    alt={profile.fullName}
+                    className="rounded-2xl object-cover"
+                  />
+                ) : null}
                 <AvatarFallback className="rounded-2xl bg-gradient-to-br from-[#123B5A] to-[#1E5682] text-2xl font-bold text-white">
                   {initials || "T"}
                 </AvatarFallback>
@@ -628,6 +635,22 @@ export function TeacherProfileClient({ initialData = null }: { initialData?: Pro
           <Separator className="my-4" />
 
           <div className="space-y-2 text-[11px]">
+            <div className="flex gap-2">
+              <span className="shrink-0 font-medium text-[#64748B]">Roles :</span>
+              <span className="font-semibold text-[#1E293B]">{portalRolesSummary}</span>
+            </div>
+            {homeroomLabel && (
+              <div className="flex gap-2">
+                <span className="shrink-0 font-medium text-[#64748B]">Class Teacher :</span>
+                <span className="font-semibold text-[#1E293B]">{homeroomLabel}</span>
+              </div>
+            )}
+            <div className="flex gap-2">
+              <span className="shrink-0 font-medium text-[#64748B]">Classes :</span>
+              <span className="font-semibold text-[#1E293B]">
+                {assignedClassesSummary || "Not assigned"}
+              </span>
+            </div>
             <div className="flex gap-2">
               <span className="shrink-0 font-medium text-[#64748B]">Institution :</span>
               <span className="font-semibold text-[#1E293B]">{display(institution?.name)}</span>
@@ -871,11 +894,20 @@ export function TeacherProfileClient({ initialData = null }: { initialData?: Pro
                         }
                       />
                       <InfoRow label="Reporting manager" value={display(profile.reportingManager)} />
+                      <InfoRow label="Portal roles" value={portalRolesSummary} />
                       <InfoRow label="Official email" value={display(profile.email)} />
                     </div>
                     <div>
                       <InfoRow label="Institution" value={display(institution?.name)} />
-                      <InfoRow label="Designation" value={display(profile.designation)} />
+                      <InfoRow label="Designation (HR)" value={display(profile.designation)} />
+                      <InfoRow
+                        label="Class Teacher section"
+                        value={homeroomLabel || "Not assigned"}
+                      />
+                      <InfoRow
+                        label="Assigned classes"
+                        value={assignedClassesSummary || "Not assigned"}
+                      />
                       <InfoRow label="Joining date" value={dateDisplay(profile.joiningDate)} />
                       <InfoRow
                         label="Previous institution"

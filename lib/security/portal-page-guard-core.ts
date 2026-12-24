@@ -236,13 +236,29 @@ export interface TeacherSchoolPageDeps<TSession extends { institution?: { type?:
   redirect: (url: string) => never;
 }
 
+export interface TeacherSchoolPageOptions {
+  allowedRoles?: readonly string[];
+  blockedForAllRolesInSchool?: boolean;
+}
+
+function getTeacherWorkspaceFallbackPath(slug: string, activeRole?: string | null): string {
+  if (activeRole === "class_teacher") return `/campus/${slug}/teacher/class-teacher`;
+  if (activeRole === "hod") return `/campus/${slug}/teacher/hod`;
+  return `/campus/${slug}/teacher`;
+}
+
 /**
  * Server-side page guard for School-only Teacher portal routes (/library, /welfare).
- * Redirects non-school teachers to /campus/[slug]/teacher before rendering.
+ * Redirects non-school teachers to /campus/[slug]/teacher before rendering, and enforces
+ * workspace-level restrictions in School institutions (e.g., Library removed, Welfare Class Teacher only).
  */
 export async function requireSchoolTeacherPageWithDeps<
-  TSession extends { institution?: { type?: string | null } | null }
->(slug: string, deps: TeacherSchoolPageDeps<TSession>): Promise<TSession> {
+  TSession extends { institution?: { type?: string | null } | null; activeRole?: string | null }
+>(
+  slug: string,
+  deps: TeacherSchoolPageDeps<TSession>,
+  options?: TeacherSchoolPageOptions
+): Promise<TSession> {
   await deps.connection();
 
   let teacherSession: TSession | null = null;
@@ -261,6 +277,14 @@ export async function requireSchoolTeacherPageWithDeps<
 
   if (!isSchoolInstitution(teacherSession.institution?.type)) {
     deps.redirect(`/campus/${slug}/teacher`);
+  }
+
+  if (options?.blockedForAllRolesInSchool) {
+    deps.redirect(getTeacherWorkspaceFallbackPath(slug, teacherSession.activeRole));
+  }
+
+  if (options?.allowedRoles && !options.allowedRoles.includes(teacherSession.activeRole || "teacher")) {
+    deps.redirect(getTeacherWorkspaceFallbackPath(slug, teacherSession.activeRole));
   }
 
   return teacherSession;

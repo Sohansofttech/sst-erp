@@ -606,7 +606,7 @@ test("4. UI sidebars, portal pages, and AdminDashboard gate School ERP features 
 
   const teacherShellSrc = readSource("app/campus/[slug]/teacher/teacher-portal-shell.tsx");
   assert.match(teacherShellSrc, /isSchoolMode/);
-  assert.match(teacherShellSrc, /isSchoolMode[\s\S]*href:\s*`\$\{base\}\/library`/);
+  assert.doesNotMatch(teacherShellSrc, /href:\s*`\$\{base\}\/library`/);
   assert.match(teacherShellSrc, /isSchoolMode[\s\S]*href:\s*`\$\{base\}\/welfare`/);
 
   const dashboardSrc = readSource("components/admin/AdminDashboard.tsx");

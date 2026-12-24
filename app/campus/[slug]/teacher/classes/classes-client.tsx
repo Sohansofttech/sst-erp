@@ -1,10 +1,16 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
 import {
+  CalendarCheck,
+  CheckCircle2,
+  FileBarChart2,
+  Filter,
   GraduationCap,
   Phone,
   Search,
+  ShieldAlert,
   UserCheck,
   Users,
 } from "lucide-react"
@@ -28,6 +34,14 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Separator } from "@/components/ui/separator"
 import {
   Sheet,
@@ -83,20 +97,37 @@ function combineClassCards(
   }))
 }
 
+type StudentRosterFilter = "all" | "low_att" | "safe_att" | "low_ia" | "good_ia"
+
+const FILTER_LABELS: Record<StudentRosterFilter, string> = {
+  all: "Filter",
+  low_att: "Attendance < 75%",
+  safe_att: "Attendance ≥ 75%",
+  low_ia: "IA Avg < 60%",
+  good_ia: "IA Avg ≥ 60%",
+}
+
 export function TeacherClassesClient({
   initialData = null,
 }: {
   initialData?: ClassesInitialData | null
 }) {
-  const { academicYear, slug } = useTeacherRole()
+  const { academicYear, slug, role, user } = useTeacherRole()
+  const isClassTeacherView = role === "class_teacher"
 
-  const initialCombined = React.useMemo(
-    () =>
-      initialData
-        ? combineClassCards(initialData.classAllocs, initialData.subjectAllocs)
-        : [],
-    [initialData]
-  )
+  const initialCombined = React.useMemo(() => {
+    if (!initialData) return []
+    const items = combineClassCards(initialData.classAllocs, initialData.subjectAllocs)
+    return isClassTeacherView
+      ? [...items].sort((a, b) =>
+          a.classAllocation.role === "class_teacher"
+            ? -1
+            : b.classAllocation.role === "class_teacher"
+              ? 1
+              : 0
+        )
+      : items
+  }, [initialData, isClassTeacherView])
 
   const [loading, setLoading] = React.useState(!initialData)
   const [error, setError] = React.useState<string | null>(null)
@@ -104,14 +135,14 @@ export function TeacherClassesClient({
     AssignedClassCardItem[]
   >(initialCombined)
   const [selectedSectionId, setSelectedSectionId] = React.useState<string>(
-    initialData?.firstSectionId || initialCombined[0]?.classAllocation.sectionId || ""
+    initialCombined[0]?.classAllocation.sectionId || initialData?.firstSectionId || ""
   )
   const [roster, setRoster] = React.useState<StudentRosterItem[]>(
     initialData?.firstRoster ?? []
   )
   const [loadingRoster, setLoadingRoster] = React.useState(false)
   const [searchQuery, setSearchQuery] = React.useState("")
-  const [onlyLowAttendance, setOnlyLowAttendance] = React.useState(false)
+  const [rosterFilter, setRosterFilter] = React.useState<StudentRosterFilter>("all")
   const [activeStudent, setActiveStudent] =
     React.useState<StudentRosterItem | null>(null)
 
@@ -170,7 +201,7 @@ export function TeacherClassesClient({
   const handleSelectClass = async (sectionId: string) => {
     setSelectedSectionId(sectionId)
     setSearchQuery("")
-    setOnlyLowAttendance(false)
+    setRosterFilter("all")
     setLoadingRoster(true)
     try {
       const students = await getSectionStudents(sectionId)
@@ -205,13 +236,31 @@ export function TeacherClassesClient({
     (item) => item.classAllocation.sectionId === selectedSectionId
   )
 
+  const homeroomItem = assignedClasses.find(
+    (item) => item.classAllocation.role === "class_teacher"
+  ) ?? (isClassTeacherView ? assignedClasses[0] : undefined)
+
   const filteredRoster = roster.filter((student) => {
     if (
-      onlyLowAttendance &&
+      rosterFilter === "low_att" &&
       (student.attendancePercent === null ||
         student.attendancePercent === undefined ||
         student.attendancePercent >= 75)
     ) {
+      return false
+    }
+    if (
+      rosterFilter === "safe_att" &&
+      (student.attendancePercent === null ||
+        student.attendancePercent === undefined ||
+        student.attendancePercent < 75)
+    ) {
+      return false
+    }
+    if (rosterFilter === "low_ia" && student.iaAverage >= 60) {
+      return false
+    }
+    if (rosterFilter === "good_ia" && student.iaAverage < 60) {
       return false
     }
     const q = searchQuery.trim().toLowerCase()
@@ -226,14 +275,66 @@ export function TeacherClassesClient({
   return (
     <div className="space-y-6">
       <PageHeader
-        title="My Classes & Students"
-        subtitle={`Select an assigned class & section to inspect its student roster and academic summary · AY ${academicYear}`}
+        title={isClassTeacherView ? "My Homeroom & Subject Classes" : "My Classes & Students"}
+        subtitle={
+          isClassTeacherView
+            ? `Manage your Class Teacher homeroom section alongside your subject classes · AY ${academicYear}`
+            : `Select an assigned class & section to inspect its student roster and academic summary · AY ${academicYear}`
+        }
         badge={
           <Badge variant="brand">
             {assignedClasses.length} Assigned Sections
           </Badge>
         }
       />
+
+      {isClassTeacherView && homeroomItem && (
+        <Card className="rounded-2xl border-[#123B5A]/20 bg-gradient-to-r from-[#123B5A]/5 via-white to-amber-50/40 shadow-xs">
+          <CardContent className="flex flex-col gap-4 p-5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge className="rounded-full bg-[#123B5A] text-white font-bold gap-1">
+                  <UserCheck className="size-3" />
+                  Homeroom Class Teacher
+                </Badge>
+                <span className="text-sm font-bold text-[#202936]">
+                  {user.homeroomClass ||
+                    `${homeroomItem.classAllocation.className} - Section ${homeroomItem.classAllocation.section}`}
+                </span>
+              </div>
+              <p className="text-xs text-[#64748B]">
+                Quick homeroom actions for your assigned section ({homeroomItem.classAllocation.studentCount} students · Room {homeroomItem.classAllocation.roomNo})
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button asChild size="sm" variant="outline" className="rounded-xl border-[#E5E9EF] bg-white text-xs font-semibold text-[#123B5A] hover:bg-[#EEF1F5]">
+                <Link href={`/campus/${slug}/teacher/class-teacher/attendance`} prefetch={false}>
+                  <CalendarCheck className="size-3.5" />
+                  Full-Day Attendance
+                </Link>
+              </Button>
+              <Button asChild size="sm" variant="outline" className="rounded-xl border-[#E5E9EF] bg-white text-xs font-semibold text-[#123B5A] hover:bg-[#EEF1F5]">
+                <Link href={`/campus/${slug}/teacher/class-teacher/defaulters`} prefetch={false}>
+                  <ShieldAlert className="size-3.5" />
+                  Defaulters
+                </Link>
+              </Button>
+              <Button asChild size="sm" variant="outline" className="rounded-xl border-[#E5E9EF] bg-white text-xs font-semibold text-[#123B5A] hover:bg-[#EEF1F5]">
+                <Link href={`/campus/${slug}/teacher/class-teacher/leave-approvals`} prefetch={false}>
+                  <CheckCircle2 className="size-3.5" />
+                  Leave Approvals
+                </Link>
+              </Button>
+              <Button asChild size="sm" variant="outline" className="rounded-xl border-[#E5E9EF] bg-white text-xs font-semibold text-[#123B5A] hover:bg-[#EEF1F5]">
+                <Link href={`/campus/${slug}/teacher/class-teacher/results`} prefetch={false}>
+                  <FileBarChart2 className="size-3.5" />
+                  Section Results
+                </Link>
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Assigned Class + Section + Subject Cards */}
       <section
@@ -364,20 +465,51 @@ export function TeacherClassesClient({
                 className="pl-9 w-full"
               />
             </div>
-            <Button
-              type="button"
-              variant={onlyLowAttendance ? "default" : "outline"}
-              size="sm"
-              className={cn(
-                "w-full sm:w-auto rounded-xl",
-                onlyLowAttendance
-                  ? "bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]"
-                  : "border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]"
-              )}
-              onClick={() => setOnlyLowAttendance((v) => !v)}
-            >
-              {onlyLowAttendance ? "Showing < 75% Att." : "Filter < 75% Att."}
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant={rosterFilter !== "all" ? "default" : "outline"}
+                  size="sm"
+                  className={cn(
+                    "w-full sm:w-auto rounded-xl gap-1.5",
+                    rosterFilter !== "all"
+                      ? "bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]"
+                      : "border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5] hover:text-[#123B5A]"
+                  )}
+                >
+                  <Filter className="size-3.5" />
+                  {FILTER_LABELS[rosterFilter]}
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56">
+                <DropdownMenuLabel>Filter Students</DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                {(Object.keys(FILTER_LABELS) as StudentRosterFilter[]).map((key) => (
+                  <DropdownMenuItem
+                    key={key}
+                    onClick={() => setRosterFilter(key)}
+                    className={cn(
+                      "cursor-pointer",
+                      rosterFilter === key && "font-bold text-[#123B5A] bg-[#EEF1F5]"
+                    )}
+                  >
+                    {key === "all" ? "All Students" : FILTER_LABELS[key]}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {rosterFilter !== "all" && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="rounded-xl text-xs font-semibold text-[#123B5A] hover:bg-[#EEF1F5]"
+                onClick={() => setRosterFilter("all")}
+              >
+                Clear
+              </Button>
+            )}
           </div>
         </CardHeader>
 
@@ -397,7 +529,7 @@ export function TeacherClassesClient({
                   className="rounded-xl border-[#E5E9EF] text-[#202936]"
                   onClick={() => {
                     setSearchQuery("")
-                    setOnlyLowAttendance(false)
+                    setRosterFilter("all")
                   }}
                 >
                   Reset Search

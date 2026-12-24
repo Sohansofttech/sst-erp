@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import {
   ArrowLeft,
   BookOpen,
@@ -57,10 +58,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import {
-  getHodLeavePageData,
-  reviewTeacherLeaveRequest,
-} from "@/lib/services/teacher.service"
+import { getHodLeavePageData } from "@/lib/services/teacher.service"
+import { reviewTeacherLeaveRequestAction } from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
 import type { TeacherLeaveRequest, DepartmentFacultyLoad } from "@/types/teacher"
 import { useTeacherRole } from "../../teacher-role-context"
 
@@ -73,6 +73,7 @@ export function HodFacultyLeaveApprovalsClient({
 }: {
   initialData?: HodLeaveApprovalsInitialData | null
 }) {
+  const router = useRouter()
   const { slug, user } = useTeacherRole()
   const deptName = user?.department || "Department"
   const [facultyLeaves, setFacultyLeaves] = React.useState<TeacherLeaveRequest[]>(() => {
@@ -149,12 +150,14 @@ export function HodFacultyLeaveApprovalsClient({
     try {
       const matchedSub = substitutes.find((s) => s.fullName === substituteTeacher)
       const matchedLoad = facultyLoad.find((f) => f.fullName === substituteTeacher)
-      const updated = await reviewTeacherLeaveRequest(
-        selectedLeave.id,
-        decision,
-        substituteTeacher || undefined,
-        remarks,
-        matchedSub?.id || matchedLoad?.teacherId
+      const updated = unwrapTeacherAction(
+        await reviewTeacherLeaveRequestAction(
+          selectedLeave.id,
+          decision,
+          substituteTeacher || undefined,
+          remarks,
+          matchedSub?.id || matchedLoad?.teacherId
+        )
       )
       setFacultyLeaves((prev) => prev.map((l) => (l.id === updated.id ? updated : l)))
       toast.success(
@@ -163,6 +166,8 @@ export function HodFacultyLeaveApprovalsClient({
           : `Faculty leave rejected for ${updated.teacherName}.`
       )
       setSelectedLeave(null)
+      window.dispatchEvent(new Event("notificationsUpdated"))
+      router.refresh()
     } catch (err: any) {
       toast.error(err?.message || "Failed to process faculty leave.")
     } finally {
@@ -198,14 +203,6 @@ export function HodFacultyLeaveApprovalsClient({
       <PageHeader
         title="Faculty Leave & Timetable Substitutions"
         subtitle={`${deptName} faculty leave queue: approve absences and allocate qualified department substitute teachers to prevent untaught periods. (HoD self-applications are routed directly to the Principal).`}
-        action={
-          <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
-            <Link href={`/campus/${slug}/teacher/hod`} prefetch={false}>
-              <ArrowLeft className="mr-1.5 size-4 text-[#123B5A]" />
-              Dept Dashboard
-            </Link>
-          </Button>
-        }
       />
 
       <div className="grid gap-4 grid-cols-1 sm:grid-cols-3">
@@ -280,7 +277,7 @@ export function HodFacultyLeaveApprovalsClient({
                       </TableCell>
                       <TableCell className="text-xs font-semibold text-[#123B5A]">
                         <UserCheck2 className="inline size-3.5 mr-1 text-[#F5A000]" />
-                        {leave.substituteTeacherName || "Prof. Rajesh Verma"}
+                        {leave.substituteTeacherName || "Not requested"}
                       </TableCell>
                       <TableCell>
                         <Badge
@@ -365,11 +362,28 @@ export function HodFacultyLeaveApprovalsClient({
                     <SelectValue placeholder="Select faculty" />
                   </SelectTrigger>
                   <SelectContent className="bg-white border-[#E5E9EF]">
-                    {facultyLoad
-                      .filter((f) => f.fullName !== selectedLeave?.teacherName)
-                      .map((f) => (
-                        <SelectItem key={f.teacherId} value={f.fullName}>
-                          {f.fullName} ({f.weeklyHours} hrs/wk)
+                    {Array.from(
+                      new Map(
+                        [
+                          ...substitutes.map((s) => [
+                            s.fullName,
+                            { key: s.id, name: s.fullName, meta: s.designation },
+                          ]),
+                          ...facultyLoad.map((f) => [
+                            f.fullName,
+                            {
+                              key: f.teacherId,
+                              name: f.fullName,
+                              meta: `${f.weeklyHours} hrs/wk`,
+                            },
+                          ]),
+                        ] as Array<[string, { key: string; name: string; meta: string }]>
+                      ).values()
+                    )
+                      .filter((opt) => opt.name !== selectedLeave?.teacherName)
+                      .map((opt) => (
+                        <SelectItem key={opt.key} value={opt.name}>
+                          {opt.name} ({opt.meta})
                         </SelectItem>
                       ))}
                   </SelectContent>

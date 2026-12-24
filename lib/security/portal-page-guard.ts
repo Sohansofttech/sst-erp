@@ -21,6 +21,7 @@ import {
   type PortalGuardUserRecord,
   type PortalPageGuardDeps,
   type PortalRole,
+  type TeacherSchoolPageOptions,
 } from "./portal-page-guard-core";
 
 export {
@@ -194,11 +195,18 @@ export async function requireSchoolPortalPage(
  * Server-side guard for School-only /campus/[slug]/teacher/* pages.
  * Runs before page rendering so non-school teachers redirect on the server.
  */
-export async function requireSchoolTeacherPage(slug: string) {
-  return requireSchoolTeacherPageWithDeps(slug, {
-    connection,
-    getTeacherSession,
-    redirect,
-  });
+export async function requireSchoolTeacherPage(
+  slug: string,
+  options?: TeacherSchoolPageOptions
+) {
+  return requireSchoolTeacherPageWithDeps(
+    slug,
+    {
+      connection,
+      getTeacherSession,
+      redirect,
+    },
+    options
+  );
 }
 

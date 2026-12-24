@@ -167,7 +167,9 @@ export async function resolveTeacherAssignmentsFromDb(
 
       if (classSection && classSection.length > 0) {
         isClassTeacher = true;
-        homeroomClass = `${classSection[0].class_name || "Class"} - ${classSection[0].section_name || "A"}`;
+        const rawSec = String(classSection[0].section_name || "A").trim();
+        const secDisplay = /^section\s+/i.test(rawSec) ? rawSec : `Section ${rawSec}`;
+        homeroomClass = `${classSection[0].class_name || "Class"} - ${secDisplay}`;
         if (!roles.includes("class_teacher")) roles.push("class_teacher");
       } else if (designation && /class teacher/i.test(designation)) {
         isClassTeacher = true;

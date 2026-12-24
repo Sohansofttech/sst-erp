@@ -8,11 +8,15 @@ declare global {
   // eslint-disable-next-line no-var
   var prisma: (PrismaClient & BiometricPrismaModels) | undefined;
   // eslint-disable-next-line no-var
+  var prismaSchemaVersion: string | undefined;
+  // eslint-disable-next-line no-var
   var pgPool: Pool | undefined;
 }
 
+const PRISMA_SCHEMA_VERSION = "2026-12-22-periodNumber";
+
 function createRootDb(): PrismaClient & BiometricPrismaModels {
-  if (global.prisma) {
+  if (global.prisma && global.prismaSchemaVersion === PRISMA_SCHEMA_VERSION) {
     return global.prisma;
   }
 
@@ -29,13 +33,13 @@ function createRootDb(): PrismaClient & BiometricPrismaModels {
   const isLocalhost = connectionString.includes("localhost") || connectionString.includes("127.0.0.1");
   const isTransactionPooler =
     connectionString.includes(":6543") || connectionString.includes("pgbouncer=true");
-  const defaultPoolMax = isLocalhost || isTransactionPooler ? 10 : 5;
+  const defaultPoolMax = isLocalhost || isTransactionPooler ? 10 : 3;
 
   // Safe connection pool configuration:
   // - Honors DB_POOL_MAX when explicitly configured
-  // - Uses 10 for localhost / Supabase transaction pooler (:6543), 5 for session mode
+  // - Uses 10 for localhost / Supabase transaction pooler (:6543), 3 for session mode (pool_size: 15)
   // - connectionTimeoutMillis: 20000ms (queues concurrent requests cleanly instead of failing)
-  // - idleTimeoutMillis: 15000ms (reclaims idle connections quickly to prevent EMAXCONNSESSION)
+  // - idleTimeoutMillis: 8000ms (reclaims idle connections quickly to prevent EMAXCONNSESSION)
   // - allowExitOnIdle: true (allows clean process exit on idle)
   const pool =
     global.pgPool ||
@@ -45,7 +49,7 @@ function createRootDb(): PrismaClient & BiometricPrismaModels {
       max: process.env.DB_POOL_MAX ? parseInt(process.env.DB_POOL_MAX, 10) : defaultPoolMax,
       connectionTimeoutMillis: 20000,
       query_timeout: 25000,
-      idleTimeoutMillis: 15000,
+      idleTimeoutMillis: 8000,
       allowExitOnIdle: true,
     });
 
@@ -63,6 +67,7 @@ function createRootDb(): PrismaClient & BiometricPrismaModels {
   }) as PrismaClient & BiometricPrismaModels;
 
   global.prisma = client;
+  global.prismaSchemaVersion = PRISMA_SCHEMA_VERSION;
   return client;
 }
 

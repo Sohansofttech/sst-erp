@@ -52,6 +52,13 @@ export async function GET(req: NextRequest) {
     const view = req.nextUrl.searchParams.get("view") || "catalog";
     const roleUpper = (session.role || "").toUpperCase();
 
+    if (isSchool && (roleUpper === "TEACHER" || roleUpper === "HOD")) {
+      return NextResponse.json(
+        { success: false, error: "Library is not accessible from the School Teacher Portal." },
+        { status: 403 }
+      );
+    }
+
     if (!isSchool && view === "reservations") {
       return NextResponse.json(
         { success: false, error: "Library reservations are only available for School institutions." },
@@ -326,7 +333,13 @@ export async function POST(req: NextRequest) {
       );
     }
     const roleUpper = (session.role || "").toUpperCase();
-    if (!["STUDENT", "TEACHER", "ADMIN", "INSTITUTION_ADMIN", "SUPER_ADMIN"].includes(roleUpper)) {
+    if (roleUpper === "TEACHER" || roleUpper === "HOD") {
+      return NextResponse.json(
+        { success: false, error: "Library is not accessible from the School Teacher Portal." },
+        { status: 403 }
+      );
+    }
+    if (!["STUDENT", "ADMIN", "INSTITUTION_ADMIN", "SUPER_ADMIN"].includes(roleUpper)) {
       return NextResponse.json(
         { success: false, error: "Only students and faculty can reserve or renew library books." },
         { status: 403 }

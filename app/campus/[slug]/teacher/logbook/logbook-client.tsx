@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { useRouter } from "next/navigation"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { useForm, useWatch } from "react-hook-form"
 import { z } from "zod"
@@ -9,6 +10,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  Loader2,
   Lock,
   Plus,
   RotateCcw,
@@ -64,11 +66,12 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { Textarea } from "@/components/ui/textarea"
+import { getLogBookPageData } from "@/lib/services/teacher.service"
 import {
-  createLogBookEntry,
-  getLogBookPageData,
-  reviewStudentLog,
-} from "@/lib/services/teacher.service"
+  createLogBookEntryAction,
+  reviewStudentLogAction,
+} from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
 import { useTeacherRole } from "../teacher-role-context"
 import type { ApprovalStatus } from "@/types/common"
 import type {
@@ -125,6 +128,7 @@ export function TeacherLogBookClient({
 }: {
   initialData?: LogBookInitialData | null
 }) {
+  const router = useRouter()
   const { slug } = useTeacherRole()
   const [entries, setEntries] = React.useState<LogBookEntry[]>(
     initialData?.entries ?? []
@@ -145,7 +149,10 @@ export function TeacherLogBookClient({
   const [activeReview, setActiveReview] =
     React.useState<StudentLogReview | null>(null)
   const [reviewRemarks, setReviewRemarks] = React.useState("")
-  const [savingReview, setSavingReview] = React.useState(false)
+  const [reviewAction, setReviewAction] = React.useState<
+    null | "approved" | "returned"
+  >(null)
+  const savingReview = reviewAction !== null
 
   const [loading, setLoading] = React.useState(!initialData)
   const [error, setError] = React.useState<string | null>(null)
@@ -226,22 +233,24 @@ export function TeacherLogBookClient({
 
     setSavingEntry(true)
     try {
-      const created = await createLogBookEntry({
-        date: values.date,
-        period: values.period,
-        classId: alloc.sectionId,
-        className: alloc.className,
-        section: alloc.section,
-        subjectId: alloc.subjectId,
-        subjectName: alloc.subjectName,
-        unit: values.unit,
-        topicCovered: values.topicCovered,
-        teachingMethod: values.teachingMethod,
-        homeworkAssigned: values.homeworkAssigned?.trim() || undefined,
-        remarks: values.remarks?.trim() || undefined,
-        syllabusProgressPercent: values.syllabusProgressPercent,
-        status: "submitted",
-      })
+      const created = unwrapTeacherAction(
+        await createLogBookEntryAction({
+          date: values.date,
+          period: values.period,
+          classId: alloc.sectionId,
+          className: alloc.className,
+          section: alloc.section,
+          subjectId: alloc.subjectId,
+          subjectName: alloc.subjectName,
+          unit: values.unit,
+          topicCovered: values.topicCovered,
+          teachingMethod: values.teachingMethod,
+          homeworkAssigned: values.homeworkAssigned?.trim() || undefined,
+          remarks: values.remarks?.trim() || undefined,
+          syllabusProgressPercent: values.syllabusProgressPercent,
+          status: "submitted",
+        })
+      )
       setEntries((prev) => [created, ...prev])
       setAddOpen(false)
       form.reset({
@@ -256,6 +265,8 @@ export function TeacherLogBookClient({
         syllabusProgressPercent: alloc.syllabusCompletionPercent,
       })
       toast.success("Teaching log entry submitted for HoD verification.")
+      window.dispatchEvent(new Event("notificationsUpdated"))
+      router.refresh()
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : "Failed to create log entry."
@@ -271,17 +282,19 @@ export function TeacherLogBookClient({
   }
 
   const handleStudentReview = async (decision: "approved" | "returned") => {
-    if (!activeReview) return
+    if (!activeReview || savingReview) return
     if (decision === "returned" && reviewRemarks.trim().length < 5) {
       toast.error("Please enter clear correction remarks before returning.")
       return
     }
-    setSavingReview(true)
+    setReviewAction(decision)
     try {
-      const updated = await reviewStudentLog(
-        activeReview.id,
-        decision,
-        reviewRemarks.trim() || undefined
+      const updated = unwrapTeacherAction(
+        await reviewStudentLogAction(
+          activeReview.id,
+          decision,
+          reviewRemarks.trim() || undefined
+        )
       )
       setReviews((prev) => prev.map((r) => (r.id === updated.id ? updated : r)))
       setActiveReview(null)
@@ -295,7 +308,7 @@ export function TeacherLogBookClient({
         err instanceof Error ? err.message : "Could not update student review."
       )
     } finally {
-      setSavingReview(false)
+      setReviewAction(null)
     }
   }
 
@@ -343,10 +356,17 @@ export function TeacherLogBookClient({
           )
         : entries.filter((e) => e.classId === sectionFilter)
 
+  const [activeLogTab, setActiveLogTab] = React.useState<"teaching" | "student-reviews">("teaching")
+  const [onlyVerifiedTeaching, setOnlyVerifiedTeaching] = React.useState(false)
+
   const filteredReviews =
     reviewFilter === "all"
       ? reviews
       : reviews.filter((r) => r.status === reviewFilter)
+
+  const visibleTeachingEntries = onlyVerifiedTeaching
+    ? filteredEntries.filter((e) => e.status === "approved" || e.status === "locked")
+    : filteredEntries
 
   return (
     <div className="space-y-6">
@@ -367,32 +387,56 @@ export function TeacherLogBookClient({
           value={entries.length}
           icon={<BookOpen />}
           tone="neutral"
-          description="Current term records"
+          description="Click to show all lecture logs"
+          active={activeLogTab === "teaching" && !onlyVerifiedTeaching}
+          onClick={() => {
+            setActiveLogTab("teaching")
+            setOnlyVerifiedTeaching(false)
+          }}
         />
         <StatCard
           label="Verified by HoD"
           value={verifiedCount}
           icon={<CheckCircle2 />}
           tone="success"
-          description="Syllabus progress audited"
+          description="Click to filter verified logs"
+          active={activeLogTab === "teaching" && onlyVerifiedTeaching}
+          onClick={() => {
+            setActiveLogTab("teaching")
+            setOnlyVerifiedTeaching((v) => !v)
+          }}
         />
         <StatCard
           label="Pending Log Reviews"
           value={pendingStudentReviews}
           icon={<Clock />}
           tone={pendingStudentReviews > 0 ? "warning" : "neutral"}
-          description="Student project logs awaiting review"
+          description="Click to review pending student logs"
+          active={activeLogTab === "student-reviews" && reviewFilter === "pending"}
+          onClick={() => {
+            setActiveLogTab("student-reviews")
+            setReviewFilter("pending")
+          }}
         />
         <StatCard
-          label="Approved & Locked"
+          label="Finalized Student Logs"
           value={lockedStudentReviews}
           icon={<Lock />}
           tone="success"
-          description="Immutable student log records"
+          description="Completed & approved project logs"
+          active={activeLogTab === "student-reviews" && reviewFilter === "locked"}
+          onClick={() => {
+            setActiveLogTab("student-reviews")
+            setReviewFilter("locked")
+          }}
         />
       </div>
 
-      <Tabs defaultValue="teaching" className="space-y-4">
+      <Tabs
+        value={activeLogTab}
+        onValueChange={(v) => setActiveLogTab(v === "student-reviews" ? "student-reviews" : "teaching")}
+        className="space-y-4"
+      >
         <TabsList>
           <TabsTrigger
             value="teaching"
@@ -436,7 +480,7 @@ export function TeacherLogBookClient({
               </div>
             </CardHeader>
             <CardContent className="p-0">
-              {filteredEntries.length === 0 ? (
+              {visibleTeachingEntries.length === 0 ? (
                 <div className="p-6">
                   <EmptyState
                     compact
@@ -473,7 +517,7 @@ export function TeacherLogBookClient({
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {filteredEntries.map((entry) => (
+                      {visibleTeachingEntries.map((entry) => (
                         <TableRow key={entry.id}>
                           <TableCell>
                             <div className="font-bold text-foreground">
@@ -525,9 +569,21 @@ export function TeacherLogBookClient({
                             </div>
                           </TableCell>
                           <TableCell>
-                            <StatusBadge
-                              status={mapApprovalStatus(entry.status)}
-                            />
+                            <div className="space-y-1">
+                              <StatusBadge
+                                status={mapApprovalStatus(entry.status)}
+                              />
+                              {entry.verifiedBy && (
+                                <div className="text-[11px] text-muted-foreground">
+                                  By {entry.verifiedBy}
+                                </div>
+                              )}
+                              {entry.reviewerRemarks && (
+                                <div className="text-[11px] text-[#123B5A] italic">
+                                  {entry.reviewerRemarks}
+                                </div>
+                              )}
+                            </div>
                           </TableCell>
                         </TableRow>
                       ))}
@@ -557,7 +613,7 @@ export function TeacherLogBookClient({
                     <SelectItem value="all">All Log Entries</SelectItem>
                     <SelectItem value="pending">Pending Review</SelectItem>
                     <SelectItem value="returned">Returned</SelectItem>
-                    <SelectItem value="locked">Approved &amp; Locked</SelectItem>
+                    <SelectItem value="locked">Finalized</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -618,7 +674,7 @@ export function TeacherLogBookClient({
                           {isLocked ? (
                             <>
                               <Lock className="size-3.5" />
-                              View Locked Log
+                              View Finalized Log
                             </>
                           ) : (
                             <>
@@ -815,7 +871,7 @@ export function TeacherLogBookClient({
                   <Lock className="mt-0.5 size-4 shrink-0 text-[#123B5A]" />
                   <div>
                     <div className="font-bold">
-                      Entry Approved & Locked
+                      Log Approved &amp; Finalized
                     </div>
                     <p className="mt-0.5">
                       {activeReview.teacherRemarks ||
@@ -858,8 +914,12 @@ export function TeacherLogBookClient({
                         disabled={savingReview}
                         onClick={() => handleStudentReview("returned")}
                       >
-                        <RotateCcw className="size-4" />
-                        Return for Changes
+                        {reviewAction === "returned" ? (
+                          <Loader2 className="size-4 animate-spin" />
+                        ) : (
+                          <RotateCcw className="size-4" />
+                        )}
+                        {reviewAction === "returned" ? "Returning..." : "Return for Changes"}
                       </Button>
                       <Button
                         type="button"
@@ -867,8 +927,12 @@ export function TeacherLogBookClient({
                         onClick={() => handleStudentReview("approved")}
                         className="w-full sm:w-auto rounded-xl bg-[#123B5A] text-white hover:bg-[#1B4D70]"
                       >
-                        <Lock className="size-4" />
-                        Approve & Lock
+                        {reviewAction === "approved" ? (
+                          <Loader2 className="size-4 animate-spin" />
+                        ) : (
+                          <Lock className="size-4" />
+                        )}
+                        {reviewAction === "approved" ? "Finalizing..." : "Approve & Finalize"}
                       </Button>
                     </>
                   )}

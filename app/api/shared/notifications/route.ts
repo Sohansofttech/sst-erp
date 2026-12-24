@@ -1,5 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/session";
+import { getTeacherSession } from "@/lib/auth/teacher-session";
+import type { TeacherRole } from "@/lib/auth/roles";
+import {
+  doesNotificationMatchTeacherRole,
+  isTeacherBellExcludedNotification,
+  resolveTeacherNotificationAction,
+} from "@/lib/notifications/teacher-role-filter";
 import { getUserNotifications, markNotificationAsRead } from "@/lib/services/notification.service";
 import { isSchoolInstitutionId, requireSchoolInstitution } from "@/lib/security/school-gate";
 import { apiErrorResponse } from "@/lib/api/response";
@@ -57,6 +64,8 @@ function resolveNotificationAction(
   category?: string | null,
   title?: string | null,
   institutionSlug?: string,
+  teacherWorkspaceRole?: TeacherRole | null,
+  isSchool?: boolean,
 ): { actionUrl: string | null; actionLabel: string | null } {
   const normRole = (role || "").toUpperCase();
   const normCategory = (category || "").toUpperCase();
@@ -91,6 +100,10 @@ function resolveNotificationAction(
     return { actionUrl: "/admin/communication", actionLabel: "View Announcement" };
   }
 
+  if (normRole === "TEACHER" && institutionSlug) {
+    return resolveTeacherNotificationAction(category, title, institutionSlug, teacherWorkspaceRole, { isSchool });
+  }
+
   if (normRole === "STUDENT") {
     switch (normCategory) {
       case "FEE":
@@ -103,6 +116,9 @@ function resolveNotificationAction(
       case "EVENT":
         return { actionUrl: "/student/campus-services", actionLabel: "View Campus Events" };
       case "ACADEMIC":
+        if (normTitle.includes("mentoring")) {
+          return { actionUrl: "/student/mentoring", actionLabel: "View Mentoring Session" };
+        }
         if (normTitle.includes("quiz")) {
           return { actionUrl: "/student/lms?tab=QUIZZES", actionLabel: "Play Quiz in LMS" };
         }
@@ -136,9 +152,9 @@ function resolveNotificationAction(
         if (normTitle.includes("profile")) {
           return { actionUrl: "/student/profile", actionLabel: "View Profile" };
         }
-        return { actionUrl: null, actionLabel: null };
+        return { actionUrl: "/student/dashboard", actionLabel: "View Dashboard" };
       default:
-        return { actionUrl: null, actionLabel: null };
+        return { actionUrl: "/student/dashboard", actionLabel: "View Dashboard" };
     }
   }
 
@@ -282,26 +298,51 @@ export async function GET(req: NextRequest) {
     if (!session || !session.userId) {
       return NextResponse.json({ success: true, data: [] });
     }
-    const notifications = await getUserNotifications(session.userId, session.institutionId);
     const institutionSlug =
-      String(session.role || "").toUpperCase() === "TEACHER" && notifications.length > 0
-        ? (
-            await db.institution
-              .findUnique({ where: { id: session.institutionId }, select: { slug: true } })
-              .catch(() => null)
-          )?.slug ?? undefined
+      String(session.role || "").toUpperCase() === "TEACHER"
+        ? (await db.institution
+            .findUnique({ where: { id: session.institutionId }, select: { slug: true, code: true } })
+            .then((inst) => inst?.slug || inst?.code || session.institutionId)
+            .catch(() => undefined)) ?? undefined
         : undefined;
 
-    const isSchool = await isSchoolInstitutionId(session.institutionId);
+    let activeTeacherRole: TeacherRole | null = null;
+    if (session.role === "TEACHER" && institutionSlug) {
+      const teacherSession = await getTeacherSession(institutionSlug, { req }).catch(() => null);
+      const requestedRole = req.nextUrl.searchParams.get("teacherRole") as TeacherRole | null;
+      if (
+        requestedRole &&
+        ["teacher", "class_teacher", "hod"].includes(requestedRole) &&
+        teacherSession?.availableRoles?.includes(requestedRole)
+      ) {
+        activeTeacherRole = requestedRole;
+      } else {
+        activeTeacherRole = teacherSession?.activeRole || "teacher";
+      }
+    }
+
+    const [notifications, isSchool] = await Promise.all([
+      getUserNotifications(session.userId, session.institutionId),
+      isSchoolInstitutionId(session.institutionId),
+    ]);
+    const filteredNotifications = (notifications || []).filter((n) => {
+      if (isTeacherBellExcludedNotification(session.role, n.notification, { isSchool })) return false;
+      if (session.role === "TEACHER" && activeTeacherRole) {
+        return doesNotificationMatchTeacherRole(activeTeacherRole, n.notification, { isSchool });
+      }
+      return true;
+    });
 
     return NextResponse.json({
       success: true,
-      data: (notifications || []).map((n) => {
+      data: filteredNotifications.map((n) => {
         const action = resolveNotificationAction(
           session.role,
           n.notification?.category,
           n.notification?.title,
           institutionSlug,
+          activeTeacherRole,
+          isSchool,
         );
         return {
           id: n.id,
@@ -332,21 +373,74 @@ export async function POST(req: NextRequest) {
   try {
     const session = await requireAuth(req);
     const body = await req.json();
-    const { notificationRecipientId, markAll, action, acknowledgementNote } = body;
+    const { notificationRecipientId, markAll, action, acknowledgementNote, teacherRole: bodyTeacherRole } = body;
 
     if (markAll) {
       const db = (await import("@/lib/db")).default;
-      await db.notificationRecipient.updateMany({
-        where: {
-          userId: session.userId,
-          notification: { institutionId: session.institutionId },
-          isRead: false,
-        },
-        data: {
-          isRead: true,
-          readAt: new Date(),
-        },
-      });
+      if (session.role === "TEACHER") {
+        const instSlug =
+          (await db.institution
+            .findUnique({ where: { id: session.institutionId }, select: { slug: true, code: true } })
+            .then((inst) => inst?.slug || inst?.code || session.institutionId)) ?? undefined;
+        const teacherSession = instSlug ? await getTeacherSession(instSlug, { req }).catch(() => null) : null;
+        const activeTeacherRole: TeacherRole =
+          bodyTeacherRole &&
+          ["teacher", "class_teacher", "hod"].includes(bodyTeacherRole) &&
+          teacherSession?.availableRoles?.includes(bodyTeacherRole)
+            ? (bodyTeacherRole as TeacherRole)
+            : teacherSession?.activeRole || "teacher";
+
+        const [isSchool, unreadRows] = await Promise.all([
+          isSchoolInstitutionId(session.institutionId),
+          db.notificationRecipient.findMany({
+            where: {
+              userId: session.userId,
+              notification: { institutionId: session.institutionId },
+              isRead: false,
+            },
+            select: {
+              id: true,
+              notification: {
+                select: {
+                  category: true,
+                  audienceRole: true,
+                  title: true,
+                  message: true,
+                },
+              },
+            },
+          }),
+        ]);
+        const targetIds = unreadRows
+          .filter((r) => doesNotificationMatchTeacherRole(activeTeacherRole, r.notification, { isSchool }))
+          .map((r) => r.id);
+
+        if (targetIds.length > 0) {
+          await db.notificationRecipient.updateMany({
+            where: {
+              id: { in: targetIds },
+              userId: session.userId,
+              notification: { institutionId: session.institutionId },
+            },
+            data: {
+              isRead: true,
+              readAt: new Date(),
+            },
+          });
+        }
+      } else {
+        await db.notificationRecipient.updateMany({
+          where: {
+            userId: session.userId,
+            notification: { institutionId: session.institutionId },
+            isRead: false,
+          },
+          data: {
+            isRead: true,
+            readAt: new Date(),
+          },
+        });
+      }
       return NextResponse.json({
         success: true,
         message: "All notifications marked as read.",

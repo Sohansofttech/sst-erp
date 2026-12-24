@@ -70,13 +70,16 @@ import {
 } from "@/components/ui/table"
 import { Textarea } from "@/components/ui/textarea"
 import {
-  createQuiz,
-  evaluateQuizSubmission,
   getQuizzesPageData,
   getQuizSubmissions,
-  updateQuiz,
-  updateQuizStatus,
 } from "@/lib/services/teacher.service"
+import {
+  createQuizAction,
+  evaluateQuizSubmissionAction,
+  updateQuizAction,
+  updateQuizStatusAction,
+} from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
 import type {
   Quiz,
   QuizSubmission,
@@ -188,6 +191,10 @@ export function TeacherQuizzesClient({
   const [evalFeedback, setEvalFeedback] = React.useState("")
   const [savingEval, setSavingEval] = React.useState(false)
   const [togglingQuizId, setTogglingQuizId] = React.useState<string | null>(null)
+  const [submitMode, setSubmitMode] = React.useState<null | "draft" | "published">(
+    null
+  )
+  const isBusySubmit = submitMode !== null
 
   const {
     register,
@@ -312,7 +319,9 @@ export function TeacherQuizzesClient({
       prev.map((q) => (q.id === quiz.id ? { ...q, status: nextStatus } : q))
     )
     try {
-      const updated = await updateQuizStatus(quiz.id, nextStatus)
+      const updated = unwrapTeacherAction(
+        await updateQuizStatusAction(quiz.id, nextStatus)
+      )
       setQuizzes((prev) =>
         prev.map((q) => (q.id === updated.id ? updated : q))
       )
@@ -423,7 +432,7 @@ export function TeacherQuizzesClient({
     targetStatus: "draft" | "published" = "published"
   ) => {
     const alloc = subjectAllocs.find((s) => s.id === values.subjectAllocationId)
-    if (!alloc) return
+    if (!alloc || isBusySubmit) return
 
     if (!editingQuiz) {
       const today = new Date().toISOString().slice(0, 10)
@@ -472,17 +481,20 @@ export function TeacherQuizzesClient({
       }
     })
 
+    setSubmitMode(targetStatus)
     try {
       if (editingQuiz) {
-        const updated = await updateQuiz(editingQuiz.id, {
-          title: values.title.trim(),
-          description: values.description?.trim() || undefined,
-          durationMinutes: values.durationMinutes,
-          scheduledAt: values.scheduledAt,
-          closesAt: values.closesAt,
-          status: targetStatus,
-          questions: mappedQuestions,
-        })
+        const updated = unwrapTeacherAction(
+          await updateQuizAction(editingQuiz.id, {
+            title: values.title.trim(),
+            description: values.description?.trim() || undefined,
+            durationMinutes: values.durationMinutes,
+            scheduledAt: values.scheduledAt,
+            closesAt: values.closesAt,
+            status: targetStatus,
+            questions: mappedQuestions,
+          })
+        )
         setQuizzes((prev) =>
           prev.map((q) => (q.id === updated.id ? updated : q))
         )
@@ -497,21 +509,23 @@ export function TeacherQuizzesClient({
         return
       }
 
-      const created = await createQuiz({
-        classId: alloc.classId,
-        className: alloc.className,
-        sectionId: alloc.sectionId,
-        section: alloc.section,
-        subjectId: alloc.subjectId,
-        subjectName: alloc.subjectName,
-        title: values.title.trim(),
-        description: values.description?.trim() || undefined,
-        durationMinutes: values.durationMinutes,
-        scheduledAt: values.scheduledAt,
-        closesAt: values.closesAt,
-        status: targetStatus,
-        questions: mappedQuestions,
-      })
+      const created = unwrapTeacherAction(
+        await createQuizAction({
+          classId: alloc.classId,
+          className: alloc.className,
+          sectionId: alloc.sectionId,
+          section: alloc.section,
+          subjectId: alloc.subjectId,
+          subjectName: alloc.subjectName,
+          title: values.title.trim(),
+          description: values.description?.trim() || undefined,
+          durationMinutes: values.durationMinutes,
+          scheduledAt: values.scheduledAt,
+          closesAt: values.closesAt,
+          status: targetStatus,
+          questions: mappedQuestions,
+        })
+      )
 
       setQuizzes((prev) => [created, ...prev])
       void fetchInitial().then(({ events }) => setActivity(events)).catch(() => {})
@@ -530,6 +544,8 @@ export function TeacherQuizzesClient({
             ? "Failed to update quiz."
             : "Failed to create quiz."
       )
+    } finally {
+      setSubmitMode(null)
     }
   }
 
@@ -549,10 +565,12 @@ export function TeacherQuizzesClient({
 
     setSavingEval(true)
     try {
-      const updated = await evaluateQuizSubmission(
-        evaluatingSub.id,
-        parsed,
-        evalFeedback.trim() || undefined
+      const updated = unwrapTeacherAction(
+        await evaluateQuizSubmissionAction(
+          evaluatingSub.id,
+          parsed,
+          evalFeedback.trim() || undefined
+        )
       )
       setSubmissions((prev) =>
         prev.map((s) => (s.id === updated.id ? updated : s))
@@ -1051,7 +1069,7 @@ export function TeacherQuizzesClient({
                   type="button"
                   variant="outline"
                   className="w-full sm:w-auto"
-                  disabled={isSubmitting}
+                  disabled={isBusySubmit}
                   onClick={() => resetQuizForm()}
                 >
                   <RotateCcw className="size-4" />
@@ -1060,24 +1078,28 @@ export function TeacherQuizzesClient({
                 <Button
                   type="button"
                   variant="outline"
-                  disabled={isSubmitting}
+                  disabled={isBusySubmit}
                   className="w-full sm:w-auto"
                   onClick={() => void handleSubmit((vals) => onCreateQuiz(vals, "draft"))()}
                 >
-                  <Save className="size-4" />
-                  Save Draft
+                  {submitMode === "draft" ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <Save className="size-4" />
+                  )}
+                  {submitMode === "draft" ? "Saving Draft..." : "Save Draft"}
                 </Button>
                 <Button
                   type="submit"
-                  disabled={isSubmitting}
+                  disabled={isBusySubmit}
                   className="w-full sm:w-auto"
                 >
-                  {isSubmitting ? (
+                  {submitMode === "published" ? (
                     <Loader2 className="size-4 animate-spin" />
                   ) : (
                     <Send className="size-4" />
                   )}
-                  {isSubmitting
+                  {submitMode === "published"
                     ? "Publishing..."
                     : editingQuiz
                       ? "Save & Publish Quiz"

@@ -59,12 +59,13 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
+import { getLmsPageData } from "@/lib/services/teacher.service"
 import {
-  createLearningMaterial,
-  deleteLearningMaterial,
-  getLmsPageData,
-  updateLearningMaterial,
-} from "@/lib/services/teacher.service"
+  createLearningMaterialAction,
+  deleteLearningMaterialAction,
+  updateLearningMaterialAction,
+} from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
 import type {
   LearningMaterial,
   LearningMaterialType,
@@ -159,6 +160,10 @@ export function TeacherLMSClient({
   const [isDragging, setIsDragging] = React.useState(false)
   const [deletingId, setDeletingId] = React.useState<string | null>(null)
   const [togglingId, setTogglingId] = React.useState<string | null>(null)
+  const [submitMode, setSubmitMode] = React.useState<null | "draft" | "publish">(
+    null
+  )
+  const isBusySubmit = submitMode !== null
 
   const {
     register,
@@ -320,8 +325,9 @@ export function TeacherLMSClient({
     }
 
     const alloc = subjectAllocs.find((s) => s.id === values.subjectAllocationId)
-    if (!alloc) return
+    if (!alloc || isBusySubmit) return
 
+    setSubmitMode(targetPublished ? "publish" : "draft")
     try {
       let resolvedFileUrl =
         values.resourceUrl?.trim() ||
@@ -347,16 +353,18 @@ export function TeacherLMSClient({
       }
 
       if (editingMaterial) {
-        const updated = await updateLearningMaterial(editingMaterial.id, {
-          unit: values.unit.trim(),
-          title: values.title.trim(),
-          description: values.description?.trim() || undefined,
-          type: values.type,
-          fileUrl: resolvedFileUrl,
-          fileSizeLabel: resolvedSizeLabel,
-          isPublished: targetPublished,
-          ...(isSchoolMode ? { allowDownload: values.allowDownload } : {}),
-        })
+        const updated = unwrapTeacherAction(
+          await updateLearningMaterialAction(editingMaterial.id, {
+            unit: values.unit.trim(),
+            title: values.title.trim(),
+            description: values.description?.trim() || undefined,
+            type: values.type,
+            fileUrl: resolvedFileUrl,
+            fileSizeLabel: resolvedSizeLabel,
+            isPublished: targetPublished,
+            ...(isSchoolMode ? { allowDownload: values.allowDownload } : {}),
+          })
+        )
         setMaterials((prev) =>
           prev.map((m) => (m.id === updated.id ? updated : m))
         )
@@ -373,21 +381,23 @@ export function TeacherLMSClient({
         return
       }
 
-      const created = await createLearningMaterial({
-        classId: alloc.classId,
-        className: alloc.className,
-        section: alloc.section,
-        subjectId: alloc.subjectId,
-        subjectName: alloc.subjectName,
-        unit: values.unit.trim(),
-        title: values.title.trim(),
-        description: values.description?.trim() || undefined,
-        type: values.type,
-        fileUrl: resolvedFileUrl,
-        fileSizeLabel: resolvedSizeLabel,
-        isPublished: targetPublished,
-        ...(isSchoolMode ? { allowDownload: values.allowDownload } : {}),
-      })
+      const created = unwrapTeacherAction(
+        await createLearningMaterialAction({
+          classId: alloc.classId,
+          className: alloc.className,
+          section: alloc.section,
+          subjectId: alloc.subjectId,
+          subjectName: alloc.subjectName,
+          unit: values.unit.trim(),
+          title: values.title.trim(),
+          description: values.description?.trim() || undefined,
+          type: values.type,
+          fileUrl: resolvedFileUrl,
+          fileSizeLabel: resolvedSizeLabel,
+          isPublished: targetPublished,
+          ...(isSchoolMode ? { allowDownload: values.allowDownload } : {}),
+        })
+      )
 
       setMaterials((prev) => [created, ...prev])
       void fetchInitial().then(({ events }) => setActivity(events)).catch(() => {})
@@ -410,6 +420,8 @@ export function TeacherLMSClient({
       )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to save study material.")
+    } finally {
+      setSubmitMode(null)
     }
   }
 
@@ -417,15 +429,17 @@ export function TeacherLMSClient({
     if (togglingId === material.id) return
     setTogglingId(material.id)
     try {
-      const updated = await updateLearningMaterial(material.id, {
-        unit: material.unit,
-        title: material.title,
-        description: material.description,
-        type: material.type,
-        fileUrl: material.fileUrl,
-        fileSizeLabel: material.fileSizeLabel,
-        isPublished: !material.isPublished,
-      })
+      const updated = unwrapTeacherAction(
+        await updateLearningMaterialAction(material.id, {
+          unit: material.unit,
+          title: material.title,
+          description: material.description,
+          type: material.type,
+          fileUrl: material.fileUrl,
+          fileSizeLabel: material.fileSizeLabel,
+          isPublished: !material.isPublished,
+        })
+      )
       setMaterials((prev) =>
         prev.map((m) => (m.id === updated.id ? updated : m))
       )
@@ -448,7 +462,7 @@ export function TeacherLMSClient({
     if (deletingId === material.id) return
     setDeletingId(material.id)
     try {
-      await deleteLearningMaterial(material.id)
+      unwrapTeacherAction(await deleteLearningMaterialAction(material.id))
       setMaterials((prev) => prev.filter((m) => m.id !== material.id))
       void fetchInitial().then(({ events }) => setActivity(events)).catch(() => {})
       toast.info(`Removed "${material.title}"`)
@@ -912,7 +926,7 @@ export function TeacherLMSClient({
               <Button
                 type="button"
                 variant="outline"
-                disabled={isSubmitting}
+                disabled={isBusySubmit}
                 className="w-full sm:w-auto"
                 onClick={() => setDialogOpen(false)}
               >
@@ -921,19 +935,28 @@ export function TeacherLMSClient({
               <Button
                 type="button"
                 variant="outline"
-                disabled={isSubmitting}
+                disabled={isBusySubmit}
                 className="w-full sm:w-auto"
                 onClick={() => void handleSubmit((vals) => onCreateMaterial(vals, false))()}
               >
-                <Save className="size-4" />
-                Save Draft
+                {submitMode === "draft" ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" />
+                    Saving Draft...
+                  </>
+                ) : (
+                  <>
+                    <Save className="size-4" />
+                    Save Draft
+                  </>
+                )}
               </Button>
               <Button
                 type="submit"
-                disabled={isSubmitting}
+                disabled={isBusySubmit}
                 className="w-full sm:w-auto"
               >
-                {isSubmitting ? (
+                {submitMode === "publish" ? (
                   <>
                     <Loader2 className="size-4 animate-spin" />
                     Saving...
@@ -941,7 +964,7 @@ export function TeacherLMSClient({
                 ) : (
                   <>
                     <Globe className="size-4" />
-                    {editingMaterial ? "Save & Publish" : "Save & Publish"}
+                    Save & Publish
                   </>
                 )}
               </Button>

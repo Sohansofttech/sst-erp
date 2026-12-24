@@ -335,7 +335,9 @@ test("Admin, Student/Teacher, and Reports portals wire Phase 6 library features"
   assert.match(studentLib, /MemberLibraryPortal/);
 
   const teacherLib = readWorkspaceFile("app/campus/[slug]/teacher/library/page.tsx");
-  assert.match(teacherLib, /MemberLibraryPortal/);
+  assert.match(teacherLib, /requireSchoolTeacherPage/);
+  assert.match(teacherLib, /blockedForAllRolesInSchool:\s*true/);
+  assert.doesNotMatch(teacherLib, /MemberLibraryPortal/);
 
   const reportsPage = readWorkspaceFile("app/admin/reports/page.tsx");
   assert.match(reportsPage, /Library Circulation/);

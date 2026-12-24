@@ -37,7 +37,9 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
-import { createAnnouncement, getClassTeacherNoticesPageData } from "@/lib/services/teacher.service"
+import { getClassTeacherNoticesPageData } from "@/lib/services/teacher.service"
+import { createAnnouncementAction } from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
 import { useTeacherRole } from "../../teacher-role-context"
 
 interface SentNotice {
@@ -126,14 +128,16 @@ export function ParentNoticesClient({
 
     setIsSending(true)
     try {
-      await createAnnouncement({
-        title: title.trim(),
-        content: content.trim(),
-        audience: "Class & Parents",
-        targetClasses: [homeroomName],
-        priority,
-        isPinned: priority === "urgent",
-      })
+      unwrapTeacherAction(
+        await createAnnouncementAction({
+          title: title.trim(),
+          content: content.trim(),
+          audience: "Class & Parents",
+          targetClasses: [homeroomName],
+          priority,
+          isPinned: priority === "urgent",
+        })
+      )
 
       const count = recipientCount ?? 0
       const newNotice: SentNotice = {
@@ -165,14 +169,6 @@ export function ParentNoticesClient({
       <PageHeader
         title="Parent Notices Broadcast"
         subtitle={`Send direct institutional notices to all verified parents of ${homeroomName}. Messages are delivered to the Parent Portal with contact privacy protection.`}
-        action={
-          <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
-            <Link href={`/campus/${slug}/teacher/class-teacher`}>
-              <ArrowLeft className="mr-1.5 size-4 text-[#123B5A]" />
-              Section Dashboard
-            </Link>
-          </Button>
-        }
       />
 
       <div className="grid gap-6 lg:grid-cols-12 items-start">

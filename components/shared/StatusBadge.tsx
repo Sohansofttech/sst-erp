@@ -6,6 +6,8 @@ export type StatusType =
   | "Present"
   | "Absent"
   | "Late"
+  | "Excused"
+  | "Partial"
   | "On-Duty"
   | "Pending"
   | "Approved"
@@ -35,6 +37,16 @@ const STATUS_STYLES: Record<StatusType, StatusStyle> = {
     label: "Late",
     badgeClass: "border-amber-200 bg-amber-50 text-amber-700 font-semibold",
     dotClass: "bg-[#F5A000]",
+  },
+  Excused: {
+    label: "Excused",
+    badgeClass: "border-blue-200 bg-blue-50 text-[#123B5A] font-semibold",
+    dotClass: "bg-[#123B5A]",
+  },
+  Partial: {
+    label: "Partial",
+    badgeClass: "border-amber-200 bg-amber-50 text-amber-800 font-semibold",
+    dotClass: "bg-amber-600",
   },
   "On-Duty": {
     label: "On-Duty",
@@ -77,6 +89,10 @@ const NORMALIZED_STATUS_MAP: Record<string, StatusType> = {
   present: "Present",
   absent: "Absent",
   late: "Late",
+  excused: "Excused",
+  on_leave: "Excused",
+  approved_leave: "Excused",
+  partial: "Partial",
   "on-duty": "On-Duty",
   on_duty: "On-Duty",
   onduty: "On-Duty",

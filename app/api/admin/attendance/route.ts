@@ -64,6 +64,7 @@ export async function GET(req: NextRequest) {
       subjectCode: r.subject?.code || "SUB",
       subjectName: r.subject?.name || "Subject",
       date: r.date,
+      periodNumber: r.periodNumber ?? 1,
       status: r.status,
       remarks: r.remarks,
       recordedAt: r.recordedAt,

@@ -72,13 +72,13 @@ import {
 } from "@/components/ui/table"
 import { Textarea } from "@/components/ui/textarea"
 import {
-  createInternalAssessment,
-  getAssessmentsPageData,
-  publishInternalAssessment,
-  requestIACorrection,
-  saveIAMarks,
-  updateInternalAssessment,
-} from "@/lib/services/teacher.service"
+  createInternalAssessmentAction,
+  requestIACorrectionAction,
+  saveIAMarksAction,
+  updateInternalAssessmentAction,
+} from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
+import { getAssessmentsPageData } from "@/lib/services/teacher.service"
 import type { ApprovalStatus } from "@/types/common"
 import type { InternalAssessment, SubjectAllocation } from "@/types/teacher"
 import { useTeacherRole } from "../teacher-role-context"
@@ -87,21 +87,33 @@ const getTodayDate = () => new Date().toISOString().split("T")[0]
 
 const defineIASchema = z
   .object({
-    subjectAllocationId: z.string().min(1, "Select a class & subject"),
-    title: z.string().min(3, "Assessment title must be at least 3 characters"),
-    componentName: z.string().min(2, "Component name is required (e.g. IA-2)"),
+    subjectAllocationId: z.string().min(1, "Please select a class & subject"),
+    title: z
+      .string()
+      .trim()
+      .min(
+        10,
+        "Assessment title must be at least 10 characters (e.g., Periodic Test 1 — Optics)"
+      ),
+    componentName: z
+      .string()
+      .trim()
+      .min(
+        2,
+        "Enter a short component code of at least 2 characters (e.g., IA-2, PT-1)"
+      ),
     maxMarks: z
-      .number({ error: "Enter maximum marks" })
-      .min(5, "Minimum 5 marks")
-      .max(200, "Maximum 200 marks"),
+      .number({ error: "Enter valid maximum marks (5 to 200)" })
+      .min(5, "Maximum marks must be at least 5")
+      .max(200, "Maximum marks cannot exceed 200"),
     passingMarks: z
-      .number({ error: "Enter passing marks" })
-      .min(1, "Minimum 1 mark"),
+      .number({ error: "Enter valid passing marks (at least 1)" })
+      .min(1, "Passing marks must be at least 1"),
     weightagePercent: z
-      .number({ error: "Enter weightage %" })
-      .min(1, "Minimum 1%")
-      .max(100, "Maximum 100%"),
-    conductedDate: z.string().min(1, "Conducted date is required"),
+      .number({ error: "Enter weightage percentage between 1 and 100" })
+      .min(1, "Weightage must be at least 1%")
+      .max(100, "Weightage cannot exceed 100%"),
+    conductedDate: z.string().min(1, "Please select the assessment date"),
     mode: z.enum(["ONLINE", "OFFLINE"]),
     venue: z.string().optional(),
     syllabus: z.string().optional(),
@@ -121,6 +133,8 @@ interface LocalMarkRow {
   obtainedMarks: string
   isAbsent: boolean
   remarks: string
+  recheckFlagged: boolean
+  recheckReason: string
 }
 
 function mapApprovalToStatusBadge(status: ApprovalStatus): StatusType {
@@ -190,13 +204,18 @@ export function TeacherAssessmentsClient({
               : "",
           isAbsent: Boolean(m.isAbsent),
           remarks: m.remarks ?? "",
+          recheckFlagged: Boolean(m.recheckFlagged),
+          recheckReason: m.recheckReason ?? "",
         }))
       : []
   )
   const [markErrors, setMarkErrors] = React.useState<Record<string, string>>(
     {}
   )
-  const [savingMarks, setSavingMarks] = React.useState(false)
+  const [savingAction, setSavingAction] = React.useState<
+    null | "draft" | "publish"
+  >(null)
+  const isBusyMarks = savingAction !== null
 
   // Correction request dialog
   const [correctionTarget, setCorrectionTarget] =
@@ -249,6 +268,8 @@ export function TeacherAssessmentsClient({
             : "",
         isAbsent: Boolean(m.isAbsent),
         remarks: m.remarks ?? "",
+        recheckFlagged: Boolean(m.recheckFlagged),
+        recheckReason: m.recheckReason ?? "",
       }))
     )
     setMarkErrors({})
@@ -359,7 +380,9 @@ export function TeacherAssessmentsClient({
       return (
         row.obtainedMarks !== baseMark ||
         row.isAbsent !== Boolean(base.isAbsent) ||
-        row.remarks !== (base.remarks ?? "")
+        row.remarks !== (base.remarks ?? "") ||
+        row.recheckFlagged !== Boolean(base.recheckFlagged) ||
+        row.recheckReason !== (base.recheckReason ?? "")
       )
     })
   }, [activeAssessment, markRows])
@@ -442,10 +465,10 @@ export function TeacherAssessmentsClient({
   }
 
   const handleSaveMarks = async (
-    targetStatus: "draft" | "submitted",
+    targetStatus: "draft" | "published",
     requireAllFilled: boolean
   ) => {
-    if (!activeAssessment) return
+    if (!activeAssessment || isBusyMarks) return
 
     const errorsFound: Record<string, string> = {}
     for (const row of markRows) {
@@ -461,7 +484,7 @@ export function TeacherAssessmentsClient({
         !row.isAbsent &&
         row.obtainedMarks.trim() === ""
       ) {
-        errorsFound[row.studentId] = "Required before submission"
+        errorsFound[row.studentId] = "Required before publishing"
       }
     }
 
@@ -471,30 +494,44 @@ export function TeacherAssessmentsClient({
       return
     }
 
-    setSavingMarks(true)
+    setSavingAction(targetStatus === "published" ? "publish" : "draft")
     try {
-      const updated = await saveIAMarks({
-        assessmentId: activeAssessment.id,
-        nextStatus: targetStatus,
-        marks: markRows.map((row) => ({
-          studentId: row.studentId,
-          obtainedMarks:
-            row.isAbsent || row.obtainedMarks.trim() === ""
-              ? null
-              : Number(row.obtainedMarks),
-          isAbsent: row.isAbsent,
-          remarks: row.remarks.trim() || undefined,
-        })),
-      })
+      const wasAlreadyPublished =
+        activeAssessment.status === "approved" ||
+        Boolean(activeAssessment.publishedToStudents)
+      const updated = unwrapTeacherAction(
+        await saveIAMarksAction({
+          assessmentId: activeAssessment.id,
+          nextStatus: targetStatus,
+          marks: markRows.map((row) => ({
+            studentId: row.studentId,
+            obtainedMarks:
+              row.isAbsent || row.obtainedMarks.trim() === ""
+                ? null
+                : Number(row.obtainedMarks),
+            isAbsent: row.isAbsent,
+            remarks: row.remarks.trim() || undefined,
+            recheckFlagged: row.recheckFlagged,
+            recheckReason: row.recheckFlagged
+              ? row.recheckReason.trim() || undefined
+              : undefined,
+          })),
+        })
+      )
 
       setAssessments((prev) =>
         prev.map((ia) => (ia.id === updated.id ? updated : ia))
       )
       void refreshActivity().catch(() => {})
       syncLocalRows(updated)
+      if (targetStatus === "published") {
+        window.dispatchEvent(new Event("notificationsUpdated"))
+      }
       toast.success(
-        targetStatus === "submitted"
-          ? `${updated.componentName} marks submitted for HoD approval`
+        targetStatus === "published"
+          ? wasAlreadyPublished
+            ? `${updated.componentName} published marks updated`
+            : `${updated.componentName} marks published to students`
           : `${updated.componentName} marks saved as draft`
       )
     } catch (err) {
@@ -502,38 +539,12 @@ export function TeacherAssessmentsClient({
         err instanceof Error ? err.message : "Could not save IA marks."
       )
     } finally {
-      setSavingMarks(false)
+      setSavingAction(null)
     }
   }
 
   const handlePublishToStudents = async () => {
-    if (!activeAssessment) return
-    if (activeAssessment.status !== "approved") {
-      toast.error("HoD approval is required before publishing to students.")
-      return
-    }
-    if (Object.keys(markErrors).length > 0) {
-      toast.error("Fix validation errors before publishing.")
-      return
-    }
-    setSavingMarks(true)
-    try {
-      const published = await publishInternalAssessment(activeAssessment.id)
-      setAssessments((prev) =>
-        prev.map((ia) => (ia.id === published.id ? published : ia))
-      )
-      void refreshActivity().catch(() => {})
-      syncLocalRows(published)
-      toast.success(
-        `${published.title} published to students and locked against edits.`
-      )
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : "Failed to publish assessment."
-      )
-    } finally {
-      setSavingMarks(false)
-    }
+    await handleSaveMarks("published", true)
   }
 
   const resetDefineForm = (allocId?: string) => {
@@ -580,18 +591,20 @@ export function TeacherAssessmentsClient({
     if (!alloc) return
     try {
       if (editingAssessment) {
-        const updated = await updateInternalAssessment(editingAssessment.id, {
-          title: values.title,
-          componentName: values.componentName,
-          maxMarks: values.maxMarks,
-          passingMarks: values.passingMarks,
-          weightagePercent: values.weightagePercent,
-          conductedDate: values.conductedDate,
-          mode: values.mode,
-          venue: values.venue?.trim() || undefined,
-          syllabus: values.syllabus?.trim() || undefined,
-          scheduledTime: values.scheduledTime?.trim() || undefined,
-        })
+        const updated = unwrapTeacherAction(
+          await updateInternalAssessmentAction(editingAssessment.id, {
+            title: values.title,
+            componentName: values.componentName,
+            maxMarks: values.maxMarks,
+            passingMarks: values.passingMarks,
+            weightagePercent: values.weightagePercent,
+            conductedDate: values.conductedDate,
+            mode: values.mode,
+            venue: values.venue?.trim() || undefined,
+            syllabus: values.syllabus?.trim() || undefined,
+            scheduledTime: values.scheduledTime?.trim() || undefined,
+          })
+        )
         setAssessments((prev) =>
           prev.map((ia) => (ia.id === updated.id ? updated : ia))
         )
@@ -603,24 +616,26 @@ export function TeacherAssessmentsClient({
         toast.success(`Updated IA component "${updated.componentName}"`)
         return
       }
-      const created = await createInternalAssessment({
-        classId: alloc.classId,
-        className: alloc.className,
-        sectionId: alloc.sectionId,
-        section: alloc.section,
-        subjectId: alloc.subjectId,
-        subjectName: alloc.subjectName,
-        title: values.title,
-        componentName: values.componentName,
-        maxMarks: values.maxMarks,
-        passingMarks: values.passingMarks,
-        weightagePercent: values.weightagePercent,
-        conductedDate: values.conductedDate,
-        mode: values.mode,
-        venue: values.venue?.trim() || undefined,
-        syllabus: values.syllabus?.trim() || undefined,
-        scheduledTime: values.scheduledTime?.trim() || undefined,
-      })
+      const created = unwrapTeacherAction(
+        await createInternalAssessmentAction({
+          classId: alloc.classId,
+          className: alloc.className,
+          sectionId: alloc.sectionId,
+          section: alloc.section,
+          subjectId: alloc.subjectId,
+          subjectName: alloc.subjectName,
+          title: values.title,
+          componentName: values.componentName,
+          maxMarks: values.maxMarks,
+          passingMarks: values.passingMarks,
+          weightagePercent: values.weightagePercent,
+          conductedDate: values.conductedDate,
+          mode: values.mode,
+          venue: values.venue?.trim() || undefined,
+          syllabus: values.syllabus?.trim() || undefined,
+          scheduledTime: values.scheduledTime?.trim() || undefined,
+        })
+      )
       setAssessments((prev) => [created, ...prev])
       void refreshActivity().catch(() => {})
       setSelectedAssessmentId(created.id)
@@ -652,9 +667,11 @@ export function TeacherAssessmentsClient({
     }
     setRequestingCorrection(true)
     try {
-      const updated = await requestIACorrection(
-        correctionTarget.id,
-        correctionNote.trim()
+      const updated = unwrapTeacherAction(
+        await requestIACorrectionAction(
+          correctionTarget.id,
+          correctionNote.trim()
+        )
       )
       setAssessments((prev) =>
         prev.map((ia) => (ia.id === updated.id ? updated : ia))
@@ -698,18 +715,42 @@ export function TeacherAssessmentsClient({
 
   const isLocked = activeAssessment?.status === "locked"
 
-  const correctionAssessments = assessments.filter(
-    (a) =>
-      a.status === "returned" ||
-      Boolean(a.correctionRequested) ||
-      Boolean(a.correctionNote)
+  const flaggedStudentItems = React.useMemo(
+    () =>
+      assessments.flatMap((ia) =>
+        ia.marks
+          .filter((m) => m.recheckFlagged)
+          .map((m) => ({ ia, mark: m }))
+      ),
+    [assessments]
   )
+
+  const editablePublishedAssessments = assessments.filter(
+    (a) =>
+      a.publishedToStudents ||
+      a.status === "approved" ||
+      a.status === "locked"
+  )
+
+  const jumpToStudentMark = (iaId: string, studentId?: string) => {
+    setSelectedAssessmentId(iaId)
+    const found = assessments.find((a) => a.id === iaId)
+    syncLocalRows(found)
+    setActiveTab("enter")
+    if (studentId) {
+      window.setTimeout(() => {
+        document
+          .getElementById(`ia-mark-row-${studentId}`)
+          ?.scrollIntoView({ behavior: "smooth", block: "center" })
+      }, 120)
+    }
+  }
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Internal Assessments (IA)"
-        subtitle={`Define IA components, enter student marks with live range validation, and manage approvals · AY ${academicYear}`}
+        subtitle={`Define IA components, enter marks with live range validation, and publish directly to students · AY ${academicYear}`}
         badge={
           activeAssessment ? (
             <StatusBadge
@@ -730,9 +771,9 @@ export function TeacherAssessmentsClient({
           <TabsTrigger
             value="corrections"
             icon={<RotateCcw />}
-            count={correctionAssessments.length}
+            count={flaggedStudentItems.length}
           >
-            Correction Requests
+            Recheck &amp; Corrections
           </TabsTrigger>
         </TabsList>
 
@@ -1156,13 +1197,20 @@ export function TeacherAssessmentsClient({
                             Absent
                           </TableHead>
                           <TableHead>Remarks</TableHead>
+                          <TableHead className="w-40">Recheck Flag</TableHead>
                         </TableRow>
                       </TableHeader>
                       <TableBody>
                         {markRows.map((row) => {
                           const rowErr = markErrors[row.studentId]
                           return (
-                            <TableRow key={row.studentId}>
+                            <TableRow
+                              key={row.studentId}
+                              id={`ia-mark-row-${row.studentId}`}
+                              className={cn(
+                                row.recheckFlagged && "bg-amber-50/40"
+                              )}
+                            >
                               <TableCell className="font-mono text-[13px] font-semibold sticky left-0 bg-white z-10 shadow-xs">
                                 {row.rollNo}
                               </TableCell>
@@ -1234,6 +1282,57 @@ export function TeacherAssessmentsClient({
                                   className="h-8"
                                 />
                               </TableCell>
+                              <TableCell>
+                                <div className="space-y-1">
+                                  <label className="inline-flex items-center gap-2 text-xs font-medium text-[#202936]">
+                                    <Checkbox
+                                      disabled={isLocked}
+                                      checked={row.recheckFlagged}
+                                      onCheckedChange={(checked) =>
+                                        setMarkRows((prev) =>
+                                          prev.map((r) =>
+                                            r.studentId === row.studentId
+                                              ? {
+                                                  ...r,
+                                                  recheckFlagged: checked === true,
+                                                  recheckReason:
+                                                    checked === true ? r.recheckReason : "",
+                                                }
+                                              : r
+                                          )
+                                        )
+                                      }
+                                      aria-label={`Flag ${row.studentName} for recheck`}
+                                    />
+                                    <span
+                                      className={cn(
+                                        row.recheckFlagged
+                                          ? "font-semibold text-amber-700"
+                                          : "text-[#788391]"
+                                      )}
+                                    >
+                                      {row.recheckFlagged ? "Flagged" : "Flag"}
+                                    </span>
+                                  </label>
+                                  {row.recheckFlagged && (
+                                    <Input
+                                      disabled={isLocked}
+                                      value={row.recheckReason}
+                                      onChange={(e) =>
+                                        setMarkRows((prev) =>
+                                          prev.map((r) =>
+                                            r.studentId === row.studentId
+                                              ? { ...r, recheckReason: e.target.value }
+                                              : r
+                                          )
+                                        )
+                                      }
+                                      placeholder="Recheck note..."
+                                      className="h-7 text-xs"
+                                    />
+                                  )}
+                                </div>
+                              </TableCell>
                             </TableRow>
                           )
                         })}
@@ -1247,43 +1346,33 @@ export function TeacherAssessmentsClient({
                       type="button"
                       variant="outline"
                       className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]"
-                      disabled={savingMarks}
+                      disabled={isBusyMarks}
                       onClick={() => void handleSaveMarks("draft", false)}
                     >
-                      {savingMarks ? (
+                      {savingAction === "draft" ? (
                         <Loader2 className="size-4 animate-spin" />
                       ) : (
                         <Save className="size-4" />
                       )}
-                      {savingMarks ? "Saving..." : "Save Draft"}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      className="w-full sm:w-auto rounded-xl"
-                      disabled={savingMarks}
-                      onClick={() => void handleSaveMarks("submitted", true)}
-                    >
-                      {savingMarks ? (
-                        <Loader2 className="size-4 animate-spin" />
-                      ) : (
-                        <Send className="size-4" />
-                      )}
-                      {savingMarks ? "Submitting..." : "Submit for HoD Approval"}
+                      {savingAction === "draft" ? "Saving Draft..." : "Save Draft"}
                     </Button>
                     <Button
                       type="button"
                       className="w-full sm:w-auto rounded-xl bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]"
-                      disabled={savingMarks || activeAssessment.status !== "approved"}
-                      title={
-                        activeAssessment.status !== "approved"
-                          ? "HoD approval is required before publishing to students"
-                          : undefined
-                      }
+                      disabled={isBusyMarks}
                       onClick={() => void handlePublishToStudents()}
                     >
-                      <Globe className="size-4" />
-                      Publish to Students
+                      {savingAction === "publish" ? (
+                        <Loader2 className="size-4 animate-spin" />
+                      ) : (
+                        <Globe className="size-4" />
+                      )}
+                      {savingAction === "publish"
+                        ? "Publishing..."
+                        : activeAssessment.status === "approved" ||
+                            activeAssessment.publishedToStudents
+                          ? "Update Published Marks"
+                          : "Publish to Students"}
                     </Button>
                   </CardFooter>
                 )}
@@ -1301,72 +1390,60 @@ export function TeacherAssessmentsClient({
           )}
         </TabsContent>
 
-        {/* Tab 3: Correction Requests */}
+        {/* Tab 3: Recheck & Corrections */}
         <TabsContent value="corrections" className="mt-4 space-y-4">
           <div className="grid gap-6 lg:grid-cols-2">
             <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
               <CardHeader className="flex-col items-stretch gap-1 border-b border-[#E5E9EF] pb-4">
-                <CardTitle className="text-[#202936]">Active Correction Queue</CardTitle>
+                <CardTitle className="text-[#202936]">
+                  Student Marks Flagged for Recheck ({flaggedStudentItems.length})
+                </CardTitle>
                 <CardDescription className="text-[#788391]">
-                  Assessments returned by HoD or flagged for marks correction.
+                  Students you flagged in Enter Marks for verification. Click a student to edit their mark directly.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3 pt-5">
-                {correctionAssessments.length === 0 ? (
+                {flaggedStudentItems.length === 0 ? (
                   <EmptyState
                     compact
-                    title="No pending corrections"
-                    description="All internal assessment records are clean."
+                    title="No student marks flagged for recheck"
+                    description="Tick 'Recheck Flag' on any student row in Enter Marks to track rechecks here."
                   />
                 ) : (
-                  correctionAssessments.map((ia) => (
+                  flaggedStudentItems.map(({ ia, mark }) => (
                     <div
-                      key={ia.id}
-                      className="space-y-2 rounded-xl border border-rose-200 bg-rose-50/30 p-4"
+                      key={`${ia.id}-${mark.studentId}`}
+                      className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50/40 p-4 sm:flex-row sm:items-center sm:justify-between"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <p className="text-[14.5px] font-bold text-[#202936]">
-                            {ia.title}
-                          </p>
-                          <p className="text-[12.5px] text-[#788391]">
-                            {ia.className}-{ia.section} · {ia.subjectName}
-                          </p>
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[14px] font-bold text-[#202936]">
+                            {mark.studentName}
+                          </span>
+                          <Badge variant="outline" className="font-mono text-[11px]">
+                            {mark.rollNo}
+                          </Badge>
+                          <Badge className="rounded-full bg-amber-100 text-amber-800 border-amber-200 font-bold">
+                            {mark.isAbsent
+                              ? "Absent"
+                              : `${mark.obtainedMarks ?? "—"}/${ia.maxMarks}`}
+                          </Badge>
                         </div>
-                        <StatusBadge
-                          status={
-                            ia.correctionRequested
-                              ? "Pending"
-                              : ia.status === "returned"
-                                ? "Rejected"
-                                : mapApprovalToStatusBadge(ia.status)
-                          }
-                        />
-                      </div>
-                      {(ia.correctionRequestNote || ia.correctionNote) && (
-                        <p className="text-[13px] text-rose-700">
-                          {ia.correctionRequested
-                            ? `Pending HoD Review: ${ia.correctionRequestNote}`
-                            : ia.correctionNote}
+                        <p className="text-[12.5px] font-medium text-[#123B5A]">
+                          [{ia.componentName}] {ia.title} · {ia.className}-{ia.section} ({ia.subjectName})
                         </p>
-                      )}
-                      {ia.status === "returned" ? (
-                        <Button
-                          type="button"
-                          size="sm"
-                          className="rounded-xl bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]"
-                          onClick={() => {
-                            handleSelectAssessment(ia.id)
-                            setActiveTab("enter")
-                          }}
-                        >
-                          Edit & Resubmit Marks
-                        </Button>
-                      ) : ia.correctionRequested ? (
-                        <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800">
-                          Pending HoD Approval to Re-open
-                        </Badge>
-                      ) : null}
+                        <p className="text-xs text-[#64748B]">
+                          Recheck note: {mark.recheckReason?.trim() || "Flagged for teacher mark verification"}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="shrink-0 rounded-xl bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]"
+                        onClick={() => jumpToStudentMark(ia.id, mark.studentId)}
+                      >
+                        Edit &amp; Recheck Mark
+                      </Button>
                     </div>
                   ))
                 )}
@@ -1375,45 +1452,70 @@ export function TeacherAssessmentsClient({
 
             <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
               <CardHeader className="flex-col items-stretch gap-1 border-b border-[#E5E9EF] pb-4">
-                <CardTitle className="text-[#202936]">Request Re-open for Locked / Approved IA</CardTitle>
+                <CardTitle className="text-[#202936]">
+                  Published Assessments — Direct Recheck &amp; Edit
+                </CardTitle>
                 <CardDescription className="text-[#788391]">
-                  Submit a correction request to re-open a locked or approved marksheet.
+                  Open any published IA marksheet directly to revise marks or flag specific students without HoD approval.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-3">
-                {assessments
-                  .filter(
-                    (a) => a.status === "locked" || a.status === "approved"
-                  )
-                  .map((ia) => (
-                    <div
-                      key={ia.id}
-                      className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 rounded-xl border p-3.5"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate text-[14px] font-semibold text-foreground">
-                          {ia.title}
-                        </p>
-                        <p className="text-[12.5px] text-muted-foreground">
-                          {ia.className}-{ia.section} · {ia.componentName}
-                        </p>
-                      </div>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="w-full sm:w-auto"
-                        disabled={Boolean(ia.correctionRequested)}
-                        onClick={() => {
-                          setCorrectionTarget(ia)
-                          setCorrectionNote("")
-                        }}
+              <CardContent className="space-y-3 pt-5">
+                {editablePublishedAssessments.length === 0 ? (
+                  <EmptyState
+                    compact
+                    title="No published IA marksheets yet"
+                    description="Published IA components will appear here for quick direct edits and recheck tracking."
+                  />
+                ) : (
+                  editablePublishedAssessments.map((ia) => {
+                    const flaggedForIA = ia.marks.filter((m) => m.recheckFlagged)
+                    const isHardLocked = ia.status === "locked"
+                    return (
+                      <div
+                        key={ia.id}
+                        className="flex flex-col gap-3 rounded-xl border border-[#E5E9EF] p-3.5 sm:flex-row sm:items-center sm:justify-between"
                       >
-                        <RotateCcw className="size-3.5" />
-                        {ia.correctionRequested ? "Pending HoD Review" : "Request Correction"}
-                      </Button>
-                    </div>
-                  ))}
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="truncate text-[14px] font-semibold text-foreground">
+                              {ia.title}
+                            </p>
+                            {flaggedForIA.length > 0 && (
+                              <Badge className="rounded-full bg-amber-100 text-amber-800 border-amber-200 text-[11px] font-bold">
+                                {flaggedForIA.length} Recheck
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="text-[12.5px] text-muted-foreground">
+                            {ia.className}-{ia.section} · {ia.componentName} · {ia.subjectName}
+                          </p>
+                          {flaggedForIA.length > 0 && (
+                            <p className="text-[11.5px] font-medium text-amber-800">
+                              Students: {flaggedForIA.map((m) => `${m.studentName} (${m.rollNo})`).join(", ")}
+                            </p>
+                          )}
+                        </div>
+                        {isHardLocked ? (
+                          <Badge variant="outline" className="rounded-full text-[11px] font-semibold text-[#788391]">
+                            <Lock className="mr-1 size-3" />
+                            Locked
+                          </Badge>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#123B5A] hover:bg-[#EEF1F5]"
+                            onClick={() => jumpToStudentMark(ia.id, flaggedForIA[0]?.studentId)}
+                          >
+                            <Pencil className="size-3.5" />
+                            Edit / Flag Marks
+                          </Button>
+                        )}
+                      </div>
+                    )
+                  })
+                )}
               </CardContent>
             </Card>
           </div>

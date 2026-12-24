@@ -106,14 +106,6 @@ export function HodAnalyticsClient({
       <PageHeader
         title="Department Attendance & Result Analytics"
         subtitle={`${deptName} aggregate academic performance: student attendance distribution, course syllabus coverage against term milestones, and faculty teaching load.`}
-        action={
-          <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
-            <Link href={`/campus/${slug}/teacher/hod`}>
-              <ArrowLeft className="mr-1.5 size-4 text-[#123B5A]" />
-              Dept Dashboard
-            </Link>
-          </Button>
-        }
       />
 
       <div className="grid gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
@@ -188,7 +180,7 @@ export function HodAnalyticsClient({
               Curriculum & Syllabus Completion Progress
             </CardTitle>
             <CardDescription className="text-xs text-[#788391]">
-              Course syllabus coverage against the CBSE academic term milestone.
+              Course syllabus coverage against the academic term milestone.
             </CardDescription>
           </CardHeader>
           <CardContent className="pt-5 space-y-4">

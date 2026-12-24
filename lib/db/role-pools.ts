@@ -165,16 +165,19 @@ export function getRoleDb(role: PrivilegedDbRole): RolePrismaClient {
   if (!client) {
     const isLocalhost =
       connectionString.includes("localhost") || connectionString.includes("127.0.0.1");
+    const isTransactionPooler =
+      connectionString.includes(":6543") || connectionString.includes("pgbouncer=true");
+    const effectiveMax = isLocalhost || isTransactionPooler ? defaultMax : 1;
 
     const pool =
       global.rolePgPools[role] ||
       new Pool({
         connectionString,
         ssl: isLocalhost ? false : { rejectUnauthorized: false },
-        max: defaultMax,
+        max: effectiveMax,
         connectionTimeoutMillis: 20000,
         query_timeout: 25000,
-        idleTimeoutMillis: 15000,
+        idleTimeoutMillis: 8000,
         allowExitOnIdle: true,
         ...(role === "SUPER_ADMIN"
           ? { onConnect: async (client: ClientBase) => {

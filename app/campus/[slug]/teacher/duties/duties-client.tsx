@@ -183,7 +183,7 @@ function CampusDutiesInner({
       </div>
 
       {/* Campus assignment cards */}
-      <Card className="bg-white rounded-2xl border-[#E5E9EF] shadow-xs">
+      <Card id="teacher-duties-list" className="bg-white rounded-2xl border-[#E5E9EF] shadow-xs">
         <CardHeader className="flex-col items-stretch gap-1 border-b border-[#E5E9EF] pb-4">
           <CardTitle className="text-lg font-bold text-[#202936]">
             Campus Supervision & Standing Assignments

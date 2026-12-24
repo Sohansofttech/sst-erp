@@ -56,12 +56,13 @@ import {
 } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
 import { Textarea } from "@/components/ui/textarea"
+import { getMentoringPageData } from "@/lib/services/teacher.service"
 import {
-  createMentoringSession,
-  escalateMenteeConcern,
-  getMentoringPageData,
-  saveConfidentialMentorNote,
-} from "@/lib/services/teacher.service"
+  createMentoringSessionAction,
+  escalateMenteeConcernAction,
+  saveConfidentialMentorNoteAction,
+} from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
 import type { Mentee, MentoringSession } from "@/types/teacher"
 import { useTeacherRole } from "../teacher-role-context"
 
@@ -269,9 +270,11 @@ export function TeacherMentoringClient({
     if (!activeMentee) return
     setSavingNote(true)
     try {
-      const updated = await saveConfidentialMentorNote(
-        activeMentee.id,
-        confidentialDraft.trim()
+      const updated = unwrapTeacherAction(
+        await saveConfidentialMentorNoteAction(
+          activeMentee.id,
+          confidentialDraft.trim()
+        )
       )
       setMentees((prev) => prev.map((m) => (m.id === updated.id ? updated : m)))
       toast.success("Confidential mentor note saved securely.")
@@ -293,16 +296,18 @@ export function TeacherMentoringClient({
         .map((s) => s.trim())
         .filter(Boolean)
 
-      const created = await createMentoringSession({
-        menteeId: activeMentee.id,
-        sessionDate: values.sessionDate,
-        mode: values.mode,
-        topic: values.topic,
-        observations: values.observations,
-        actionItems: items.length > 0 ? items : [values.actionItemsText],
-        followUpDate: values.followUpDate || undefined,
-        status: "completed",
-      })
+      const created = unwrapTeacherAction(
+        await createMentoringSessionAction({
+          menteeId: activeMentee.id,
+          sessionDate: values.sessionDate,
+          mode: values.mode,
+          topic: values.topic,
+          observations: values.observations,
+          actionItems: items.length > 0 ? items : [values.actionItemsText],
+          followUpDate: values.followUpDate || undefined,
+          status: "completed",
+        })
+      )
       setSessions((prev) => [created, ...prev])
       setMentees((prev) =>
         prev.map((m) =>
@@ -321,6 +326,7 @@ export function TeacherMentoringClient({
         followUpDate: "",
       })
       toast.success(`Mentoring meeting logged for ${activeMentee.fullName}.`)
+      window.dispatchEvent(new Event("notificationsUpdated"))
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : "Failed to log mentoring session."
@@ -334,9 +340,11 @@ export function TeacherMentoringClient({
     if (!activeMentee) return
     setSavingEscalation(true)
     try {
-      const updated = await escalateMenteeConcern(
-        activeMentee.id,
-        values.reason
+      const updated = unwrapTeacherAction(
+        await escalateMenteeConcernAction(
+          activeMentee.id,
+          values.reason
+        )
       )
       setMentees((prev) => prev.map((m) => (m.id === updated.id ? updated : m)))
       setEscalateDialogOpen(false)
@@ -380,58 +388,83 @@ export function TeacherMentoringClient({
     const matchesSearch =
       m.fullName.toLowerCase().includes(searchQuery.toLowerCase()) ||
       m.rollNo.toLowerCase().includes(searchQuery.toLowerCase())
-    const matchesRisk = riskFilter === "all" || m.riskLevel === riskFilter
+    const matchesRisk =
+      riskFilter === "all"
+        ? true
+        : riskFilter === "escalated"
+          ? Boolean(m.escalated)
+          : m.riskLevel === riskFilter
     return matchesSearch && matchesRisk
   })
 
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Student Mentoring Workspace"
-        subtitle="Monitor mentee attendance and IA trajectories, log counseling meetings, maintain confidential notes, and escalate at-risk cases."
+        title="Student Mentoring"
+        subtitle="Track student attendance and marks, schedule mentoring meetings, keep private notes, and flag students who need support."
       />
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
-          label="Assigned Mentees"
+          label="Assigned Students"
           value={mentees.length}
           icon={<Users />}
           tone="neutral"
           description={cohortLabel}
+          active={riskFilter === "all"}
+          onClick={() => {
+            setRiskFilter("all")
+            document.getElementById("mentoring-student-list")?.scrollIntoView({ behavior: "smooth" })
+          }}
         />
         <StatCard
-          label="At-Risk Flags (Red)"
+          label="Needs Immediate Support"
           value={atRiskCount}
           icon={<AlertTriangle />}
           tone="error"
           description="Attendance < 75% or IA < 60%"
+          active={riskFilter === "at_risk"}
+          onClick={() => {
+            setRiskFilter((f) => (f === "at_risk" ? "all" : "at_risk"))
+            document.getElementById("mentoring-student-list")?.scrollIntoView({ behavior: "smooth" })
+          }}
         />
         <StatCard
-          label="Needs Watch (Amber)"
+          label="Needs Attention"
           value={watchCount}
           icon={<CalendarClock />}
           tone="warning"
           description="Follow-up recommended"
+          active={riskFilter === "watch"}
+          onClick={() => {
+            setRiskFilter((f) => (f === "watch" ? "all" : "watch"))
+            document.getElementById("mentoring-student-list")?.scrollIntoView({ behavior: "smooth" })
+          }}
         />
         <StatCard
-          label="Active Escalations"
+          label="Reported Cases"
           value={escalatedCount}
           icon={<ShieldAlert />}
           tone="teal"
-          description={`${sessions.length} logged sessions`}
+          description={`${sessions.length} logged meetings`}
+          active={riskFilter === "escalated"}
+          onClick={() => {
+            setRiskFilter((f) => (f === "escalated" ? "all" : "escalated"))
+            document.getElementById("mentoring-student-list")?.scrollIntoView({ behavior: "smooth" })
+          }}
         />
       </div>
 
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Left Cohort List */}
-        <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs lg:col-span-5">
+        <Card id="mentoring-student-list" className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs lg:col-span-5">
           <CardHeader className="space-y-3">
             <div>
               <CardTitle className="text-lg font-bold text-[#202936]">
-                Mentee Roster
+                Assigned Students
               </CardTitle>
               <CardDescription className="text-sm text-[#788391]">
-                Select a student to open their mentoring workspace.
+                Select a student to view progress and log a meeting.
               </CardDescription>
             </div>
             <div className="flex flex-col gap-2 sm:flex-row">
@@ -440,19 +473,20 @@ export function TeacherMentoringClient({
                 <Input
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search mentee..."
+                  placeholder="Search student..."
                   className="rounded-xl border-[#E5E9EF] bg-white pl-9 text-[#202936] focus-visible:ring-[#F5A000]"
                 />
               </div>
               <Select value={riskFilter} onValueChange={setRiskFilter}>
-                <SelectTrigger className="rounded-xl border-[#E5E9EF] bg-white sm:w-36 text-[#202936]" aria-label="Filter by risk">
+                <SelectTrigger className="rounded-xl border-[#E5E9EF] bg-white sm:w-40 text-[#202936]" aria-label="Filter by status">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent className="rounded-xl border-[#E5E9EF]">
-                  <SelectItem value="all">All Statuses</SelectItem>
-                  <SelectItem value="at_risk">At Risk</SelectItem>
-                  <SelectItem value="watch">Needs Watch</SelectItem>
+                  <SelectItem value="all">All Students</SelectItem>
+                  <SelectItem value="at_risk">Needs Support</SelectItem>
+                  <SelectItem value="watch">Needs Attention</SelectItem>
                   <SelectItem value="on_track">On Track</SelectItem>
+                  <SelectItem value="escalated">Reported Cases</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -583,7 +617,7 @@ export function TeacherMentoringClient({
                       className="w-full sm:w-auto rounded-xl bg-[#F5A000] text-[#123B5A] font-bold hover:bg-[#E09200]"
                     >
                       <MessageSquarePlus className="size-4" />
-                      Log Mentoring Meeting
+                      Schedule / Log Meeting
                     </Button>
                     <Button
                       size="sm"
@@ -592,7 +626,7 @@ export function TeacherMentoringClient({
                       onClick={() => setEscalateDialogOpen(true)}
                     >
                       <ShieldAlert className="size-4" />
-                      Escalate Concern
+                      Report Concern
                     </Button>
                   </div>
                 </CardHeader>
@@ -664,14 +698,14 @@ export function TeacherMentoringClient({
                         htmlFor="confidential-note"
                         className="text-sm font-bold text-[#202936]"
                       >
-                        Confidential Mentor Notes
+                        Private Mentor Notes
                       </Label>
                       <Badge
                         variant="outline"
                         className="border-[#123B5A]/20 bg-[#123B5A]/10 text-[#123B5A] font-semibold"
                       >
                         <Lock className="mr-1 size-3" />
-                        Confidential: Mentor & Authorized Roles Only
+                        Private (Mentor Only)
                       </Badge>
                     </div>
                     <Textarea
@@ -679,12 +713,12 @@ export function TeacherMentoringClient({
                       rows={3}
                       value={confidentialDraft}
                       onChange={(e) => setConfidentialDraft(e.target.value)}
-                      placeholder="Record private counseling context, learning support needs, or home study barriers (not visible to peers)..."
+                      placeholder="Write private notes on student progress, learning needs, or follow-up actions..."
                       className="rounded-xl border-[#E5E9EF] bg-white text-[#202936] focus-visible:ring-[#F5A000]"
                     />
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <span className="text-xs text-[#788391]">
-                        Strictly excluded from student report cards and public logs.
+                        Hidden from students, parents, and report cards.
                       </span>
                       <Button
                         size="sm"
@@ -693,7 +727,7 @@ export function TeacherMentoringClient({
                         onClick={handleSaveConfidentialNote}
                         className="w-full sm:w-auto rounded-xl border-[#123B5A] text-[#123B5A] hover:bg-[#123B5A] hover:text-white"
                       >
-                        {savingNote ? "Saving..." : "Save Confidential Note"}
+                        {savingNote ? "Saving..." : "Save Note"}
                       </Button>
                     </div>
                   </div>
@@ -714,7 +748,7 @@ export function TeacherMentoringClient({
                   {activeSessions.length === 0 ? (
                     <EmptyState
                       title="No meetings logged yet"
-                      description="Use 'Log Mentoring Meeting' above to record your first session with this student."
+                      description="Use 'Schedule / Log Meeting' above to record your first session with this student."
                     />
                   ) : (
                     activeSessions.map((session) => (
@@ -802,7 +836,7 @@ export function TeacherMentoringClient({
       <Dialog open={meetingDialogOpen} onOpenChange={setMeetingDialogOpen}>
         <DialogContent className="max-h-[90vh] overflow-y-auto w-[calc(100vw-2rem)] rounded-2xl border-[#E5E9EF] bg-white shadow-xl sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle className="text-xl font-bold text-[#202936]">Log Mentoring Meeting</DialogTitle>
+            <DialogTitle className="text-xl font-bold text-[#202936]">Schedule / Log Meeting</DialogTitle>
             <DialogDescription className="text-xs text-[#788391]">
               {activeMentee
                 ? `Record session agenda, goals, and action plan for ${activeMentee.fullName} (${activeMentee.rollNo}).`

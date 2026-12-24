@@ -1,20 +1,17 @@
 "use client"
 
 import * as React from "react"
-import Link from "next/link"
+import { useRouter } from "next/navigation"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { useForm, useWatch } from "react-hook-form"
 import { z } from "zod"
 import {
   CalendarCheck,
   CalendarPlus,
-  Check,
   Clock,
   Loader2,
   RotateCcw,
   Send,
-  UserCheck,
-  X,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -27,10 +24,6 @@ import {
   PageHeader,
   StatCard,
   StatusBadge,
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
 } from "@/components/shared"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -51,16 +44,11 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
-import {
-  createTeacherLeaveRequest,
-  getLeavePageData,
-  reviewStudentLeaveRequest,
-} from "@/lib/services/teacher.service"
+import { getLeavePageData } from "@/lib/services/teacher.service"
+import { createTeacherLeaveRequestAction } from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
 import type { ApprovalStatus } from "@/types/common"
-import type {
-  StudentLeaveRequest,
-  TeacherLeaveRequest,
-} from "@/types/teacher"
+import type { TeacherLeaveRequest } from "@/types/teacher"
 import { useTeacherRole } from "../teacher-role-context"
 
 const teacherLeaveSchema = z
@@ -97,11 +85,11 @@ function computeInclusiveDays(from: string, to: string): number {
   return Math.max(1, diff)
 }
 
-function mapStatusBadge(status: ApprovalStatus | StudentLeaveRequest["status"]) {
+function mapStatusBadge(status: ApprovalStatus) {
   if (status === "approved") return "Approved" as const
   if (status === "rejected" || status === "returned") return "Rejected" as const
   if (status === "locked") return "Locked" as const
-  if (status === "submitted" || status === "in_review" || status === "pending")
+  if (status === "submitted" || status === "in_review")
     return "Pending" as const
   return "Draft" as const
 }
@@ -115,21 +103,15 @@ export function TeacherLeaveClient({
 }: {
   initialData?: LeaveInitialData | null
 }) {
-  const { role, slug, user, academicYear } = useTeacherRole()
-  const homeroomName = user?.homeroomClass || "Assigned Homeroom"
+  const router = useRouter()
+  const { slug, academicYear } = useTeacherRole()
   const [teacherLeaves, setTeacherLeaves] = React.useState<
     TeacherLeaveRequest[]
   >(initialData?.teacherLeaves ?? [])
-  const [studentLeaves, setStudentLeaves] = React.useState<
-    StudentLeaveRequest[]
-  >(initialData?.studentLeaves ?? [])
   const [substitutes, setSubstitutes] = React.useState<
     Array<{ id: string; userId: string; fullName: string; designation: string }>
   >(initialData?.substitutes ?? [])
-  const [studentFilter, setStudentFilter] = React.useState<string>("all")
-  const [remarksMap, setRemarksMap] = React.useState<Record<string, string>>({})
   const [submitting, setSubmitting] = React.useState(false)
-  const [reviewingId, setReviewingId] = React.useState<string | null>(null)
   const [loading, setLoading] = React.useState(!initialData)
   const [error, setError] = React.useState<string | null>(null)
 
@@ -140,7 +122,7 @@ export function TeacherLeaveClient({
       fromDate: getTodayDate(),
       toDate: getTodayDate(),
       reason: "",
-      substituteTeacherName: initialData?.substitutes?.[0]?.fullName ?? "none",
+      substituteTeacherName: "none",
       handoverNotes: "",
     },
   })
@@ -161,11 +143,7 @@ export function TeacherLeaveClient({
     getLeavePageData(slug)
       .then((res) => {
         setTeacherLeaves(res.teacherLeaves)
-        setStudentLeaves(res.studentLeaves)
         setSubstitutes(res.substitutes)
-        if (res.substitutes[0] && form.getValues("substituteTeacherName") === "none") {
-          form.setValue("substituteTeacherName", res.substitutes[0].fullName)
-        }
       })
       .catch((err) => {
         setError(
@@ -175,7 +153,7 @@ export function TeacherLeaveClient({
       .finally(() => {
         setLoading(false)
       })
-  }, [slug, form])
+  }, [slug])
 
   React.useEffect(() => {
     if (initialData) return
@@ -184,11 +162,7 @@ export function TeacherLeaveClient({
       .then((res) => {
         if (!active) return
         setTeacherLeaves(res.teacherLeaves)
-        setStudentLeaves(res.studentLeaves)
         setSubstitutes(res.substitutes)
-        if (res.substitutes[0] && form.getValues("substituteTeacherName") === "none") {
-          form.setValue("substituteTeacherName", res.substitutes[0].fullName)
-        }
       })
       .catch((err) => {
         if (!active) return
@@ -203,36 +177,40 @@ export function TeacherLeaveClient({
     return () => {
       active = false
     }
-  }, [slug, form, initialData])
+  }, [slug, initialData])
 
   const handleApplyLeave = form.handleSubmit(async (values) => {
     setSubmitting(true)
     try {
       const days = computeInclusiveDays(values.fromDate, values.toDate)
       const matchedSub = substitutes.find((s) => s.fullName === values.substituteTeacherName)
-      const created = await createTeacherLeaveRequest({
-        leaveType: values.leaveType,
-        fromDate: values.fromDate,
-        toDate: values.toDate,
-        daysCount: days,
-        reason: values.reason,
-        substituteTeacherId: matchedSub?.id,
-        substituteTeacherName:
-          values.substituteTeacherName === "none"
-            ? undefined
-            : values.substituteTeacherName,
-        handoverNotes: values.handoverNotes?.trim() || undefined,
-      })
+      const created = unwrapTeacherAction(
+        await createTeacherLeaveRequestAction({
+          leaveType: values.leaveType,
+          fromDate: values.fromDate,
+          toDate: values.toDate,
+          daysCount: days,
+          reason: values.reason,
+          substituteTeacherId: matchedSub?.id,
+          substituteTeacherName:
+            values.substituteTeacherName === "none"
+              ? undefined
+              : values.substituteTeacherName,
+          handoverNotes: values.handoverNotes?.trim() || undefined,
+        })
+      )
       setTeacherLeaves((prev) => [created, ...prev])
       form.reset({
         leaveType: "Casual Leave",
         fromDate: getTodayDate(),
         toDate: getTodayDate(),
         reason: "",
-        substituteTeacherName: substitutes[0]?.fullName || "none",
+        substituteTeacherName: "none",
         handoverNotes: "",
       })
-      toast.success("Leave request submitted and routed for HoD / Principal review.")
+      toast.success("Leave request submitted and routed for HoD approval.")
+      window.dispatchEvent(new Event("notificationsUpdated"))
+      router.refresh()
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : "Failed to submit leave request."
@@ -242,37 +220,11 @@ export function TeacherLeaveClient({
     }
   })
 
-  const handleStudentDecision = async (
-    requestId: string,
-    decision: "approved" | "rejected"
-  ) => {
-    setReviewingId(requestId)
-    try {
-      const updated = await reviewStudentLeaveRequest(
-        requestId,
-        decision,
-        remarksMap[requestId]?.trim() || undefined
-      )
-      setStudentLeaves((prev) =>
-        prev.map((r) => (r.id === updated.id ? updated : r))
-      )
-      toast.success(
-        `Student request ${decision === "approved" ? "approved" : "rejected"} for ${updated.studentName}.`
-      )
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : "Could not process student leave."
-      )
-    } finally {
-      setReviewingId(null)
-    }
-  }
-
   if (loading) {
     return (
       <LoadingState
-        title="Loading leave & substitution records"
-        description={`Fetching your leave applications and ${homeroomName} student leave requests...`}
+        title="Loading faculty leave & substitution records"
+        description="Fetching your leave applications and available substitute teachers..."
       />
     )
   }
@@ -293,33 +245,15 @@ export function TeacherLeaveClient({
   const approvedDays = teacherLeaves
     .filter((l) => l.status === "approved")
     .reduce((sum, l) => sum + l.daysCount, 0)
-  const pendingStudent = studentLeaves.filter(
-    (l) => l.status === "pending"
-  ).length
-
-  const filteredStudentLeaves =
-    studentFilter === "all"
-      ? studentLeaves
-      : studentLeaves.filter((s) => s.status === studentFilter)
-
-  const canApproveStudentLeaves = role === "class_teacher" || role === "hod"
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Leave & Substitution Management"
-        subtitle={`Apply for faculty leave with class substitution handover, track approvals, and process ${homeroomName} student leave or on-duty requests.`}
-        action={
-          <Button asChild variant="outline" className="w-full sm:w-auto">
-            <Link href={`/campus/${slug}/teacher/timetable`}>
-              <CalendarCheck className="size-4" />
-              View Timetable &amp; Schedule
-            </Link>
-          </Button>
-        }
+        subtitle="Apply for faculty leave, suggest a substitute teacher for your classes, and track HoD approval status."
       />
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-3">
         <StatCard
           label="Casual Leave Balance"
           value={`${Math.max(0, 12 - approvedDays)} / 12`}
@@ -332,14 +266,7 @@ export function TeacherLeaveClient({
           value={pendingTeacher}
           icon={<Clock />}
           tone={pendingTeacher > 0 ? "warning" : "neutral"}
-          description="Awaiting HoD / Principal action"
-        />
-        <StatCard
-          label="Student Leave Queue"
-          value={pendingStudent}
-          icon={<UserCheck />}
-          tone={pendingStudent > 0 ? "warning" : "neutral"}
-          description={`${homeroomName} pending approvals`}
+          description="Awaiting HoD approval"
         />
         <StatCard
           label="Approved Leave Days"
@@ -350,470 +277,306 @@ export function TeacherLeaveClient({
         />
       </div>
 
-      <Tabs defaultValue="my-leave" className="space-y-4">
-        <TabsList>
-          <TabsTrigger
-            value="my-leave"
-            icon={<CalendarPlus />}
-            count={teacherLeaves.length}
-          >
-            Apply &amp; Track My Leave
-          </TabsTrigger>
-          <TabsTrigger
-            value="student-leave"
-            icon={<UserCheck />}
-            count={pendingStudent}
-            countLabel="pending"
-          >
-            Student Leave / On-Duty Approvals
-          </TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="my-leave">
-          <div className="grid gap-6 lg:grid-cols-12 items-start">
-            {/* Application Form */}
-            <Card className="lg:col-span-6 py-0 gap-0">
-              <CardHeader>
-                <div>
-                  <CardTitle>Apply for Faculty Leave</CardTitle>
-                  <CardDescription>
-                    Nominate a substitute colleague and leave lesson handover notes to keep classes uninterrupted.
-                  </CardDescription>
-                </div>
-              </CardHeader>
-              <form onSubmit={handleApplyLeave} noValidate>
-                <CardContent className="space-y-4">
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                    <FormField
-                      label="Leave Category"
-                      htmlFor="leaveType"
-                      required
-                    >
-                      <Select
-                        value={leaveTypeVal}
-                        onValueChange={(val) =>
-                          form.setValue(
-                            "leaveType",
-                            val as TeacherLeaveFormValues["leaveType"]
-                          )
-                        }
-                      >
-                        <SelectTrigger id="leaveType">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="Casual Leave">
-                            Casual Leave
-                          </SelectItem>
-                          <SelectItem value="Sick Leave">
-                            Sick / Medical Leave
-                          </SelectItem>
-                          <SelectItem value="Earned Leave">
-                            Earned Leave
-                          </SelectItem>
-                          <SelectItem value="On-Duty">
-                            Official On-Duty (OD)
-                          </SelectItem>
-                          <SelectItem value="Academic Leave">
-                            Academic / Workshop Leave
-                          </SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </FormField>
-
-                    <FormField
-                      label="Suggested Substitute Teacher"
-                      htmlFor="substituteTeacherName"
-                    >
-                      <Select
-                        value={subTeacherVal ?? "none"}
-                        onValueChange={(val) =>
-                          form.setValue("substituteTeacherName", val)
-                        }
-                      >
-                        <SelectTrigger id="substituteTeacherName">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {substitutes.map((sub) => (
-                            <SelectItem key={sub.id} value={sub.fullName}>
-                              {sub.fullName} ({sub.designation})
-                            </SelectItem>
-                          ))}
-                          <SelectItem value="none">
-                            No substitution needed
-                          </SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </FormField>
-
-                    <FormField
-                      label="From Date"
-                      htmlFor="fromDate"
-                      required
-                      error={form.formState.errors.fromDate?.message}
-                    >
-                      <Input
-                        id="fromDate"
-                        type="date"
-                        aria-invalid={Boolean(form.formState.errors.fromDate)}
-                        {...form.register("fromDate")}
-                      />
-                    </FormField>
-
-                    <FormField
-                      label="To Date"
-                      htmlFor="toDate"
-                      required
-                      error={form.formState.errors.toDate?.message}
-                    >
-                      <Input
-                        id="toDate"
-                        type="date"
-                        aria-invalid={Boolean(form.formState.errors.toDate)}
-                        {...form.register("toDate")}
-                      />
-                    </FormField>
-
-                    <div className="md:col-span-2 flex items-center justify-between rounded-xl border border-border bg-muted/40 px-3.5 py-2.5 text-xs">
-                      <span className="text-muted-foreground">
-                        Calculated Duration
-                      </span>
-                      <span className="font-bold text-foreground">
-                        {calculatedDays} day(s)
-                      </span>
-                    </div>
-
-                    <FormField
-                      label="Reason for Leave"
-                      htmlFor="reason"
-                      required
-                      error={form.formState.errors.reason?.message}
-                      className="md:col-span-2"
-                    >
-                      <Textarea
-                        id="reason"
-                        rows={3}
-                        placeholder="Specify purpose of leave or official academic duty..."
-                        aria-invalid={Boolean(form.formState.errors.reason)}
-                        {...form.register("reason")}
-                      />
-                    </FormField>
-
-                    <FormField
-                      label="Lesson / Worksheet Handover Notes"
-                      htmlFor="handoverNotes"
-                      helperText="Optional instructions for the nominated substitute teacher."
-                      className="md:col-span-2"
-                    >
-                      <Textarea
-                        id="handoverNotes"
-                        rows={2}
-                        placeholder="e.g. Share Trigonometry practice sheet stored in Staff Room drawer 2..."
-                        {...form.register("handoverNotes")}
-                      />
-                    </FormField>
-                  </div>
-                </CardContent>
-
-                <CardFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-between">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="w-full sm:w-auto"
-                    disabled={submitting}
-                    onClick={() =>
-                      form.reset({
-                        leaveType: "Casual Leave",
-                        fromDate: getTodayDate(),
-                        toDate: getTodayDate(),
-                        reason: "",
-                        substituteTeacherName: substitutes[0]?.fullName || "none",
-                        handoverNotes: "",
-                      })
+      <div className="grid gap-6 lg:grid-cols-12 items-start">
+        {/* Application Form */}
+        <Card className="lg:col-span-6 py-0 gap-0">
+          <CardHeader>
+            <div>
+              <CardTitle>Apply for Faculty Leave</CardTitle>
+              <CardDescription>
+                Nominate a substitute colleague and leave lesson handover notes to keep classes uninterrupted.
+              </CardDescription>
+            </div>
+          </CardHeader>
+          <form onSubmit={handleApplyLeave} noValidate>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <FormField
+                  label="Leave Category"
+                  htmlFor="leaveType"
+                  required
+                >
+                  <Select
+                    value={leaveTypeVal}
+                    onValueChange={(val) =>
+                      form.setValue(
+                        "leaveType",
+                        val as TeacherLeaveFormValues["leaveType"]
+                      )
                     }
                   >
-                    <RotateCcw className="size-4" />
-                    Reset
-                  </Button>
-                  <Button
-                    type="submit"
-                    className="w-full sm:w-auto"
-                    disabled={submitting}
-                  >
-                    {submitting ? (
-                      <Loader2 className="size-4 animate-spin" />
-                    ) : (
-                      <Send className="size-4" />
-                    )}
-                    {submitting
-                      ? "Submitting Application..."
-                      : "Submit Leave Request"}
-                  </Button>
-                </CardFooter>
-              </form>
-            </Card>
+                    <SelectTrigger id="leaveType">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="Casual Leave">
+                        Casual Leave
+                      </SelectItem>
+                      <SelectItem value="Sick Leave">
+                        Sick / Medical Leave
+                      </SelectItem>
+                      <SelectItem value="Earned Leave">
+                        Earned Leave
+                      </SelectItem>
+                      <SelectItem value="On-Duty">
+                        Official On-Duty (OD)
+                      </SelectItem>
+                      <SelectItem value="Academic Leave">
+                        Academic / Workshop Leave
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </FormField>
 
-            {/* Leave Status Timeline */}
-            <Card className="lg:col-span-6 py-0 gap-0">
-              <CardHeader>
-                <div>
-                  <CardTitle>
-                    My Leave History &amp; Approval Timeline
-                  </CardTitle>
-                  <CardDescription>
-                    Track progression from submission through HoD / Principal review and substitute confirmation.
-                  </CardDescription>
-                </div>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                {teacherLeaves.length === 0 ? (
-                  <EmptyState
-                    compact
-                    icon={<CalendarPlus />}
-                    title="No leave applications"
-                    description="Submitted faculty leave applications will appear here."
+                <FormField
+                  label="Suggested Substitute Teacher"
+                  htmlFor="substituteTeacherName"
+                >
+                  <Select
+                    value={subTeacherVal ?? "none"}
+                    onValueChange={(val) =>
+                      form.setValue("substituteTeacherName", val)
+                    }
+                  >
+                    <SelectTrigger id="substituteTeacherName">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">
+                        No substitution needed
+                      </SelectItem>
+                      {substitutes.map((sub) => (
+                        <SelectItem key={sub.id} value={sub.fullName}>
+                          {sub.fullName} ({sub.designation})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </FormField>
+
+                <FormField
+                  label="From Date"
+                  htmlFor="fromDate"
+                  required
+                  error={form.formState.errors.fromDate?.message}
+                >
+                  <Input
+                    id="fromDate"
+                    type="date"
+                    aria-invalid={Boolean(form.formState.errors.fromDate)}
+                    {...form.register("fromDate")}
                   />
-                ) : (
-                  teacherLeaves.map((leave) => {
-                    const isRejected = leave.status === "rejected"
-                    const stage =
-                      leave.status === "approved" || leave.status === "rejected"
-                        ? 2
-                        : leave.status === "in_review"
-                          ? 1
-                          : 0
+                </FormField>
 
-                    return (
-                      <div
-                        key={leave.id}
-                        className="rounded-xl border border-border bg-card p-4 transition-all hover:border-primary/40"
-                      >
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-bold text-foreground">
-                                {leave.leaveType}
-                              </span>
-                              <Badge variant="neutral">
-                                {leave.daysCount} day(s)
-                              </Badge>
-                              <StatusBadge
-                                status={mapStatusBadge(leave.status)}
-                              />
-                            </div>
-                            <div className="mt-1 text-xs text-muted-foreground">
-                              {leave.fromDate} to {leave.toDate} • Applied on{" "}
-                              {leave.appliedAt.slice(0, 10)}
-                            </div>
-                          </div>
-                          {leave.substituteTeacherName && (
-                            <Badge variant="brand">
-                              Sub: {leave.substituteTeacherName}
-                            </Badge>
-                          )}
-                        </div>
+                <FormField
+                  label="To Date"
+                  htmlFor="toDate"
+                  required
+                  error={form.formState.errors.toDate?.message}
+                >
+                  <Input
+                    id="toDate"
+                    type="date"
+                    aria-invalid={Boolean(form.formState.errors.toDate)}
+                    {...form.register("toDate")}
+                  />
+                </FormField>
 
-                        <p className="mt-2.5 text-sm text-foreground">
-                          {leave.reason}
-                        </p>
+                <div className="md:col-span-2 flex items-center justify-between rounded-xl border border-border bg-muted/40 px-3.5 py-2.5 text-xs">
+                  <span className="text-muted-foreground">
+                    Calculated Duration
+                  </span>
+                  <span className="font-bold text-foreground">
+                    {calculatedDays} day(s)
+                  </span>
+                </div>
 
-                        {leave.handoverNotes && (
-                          <div className="mt-2 rounded-xl border border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
-                            <span className="font-bold text-foreground">
-                              Handover:{" "}
-                            </span>
-                            {leave.handoverNotes}
-                          </div>
-                        )}
+                <FormField
+                  label="Reason for Leave"
+                  htmlFor="reason"
+                  required
+                  error={form.formState.errors.reason?.message}
+                  className="md:col-span-2"
+                >
+                  <Textarea
+                    id="reason"
+                    rows={3}
+                    placeholder="Specify purpose of leave or official academic duty..."
+                    aria-invalid={Boolean(form.formState.errors.reason)}
+                    {...form.register("reason")}
+                  />
+                </FormField>
 
-                        {/* Approval Timeline */}
-                        <div className="mt-4 flex flex-wrap sm:grid sm:grid-cols-3 gap-2">
-                          {[
-                            "Submitted",
-                            "In Review",
-                            isRejected ? "Rejected" : "Approved",
-                          ].map((label, idx) => {
-                            const reached = idx <= stage
-                            const finalError = idx === 2 && isRejected
-                            return (
-                              <div
-                                key={`${leave.id}-${label}`}
-                                className={cn(
-                                  "flex-1 min-w-[90px] flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold",
-                                  finalError
-                                    ? "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300"
-                                    : reached
-                                      ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
-                                      : "border-border bg-muted/50 text-muted-foreground"
-                                )}
-                              >
-                                <span
-                                  className={cn(
-                                    "size-2 rounded-full",
-                                    finalError
-                                      ? "bg-rose-500"
-                                      : reached
-                                        ? "bg-emerald-500"
-                                        : "bg-muted-foreground/40"
-                                  )}
-                                />
-                                {label}
-                              </div>
-                            )
-                          })}
-                        </div>
-                      </div>
-                    )
+                <FormField
+                  label="Lesson / Worksheet Handover Notes"
+                  htmlFor="handoverNotes"
+                  helperText="Optional instructions for the nominated substitute teacher."
+                  className="md:col-span-2"
+                >
+                  <Textarea
+                    id="handoverNotes"
+                    rows={2}
+                    placeholder="e.g. Share Trigonometry practice sheet stored in Staff Room drawer 2..."
+                    {...form.register("handoverNotes")}
+                  />
+                </FormField>
+              </div>
+            </CardContent>
+
+            <CardFooter className="flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-between">
+              <Button
+                type="button"
+                variant="outline"
+                className="w-full sm:w-auto"
+                disabled={submitting}
+                onClick={() =>
+                  form.reset({
+                    leaveType: "Casual Leave",
+                    fromDate: getTodayDate(),
+                    toDate: getTodayDate(),
+                    reason: "",
+                    substituteTeacherName: "none",
+                    handoverNotes: "",
                   })
+                }
+              >
+                <RotateCcw className="size-4" />
+                Reset
+              </Button>
+              <Button
+                type="submit"
+                className="w-full sm:w-auto"
+                disabled={submitting}
+              >
+                {submitting ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : (
+                  <Send className="size-4" />
                 )}
-              </CardContent>
-            </Card>
-          </div>
-        </TabsContent>
+                {submitting
+                  ? "Submitting Application..."
+                  : "Submit Leave Request"}
+              </Button>
+            </CardFooter>
+          </form>
+        </Card>
 
-        <TabsContent value="student-leave" className="space-y-4">
-          {!canApproveStudentLeaves && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
-              You are viewing in <strong>Subject Teacher</strong> mode. Switch
-              the top header role selector to <strong>Class Teacher</strong> or{" "}
-              <strong>HoD</strong> to approve or reject {homeroomName} student leave
-              requests.
+        {/* Leave Status Timeline */}
+        <Card className="lg:col-span-6 py-0 gap-0">
+          <CardHeader>
+            <div>
+              <CardTitle>
+                My Leave History &amp; Approval Timeline
+              </CardTitle>
+              <CardDescription>
+                Track progression from submission through HoD review and substitute confirmation.
+              </CardDescription>
             </div>
-          )}
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {teacherLeaves.length === 0 ? (
+              <EmptyState
+                compact
+                icon={<CalendarPlus />}
+                title="No leave applications"
+                description="Submitted faculty leave applications will appear here."
+              />
+            ) : (
+              teacherLeaves.map((leave) => {
+                const isRejected = leave.status === "rejected"
+                const stage =
+                  leave.status === "approved" || leave.status === "rejected"
+                    ? 2
+                    : leave.status === "in_review"
+                      ? 1
+                      : 0
 
-          <Card className="py-0 gap-0">
-            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <CardTitle>
-                  {homeroomName} Student Leave &amp; On-Duty Queue
-                </CardTitle>
-                <CardDescription>
-                  Review parent-submitted medical, family, and official school On-Duty (OD) applications.
-                </CardDescription>
-              </div>
-              <div className="w-full sm:w-48">
-                <Select value={studentFilter} onValueChange={setStudentFilter}>
-                  <SelectTrigger aria-label="Filter student requests">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All Requests</SelectItem>
-                    <SelectItem value="pending">Pending</SelectItem>
-                    <SelectItem value="approved">Approved</SelectItem>
-                    <SelectItem value="rejected">Rejected</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {filteredStudentLeaves.length === 0 ? (
-                <EmptyState
-                  compact
-                  icon={<UserCheck />}
-                  title="No student leave requests"
-                  description="No requests match the selected status filter."
-                  actionLabel={studentFilter !== "all" ? "Show All Requests" : undefined}
-                  onAction={studentFilter !== "all" ? () => setStudentFilter("all") : undefined}
-                />
-              ) : (
-                filteredStudentLeaves.map((req) => (
+                return (
                   <div
-                    key={req.id}
-                    className="rounded-xl border border-border bg-card p-4"
+                    key={leave.id}
+                    className="rounded-xl border border-border bg-card p-4 transition-all hover:border-primary/40"
                   >
-                    <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
-                      <div className="space-y-1">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-bold text-foreground">
-                            {req.studentName}
+                            {leave.leaveType}
                           </span>
-                          <Badge variant="neutral">{req.rollNo}</Badge>
-                          <Badge variant="warning">{req.leaveType}</Badge>
-                          <StatusBadge status={mapStatusBadge(req.status)} />
-                        </div>
-                        <div className="text-xs text-muted-foreground">
-                          {req.className} - {req.section} • {req.fromDate} to{" "}
-                          {req.toDate} ({req.daysCount} day) • Applied:{" "}
-                          {req.appliedAt.slice(0, 10)}
-                        </div>
-                        <p className="pt-1 text-sm text-foreground">
-                          {req.reason}
-                        </p>
-                        {req.reviewerRemarks && (
-                          <div className="text-xs text-muted-foreground">
-                            <span className="font-bold text-foreground">
-                              Decision Remarks:{" "}
-                            </span>
-                            {req.reviewerRemarks}
-                          </div>
-                        )}
-                      </div>
-
-                      {req.status === "pending" && (
-                        <div className="flex w-full flex-col gap-2 sm:w-72">
-                          <Input
-                            placeholder="Optional decision remarks..."
-                            value={remarksMap[req.id] ?? ""}
-                            disabled={!canApproveStudentLeaves}
-                            onChange={(e) =>
-                              setRemarksMap((prev) => ({
-                                ...prev,
-                                [req.id]: e.target.value,
-                              }))
-                            }
-                            className="h-9 text-xs"
+                          <Badge variant="neutral">
+                            {leave.daysCount} day(s)
+                          </Badge>
+                          <StatusBadge
+                            status={mapStatusBadge(leave.status)}
                           />
-                          <div className="flex gap-2">
-                            <Button
-                              size="sm"
-                              className="flex-1 bg-emerald-600 text-white hover:bg-emerald-700"
-                              disabled={
-                                !canApproveStudentLeaves ||
-                                reviewingId === req.id
-                              }
-                              onClick={() =>
-                                handleStudentDecision(req.id, "approved")
-                              }
-                            >
-                              {reviewingId === req.id ? (
-                                <>
-                                  <Loader2 className="size-3.5 animate-spin" />
-                                  Updating...
-                                </>
-                              ) : (
-                                <>
-                                  <Check className="size-3.5" />
-                                  Approve
-                                </>
-                              )}
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="flex-1 border-rose-200 text-rose-700 hover:bg-rose-50 dark:border-rose-500/30 dark:text-rose-400"
-                              disabled={
-                                !canApproveStudentLeaves ||
-                                reviewingId === req.id
-                              }
-                              onClick={() =>
-                                handleStudentDecision(req.id, "rejected")
-                              }
-                            >
-                              <X className="size-3.5" />
-                              Reject
-                            </Button>
-                          </div>
                         </div>
+                        <div className="mt-1 text-xs text-muted-foreground">
+                          {leave.fromDate} to {leave.toDate} • Applied on{" "}
+                          {leave.appliedAt.slice(0, 10)}
+                        </div>
+                      </div>
+                      {leave.substituteTeacherName && (
+                        <Badge variant="brand">
+                          Sub: {leave.substituteTeacherName}
+                        </Badge>
                       )}
                     </div>
+
+                    <p className="mt-2.5 text-sm text-foreground">
+                      {leave.reason}
+                    </p>
+
+                    {leave.handoverNotes && (
+                      <div className="mt-2 rounded-xl border border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
+                        <span className="font-bold text-foreground">
+                          Handover:{" "}
+                        </span>
+                        {leave.handoverNotes}
+                      </div>
+                    )}
+
+                    {/* Approval Timeline */}
+                    <div className="mt-4 flex flex-wrap sm:grid sm:grid-cols-3 gap-2">
+                      {[
+                        "Submitted",
+                        "In Review",
+                        isRejected ? "Rejected" : "Approved",
+                      ].map((label, idx) => {
+                        const reached = idx <= stage
+                        const finalError = idx === 2 && isRejected
+                        return (
+                          <div
+                            key={`${leave.id}-${label}`}
+                            className={cn(
+                              "flex-1 min-w-[90px] flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold",
+                              finalError
+                                ? "border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300"
+                                : reached
+                                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
+                                  : "border-border bg-muted/50 text-muted-foreground"
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                "size-2 rounded-full",
+                                finalError
+                                  ? "bg-rose-500"
+                                  : reached
+                                    ? "bg-emerald-500"
+                                    : "bg-muted-foreground/40"
+                              )}
+                            />
+                            {label}
+                          </div>
+                        )
+                      })}
+                    </div>
                   </div>
-                ))
-              )}
-            </CardContent>
-          </Card>
-        </TabsContent>
-      </Tabs>
+                )
+              })
+            )}
+          </CardContent>
+        </Card>
+      </div>
     </div>
   )
 }

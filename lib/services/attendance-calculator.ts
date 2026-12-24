@@ -54,6 +54,7 @@ export interface RawAttendanceRecord {
   institutionId?: string;
   subjectId?: string;
   date: string | Date;
+  periodNumber?: number | null;
   status: string;
   remarks?: string | null;
   recordedAt?: string | Date;
@@ -210,7 +211,8 @@ export function deduplicateRecords<T extends RawAttendanceRecord>(records: T[]):
     const dateStr = typeof r.date === "string" ? r.date.split("T")[0] : new Date(r.date).toISOString().split("T")[0];
     const studentKey = r.studentId || "default_student";
     const subjectKey = r.subjectId || "default_subject";
-    const sessionKey = r.session || "default_session";
+    const sessionKey =
+      r.session || (r.periodNumber != null ? `p${r.periodNumber}` : "default_session");
     const key = `${studentKey}__${dateStr}__${subjectKey}__${sessionKey}`;
 
     const existing = map.get(key);

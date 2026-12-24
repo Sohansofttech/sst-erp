@@ -2,11 +2,11 @@ import { Suspense } from "react"
 import { headers } from "next/headers"
 import { redirect } from "next/navigation"
 import { connection } from "next/server"
-import { isPortalPathAllowedForInstitution } from "@/lib/institution-type-config"
+import { isPortalPathAllowedForInstitution, isSchoolInstitution } from "@/lib/institution-type-config"
 import { ForbiddenError, getSession } from "@/lib/auth/session"
 import { getTeacherSession } from "@/lib/auth/teacher-session"
 import { TeacherPortalShell } from "./teacher-portal-shell"
-import type { TeacherRole } from "@/lib/auth/roles"
+import { TEACHER_ROLE_CONFIGS, type TeacherRole } from "@/lib/auth/roles"
 import { DEFAULT_INSTITUTION_THEME } from "@/lib/theme-utils"
 
 function formatInstitutionName(slug: string): string {
@@ -71,6 +71,16 @@ async function TeacherLayoutResolver({
     redirect(`/campus/${slug}/teacher`)
   }
 
+  const activeRole: TeacherRole = teacherSession.activeRole || "teacher"
+  const cleanPathname = pathname.split("?")[0].split("#")[0]
+  if (isSchoolInstitution(teacherSession.institution?.type) && cleanPathname) {
+    const isLibraryRoute = new RegExp(`^/campus/[^/]+/teacher/library(?:/|$)`).test(cleanPathname)
+    const isWelfareRoute = new RegExp(`^/campus/[^/]+/teacher/welfare(?:/|$)`).test(cleanPathname)
+    if (isLibraryRoute || (isWelfareRoute && activeRole !== "class_teacher")) {
+      redirect(TEACHER_ROLE_CONFIGS[activeRole]?.landingPath(slug) || `/campus/${slug}/teacher`)
+    }
+  }
+
   const mustChangePassword = Boolean(
     erpSession?.mustChangePassword || (teacherSession.user as any)?.mustChangePassword
   )
@@ -79,7 +89,6 @@ async function TeacherLayoutResolver({
   // The institution name is already part of the validated teacher session.
   const institutionName =
     teacherSession.institution.name || formatInstitutionName(slug)
-  const activeRole: TeacherRole = teacherSession.activeRole || "teacher"
   const availableRoles: TeacherRole[] = teacherSession.availableRoles || ["teacher"]
 
   const userContext = {
@@ -87,7 +96,7 @@ async function TeacherLayoutResolver({
     email: teacherSession.user.email,
     role: teacherSession.profile.designation,
     initials: getInitials(teacherSession.profile.fullName),
-    photoUrl: teacherSession.user.avatarUrl ?? undefined,
+    photoUrl: teacherSession.user.avatarUrl?.trim() || undefined,
     employeeId: teacherSession.profile.employeeCode,
     department: teacherSession.profile.departmentName,
     homeroomClass: teacherSession.profile.classTeacherOf,

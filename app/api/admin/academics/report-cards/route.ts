@@ -106,7 +106,7 @@ export async function GET(req: NextRequest) {
         }),
         db.attendanceRecord.findMany({
           where: { institutionId, studentId: { in: studentIds } },
-          select: { studentId: true, subjectId: true, date: true, status: true, recordedAt: true },
+          select: { studentId: true, subjectId: true, date: true, status: true, recordedAt: true, periodNumber: true },
           take: 5000,
         }),
       ]);
@@ -145,6 +145,7 @@ export async function GET(req: NextRequest) {
         date: att.date,
         status: att.status,
         recordedAt: att.recordedAt,
+        periodNumber: (att as any).periodNumber ?? 1,
       });
       attByStudent.set(att.studentId, list);
     }

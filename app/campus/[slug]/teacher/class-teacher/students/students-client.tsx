@@ -3,12 +3,9 @@
 import * as React from "react"
 import Link from "next/link"
 import {
-  Users,
   Search,
   Megaphone,
-  ShieldAlert,
   ArrowLeft,
-  CheckCircle2,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -18,7 +15,6 @@ import {
   ErrorState,
   LoadingState,
   PageHeader,
-  StatCard,
 } from "@/components/shared"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -48,10 +44,9 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import {
-  createAnnouncement,
-  getClassTeacherStudentsPageData,
-} from "@/lib/services/teacher.service"
+import { getClassTeacherStudentsPageData } from "@/lib/services/teacher.service"
+import { createAnnouncementAction } from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
 import type { StudentRosterItem } from "@/types/teacher"
 import { useTeacherRole } from "../../teacher-role-context"
 
@@ -109,17 +104,19 @@ export function SectionStudentsClient({
     if (!noticeTarget || !noticeSubject.trim() || !noticeMessage.trim()) return
     setSendingNotice(true)
     try {
-      await createAnnouncement({
-        title: noticeSubject,
-        content: noticeMessage,
-        audience: "Class & Parents",
-        targetClasses: [homeroomName],
-        priority:
-          noticeTarget.attendancePercent !== null && noticeTarget.attendancePercent < 75
-            ? "urgent"
-            : "important",
-        isPinned: false,
-      })
+      unwrapTeacherAction(
+        await createAnnouncementAction({
+          title: noticeSubject,
+          content: noticeMessage,
+          audience: "Class & Parents",
+          targetClasses: [homeroomName],
+          priority:
+            noticeTarget.attendancePercent !== null && noticeTarget.attendancePercent < 75
+              ? "urgent"
+              : "important",
+          isPinned: false,
+        })
+      )
       toast.success(`Notice dispatched for ${noticeTarget.fullName} via parent portal (phone protected).`)
       setNoticeTarget(null)
     } catch (err: any) {
@@ -154,70 +151,14 @@ export function SectionStudentsClient({
       s.rollNo.toLowerCase().includes(searchQuery.toLowerCase())
   )
 
-  const studentsWithAtt = students.filter((s) => s.attendancePercent !== null)
-  const avgAttendance = studentsWithAtt.length > 0
-    ? Number((studentsWithAtt.reduce((acc, s) => acc + (s.attendancePercent ?? 0), 0) / studentsWithAtt.length).toFixed(1))
-    : null
-
-  const avgIA = students.length > 0
-    ? Number((students.reduce((acc, s) => acc + s.iaAverage, 0) / students.length).toFixed(1))
-    : null
-
   return (
     <div className="space-y-6">
       <PageHeader
         title={`Section Students — ${homeroomName}`}
         subtitle="Complete homeroom student roster with roll numbers, attendance standing, internal assessment means, and parent contact protection."
-        action={
-          <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2 w-full sm:w-auto">
-            <Button asChild variant="outline" className="w-full sm:w-auto rounded-xl border-[#E5E9EF] text-[#202936] hover:bg-[#EEF1F5]">
-              <Link href={`/campus/${slug}/teacher/class-teacher`}>
-                <ArrowLeft className="mr-1.5 size-4 text-[#123B5A]" />
-                Section Dashboard
-              </Link>
-            </Button>
-            <Button asChild className="w-full sm:w-auto rounded-xl bg-[#F5A000] font-bold text-[#123B5A] hover:bg-[#E09200]">
-              <Link href={`/campus/${slug}/teacher/class-teacher/notices`}>
-                <Megaphone className="mr-1.5 size-4" />
-                Broadcast Parent Notice
-              </Link>
-            </Button>
-          </div>
-        }
       />
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard
-          label="Total Students"
-          value={students.length}
-          icon={<Users />}
-          tone="neutral"
-          description={`${homeroomName} (Homeroom)`}
-        />
-        <StatCard
-          label="Section Attendance"
-          value={avgAttendance !== null ? `${avgAttendance}%` : "N/A"}
-          icon={<CheckCircle2 />}
-          tone="success"
-          description="Roster cumulative mean"
-        />
-        <StatCard
-          label="Section IA Mean"
-          value={`${avgIA}%`}
-          icon={<CheckCircle2 />}
-          tone="primary"
-          description="Internal assessment average"
-        />
-        <StatCard
-          label="Shortage Watch"
-          value={students.filter((s) => s.attendancePercent !== null && s.attendancePercent < 80).length}
-          icon={<ShieldAlert />}
-          tone="warning"
-          description="Below 80% threshold"
-        />
-      </div>
-
-      <Card className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
+      <Card id="ct-section-roster-card" className="rounded-2xl border-[#E5E9EF] bg-white shadow-xs">
         <CardHeader className="flex flex-col gap-4 border-b border-[#E5E9EF] pb-4 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <CardTitle className="text-lg font-bold text-[#202936]">

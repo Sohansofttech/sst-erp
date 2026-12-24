@@ -56,11 +56,12 @@ import {
 } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import {
-  createAnnouncement,
   getCommunicationPageData,
   markAllNotificationsRead,
   markNotificationRead,
 } from "@/lib/services/teacher.service"
+import { createAnnouncementAction } from "@/lib/services/teacher-actions"
+import { unwrapTeacherAction } from "@/lib/services/teacher-action-client"
 import type {
   Announcement,
   ClassAllocation,
@@ -100,7 +101,7 @@ export function TeacherCommunicationClient({
 }) {
   const { slug, user, role } = useTeacherRole()
   const homeroomClass = user?.homeroomClass
-  const canPublishAnnouncements = role === "hod"
+  const canPublishAnnouncements = role === "hod" || role === "class_teacher"
   const [announcements, setAnnouncements] = React.useState<Announcement[]>(
     initialData?.announcements ?? []
   )
@@ -272,14 +273,16 @@ export function TeacherCommunicationClient({
 
     setSending(true)
     try {
-      const created = await createAnnouncement({
-        title: values.title,
-        content: values.content,
-        audience: values.audience,
-        targetClasses: needsClassTargets ? selectedClasses : undefined,
-        priority: values.priority,
-        isPinned: values.isPinned,
-      })
+      const created = unwrapTeacherAction(
+        await createAnnouncementAction({
+          title: values.title,
+          content: values.content,
+          audience: values.audience,
+          targetClasses: needsClassTargets ? selectedClasses : undefined,
+          priority: values.priority,
+          isPinned: values.isPinned,
+        })
+      )
       setAnnouncements((prev) => [created, ...prev])
       form.reset({
         title: "",
@@ -370,6 +373,8 @@ export function TeacherCommunicationClient({
       ? notifications
       : notifications.filter((n) => n.category === categoryFilter)
 
+  const [activeCommTab, setActiveCommTab] = React.useState<"announcements" | "notifications" | "inquiries">("announcements")
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -384,6 +389,8 @@ export function TeacherCommunicationClient({
           icon={<Megaphone />}
           tone="neutral"
           description={`${pinnedCount} pinned circular(s)`}
+          active={activeCommTab === "announcements"}
+          onClick={() => setActiveCommTab("announcements")}
         />
         <StatCard
           label="Unread Notifications"
@@ -391,6 +398,8 @@ export function TeacherCommunicationClient({
           icon={<Bell />}
           tone={unreadCount > 0 ? "warning" : "neutral"}
           description="Timetable, Leave & Assessment alerts"
+          active={activeCommTab === "notifications"}
+          onClick={() => setActiveCommTab("notifications")}
         />
         <StatCard
           label="Assigned Sections"
@@ -398,6 +407,7 @@ export function TeacherCommunicationClient({
           icon={<Users />}
           tone="neutral"
           description="Eligible announcement cohorts"
+          onClick={() => setActiveCommTab("announcements")}
         />
         <StatCard
           label="Contact Privacy"
@@ -408,7 +418,19 @@ export function TeacherCommunicationClient({
         />
       </div>
 
-      <Tabs defaultValue="announcements" className="space-y-4">
+      <Tabs
+        value={activeCommTab}
+        onValueChange={(v) =>
+          setActiveCommTab(
+            v === "notifications"
+              ? "notifications"
+              : v === "inquiries"
+                ? "inquiries"
+                : "announcements"
+          )
+        }
+        className="space-y-4"
+      >
         <TabsList>
           <TabsTrigger
             value="announcements"
@@ -484,15 +506,19 @@ export function TeacherCommunicationClient({
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value="Class & Parents">
-                            Class & Parents
+                            Class &amp; Parents
                           </SelectItem>
                           <SelectItem value="Department">
-                            Department Faculty
+                            HoD &amp; Department Staff
                           </SelectItem>
-                          <SelectItem value="Class Teachers">
-                            Class Teachers
-                          </SelectItem>
-                          <SelectItem value="All Staff">All Staff</SelectItem>
+                          {role === "hod" && (
+                            <>
+                              <SelectItem value="Class Teachers">
+                                Class Teachers
+                              </SelectItem>
+                              <SelectItem value="All Staff">All Staff</SelectItem>
+                            </>
+                          )}
                         </SelectContent>
                       </Select>
                     </FormField>
@@ -653,20 +679,8 @@ export function TeacherCommunicationClient({
                 </CardHeader>
                 <CardContent className="space-y-3 text-xs text-[#64748B]">
                   <p>
-                    As a{" "}
-                    <strong className="text-[#123B5A]">
-                      {role === "class_teacher" ? "Class Teacher" : "Subject Teacher"}
-                    </strong>
-                    , you receive all official circulars in this feed and in your Notification Center.
+                    As a <strong className="text-[#123B5A]">Subject Teacher</strong>, you receive all official circulars in this feed and in your Notification Center.
                   </p>
-                  {role === "class_teacher" && (
-                    <Button asChild size="sm" className="w-full rounded-xl bg-[#F5A000] font-bold text-[#123B5A] hover:bg-[#E09200]">
-                      <Link href={`/campus/${slug}/teacher/class-teacher/notices`}>
-                        <Megaphone className="mr-1.5 size-3.5" />
-                        Go to Homeroom Parent Notices
-                      </Link>
-                    </Button>
-                  )}
                 </CardContent>
               </Card>
             )}
