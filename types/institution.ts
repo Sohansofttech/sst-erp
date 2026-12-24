@@ -330,6 +330,7 @@ export interface StudentItem {
   // Academic Placement
   academicYearId: string;
   academicYearName: string;
+  divisionId?: string;
   departmentId: string;
   departmentName: string;
   courseId: string;

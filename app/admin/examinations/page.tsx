@@ -658,17 +658,31 @@ export default function ExaminationsPage() {
   const displayedSlotConflicts = serverSlotConflicts.length > 0 ? serverSlotConflicts : liveSlotConflicts;
   const hasBlockingSlotConflict = displayedSlotConflicts.some((c) => c.severity === "error");
 
-  const openCreateSlotModal = () => {
-    if (!selectedExam) {
+  const openCreateSlotModal = (examOverride?: ExaminationItem) => {
+    const targetExam = examOverride || selectedExam;
+    if (!targetExam) {
       showFeedback("error", "Please select or create an examination first.");
       return;
     }
+    if (examOverride) {
+      setActiveExamId(examOverride.id);
+    }
     setEditingSlotId(null);
-    const defaultSubject = availableSubjectsForExam[0];
+
+    const effectiveDivisionId =
+      (targetExam as { divisionId?: string }).divisionId ||
+      classes.find((c) => c.id === targetExam.classId)?.divisionId ||
+      undefined;
+    const examSubjects = targetExam.courseId
+      ? subjects.filter((s) => s.courseId === targetExam.courseId)
+      : effectiveDivisionId
+        ? subjects.filter((s) => s.divisionId === effectiveDivisionId)
+        : [];
+    const defaultSubject = examSubjects[0];
 
     setSlotFormData({
       subjectId: defaultSubject?.id || "",
-      examDate: selectedExam.startDate,
+      examDate: targetExam.startDate,
       startTime: "10:00",
       endTime: "13:00",
       mode: "Theory",
@@ -1177,7 +1191,7 @@ export default function ExaminationsPage() {
           <Button
             variant="outline"
             size="sm"
-            onClick={openCreateSlotModal}
+            onClick={() => openCreateSlotModal()}
             className="h-9 text-xs font-medium border-[#CBD5E1]"
           >
             <Calendar className="w-3.5 h-3.5 mr-1 text-[#14B8A6]" />
@@ -1574,9 +1588,18 @@ export default function ExaminationsPage() {
                           <div className="text-[11px] text-[#64748B]">to {exam.endDate}</div>
                         </td>
                         <td className="px-4 py-3">
-                          <span className="font-bold text-[#F5A000]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveExamId(exam.id);
+                              setScheduledPapersOnly(false);
+                              setActiveTab("scheduling");
+                            }}
+                            className="font-bold text-[#F5A000] hover:underline cursor-pointer"
+                            title={`Open timetable for ${exam.name}`}
+                          >
                             {exam.slots.length} Papers
-                          </span>
+                          </button>
                         </td>
                         <td className="px-4 py-3">
                           <Badge
@@ -1595,6 +1618,19 @@ export default function ExaminationsPage() {
                           </Badge>
                         </td>
                         <td className="px-4 py-3 text-right whitespace-nowrap space-x-1.5">
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            onClick={() => {
+                              setScheduledPapersOnly(false);
+                              setActiveTab("scheduling");
+                              openCreateSlotModal(exam);
+                            }}
+                            className="text-[11px]"
+                          >
+                            <Plus className="w-3 h-3 mr-1 text-[#0F172A]" />
+                            Schedule Paper
+                          </Button>
                           <Button
                             variant="outline"
                             size="xs"
@@ -1693,7 +1729,7 @@ export default function ExaminationsPage() {
                 <Button
                   variant="primary"
                   size="sm"
-                  onClick={openCreateSlotModal}
+                  onClick={() => openCreateSlotModal()}
                   className="text-xs shadow-xs"
                 >
                   <Plus className="w-3.5 h-3.5 mr-1" />
@@ -2620,7 +2656,13 @@ export default function ExaminationsPage() {
       <Modal
         isOpen={isSlotModalOpen}
         onClose={() => setIsSlotModalOpen(false)}
-        title={editingSlotId ? "Edit Paper Schedule" : "Schedule Exam Paper"}
+        title={
+          selectedExam
+            ? `${editingSlotId ? "Edit Paper Schedule" : "Schedule Exam Paper"} — ${selectedExam.name} (${selectedExam.code})`
+            : editingSlotId
+              ? "Edit Paper Schedule"
+              : "Schedule Exam Paper"
+        }
         maxWidth="lg"
         footer={
           <div className="flex items-center justify-end gap-2">

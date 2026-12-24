@@ -145,6 +145,7 @@ function CertificatesContent() {
   const [numberConfigs, setNumberConfigs] = useState<PersistedNumberConfig[]>([]);
   const [issuedCertificates, setIssuedCertificates] = useState<any[]>([]);
   const [certificateApplications, setCertificateApplications] = useState<any[]>([]);
+  const [teacherRequests, setTeacherRequests] = useState<any[]>([]);
   const [applicationsError, setApplicationsError] = useState<string | null>(null);
   const [certificateAudits, setCertificateAudits] = useState<any[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -296,6 +297,7 @@ function CertificatesContent() {
             timestamp: log.createdAt ? new Date(log.createdAt).toLocaleString() : "—",
           }))
         );
+        setTeacherRequests(Array.isArray(json.data.teacherRequests) ? json.data.teacherRequests : []);
       } else {
         setLoadError(true);
         setApplicationsError(null);
@@ -522,6 +524,45 @@ function CertificatesContent() {
 
   // Active status transition flag
   const [isTransitioning, setIsTransitioning] = useState(false);
+
+  const handleTeacherRequestDecision = async (requestId: string, status: "APPROVED" | "REJECTED") => {
+    try {
+      setIsTransitioning(true);
+      const res = await fetch("/api/admin/certificates", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "TEACHER_REQUEST",
+          requestId,
+          status,
+          adminRemarks:
+            status === "APPROVED"
+              ? "Approved via Institution Certificates Registry"
+              : "Declined by Institution Admin",
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setActionAlert({
+          type: "error",
+          message: json?.error || "Could not update faculty certificate request.",
+        });
+        return;
+      }
+      setActionAlert({
+        type: "success",
+        message: json.message || `Faculty certificate request ${status.toLowerCase()}.`,
+      });
+      await loadCertificates();
+    } catch {
+      setActionAlert({
+        type: "error",
+        message: "Unable to reach certificate service.",
+      });
+    } finally {
+      setIsTransitioning(false);
+    }
+  };
 
   const metrics = useMemo(
     () => getCertificateDashboardMetrics(certificateApplications, issuedCertificates),
@@ -873,13 +914,23 @@ function CertificatesContent() {
     try {
       const res = await fetch(`/api/admin/certificates?query=${encodeURIComponent(verifySearchQuery.trim())}`);
       const json = await res.json();
-      if (json.success && json.data) {
+      if (json.success && json.data?.certificate) {
         setVerifyResult(json.data);
       } else {
-        setVerifyResult({ certificate: null, verified: false });
+        setVerifyResult({
+          certificate: null,
+          verified: false,
+          message:
+            json.error ||
+            "No issued certificate matched this certificate number or verification code.",
+        });
       }
     } catch {
-      setVerifyResult({ certificate: null, verified: false });
+      setVerifyResult({
+        certificate: null,
+        verified: false,
+        message: "Verification lookup failed. Please try again.",
+      });
     }
     setVerifyPerformed(true);
   };
@@ -1188,7 +1239,9 @@ function CertificatesContent() {
         {/* Top Fast Actions */}
         <div className="flex shrink-0 flex-wrap items-center gap-2.5">
           <Link
-            href="/admin/certificates/verify"
+            href="/verify"
+            target="_blank"
+            rel="noopener noreferrer"
             className="h-9 px-3.5 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] text-xs font-bold text-[#1E293B] flex items-center gap-2 shadow-2xs transition-colors"
           >
             <ShieldCheck className="w-4 h-4 text-[var(--admin-primary-btn)]" /> Public Registry Desk
@@ -1199,7 +1252,7 @@ function CertificatesContent() {
             style={{ backgroundColor: "var(--admin-primary-btn)", color: "var(--admin-primary-btn-text)" }}
             className="h-9 px-4 rounded-lg text-xs font-bold flex items-center gap-2 shadow-xs transition-colors cursor-pointer hover:brightness-95"
           >
-            <Plus className="w-4 h-4" /> New Certificate Request
+            <Plus className="w-4 h-4" /> Walk-in / Admin-Assisted Request
           </button>
         </div>
       </div>
@@ -1636,6 +1689,71 @@ function CertificatesContent() {
               </div>
             </div>
           )}
+
+          {teacherRequests.length > 0 && (
+            <div className="bg-white rounded-xl border border-[#E2E8F0] shadow-xs overflow-hidden">
+              <div className="px-4 py-3 border-b border-[#E2E8F0] flex items-center justify-between bg-[#F8FAFC]">
+                <div>
+                  <h3 className="text-xs font-bold text-[#1E293B] uppercase tracking-wider">
+                    Faculty Service &amp; Employment Certificate Requests ({teacherRequests.length})
+                  </h3>
+                  <p className="text-[11px] text-[#64748B]">
+                    Self-service experience, service, NOC, and employment verification requests submitted by faculty members
+                  </p>
+                </div>
+              </div>
+              <div className="divide-y divide-[#F1F5F9]">
+                {teacherRequests.map((tr) => (
+                  <div key={tr.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                    <div>
+                      <p className="font-bold text-[#1E293B]">
+                        {tr.teacherName} ({tr.employeeId || "Faculty"}) · {tr.title}
+                      </p>
+                      <p className="text-[11px] text-[#64748B]">
+                        Type: {tr.certificateType} · Purpose: {tr.purpose}
+                      </p>
+                      {tr.adminRemarks && (
+                        <p className="text-[11px] text-[#123B5A] mt-0.5">Remarks: {tr.adminRemarks}</p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span
+                        className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
+                          tr.status === "APPROVED"
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                            : tr.status === "REJECTED"
+                              ? "bg-rose-50 text-rose-700 border-rose-200"
+                              : "bg-amber-50 text-amber-700 border-amber-200"
+                        }`}
+                      >
+                        {tr.status}
+                      </span>
+                      {tr.status === "PENDING" && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isTransitioning}
+                            onClick={() => void handleTeacherRequestDecision(tr.id, "APPROVED")}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold text-[11px] hover:bg-emerald-700 cursor-pointer"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isTransitioning}
+                            onClick={() => void handleTeacherRequestDecision(tr.id, "REJECTED")}
+                            className="px-2.5 py-1 rounded-lg border border-rose-300 text-rose-700 font-bold text-[11px] hover:bg-rose-50 cursor-pointer"
+                          >
+                            Reject
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1855,97 +1973,126 @@ function CertificatesContent() {
           </div>
 
           {/* Search Result */}
-          {verifyPerformed && (
-            <div>
-              {!verifyResult?.found ? (
-                <div className="p-6 bg-white rounded-xl border border-red-200 text-center space-y-2">
-                  <XCircle className="w-8 h-8 text-red-500 mx-auto" />
-                  <h4 className="text-xs font-bold text-[#1E293B]">Record Not Found</h4>
-                  <p className="text-[11px] text-[#64748B]">{verifyResult?.message}</p>
-                </div>
-              ) : verifyResult.certificate ? (
-                <div className="bg-white rounded-xl border border-emerald-200 shadow-xs overflow-hidden">
-                  <div
-                    className={`p-4 border-b flex items-center justify-between ${
-                      verifyResult.status === "Valid"
-                        ? "bg-emerald-50 text-emerald-900 border-emerald-100"
-                        : verifyResult.status === "Revoked"
-                        ? "bg-red-50 text-red-900 border-red-100"
-                        : "bg-amber-50 text-amber-900 border-amber-100"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2">
-                      {verifyResult.status === "Valid" ? (
-                        <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-                      ) : (
-                        <AlertTriangle className="w-5 h-5 text-amber-600" />
-                      )}
-                      <div>
-                        <span className="text-xs font-extrabold uppercase tracking-wider block">
-                          Status: {verifyResult.status.toUpperCase()}
-                        </span>
-                        <span className="text-[11px] font-mono">
-                          {verifyResult.certificate.certificateNumber}
-                        </span>
-                      </div>
-                    </div>
+          {verifyPerformed && (() => {
+            const verifiedCert = verifyResult?.certificate;
+            const matchedFullCert = verifiedCert
+              ? issuedCertificates.find(
+                  (c) =>
+                    c.id === verifiedCert.id ||
+                    c.certificateNumber === verifiedCert.certificateNumber
+                )
+              : undefined;
+            const isRevoked = Boolean(
+              verifiedCert &&
+                (!verifyResult?.verified ||
+                  String(verifiedCert.status || "").toUpperCase().includes("REVOKED"))
+            );
+            const issuedOnText = verifiedCert?.issuedDate
+              ? new Date(verifiedCert.issuedDate).toLocaleDateString("en-IN", {
+                  day: "2-digit",
+                  month: "short",
+                  year: "numeric",
+                })
+              : verifiedCert?.issueDate || "—";
 
-                    <button
-                      type="button"
-                      onClick={() => setSelectedCertForPreview(verifyResult.certificate!)}
-                      className="px-3 py-1 bg-white border border-[#CBD5E1] rounded-lg text-xs font-bold text-[#1E293B] hover:bg-[#F8FAFC]"
+            return (
+              <div>
+                {!verifiedCert ? (
+                  <div className="p-6 bg-white rounded-xl border border-red-200 text-center space-y-2">
+                    <XCircle className="w-8 h-8 text-red-500 mx-auto" />
+                    <h4 className="text-xs font-bold text-[#1E293B]">Record Not Found</h4>
+                    <p className="text-[11px] text-[#64748B]">
+                      {verifyResult?.message ||
+                        "No issued certificate matched this certificate number or verification code."}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="bg-white rounded-xl border border-emerald-200 shadow-xs overflow-hidden">
+                    <div
+                      className={`p-4 border-b flex items-center justify-between ${
+                        !isRevoked
+                          ? "bg-emerald-50 text-emerald-900 border-emerald-100"
+                          : "bg-red-50 text-red-900 border-red-100"
+                      }`}
                     >
-                      View Preview
-                    </button>
-                  </div>
-
-                  <div className="p-5 space-y-3 text-xs">
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <span className="text-[10px] text-[#94A3B8] font-bold uppercase">
-                          Student Name
-                        </span>
-                        <p className="font-bold text-[#1E293B]">
-                          {verifyResult.certificate.studentName}
-                        </p>
-                        <p className="text-[11px] text-[#64748B]">
-                          Roll: {verifyResult.certificate.rollNumber}
-                        </p>
+                      <div className="flex items-center gap-2">
+                        {!isRevoked ? (
+                          <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                        ) : (
+                          <AlertTriangle className="w-5 h-5 text-red-600" />
+                        )}
+                        <div>
+                          <span className="text-xs font-extrabold uppercase tracking-wider block">
+                            Status: {isRevoked ? "REVOKED" : "VERIFIED / ACTIVE"}
+                          </span>
+                          <span className="text-[11px] font-mono">
+                            {verifiedCert.certificateNumber}
+                          </span>
+                        </div>
                       </div>
 
-                      <div>
-                        <span className="text-[10px] text-[#94A3B8] font-bold uppercase">
-                          Certificate Type
-                        </span>
-                        <p className="font-bold text-[#1E293B]">
-                          {verifyResult.certificate.certificateType}
-                        </p>
-                        <p className="text-[11px] text-[#64748B]">
-                          Issued on: {verifyResult.certificate.issueDate}
-                        </p>
-                      </div>
+                      {matchedFullCert && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCertForPreview(matchedFullCert)}
+                          className="px-3 py-1 bg-white border border-[#CBD5E1] rounded-lg text-xs font-bold text-[#1E293B] hover:bg-[#F8FAFC]"
+                        >
+                          View Preview
+                        </button>
+                      )}
                     </div>
 
-                    <div className="p-3 bg-[#F8FAFC] rounded-lg border border-[#E2E8F0] space-y-1">
-                      <span className="text-[10px] text-[#94A3B8] font-bold uppercase">
-                        Certified Text
-                      </span>
-                      <p className="italic text-[#1E293B] font-serif">
-                        &ldquo;{verifyResult.certificate.bodyText}&rdquo;
-                      </p>
-                    </div>
+                    <div className="p-5 space-y-3 text-xs">
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <span className="text-[10px] text-[#94A3B8] font-bold uppercase">
+                            Student Name
+                          </span>
+                          <p className="font-bold text-[#1E293B]">
+                            {verifiedCert.studentName}
+                          </p>
+                          <p className="text-[11px] text-[#64748B]">
+                            Roll: {verifiedCert.studentRoll || verifiedCert.rollNumber || "—"}
+                          </p>
+                        </div>
 
-                    {verifyResult.certificate.status === "Revoked / Cancelled" && (
-                      <div className="p-3 bg-red-50 rounded-lg border border-red-200 text-red-800 text-[11px]">
-                        <strong>Revocation Justification:</strong> &ldquo;
-                        {verifyResult.certificate.revocationReason}&rdquo;
+                        <div>
+                          <span className="text-[10px] text-[#94A3B8] font-bold uppercase">
+                            Certificate Type
+                          </span>
+                          <p className="font-bold text-[#1E293B]">
+                            {getCertificateTypeLabel(verifiedCert.certificateType)}
+                          </p>
+                          <p className="text-[11px] text-[#64748B]">
+                            Issued on: {issuedOnText}
+                          </p>
+                        </div>
                       </div>
-                    )}
+
+                      <div className="p-3 bg-[#F8FAFC] rounded-lg border border-[#E2E8F0] space-y-1">
+                        <span className="text-[10px] text-[#94A3B8] font-bold uppercase">
+                          Verification Summary
+                        </span>
+                        <p className="text-[#1E293B] font-medium">
+                          {matchedFullCert?.bodyText || verifiedCert.title || "Verified institutional credential"}
+                        </p>
+                        <p className="text-[11px] font-mono text-[#64748B]">
+                          Verification Code: {verifiedCert.verificationCode || "—"}
+                        </p>
+                      </div>
+
+                      {isRevoked && matchedFullCert?.revocationReason && (
+                        <div className="p-3 bg-red-50 rounded-lg border border-red-200 text-red-800 text-[11px]">
+                          <strong>Revocation Justification:</strong> &ldquo;
+                          {matchedFullCert.revocationReason}&rdquo;
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ) : null}
-            </div>
-          )}
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 

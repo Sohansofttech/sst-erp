@@ -4,7 +4,11 @@ import React, { useState, useMemo, useEffect, useCallback, useRef, useSyncExtern
 import Link from "next/link";
 import { useInstitution } from "@/lib/store";
 import { useDivision, ALL_DIVISIONS_ID } from "@/lib/division-store";
-import { calculateAttendance, RawAttendanceRecord } from "@/lib/services/attendance-calculator";
+import {
+  calculateAttendance,
+  summarizeDailyStudentAttendanceHeadcount,
+  RawAttendanceRecord,
+} from "@/lib/services/attendance-calculator";
 import {
   AttendanceStatus,
   AttendanceRecord,
@@ -139,6 +143,7 @@ export default function AttendancePage() {
     courses,
     classes,
     sections,
+    subjects,
     students,
     guardians,
     attendanceThreshold,
@@ -155,6 +160,7 @@ export default function AttendancePage() {
   const hydratedCourses = useMemo(() => (hasHydrated ? courses : []), [hasHydrated, courses]);
   const hydratedClasses = useMemo(() => (hasHydrated ? classes : []), [hasHydrated, classes]);
   const hydratedSections = useMemo(() => (hasHydrated ? sections : []), [hasHydrated, sections]);
+  const hydratedSubjects = useMemo(() => (hasHydrated ? subjects : []), [hasHydrated, subjects]);
   const hydratedStudents = useMemo(() => (hasHydrated ? students : []), [hasHydrated, students]);
   const guardianById = useMemo(() => {
     const map = new Map<string, { fullName: string; phone: string; email: string }>();
@@ -196,6 +202,55 @@ export default function AttendancePage() {
   const requestSeqRef = useRef<number>(0);
   const abortControllerRef = useRef<AbortController | null>(null);
 
+  // Unified Scope Controls (Academic Year, Date Scope, Cohort)
+  // -------------------------------------------------------------
+  const [selectedDashboardAYId, setSelectedDashboardAYId] = useState<string>("");
+  const effectiveDashboardAYId = useMemo(() => {
+    if (!hasHydrated) return "";
+    if (selectedDashboardAYId === "all") return "all";
+    if (hydratedAYs.some((ay) => ay.id === selectedDashboardAYId)) return selectedDashboardAYId;
+    return activeAcademicYear?.id || hydratedAYs[0]?.id || "all";
+  }, [hasHydrated, hydratedAYs, selectedDashboardAYId, activeAcademicYear]);
+
+  const [dashboardDateMode, setDashboardDateMode] = useState<"TODAY" | "SPECIFIC" | "ALL">("TODAY");
+  const [selectedDashboardDate, setSelectedDashboardDate] = useState<string>("");
+  const effectiveDashboardDate = useMemo(() => {
+    if (!hasHydrated) return "";
+    if (dashboardDateMode === "ALL") return "ALL";
+    if (dashboardDateMode === "SPECIFIC" && selectedDashboardDate) return selectedDashboardDate;
+    return todayIst;
+  }, [hasHydrated, dashboardDateMode, selectedDashboardDate, todayIst]);
+
+  const [dashboardClassFilter, setDashboardClassFilter] = useState<string>("all");
+
+  // Division + AY scoped courses, classes, students
+  const scopedCourses = useMemo(() => {
+    if (!hydratedDivisionId || hydratedDivisionId === ALL_DIVISIONS_ID) return hydratedCourses;
+    const filtered = hydratedCourses.filter((c) => !c.divisionId || c.divisionId === hydratedDivisionId);
+    return filtered.length > 0 ? filtered : hydratedCourses;
+  }, [hydratedCourses, hydratedDivisionId]);
+
+  const scopedClasses = useMemo(() => {
+    return hydratedClasses.filter((c) => {
+      const matchDiv =
+        !hydratedDivisionId ||
+        hydratedDivisionId === ALL_DIVISIONS_ID ||
+        !c.divisionId ||
+        c.divisionId === hydratedDivisionId;
+      const matchAY =
+        effectiveDashboardAYId === "all" ||
+        !effectiveDashboardAYId ||
+        !c.academicYearId ||
+        c.academicYearId === effectiveDashboardAYId;
+      return matchDiv && matchAY;
+    });
+  }, [hydratedClasses, hydratedDivisionId, effectiveDashboardAYId]);
+
+  const effectiveDashboardClassFilter = useMemo(() => {
+    if (dashboardClassFilter === "all") return "all";
+    return scopedClasses.some((c) => c.id === dashboardClassFilter) ? dashboardClassFilter : "all";
+  }, [dashboardClassFilter, scopedClasses]);
+
   // Fetch live attendance records from GET /api/admin/attendance
   const fetchLiveAttendance = useCallback(async () => {
     const seq = ++requestSeqRef.current;
@@ -208,10 +263,24 @@ export default function AttendancePage() {
     setLoadingLive(true);
     setLiveError(null);
     try {
-      const query =
-        activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID
-          ? `?divisionId=${encodeURIComponent(activeDivisionId)}`
-          : "";
+      const params = new URLSearchParams();
+      if (activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID) {
+        params.set("divisionId", activeDivisionId);
+      }
+      if (effectiveDashboardAYId && effectiveDashboardAYId !== "all") {
+        params.set("academicYearId", effectiveDashboardAYId);
+      }
+      if (effectiveDashboardClassFilter && effectiveDashboardClassFilter !== "all") {
+        params.set("classId", effectiveDashboardClassFilter);
+      }
+      if (
+        effectiveDashboardDate &&
+        effectiveDashboardDate !== "ALL" &&
+        (activeTab === "dashboard" || activeTab === "mark")
+      ) {
+        params.set("date", effectiveDashboardDate);
+      }
+      const query = params.toString() ? `?${params.toString()}` : "";
       const res = await fetch(`/api/admin/attendance${query}`, {
         cache: "no-store",
         signal: controller.signal,
@@ -282,7 +351,13 @@ export default function AttendancePage() {
         setLoadingLive(false);
       }
     }
-  }, [activeDivisionId]);
+  }, [
+    activeDivisionId,
+    effectiveDashboardAYId,
+    effectiveDashboardClassFilter,
+    effectiveDashboardDate,
+    activeTab,
+  ]);
 
   useEffect(() => {
     void fetchLiveAttendance();
@@ -326,56 +401,7 @@ export default function AttendancePage() {
     });
   }, [effectiveAttendanceRecords, studentById]);
 
-  // -------------------------------------------------------------
-  // Unified Scope Controls (Academic Year, Date Scope, Cohort)
-  // -------------------------------------------------------------
-  const [selectedDashboardAYId, setSelectedDashboardAYId] = useState<string>("");
-  const effectiveDashboardAYId = useMemo(() => {
-    if (!hasHydrated) return "";
-    if (selectedDashboardAYId === "all") return "all";
-    if (hydratedAYs.some((ay) => ay.id === selectedDashboardAYId)) return selectedDashboardAYId;
-    return activeAcademicYear?.id || hydratedAYs[0]?.id || "all";
-  }, [hasHydrated, hydratedAYs, selectedDashboardAYId, activeAcademicYear]);
-
-  const [dashboardDateMode, setDashboardDateMode] = useState<"TODAY" | "SPECIFIC" | "ALL">("TODAY");
-  const [selectedDashboardDate, setSelectedDashboardDate] = useState<string>("");
-  const effectiveDashboardDate = useMemo(() => {
-    if (!hasHydrated) return "";
-    if (dashboardDateMode === "ALL") return "ALL";
-    if (dashboardDateMode === "SPECIFIC" && selectedDashboardDate) return selectedDashboardDate;
-    return todayIst;
-  }, [hasHydrated, dashboardDateMode, selectedDashboardDate, todayIst]);
-
-  const [dashboardClassFilter, setDashboardClassFilter] = useState<string>("all");
-
   // Division + AY scoped courses, classes, students
-  const scopedCourses = useMemo(() => {
-    if (!hydratedDivisionId || hydratedDivisionId === ALL_DIVISIONS_ID) return hydratedCourses;
-    const filtered = hydratedCourses.filter((c) => !c.divisionId || c.divisionId === hydratedDivisionId);
-    return filtered.length > 0 ? filtered : hydratedCourses;
-  }, [hydratedCourses, hydratedDivisionId]);
-
-  const scopedClasses = useMemo(() => {
-    return hydratedClasses.filter((c) => {
-      const matchDiv =
-        !hydratedDivisionId ||
-        hydratedDivisionId === ALL_DIVISIONS_ID ||
-        !c.divisionId ||
-        c.divisionId === hydratedDivisionId;
-      const matchAY =
-        effectiveDashboardAYId === "all" ||
-        !effectiveDashboardAYId ||
-        !c.academicYearId ||
-        c.academicYearId === effectiveDashboardAYId;
-      return matchDiv && matchAY;
-    });
-  }, [hydratedClasses, hydratedDivisionId, effectiveDashboardAYId]);
-
-  const effectiveDashboardClassFilter = useMemo(() => {
-    if (dashboardClassFilter === "all") return "all";
-    return scopedClasses.some((c) => c.id === dashboardClassFilter) ? dashboardClassFilter : "all";
-  }, [dashboardClassFilter, scopedClasses]);
-
   const resolveStudentClass = useCallback((student: (typeof hydratedStudents)[number]) => {
     const direct = scopedClasses.find((cls) => cls.id === student.classId);
     if (direct) return direct;
@@ -444,15 +470,20 @@ export default function AttendancePage() {
     return termScopedRecords.filter((r) => r.date === effectiveDashboardDate);
   }, [termScopedRecords, effectiveDashboardDate]);
 
-  // KPI Metrics (date-scoped for Present/Absent/Late/Leave; period-aware Attendance Rate)
+  // KPI Metrics (unique daily student headcount for Present/Absent/Late/Leave; no silent historical fallback)
   const overallMetrics = useMemo(() => {
     const rawDaily: RawAttendanceRecord[] = dateScopedRecords.map((r) => ({
       id: r.id,
       studentId: r.studentId,
+      subjectId: r.session,
       date: r.date,
       session: r.session,
       status: r.rawStatus || mapUiStatusToRaw(r.status),
     }));
+    const dailyHeadcount = summarizeDailyStudentAttendanceHeadcount(rawDaily, {
+      holidayDates: calendarExclusions.holidayDates,
+      weekendDays: calendarExclusions.weekendDays,
+    });
     const dailyCalc = calculateAttendance(rawDaily, {
       minThreshold: attendanceThreshold.minimumPercentage,
       holidayDates: calendarExclusions.holidayDates,
@@ -463,6 +494,7 @@ export default function AttendancePage() {
     const rawPeriod: RawAttendanceRecord[] = termScopedRecords.map((r) => ({
       id: r.id,
       studentId: r.studentId,
+      subjectId: r.session,
       date: r.date,
       session: r.session,
       status: r.rawStatus || mapUiStatusToRaw(r.status),
@@ -474,19 +506,34 @@ export default function AttendancePage() {
       precision: 1,
     });
 
-    const rateCalc = dateScopedRecords.length > 0 ? dailyCalc : periodCalc;
+    const percentage =
+      dashboardDateMode === "ALL"
+        ? periodCalc.percentage
+        : dateScopedRecords.length > 0
+          ? dailyCalc.percentage
+          : null;
 
     return {
       totalEnrolled: scopedActiveStudents.length,
-      present: dailyCalc.statusCounts.present + dailyCalc.statusCounts.onDuty + dailyCalc.statusCounts.halfDay,
-      absent: dailyCalc.statusCounts.absent,
-      late: dailyCalc.statusCounts.late,
-      onLeave: dailyCalc.statusCounts.excused + dailyCalc.statusCounts.onLeave,
+      present: dailyHeadcount.present,
+      absent: dailyHeadcount.absent,
+      late: dailyHeadcount.late,
+      onLeave: dailyHeadcount.onLeave,
+      uniqueStudentsMarked: dailyHeadcount.uniqueStudentCount,
       dailyRecordCount: dateScopedRecords.length,
-      percentage: rateCalc.percentage,
+      dailySessionCount: dailyHeadcount.sessionCount,
+      percentage,
       periodRecordCount: termScopedRecords.length,
     };
-  }, [dateScopedRecords, termScopedRecords, scopedActiveStudents.length, attendanceThreshold.minimumPercentage]);
+  }, [
+    dateScopedRecords,
+    termScopedRecords,
+    scopedActiveStudents.length,
+    attendanceThreshold.minimumPercentage,
+    calendarExclusions.holidayDates,
+    calendarExclusions.weekendDays,
+    dashboardDateMode,
+  ]);
 
   // -------------------------------------------------------------
   // Live-backed Student Summaries & Class Summaries
@@ -758,15 +805,50 @@ export default function AttendancePage() {
   const [markDateOverride, setMarkDateOverride] = useState<string | null>(null);
   const effectiveMarkDate = markDateOverride ?? todayIst;
   const [markSession, setMarkSession] = useState<string>("Full Day");
+  const [markSubjectId, setMarkSubjectId] = useState<string>("");
+  const [proxyReason, setProxyReason] = useState<string>("");
   const [registerStatusFilter, setRegisterStatusFilter] = useState<RegisterStatusFilter>("ALL");
   const [registerSearch, setRegisterSearch] = useState<string>("");
   const [registerPage, setRegisterPage] = useState<number>(1);
   const markedBy = profile.name ? `${profile.name} Admin` : "Institution Admin";
 
-  // Active enrolled students matching Mark cohort filters
+  const availableSubjectsForMark = useMemo(() => {
+    return hydratedSubjects.filter((sub) => {
+      const subDivId = (sub as { divisionId?: string }).divisionId;
+      if (
+        hydratedDivisionId &&
+        hydratedDivisionId !== ALL_DIVISIONS_ID &&
+        subDivId &&
+        subDivId !== hydratedDivisionId
+      ) {
+        return false;
+      }
+      if (effectiveMarkCourseId !== "all" && sub.courseId && sub.courseId !== effectiveMarkCourseId) {
+        return false;
+      }
+      return true;
+    });
+  }, [hydratedSubjects, hydratedDivisionId, effectiveMarkCourseId]);
+
+  const effectiveMarkSubjectId = useMemo(() => {
+    if (markSubjectId && availableSubjectsForMark.some((s) => s.id === markSubjectId)) {
+      return markSubjectId;
+    }
+    return availableSubjectsForMark[0]?.id || "";
+  }, [markSubjectId, availableSubjectsForMark]);
+
+  // Active enrolled students matching Mark cohort filters (including active division)
   const enrolledStudentsForMark = useMemo(() => {
     return hydratedStudents.filter((s) => {
       if (s.status !== "Active") return false;
+      if (
+        hydratedDivisionId &&
+        hydratedDivisionId !== ALL_DIVISIONS_ID &&
+        s.divisionId &&
+        s.divisionId !== hydratedDivisionId
+      ) {
+        return false;
+      }
       if (effectiveMarkAYId && s.academicYearId && s.academicYearId !== effectiveMarkAYId) return false;
       if (effectiveMarkCourseId !== "all" && s.courseId && s.courseId !== effectiveMarkCourseId) return false;
       if (effectiveMarkClassId !== "all" && s.classId !== effectiveMarkClassId) return false;
@@ -775,6 +857,7 @@ export default function AttendancePage() {
     });
   }, [
     hydratedStudents,
+    hydratedDivisionId,
     effectiveMarkAYId,
     effectiveMarkCourseId,
     effectiveMarkClassId,
@@ -900,6 +983,20 @@ export default function AttendancePage() {
       });
       return;
     }
+    if (!effectiveMarkSubjectId) {
+      setFeedback({
+        type: "error",
+        message: "Please select a subject / period context before saving proxy or correction attendance.",
+      });
+      return;
+    }
+    if (proxyReason.trim().length < 3) {
+      setFeedback({
+        type: "error",
+        message: "Please enter a correction / proxy reason (at least 3 characters) for audit logging.",
+      });
+      return;
+    }
 
     const targetClassId =
       effectiveMarkClassId !== "all"
@@ -935,10 +1032,14 @@ export default function AttendancePage() {
           courseId: targetCourseId || undefined,
           classId: targetClassId || undefined,
           sectionId: targetSectionId || undefined,
+          subjectId: effectiveMarkSubjectId,
+          session: markSession,
+          reason: proxyReason.trim(),
           date: effectiveMarkDate,
           records: entries.map((e) => ({
             studentId: e.studentId,
             sectionId: targetSectionId || undefined,
+            subjectId: effectiveMarkSubjectId,
             date: effectiveMarkDate,
             status: mapUiStatusToRaw(e.status),
             remarks: e.remarks,
@@ -1465,7 +1566,7 @@ export default function AttendancePage() {
       >
         {[
           { id: "dashboard" as const, label: "Dashboard & Analytics", icon: BarChart3 },
-          { id: "mark" as const, label: "Mark Attendance Register", icon: CalendarCheck },
+          { id: "mark" as const, label: "Proxy / Correction Register", icon: CalendarCheck },
           { id: "history" as const, label: "Attendance History & Logs", icon: History },
           { id: "reports" as const, label: "Attendance Reports", icon: FileSpreadsheet },
           {
@@ -1637,9 +1738,11 @@ export default function AttendancePage() {
               description={
                 unavailable
                   ? "Data unavailable"
-                  : dashboardDateMode === "ALL"
-                    ? "All recorded sessions"
-                    : `${effectiveDashboardDate || "Today"} (IST)`
+                  : overallMetrics.dailySessionCount > overallMetrics.uniqueStudentsMarked
+                    ? `${overallMetrics.uniqueStudentsMarked} students · ${overallMetrics.dailySessionCount} sessions`
+                    : dashboardDateMode === "ALL"
+                      ? "All recorded sessions"
+                      : `${effectiveDashboardDate || "Today"} (IST)`
               }
               icon={<CheckCircle2 className="w-5 h-5" />}
               accent="green"
@@ -1697,9 +1800,11 @@ export default function AttendancePage() {
               description={
                 unavailable
                   ? "Data unavailable"
-                  : overallMetrics.periodRecordCount === 0
-                    ? "No sessions recorded"
-                    : "Open Attendance Reports"
+                  : dashboardDateMode !== "ALL" && overallMetrics.dailyRecordCount === 0
+                    ? "No attendance marked"
+                    : overallMetrics.periodRecordCount === 0
+                      ? "No sessions recorded"
+                      : "Open Attendance Reports"
               }
               icon={<Percent className="w-5 h-5" />}
               accent="navy"
@@ -2086,9 +2191,9 @@ export default function AttendancePage() {
             <CardHeader className="p-4 border-b border-[#E2E8F0]">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <CardTitle className="text-sm font-bold text-[#1E293B]">Attendance Register Selection</CardTitle>
+                  <CardTitle className="text-sm font-bold text-[#1E293B]">Admin Proxy &amp; Correction Attendance Register</CardTitle>
                   <p className="text-xs text-[#64748B] mt-0.5">
-                    Select academic cohort, date, and instructional session to view or mark attendance
+                    Teachers mark primary class attendance. Use this audited register only for proxy coverage or administrative corrections with subject context and reason.
                   </p>
                 </div>
                 <div className="flex items-center gap-2 text-xs text-[#64748B]">
@@ -2233,6 +2338,44 @@ export default function AttendancePage() {
                       </option>
                     ))}
                   </select>
+                </div>
+              </div>
+
+              {/* Proxy / Correction Context: Subject + Mandatory Reason */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#F1F5F9]">
+                <div>
+                  <label htmlFor="att-mark-subject" className="text-[11px] font-bold text-[#475569] uppercase tracking-wider block mb-1">
+                    Subject / Paper *
+                  </label>
+                  <select
+                    id="att-mark-subject"
+                    value={effectiveMarkSubjectId}
+                    onChange={(e) => setMarkSubjectId(e.target.value)}
+                    className="w-full h-9 text-xs font-medium border border-[#CBD5E1] rounded-lg px-2.5 bg-white text-[#1E293B]"
+                  >
+                    {availableSubjectsForMark.length === 0 ? (
+                      <option value="">No subjects available for selected scope</option>
+                    ) : (
+                      availableSubjectsForMark.map((sub) => (
+                        <option key={sub.id} value={sub.id}>
+                          {sub.code ? `${sub.code} – ` : ""}{sub.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="att-mark-reason" className="text-[11px] font-bold text-[#475569] uppercase tracking-wider block mb-1">
+                    Proxy / Correction Reason (Mandatory Audit Log) *
+                  </label>
+                  <input
+                    id="att-mark-reason"
+                    type="text"
+                    value={proxyReason}
+                    onChange={(e) => setProxyReason(e.target.value)}
+                    placeholder="e.g. Faculty on leave — Principal-approved proxy entry"
+                    className="w-full h-9 text-xs px-2.5 border border-[#CBD5E1] rounded-lg bg-white text-[#1E293B]"
+                  />
                 </div>
               </div>
 
@@ -2509,11 +2652,11 @@ export default function AttendancePage() {
                     variant="primary"
                     size="sm"
                     onClick={handleSaveAttendance}
-                    disabled={enrolledStudentsForMark.length === 0}
+                    disabled={enrolledStudentsForMark.length === 0 || !effectiveMarkSubjectId || proxyReason.trim().length < 3}
                     className="h-8 text-xs"
                     leftIcon={<Save className="w-3.5 h-3.5" />}
                   >
-                    Save Attendance Register
+                    Save Proxy / Correction Entry
                   </Button>
                 </div>
               </div>

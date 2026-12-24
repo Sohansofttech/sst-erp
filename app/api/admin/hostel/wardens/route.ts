@@ -36,6 +36,17 @@ function handleWardenManagementError(error: unknown) {
   if (code === "P2002") {
     return responseError("A Warden account or assignment with these details already exists.", 409);
   }
+  if (code === "P2003") {
+    return responseError("Required institution or role linkage for Warden creation was not found.", 400);
+  }
+  if (
+    error &&
+    typeof error === "object" &&
+    "name" in error &&
+    (error as { name?: string }).name === "PrismaClientValidationError"
+  ) {
+    return responseError("Warden account could not be saved due to invalid database fields.", 400);
+  }
   return handleAdminApiError(error);
 }
 
@@ -418,6 +429,26 @@ export async function PUT(req: NextRequest) {
       return responseError("A valid hostel block and Warden account are required.", 400);
     }
 
+    const preWarden = await db.user.findFirst({
+      where: {
+        id: wardenUserId,
+        institutionId,
+        role: { in: ["STAFF", "HOSTEL_WARDEN"] },
+        isActive: true,
+      },
+      select: { id: true, role: true, status: true },
+    });
+    if (preWarden && (preWarden.status ?? "ACTIVE") === "ACTIVE" && preWarden.role !== "STAFF") {
+      const { permissions } = await resolveUserPermissionsFromDb(
+        preWarden.id,
+        institutionId,
+        preWarden.role
+      );
+      if (!permissions.includes(PERMISSIONS.HOSTEL_READ)) {
+        return responseError("This Warden account does not have authorized hostel permissions.", 403);
+      }
+    }
+
     const result = await db.$transaction(async (tx: WardenTransaction) => {
       const block = await tx.hostelBlock.findFirst({
         where: { id: blockId, institutionId },
@@ -454,11 +485,6 @@ export async function PUT(req: NextRequest) {
             error: "This staff account has other role assignments. Review its roles before assigning Warden access.",
             status: 409,
           };
-        }
-      } else {
-        const { permissions } = await resolveUserPermissionsFromDb(warden.id, institutionId, warden.role);
-        if (!permissions.includes(PERMISSIONS.HOSTEL_READ)) {
-          return { error: "This Warden account does not have authorized hostel permissions.", status: 403 };
         }
       }
 
@@ -516,7 +542,7 @@ export async function PUT(req: NextRequest) {
       });
 
       return { data: { blockId: block.id, blockName: block.name, wardenUserId: warden.id } };
-    }, { isolationLevel: "Serializable" });
+    }, { isolationLevel: "Serializable", maxWait: 10000, timeout: 15000 });
 
     if ("error" in result) return responseError(String(result.error || "Warden assignment failed."), Number(result.status || 500));
     return NextResponse.json({ success: true, data: result.data });

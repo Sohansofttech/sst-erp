@@ -218,8 +218,21 @@ export interface ExpenseWorkbookPreviewRow {
   title: string;
   amount: string;
   expenseDate: string;
+  categoryName?: string;
+  paymentMode?: string;
+  notes?: string;
   status: "VALID" | "DUPLICATE" | "INVALID";
   reason: string;
+}
+
+const FORMULA_LEADING_RE = /^[=+\-@\t\r]+/;
+
+function sanitizeSpreadsheetText(value: unknown, maxLen = 300): string {
+  const collapsed = String(value ?? "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, " ")
+    .trim();
+  const stripped = collapsed.replace(FORMULA_LEADING_RE, "").trim();
+  return stripped.slice(0, maxLen);
 }
 
 function normalizeWorkbookHeader(value: unknown) {
@@ -236,11 +249,16 @@ function parseWorkbookAmount(value: unknown): string | null {
   if (!cleaned) return null;
   const amount = Number(cleaned);
   if (!Number.isFinite(amount) || amount <= 0) return null;
+  if (amount > 9999999999.99) return null;
+  const rounded = Math.round(amount * 100) / 100;
+  if (Math.abs(amount - rounded) > 1e-6) return null;
   return amount.toFixed(2);
 }
 
 function parseWorkbookDate(value: unknown): string | null {
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const year = value.getUTCFullYear();
+    if (year < 1970 || year > 2100) return null;
     return value.toISOString().slice(0, 10);
   }
   const text = String(value ?? "").trim();
@@ -248,17 +266,65 @@ function parseWorkbookDate(value: unknown): string | null {
   const ddmmyyyy = text.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
   if (ddmmyyyy) {
     const [, dd, mm, yyyy] = ddmmyyyy;
-    const date = new Date(Date.UTC(Number(yyyy), Number(mm) - 1, Number(dd)));
+    const yNum = Number(yyyy);
+    if (yNum < 1970 || yNum > 2100) return null;
+    const date = new Date(Date.UTC(yNum, Number(mm) - 1, Number(dd)));
     if (
-      date.getUTCFullYear() === Number(yyyy) &&
+      date.getUTCFullYear() === yNum &&
       date.getUTCMonth() === Number(mm) - 1 &&
       date.getUTCDate() === Number(dd)
     ) {
       return date.toISOString().slice(0, 10);
     }
+    return null;
   }
   const parsed = new Date(text);
-  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString().slice(0, 10);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const y = parsed.getUTCFullYear();
+  if (y < 1970 || y > 2100) return null;
+  return parsed.toISOString().slice(0, 10);
+}
+
+function normalizeImportPaymentMode(value: unknown): ExpensePaymentMode | null {
+  const cleaned = sanitizeSpreadsheetText(value, 40).toUpperCase().replace(/[\s-]+/g, "_");
+  if (!cleaned) return ExpensePaymentMode.UNKNOWN;
+  if ((Object.values(ExpensePaymentMode) as string[]).includes(cleaned)) {
+    return cleaned as ExpensePaymentMode;
+  }
+  if (cleaned === "BANK_TRANSFER" || cleaned === "NEFT" || cleaned === "RTGS" || cleaned === "IMPS") {
+    return ExpensePaymentMode.NET_BANKING;
+  }
+  if (cleaned === "CREDIT_CARD" || cleaned === "DEBIT_CARD") {
+    return ExpensePaymentMode.CARD;
+  }
+  if (cleaned === "CHECK") return ExpensePaymentMode.CHEQUE;
+  return null;
+}
+
+function buildExpenseDuplicateKey(params: {
+  vendorName: string;
+  referenceNumber: string;
+  amount: string | number;
+  expenseDate: string;
+  title?: string;
+}): string {
+  const v = params.vendorName.trim().toLowerCase();
+  const ref = params.referenceNumber.trim().toLowerCase();
+  const amt = Number(params.amount).toFixed(2);
+  const dt = params.expenseDate.slice(0, 10);
+  const titleKey = ref ? "" : (params.title || "").trim().toLowerCase();
+  return [v, ref, amt, dt, titleKey].join("|");
+}
+
+export function buildExpenseImportTemplateWorkbook(): Buffer {
+  const wb = XLSX.utils.book_new();
+  const rows = [
+    ["Vendor Name", "Title", "Category", "Amount", "Expense Date", "Payment Mode", "Reference Number", "Notes"],
+    ["Acme Stationers", "Exam Answer Booklets", "Academic Supplies", "4500.00", "2026-07-01", "UPI", "INV-2026-101", "First batch delivery"],
+  ];
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  XLSX.utils.book_append_sheet(wb, ws, "Expenses");
+  return XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer;
 }
 
 export async function previewExpenseWorkbook(institutionId: string, buffer: Buffer) {
@@ -268,26 +334,49 @@ export async function previewExpenseWorkbook(institutionId: string, buffer: Buff
   } catch {
     throw httpError(400, "Could not read the uploaded Excel workbook.");
   }
-  const sheet = workbook.Sheets["Expenses"];
+
+  let worksheetName = "Expenses";
+  let sheet = workbook.Sheets["Expenses"];
   if (!sheet) {
-    throw httpError(400, 'Workbook does not contain an "Expenses" worksheet.');
+    if (workbook.SheetNames.length === 1) {
+      worksheetName = workbook.SheetNames[0];
+      sheet = workbook.Sheets[worksheetName];
+    } else if (workbook.SheetNames.length > 1) {
+      throw httpError(
+        400,
+        `Workbook has multiple sheets (${workbook.SheetNames.join(", ")}) without an "Expenses" worksheet. Rename your target sheet to "Expenses" or upload a single-sheet workbook.`
+      );
+    }
   }
+  if (!sheet) {
+    throw httpError(400, 'Workbook does not contain an "Expenses" or usable worksheet.');
+  }
+
   const matrix = XLSX.utils.sheet_to_json<(string | number | boolean | Date | null)[]>(
     sheet,
     { header: 1, defval: "", raw: false, blankrows: false }
   );
   if (matrix.length === 0) {
-    throw httpError(400, "The Expenses worksheet is empty.");
+    throw httpError(400, `The ${worksheetName} worksheet is empty.`);
   }
 
   let headerRowIndex = -1;
-  let columnMap: Record<"vendor" | "reference" | "amount" | "date", number> | null = null;
+  let columnMap: Record<
+    "vendor" | "reference" | "amount" | "date" | "category" | "paymentMode" | "title" | "notes",
+    number
+  > | null = null;
+
   for (let r = 0; r < Math.min(matrix.length, 25); r++) {
     const normalized = matrix[r].map(normalizeWorkbookHeader);
-    const vendor = normalized.findIndex((h) => h.includes("vendor") || h.includes("name"));
-    const reference = normalized.findIndex((h) => h.includes("reference") || h.includes("ref"));
-    const amount = normalized.findIndex((h) => h.includes("amount") || h.includes("fee"));
-    const date = normalized.findIndex((h) => h === "date" || h.includes("expense"));
+    const vendor = normalized.findIndex((h) => h.includes("vendor") || h === "name" || h.includes("payee"));
+    const reference = normalized.findIndex((h) => h.includes("reference") || h === "ref" || h.includes("refno") || h.includes("invoiceno"));
+    const amount = normalized.findIndex((h) => h.includes("amount") || h.includes("fee") || h === "total");
+    const date = normalized.findIndex((h) => h === "date" || h.includes("expensedate") || h.includes("billdate"));
+    const category = normalized.findIndex((h) => h.includes("category"));
+    const paymentMode = normalized.findIndex((h) => h.includes("paymentmode") || h === "mode" || h === "paymentmethod");
+    const title = normalized.findIndex((h) => h === "title" || h === "description" || h.includes("particular"));
+    const notes = normalized.findIndex((h) => h === "notes" || h === "remarks" || h === "remark");
+
     if (vendor >= 0 && amount >= 0 && date >= 0) {
       headerRowIndex = r;
       columnMap = {
@@ -295,12 +384,19 @@ export async function previewExpenseWorkbook(institutionId: string, buffer: Buff
         reference: reference >= 0 ? reference : -1,
         amount,
         date,
+        category: category >= 0 ? category : -1,
+        paymentMode: paymentMode >= 0 ? paymentMode : -1,
+        title: title >= 0 ? title : -1,
+        notes: notes >= 0 ? notes : -1,
       };
       break;
     }
   }
   if (headerRowIndex < 0 || !columnMap) {
-    throw httpError(400, "Could not identify Vendor Name, Amount and Date columns in the Expenses worksheet.");
+    throw httpError(
+      400,
+      `Could not identify Vendor Name, Amount, and Date columns in the "${worksheetName}" worksheet.`
+    );
   }
 
   const existing = await db.expense.findMany({
@@ -309,49 +405,142 @@ export async function previewExpenseWorkbook(institutionId: string, buffer: Buff
   });
 
   const duplicateKeys = new Set(
-    existing.map((expense) => [
-      (expense.vendor?.name || "").trim().toLowerCase(),
-      expense.referenceNumber?.trim().toLowerCase() || "",
-      Number(expense.amount.toString()).toFixed(2),
-      expense.expenseDate.toISOString().slice(0, 10),
-    ].join("|"))
+    existing.map((expense) =>
+      buildExpenseDuplicateKey({
+        vendorName: expense.vendor?.name || "",
+        referenceNumber: expense.referenceNumber || "",
+        amount: expense.amount.toString(),
+        expenseDate: expense.expenseDate.toISOString(),
+        title: expense.title,
+      })
+    )
   );
 
   const rows: ExpenseWorkbookPreviewRow[] = [];
   for (let r = headerRowIndex + 1; r < matrix.length; r++) {
     const values = matrix[r];
-    const vendorName = String(values[columnMap.vendor] ?? "").trim();
-    const referenceNumber = columnMap.reference >= 0 ? String(values[columnMap.reference] ?? "").trim() : "";
+    const vendorName = sanitizeSpreadsheetText(values[columnMap.vendor], 160);
+    const referenceNumber = columnMap.reference >= 0 ? sanitizeSpreadsheetText(values[columnMap.reference], 120) : "";
+    const explicitTitle = columnMap.title >= 0 ? sanitizeSpreadsheetText(values[columnMap.title], 200) : "";
+    const categoryName = columnMap.category >= 0 ? sanitizeSpreadsheetText(values[columnMap.category], 120) : "";
+    const rawPaymentMode = columnMap.paymentMode >= 0 ? sanitizeSpreadsheetText(values[columnMap.paymentMode], 40) : "";
+    const notes = columnMap.notes >= 0 ? sanitizeSpreadsheetText(values[columnMap.notes], 500) : "";
     const amount = parseWorkbookAmount(values[columnMap.amount]);
     const expenseDate = parseWorkbookDate(values[columnMap.date]);
-    if (!vendorName && !referenceNumber && !amount && !expenseDate) continue;
+    const resolvedPaymentMode = normalizeImportPaymentMode(rawPaymentMode);
+
+    if (!vendorName && !referenceNumber && !explicitTitle && !amount && !expenseDate) continue;
     if (/^(total|subtotal|grand total)/i.test(vendorName) || /^(total|subtotal|grand total)/i.test(referenceNumber)) continue;
 
+    const title = explicitTitle || referenceNumber || vendorName;
+
     if (!vendorName) {
-      rows.push({ sourceRow: r + 1, vendorName: "", referenceNumber, title: referenceNumber, amount: amount || "", expenseDate: expenseDate || "", status: "INVALID", reason: "Vendor Name is required." });
+      rows.push({
+        sourceRow: r + 1,
+        vendorName: "",
+        referenceNumber,
+        title,
+        categoryName,
+        paymentMode: rawPaymentMode || "UNKNOWN",
+        notes,
+        amount: amount || "",
+        expenseDate: expenseDate || "",
+        status: "INVALID",
+        reason: "Vendor Name is required.",
+      });
       continue;
     }
     if (!amount) {
-      rows.push({ sourceRow: r + 1, vendorName, referenceNumber, title: referenceNumber || vendorName, amount: "", expenseDate: expenseDate || "", status: "INVALID", reason: "Amount is missing or invalid." });
+      rows.push({
+        sourceRow: r + 1,
+        vendorName,
+        referenceNumber,
+        title,
+        categoryName,
+        paymentMode: rawPaymentMode || "UNKNOWN",
+        notes,
+        amount: "",
+        expenseDate: expenseDate || "",
+        status: "INVALID",
+        reason: "Amount is missing, non-positive, or exceeds 2 decimal places.",
+      });
       continue;
     }
     if (!expenseDate) {
-      rows.push({ sourceRow: r + 1, vendorName, referenceNumber, title: referenceNumber || vendorName, amount, expenseDate: "", status: "INVALID", reason: "Expense date is missing or invalid." });
+      rows.push({
+        sourceRow: r + 1,
+        vendorName,
+        referenceNumber,
+        title,
+        categoryName,
+        paymentMode: rawPaymentMode || "UNKNOWN",
+        notes,
+        amount,
+        expenseDate: "",
+        status: "INVALID",
+        reason: "Expense date is missing or invalid.",
+      });
+      continue;
+    }
+    if (resolvedPaymentMode === null) {
+      rows.push({
+        sourceRow: r + 1,
+        vendorName,
+        referenceNumber,
+        title,
+        categoryName,
+        paymentMode: rawPaymentMode,
+        notes,
+        amount,
+        expenseDate,
+        status: "INVALID",
+        reason: `Unsupported payment mode "${rawPaymentMode}". Use CASH, UPI, CARD, NET_BANKING, CHEQUE, or leave blank.`,
+      });
       continue;
     }
 
-    const title = referenceNumber || vendorName;
-    const key = [vendorName.toLowerCase(), referenceNumber.toLowerCase(), Number(amount).toFixed(2), expenseDate].join("|");
+    const key = buildExpenseDuplicateKey({
+      vendorName,
+      referenceNumber,
+      amount,
+      expenseDate,
+      title,
+    });
     if (duplicateKeys.has(key)) {
-      rows.push({ sourceRow: r + 1, vendorName, referenceNumber, title, amount, expenseDate, status: "DUPLICATE", reason: "A matching expense already exists." });
+      rows.push({
+        sourceRow: r + 1,
+        vendorName,
+        referenceNumber,
+        title,
+        categoryName,
+        paymentMode: resolvedPaymentMode,
+        notes,
+        amount,
+        expenseDate,
+        status: "DUPLICATE",
+        reason: "A matching expense already exists or is duplicated in this file.",
+      });
     } else {
-      rows.push({ sourceRow: r + 1, vendorName, referenceNumber, title, amount, expenseDate, status: "VALID", reason: "" });
+      duplicateKeys.add(key);
+      rows.push({
+        sourceRow: r + 1,
+        vendorName,
+        referenceNumber,
+        title,
+        categoryName,
+        paymentMode: resolvedPaymentMode,
+        notes,
+        amount,
+        expenseDate,
+        status: "VALID",
+        reason: "",
+      });
     }
   }
 
   return {
     fileName: "",
-    worksheetName: "Expenses",
+    worksheetName,
     headerRow: headerRowIndex + 1,
     rows,
   };
@@ -375,18 +564,70 @@ export async function importExpenseWorkbook(
   const failures: Array<{ sourceRow: number; reason: string }> = [];
 
   await db.$transaction(async (tx) => {
+    const seenKeys = new Set<string>();
+    const categories = await tx.expenseCategory.findMany({
+      where: { institutionId, isActive: true },
+      select: { id: true, name: true },
+    });
+    const categoryByName = new Map(categories.map((c) => [c.name.trim().toLowerCase(), c.id]));
+
     for (const row of rows) {
       try {
-        if (row.status !== "VALID") {
+        // Server never trusts client row.status for skipping validation: invalid/duplicate preview rows
+        // still get skipped cleanly, while anything claiming VALID is strictly re-validated below.
+        if (row?.status === "DUPLICATE" || row?.status === "INVALID") {
           skipped++;
           continue;
         }
-        const vendorName = row.vendorName.trim();
-        const amount = parsePositiveAmount(row.amount);
-        const expenseDate = parseDate(row.expenseDate);
+        if (!row || typeof row !== "object") {
+          failed++;
+          failures.push({ sourceRow: 0, reason: "Malformed expense row payload." });
+          continue;
+        }
+
+        const vendorName = sanitizeSpreadsheetText(row.vendorName, 160);
+        const referenceNumber = sanitizeSpreadsheetText(row.referenceNumber, 120);
+        const rawTitle = sanitizeSpreadsheetText(row.title, 200);
+        const categoryName = sanitizeSpreadsheetText(row.categoryName, 120);
+        const notes = sanitizeSpreadsheetText(row.notes, 500);
+        const normalizedAmount = parseWorkbookAmount(row.amount);
+        const normalizedDate = parseWorkbookDate(row.expenseDate);
+        const paymentMode = normalizeImportPaymentMode(row.paymentMode);
+
         if (!vendorName) {
           failed++;
-          failures.push({ sourceRow: row.sourceRow, reason: "Vendor Name is required." });
+          failures.push({ sourceRow: Number(row.sourceRow) || 0, reason: "Vendor Name is required." });
+          continue;
+        }
+        if (!normalizedAmount) {
+          failed++;
+          failures.push({ sourceRow: Number(row.sourceRow) || 0, reason: "Amount is invalid or non-positive." });
+          continue;
+        }
+        if (!normalizedDate) {
+          failed++;
+          failures.push({ sourceRow: Number(row.sourceRow) || 0, reason: "Expense date is invalid." });
+          continue;
+        }
+        if (paymentMode === null) {
+          failed++;
+          failures.push({ sourceRow: Number(row.sourceRow) || 0, reason: "Invalid payment mode." });
+          continue;
+        }
+
+        const amount = parsePositiveAmount(normalizedAmount);
+        const expenseDate = parseDate(normalizedDate);
+        const resolvedTitle = rawTitle || referenceNumber || vendorName;
+
+        const batchKey = buildExpenseDuplicateKey({
+          vendorName,
+          referenceNumber,
+          amount: normalizedAmount,
+          expenseDate: normalizedDate,
+          title: resolvedTitle,
+        });
+        if (seenKeys.has(batchKey)) {
+          skipped++;
           continue;
         }
 
@@ -405,36 +646,66 @@ export async function importExpenseWorkbook(
             vendorId: vendor.id,
             expenseDate,
             amount,
-            ...(row.referenceNumber ? { referenceNumber: row.referenceNumber } : {}),
+            ...(referenceNumber
+              ? { referenceNumber }
+              : { referenceNumber: null, title: resolvedTitle }),
             isArchived: false,
           },
         });
         if (existing) {
+          seenKeys.add(batchKey);
           skipped++;
           continue;
+        }
+
+        let resolvedCategoryId: string | null = null;
+        if (categoryName) {
+          const existingCatId = categoryByName.get(categoryName.toLowerCase());
+          if (existingCatId) {
+            resolvedCategoryId = existingCatId;
+          } else {
+            const codeBase =
+              categoryName
+                .toUpperCase()
+                .replace(/[^A-Z0-9]+/g, "_")
+                .replace(/^_|_$/g, "")
+                .slice(0, 20) || "IMPORTED";
+            const createdCat = await tx.expenseCategory.create({
+              data: {
+                institutionId,
+                name: categoryName,
+                code: `${codeBase}_${Date.now().toString().slice(-4)}`,
+                isActive: true,
+              },
+            });
+            resolvedCategoryId = createdCat.id;
+            categoryByName.set(categoryName.toLowerCase(), createdCat.id);
+          }
         }
 
         await tx.expense.create({
           data: {
             institutionId,
             vendorId: vendor.id,
-            title: row.title.trim() || row.referenceNumber || vendorName,
+            categoryId: resolvedCategoryId,
+            title: resolvedTitle,
             amount,
             currency: "INR",
             expenseDate,
-            referenceNumber: row.referenceNumber || null,
-            notes: "Imported from Excel Expenses worksheet.",
+            referenceNumber: referenceNumber || null,
+            notes: notes || "Imported from Excel worksheet.",
             status: ExpenseStatus.PENDING,
             paymentStatus: ExpensePaymentStatus.UNPAID,
-            paymentMode: ExpensePaymentMode.UNKNOWN,
+            paymentMode,
             createdBy: actorUserId || null,
           },
         });
+        seenKeys.add(batchKey);
         imported++;
       } catch (error) {
         failed++;
         failures.push({
-          sourceRow: row.sourceRow,
+          sourceRow: Number(row?.sourceRow) || 0,
           reason: error instanceof Error ? error.message : "Expense row could not be imported.",
         });
       }
@@ -447,7 +718,7 @@ export async function importExpenseWorkbook(
     action: "IMPORT",
     entityType: AUDIT_ENTITY,
     entityId: crypto.randomUUID(),
-    newValues: { imported, skipped, failed, source: "Excel Expenses worksheet" },
+    newValues: { imported, skipped, failed, source: "Excel worksheet" },
   }).catch(() => {});
 
   return { imported, skipped, failed, failures };

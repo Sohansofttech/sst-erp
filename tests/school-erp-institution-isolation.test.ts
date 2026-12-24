@@ -119,9 +119,13 @@ test("1. isSchoolInstitution, isAdminPathAllowed, and requireSchoolInstitution i
     assert.equal(isAdminPathAllowed("COLLEGE", adminPath), false);
     assert.equal(isAdminPathAllowed("ACADEMY", adminPath), false);
   }
+  assert.equal(isSchoolOnlyPortalPath("/student/certificates"), false);
+  assert.equal(isPortalPathAllowedForInstitution("SCHOOL", "/student/certificates"), true);
+  assert.equal(isPortalPathAllowedForInstitution("COLLEGE", "/student/certificates"), true);
+  assert.equal(isPortalPathAllowedForInstitution("ACADEMY", "/student/certificates"), true);
+
   for (const portalPath of [
     "/student/library",
-    "/student/certificates",
     "/parent/homework",
     "/parent/study-materials",
     "/parent/examinations",
@@ -211,7 +215,6 @@ const TWENTY_ONE_SCHOOL_ONLY_ROUTES: Array<{
   { routePath: "app/api/admin/inventory/assets/route.ts", url: "http://localhost/api/admin/inventory/assets", method: "GET" },
   { routePath: "app/api/admin/welfare/route.ts", url: "http://localhost/api/admin/welfare", method: "GET" },
   { routePath: "app/api/teacher/welfare/route.ts", url: "http://localhost/api/teacher/welfare", method: "GET" },
-  { routePath: "app/api/student/certificates/route.ts", url: "http://localhost/api/student/certificates", method: "GET" },
 ];
 
 test("2a. All 21 new School ERP API routes return 403 when called for COLLEGE or ACADEMY", async () => {
@@ -595,7 +598,7 @@ test("4. UI sidebars, portal pages, and AdminDashboard gate School ERP features 
   assert.match(sidebarSrc, /isSchoolMode && item\.collegeOnly/);
   assert.match(sidebarSrc, /item\.schoolOnly && !isSchoolMode/);
   assert.match(sidebarSrc, /href: "\/student\/library", icon: BookOpen, schoolOnly: true/);
-  assert.match(sidebarSrc, /href: "\/student\/certificates", icon: FileText, schoolOnly: true/);
+  assert.match(sidebarSrc, /href: "\/student\/certificates", icon: FileText \}/);
   assert.match(sidebarSrc, /href: "\/parent\/homework", icon: ClipboardList, schoolOnly: true/);
   assert.match(sidebarSrc, /href: "\/parent\/notices", icon: Bell, schoolOnly: true/);
 
@@ -1267,7 +1270,6 @@ test("5h. Server-side portal page guards redirect COLLEGE/ACADEMY before renderi
 
   const serverGuardedPages = [
     ["app/student/library/page.tsx", "requireSchoolPortalPage"],
-    ["app/student/certificates/page.tsx", "requireSchoolPortalPage"],
     ["app/parent/homework/page.tsx", "requireSchoolPortalPage"],
     ["app/parent/study-materials/page.tsx", "requireSchoolPortalPage"],
     ["app/parent/examinations/page.tsx", "requireSchoolPortalPage"],

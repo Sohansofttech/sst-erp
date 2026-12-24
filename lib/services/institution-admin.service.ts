@@ -4004,36 +4004,62 @@ export async function createStaff(
   const isFacultyRole = effectiveRole === "TEACHER" || effectiveRole === "HOD";
   const userRole = effectiveRole === "HOD" ? "TEACHER" : effectiveRole;
 
-  const validatedDivisionProfile = await resolveAndValidateTeacherDivisionProfile({
-    institutionId,
-    institutionType: isSchool ? "SCHOOL" : "COLLEGE",
-    headerDivisionId: data.headerDivisionId,
-    headerDivisionType: data.headerDivisionType,
-    bodyDivisionId: data.divisionId,
-    bodyDivisionType: data.divisionType,
-    role: effectiveRole,
-    designation: data.designation,
-    departmentId: data.departmentId,
-    department: data.department,
-    qualification: data.qualification,
-    specialization: data.specialization,
-    experienceYears: data.experienceYears,
-    courseIds: data.courseIds,
-    classIds: data.classIds,
-    sectionIds: data.sectionIds,
-    subjectIds: data.subjectIds,
-    classTeacherSectionId: data.classTeacherSectionId,
-    stream: data.stream,
-    montessoriQualification: data.montessoriQualification,
-    montessoriLevel: data.montessoriLevel,
-    ageGroupSpecialization: data.ageGroupSpecialization,
-    classroomSectionId: data.classroomSectionId,
-    employmentType: data.employmentType,
-    joiningDate: data.joiningDate,
-    gender: data.gender,
-    dob: data.dob,
-    addressLine: data.addressLine,
-  });
+  let validatedDivisionProfile: Awaited<ReturnType<typeof resolveAndValidateTeacherDivisionProfile>> | null = null;
+  if (isFacultyRole) {
+    validatedDivisionProfile = await resolveAndValidateTeacherDivisionProfile({
+      institutionId,
+      institutionType: isSchool ? "SCHOOL" : "COLLEGE",
+      headerDivisionId: data.headerDivisionId,
+      headerDivisionType: data.headerDivisionType,
+      bodyDivisionId: data.divisionId,
+      bodyDivisionType: data.divisionType,
+      role: effectiveRole,
+      designation: data.designation,
+      departmentId: data.departmentId,
+      department: data.department,
+      qualification: data.qualification,
+      specialization: data.specialization,
+      experienceYears: data.experienceYears,
+      courseIds: data.courseIds,
+      classIds: data.classIds,
+      sectionIds: data.sectionIds,
+      subjectIds: data.subjectIds,
+      classTeacherSectionId: data.classTeacherSectionId,
+      stream: data.stream,
+      montessoriQualification: data.montessoriQualification,
+      montessoriLevel: data.montessoriLevel,
+      ageGroupSpecialization: data.ageGroupSpecialization,
+      classroomSectionId: data.classroomSectionId,
+      employmentType: data.employmentType,
+      joiningDate: data.joiningDate,
+      gender: data.gender,
+      dob: data.dob,
+      addressLine: data.addressLine,
+    });
+  } else {
+    const requestedDivId =
+      data.divisionId && data.divisionId !== "__ALL__"
+        ? data.divisionId.trim()
+        : data.headerDivisionId && data.headerDivisionId !== "__ALL__"
+          ? data.headerDivisionId.trim()
+          : null;
+    if (requestedDivId && typeof (db as any).institutionDivision?.findFirst === "function") {
+      if (!isValidUuid(requestedDivId)) {
+        const err: any = new Error("Selected educational division was not found in this institution.");
+        err.statusCode = 404;
+        throw err;
+      }
+      const divExists = await (db as any).institutionDivision.findFirst({
+        where: { id: requestedDivId, institutionId },
+        select: { id: true },
+      });
+      if (!divExists) {
+        const err: any = new Error("Selected educational division was not found in this institution.");
+        err.statusCode = 404;
+        throw err;
+      }
+    }
+  }
 
   // 1. Database Transaction: Atomic Teacher, Staff & User Account Provisioning
   const { user, teacher, staff } = await db.$transaction(async (tx) => {
@@ -4085,19 +4111,23 @@ export async function createStaff(
       });
     }
 
-    const employeeId = data.employeeId?.trim() || `FAC-${Date.now().toString().slice(-4)}`;
+    const employeeId =
+      data.employeeId?.trim() ||
+      `${isFacultyRole ? "FAC" : "STF"}-${Date.now().toString().slice(-4)}`;
 
-    const duplicateEmployee = await tx.teacher.findFirst({
-      where: { institutionId, employeeId },
-      select: { id: true },
-    });
-    if (duplicateEmployee) {
-      const err: any = new Error(`Employee ID "${employeeId}" is already in use within this institution.`);
-      err.statusCode = 409;
-      throw err;
+    if (isFacultyRole) {
+      const duplicateEmployee = await tx.teacher.findFirst({
+        where: { institutionId, employeeId },
+        select: { id: true },
+      });
+      if (duplicateEmployee) {
+        const err: any = new Error(`Employee ID "${employeeId}" is already in use within this institution.`);
+        err.statusCode = 409;
+        throw err;
+      }
     }
     const parts = fullName.trim().split(/\s+/);
-    const firstName = parts[0] || "Faculty";
+    const firstName = parts[0] || (isFacultyRole ? "Faculty" : "Staff");
     const lastName = parts.slice(1).join(" ") || "Member";
     const DEFAULT_ROLE_DESIGNATIONS: Record<string, string> = {
       HOD: "Professor & HOD",
@@ -4114,12 +4144,14 @@ export async function createStaff(
     const designation =
       data.designation?.trim() ||
       DEFAULT_ROLE_DESIGNATIONS[effectiveRole] ||
-      getDivisionTeacherFormConfig(validatedDivisionProfile.divisionType).defaultDesignation;
+      (validatedDivisionProfile
+        ? getDivisionTeacherFormConfig(validatedDivisionProfile.divisionType).defaultDesignation
+        : "Staff Member");
     const departmentName =
-      validatedDivisionProfile.teacherDepartmentText ||
+      validatedDivisionProfile?.teacherDepartmentText ||
       data.department?.trim() ||
       data.departmentId?.trim() ||
-      "General Academics";
+      (effectiveRole === "HOSTEL_WARDEN" ? "Hostel Administration" : "General Academics");
 
     let teacherRecord: any = null;
     if (isFacultyRole) {
@@ -4135,6 +4167,10 @@ export async function createStaff(
     }
 
     // Synchronize Staff representation sharing the same userId, institutionId, employeeId, department and designation
+    const resolvedDivisionId =
+      validatedDivisionProfile?.divisionId ??
+      (data.divisionId && data.divisionId !== "__ALL__" ? data.divisionId.trim() : null) ??
+      (data.headerDivisionId && data.headerDivisionId !== "__ALL__" ? data.headerDivisionId.trim() : null);
     const staffRecord = {
       id: teacherRecord?.id || userRecord.id,
       institutionId,
@@ -4146,35 +4182,71 @@ export async function createStaff(
       email,
       phone: data.phone?.trim() || userRecord.phone || "",
       department: departmentName,
-      departmentId: validatedDivisionProfile.departmentId || departmentName,
-      divisionId: validatedDivisionProfile.divisionId,
-      divisionType: validatedDivisionProfile.divisionType,
+      departmentId: validatedDivisionProfile?.departmentId || departmentName,
+      divisionId: resolvedDivisionId,
+      divisionType: validatedDivisionProfile?.divisionType || null,
       designation,
       status: "ACTIVE",
     };
 
+    let assignedRoleId: string | null = null;
     if (Array.isArray(data.roleIds) && data.roleIds.length > 0) {
+      assignedRoleId = data.roleIds[0];
       await replaceStaffRoleAssignments(tx, userRecord.id, institutionId, data.roleIds);
     } else if (!isFacultyRole && typeof (tx as any).role?.findFirst === "function") {
-      // Auto-link matching institution role record if one exists so role matrix counts stay accurate
-      const matchingRole = await (tx as any).role.findFirst({
-        where: { institutionId, code: data.role },
+      // Resolve or safely provision the institution-scoped system Role so role matrix and division memberships stay valid
+      let matchingRole = await (tx as any).role.findFirst({
+        where: { institutionId, code: effectiveRole },
         select: { id: true },
       });
+      if (!matchingRole?.id && typeof (tx as any).role?.create === "function") {
+        let hasPlatformInst = true;
+        if (typeof (tx as any).platformInstitution?.findUnique === "function") {
+          const pInst = await (tx as any).platformInstitution.findUnique({
+            where: { id: institutionId },
+            select: { id: true },
+          });
+          hasPlatformInst = Boolean(pInst?.id);
+        }
+        if (hasPlatformInst) {
+          matchingRole = await (tx as any).role.upsert({
+            where: {
+              institutionId_code: { institutionId, code: effectiveRole },
+            },
+            create: {
+              institutionId,
+              code: effectiveRole,
+              name: DEFAULT_ROLE_DESIGNATIONS[effectiveRole] || effectiveRole,
+              description: `System role for ${DEFAULT_ROLE_DESIGNATIONS[effectiveRole] || effectiveRole}`,
+              isSystem: true,
+            },
+            update: {},
+            select: { id: true },
+          });
+        }
+      }
       if (matchingRole?.id) {
+        assignedRoleId = matchingRole.id;
         await replaceStaffRoleAssignments(tx, userRecord.id, institutionId, [matchingRole.id]);
       }
     }
 
-    // Ensure admin/departmental staff have an active default division membership when divisions exist
+    // Ensure admin/departmental staff have an active default division membership when divisions & role exist
     if (
       !isFacultyRole &&
+      assignedRoleId &&
       typeof (tx as any).institutionDivision?.findFirst === "function" &&
       typeof (tx as any).divisionMembership?.findFirst === "function"
     ) {
-      const targetDiv = data.divisionId
+      const candidateDivId =
+        data.divisionId && data.divisionId !== "__ALL__"
+          ? data.divisionId.trim()
+          : data.headerDivisionId && data.headerDivisionId !== "__ALL__"
+            ? data.headerDivisionId.trim()
+            : null;
+      const targetDiv = candidateDivId
         ? await (tx as any).institutionDivision.findFirst({
-            where: { id: data.divisionId, institutionId, status: "ACTIVE" },
+            where: { id: candidateDivId, institutionId, status: "ACTIVE" },
             select: { id: true },
           })
         : await (tx as any).institutionDivision.findFirst({
@@ -4183,18 +4255,22 @@ export async function createStaff(
             select: { id: true },
           });
       if (targetDiv?.id) {
-        const existingMem = await (tx as any).divisionMembership.findFirst({
-          where: { userId: userRecord.id, divisionId: targetDiv.id },
+        const existingMem = await tx.divisionMembership.findFirst({
+          where: {
+            userId: userRecord.id,
+            divisionId: targetDiv.id,
+            roleId: assignedRoleId,
+          },
           select: { id: true },
         });
         if (!existingMem) {
-          await (tx as any).divisionMembership.create({
+          await tx.divisionMembership.create({
             data: {
               institutionId,
               divisionId: targetDiv.id,
               userId: userRecord.id,
+              roleId: assignedRoleId,
               status: "ACTIVE",
-              isPrimary: true,
             },
           });
         }
@@ -4225,13 +4301,15 @@ export async function createStaff(
     return { user: userRecord, teacher: teacherRecord, staff: staffRecord };
   }, { maxWait: 15000, timeout: 30000 });
 
-  await saveTeacherDivisionProfile(institutionId, user.id, validatedDivisionProfile.meta);
-  await syncTeacherRelationalProfile({
-    institutionId,
-    userId: user.id,
-    profile: validatedDivisionProfile.meta,
-    designation: teacher?.designation || data.designation || null,
-  });
+  if (isFacultyRole && validatedDivisionProfile) {
+    await saveTeacherDivisionProfile(institutionId, user.id, validatedDivisionProfile.meta);
+    await syncTeacherRelationalProfile({
+      institutionId,
+      userId: user.id,
+      profile: validatedDivisionProfile.meta,
+      designation: teacher?.designation || data.designation || null,
+    });
+  }
 
   // 2. Post-Transaction Automation: Non-blocking Invitation for Staff/Faculty/HOD/Admin
   let invitationSent = false;
@@ -4362,7 +4440,7 @@ export async function createStaff(
     teacher,
     teacherProfile: teacher,
     staff,
-    divisionProfile: validatedDivisionProfile.meta,
+    divisionProfile: validatedDivisionProfile?.meta ?? null,
     invitationSent,
     previewUrl: invitationPreviewUrl,
     invitationError,
@@ -7012,6 +7090,7 @@ export async function getAttendanceRecords(
     startDate?: Date;
     endDate?: Date;
     date?: Date;
+    limit?: number;
   }
 ) {
   try {
@@ -7029,11 +7108,22 @@ export async function getAttendanceRecords(
       if (filters.endDate) where.date.lte = filters.endDate;
     }
 
-    if (filters.academicYearId || filters.semester || filters.classId) {
+    if (filters.academicYearId || filters.semester) {
       where.enrollment = {};
       if (filters.academicYearId) where.enrollment.academicYearId = filters.academicYearId;
       if (filters.semester) where.enrollment.semester = filters.semester;
-      if (filters.classId) where.enrollment.courseId = filters.classId;
+    }
+
+    if (filters.classId) {
+      where.AND = [
+        ...(Array.isArray(where.AND) ? where.AND : []),
+        {
+          OR: [
+            { enrollment: { classId: filters.classId } },
+            { student: { currentClassId: filters.classId } },
+          ],
+        },
+      ];
     }
 
     if (filters.divisionId) {
@@ -7056,7 +7146,9 @@ export async function getAttendanceRecords(
         enrollment: true,
       },
       orderBy: { date: "desc" },
-      take: 500,
+      ...(typeof filters.limit === "number" && filters.limit > 0
+        ? { take: filters.limit }
+        : {}),
     });
   } catch (err: any) {
     console.warn("getAttendanceRecords error:", err.message);

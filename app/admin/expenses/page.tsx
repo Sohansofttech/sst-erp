@@ -179,8 +179,21 @@ export default function ExpensesPage() {
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [expenseImportOpen, setExpenseImportOpen] = useState(false);
   const [expenseImportFileName, setExpenseImportFileName] = useState("");
-  const [expenseImportRows, setExpenseImportRows] = useState<any[]>([]);
+  const [expenseImportRows, setExpenseImportRows] = useState<Array<{
+    sourceRow: number;
+    vendorName: string;
+    referenceNumber: string;
+    title: string;
+    amount: string;
+    expenseDate: string;
+    categoryName?: string;
+    paymentMode?: string;
+    notes?: string;
+    status: "VALID" | "DUPLICATE" | "INVALID";
+    reason: string;
+  }>>([]);
   const [expenseImportLoading, setExpenseImportLoading] = useState(false);
+  const [expenseImportError, setExpenseImportError] = useState<string | null>(null);
   const [expenseImportResult, setExpenseImportResult] = useState<{ imported: number; skipped: number; failed: number; failures: { sourceRow: number; reason: string }[] } | null>(null);
 
   const buildQuery = useCallback(() => {
@@ -343,8 +356,9 @@ export default function ExpensesPage() {
 
   const previewExpenseWorkbook = async (file: File) => {
     setExpenseImportLoading(true);
-    setError(null);
+    setExpenseImportError(null);
     setExpenseImportResult(null);
+    setExpenseImportRows([]);
     setExpenseImportFileName(file.name);
     try {
       const formData = new FormData();
@@ -358,7 +372,7 @@ export default function ExpensesPage() {
       if (!res.ok || !json.success) throw new Error(json.error || "Failed to preview expenses.");
       setExpenseImportRows(json.data.rows || []);
     } catch (e: any) {
-      setError(e.message || "Failed to preview expenses.");
+      setExpenseImportError(e.message || "Failed to preview expenses.");
     } finally {
       setExpenseImportLoading(false);
     }
@@ -367,7 +381,7 @@ export default function ExpensesPage() {
   const importExpenseWorkbook = async () => {
     if (expenseImportRows.length === 0) return;
     setExpenseImportLoading(true);
-    setError(null);
+    setExpenseImportError(null);
     try {
       const res = await adminFetch("/api/admin/expenses/import", {
         method: "POST",
@@ -380,7 +394,7 @@ export default function ExpensesPage() {
       setExpenseImportResult(json.data);
       await load();
     } catch (e: any) {
-      setError(e.message || "Failed to import expenses.");
+      setExpenseImportError(e.message || "Failed to import expenses.");
     } finally {
       setExpenseImportLoading(false);
     }
@@ -415,7 +429,13 @@ export default function ExpensesPage() {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => setExpenseImportOpen(true)}
+                  onClick={() => {
+                    setExpenseImportError(null);
+                    setExpenseImportResult(null);
+                    setExpenseImportRows([]);
+                    setExpenseImportFileName("");
+                    setExpenseImportOpen(true);
+                  }}
                   className="h-9 px-3 rounded-[6px] text-xs font-semibold"
                 >
                   Import Excel
@@ -770,6 +790,7 @@ export default function ExpensesPage() {
           setExpenseImportOpen(false);
           setExpenseImportRows([]);
           setExpenseImportResult(null);
+          setExpenseImportError(null);
           setExpenseImportFileName("");
         }}
         title="Import Expenses from Excel"
@@ -782,6 +803,7 @@ export default function ExpensesPage() {
                 setExpenseImportOpen(false);
                 setExpenseImportRows([]);
                 setExpenseImportResult(null);
+                setExpenseImportError(null);
                 setExpenseImportFileName("");
               }}
               disabled={expenseImportLoading}
@@ -801,9 +823,33 @@ export default function ExpensesPage() {
         }
       >
         <div className="space-y-4">
-          <p className="text-sm text-[#64748B]">
-            Upload an .xlsx or .xls workbook containing an <strong>Expenses</strong> worksheet.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+            <div className="text-xs text-[#475569] space-y-1">
+              <p>
+                Upload an <strong>.xlsx</strong> or <strong>.xls</strong> workbook containing an{" "}
+                <strong>Expenses</strong> worksheet (or a single worksheet such as <code>Sheet1</code>).
+              </p>
+              <p>
+                Required columns: <strong>Vendor Name</strong>, <strong>Amount</strong>,{" "}
+                <strong>Expense Date</strong>. Optional: <strong>Title</strong>, <strong>Category</strong>,{" "}
+                <strong>Payment Mode</strong>, <strong>Reference</strong>, <strong>Notes</strong>.
+              </p>
+            </div>
+            <a
+              href="/api/admin/expenses/import?template=1"
+              download="expenses-import-template.xlsx"
+              className="shrink-0"
+            >
+              <Button type="button" variant="outline" size="sm" className="h-8 px-3 text-xs font-semibold">
+                Download Template (.xlsx)
+              </Button>
+            </a>
+          </div>
+          {expenseImportError && (
+            <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+              {expenseImportError}
+            </div>
+          )}
           <input
             type="file"
             accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
@@ -829,6 +875,9 @@ export default function ExpensesPage() {
                     <TableRow>
                       <TableHead>Excel Row</TableHead>
                       <TableHead>Vendor Name</TableHead>
+                      <TableHead>Title</TableHead>
+                      <TableHead>Category</TableHead>
+                      <TableHead>Mode</TableHead>
                       <TableHead>Reference</TableHead>
                       <TableHead>Amount</TableHead>
                       <TableHead>Date</TableHead>
@@ -840,6 +889,9 @@ export default function ExpensesPage() {
                       <TableRow key={row.sourceRow}>
                         <TableCell>{row.sourceRow}</TableCell>
                         <TableCell>{row.vendorName || "—"}</TableCell>
+                        <TableCell>{row.title || "—"}</TableCell>
+                        <TableCell>{row.categoryName || "—"}</TableCell>
+                        <TableCell>{row.paymentMode || "UNKNOWN"}</TableCell>
                         <TableCell>{row.referenceNumber || "—"}</TableCell>
                         <TableCell>{row.amount ? `INR ${Number(row.amount).toLocaleString("en-IN", { minimumFractionDigits: 2 })}` : "—"}</TableCell>
                         <TableCell>{row.expenseDate || "—"}</TableCell>
@@ -855,8 +907,18 @@ export default function ExpensesPage() {
             </div>
           )}
           {expenseImportResult && (
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
-              Imported: {expenseImportResult.imported} · Skipped duplicates: {expenseImportResult.skipped} · Failed: {expenseImportResult.failed}
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900 space-y-1">
+              <p>
+                Imported: {expenseImportResult.imported} · Skipped duplicates/invalid: {expenseImportResult.skipped} · Failed:{" "}
+                {expenseImportResult.failed}
+              </p>
+              {Array.isArray(expenseImportResult.failures) && expenseImportResult.failures.length > 0 && (
+                <ul className="list-disc pl-5 text-xs text-red-800">
+                  {expenseImportResult.failures.slice(0, 5).map((f, idx) => (
+                    <li key={idx}>Row {f.sourceRow}: {f.reason}</li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
         </div>

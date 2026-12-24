@@ -229,6 +229,39 @@ export async function GET(req: NextRequest) {
       console.error("Certificate applications unavailable:", error);
     }
 
+    let teacherRequests: any[] = [];
+    try {
+      const rawTeacherRequests = await db.approvalRequest.findMany({
+        where: { institutionId, requestType: "TEACHER_CERTIFICATE_REQUEST" },
+        orderBy: { createdAt: "desc" },
+        take: 100,
+      });
+      teacherRequests = rawTeacherRequests.map((reqRow) => {
+        let payload: any = {};
+        try {
+          payload = JSON.parse(reqRow.requestedDataJson || "{}");
+        } catch {}
+        return {
+          id: reqRow.id,
+          title: reqRow.title,
+          status: reqRow.status,
+          adminRemarks: reqRow.adminRemarks,
+          createdAt: reqRow.createdAt,
+          reviewedAt: reqRow.reviewedAt,
+          teacherId: payload.teacherId || "",
+          employeeId: payload.employeeId || "",
+          teacherName: payload.teacherName || "Faculty Member",
+          department: payload.department || "",
+          designation: payload.designation || "",
+          certificateType: payload.certificateType || "SERVICE",
+          purpose: payload.purpose || "",
+          remarks: payload.remarks || "",
+        };
+      });
+    } catch {
+      teacherRequests = [];
+    }
+
     return NextResponse.json({
       success: true,
       data: {
@@ -236,6 +269,7 @@ export async function GET(req: NextRequest) {
         issued,
         applications,
         applicationsError,
+        teacherRequests,
         numberConfigs,
         auditLogs,
       },
@@ -325,6 +359,70 @@ export async function PUT(req: NextRequest) {
           ? `Certificate ${result.issuedCertificate.certificateNumber} issued successfully.`
           : `Application ${result.application.applicationNumber} updated to ${result.application.status}.`,
         data: result,
+      });
+    }
+
+    if (body?.type === "TEACHER_REQUEST") {
+      const requestId = typeof body?.requestId === "string" ? body.requestId.trim() : "";
+      const nextStatus =
+        body?.status === "APPROVED" || body?.status === "REJECTED" ? body.status : null;
+      const adminRemarks =
+        typeof body?.adminRemarks === "string" ? body.adminRemarks.trim() : null;
+
+      if (!requestId || !nextStatus) {
+        return NextResponse.json(
+          { success: false, error: "Valid requestId and status (APPROVED or REJECTED) are required." },
+          { status: 400 }
+        );
+      }
+
+      const existing = await db.approvalRequest.findFirst({
+        where: {
+          id: requestId,
+          institutionId,
+          requestType: "TEACHER_CERTIFICATE_REQUEST",
+        },
+      });
+      if (!existing) {
+        return NextResponse.json(
+          { success: false, error: "Faculty certificate request not found in this institution." },
+          { status: 404 }
+        );
+      }
+      if (existing.status !== "PENDING") {
+        return NextResponse.json(
+          { success: false, error: `Faculty request has already been ${existing.status.toLowerCase()}.` },
+          { status: 400 }
+        );
+      }
+
+      const updatedReq = await db.approvalRequest.update({
+        where: { id: existing.id },
+        data: {
+          status: nextStatus,
+          adminRemarks,
+          reviewedByUserId: userId,
+          reviewedAt: new Date(),
+        },
+      });
+
+      await db.auditLog
+        .create({
+          data: {
+            institutionId,
+            userId,
+            action: `TEACHER_CERTIFICATE_REQUEST_${nextStatus}`,
+            entityType: "APPROVAL_REQUEST",
+            entityId: updatedReq.id,
+            newValuesJson: JSON.stringify({ status: nextStatus, adminRemarks }),
+          },
+        })
+        .catch(() => {});
+
+      return NextResponse.json({
+        success: true,
+        message: `Faculty certificate request ${nextStatus.toLowerCase()}.`,
+        data: updatedReq,
       });
     }
 

@@ -77,7 +77,6 @@ const featurePaths: Record<PortalFeature, readonly string[]> = {
 
 export const SCHOOL_ONLY_STUDENT_PATHS = [
   "/student/library",
-  "/student/certificates",
 ] as const;
 
 export const SCHOOL_ONLY_PARENT_PATHS = [
