@@ -1873,15 +1873,15 @@ export async function updateAdmissionApplication(
 // ----------------------------------------------------------------------------
 // 2. STUDENTS & ENROLLMENT
 // ----------------------------------------------------------------------------
-function buildStudentListWhere(
+export function buildStudentListWhere(
   institutionId: string,
-  options?: { search?: string; status?: string; includeArchived?: boolean }
+  options?: { search?: string; status?: string }
 ) {
   const normalizedStatus = options?.status?.trim().toUpperCase();
   const statusFilter =
     normalizedStatus && normalizedStatus !== "ALL"
       ? { status: normalizedStatus }
-      : options?.includeArchived || normalizedStatus === "ALL"
+      : normalizedStatus === "ALL"
         ? {}
         : { status: "ACTIVE" };
 
@@ -1902,7 +1902,7 @@ function buildStudentListWhere(
 
 export async function getStudentsCount(
   institutionId: string,
-  options?: { search?: string; status?: string; includeArchived?: boolean }
+  options?: { search?: string; status?: string }
 ): Promise<number> {
   try {
     return await db.student.count({
@@ -1915,30 +1915,10 @@ export async function getStudentsCount(
 
 export async function getStudents(
   institutionId: string,
-  options?: { search?: string; status?: string; includeArchived?: boolean; take?: number; skip?: number }
+  options?: { search?: string; status?: string; take?: number; skip?: number }
 ) {
   const safeTake = clampLimit(options?.take, 100, 100);
   const safeSkip = typeof options?.skip === "number" && Number.isFinite(options.skip) && options.skip >= 0 ? Math.floor(options.skip) : 0;
-  const archivedSettingPromise = db.platformSetting
-    .findUnique({ where: { key: `archived_students:${institutionId}` } })
-    .catch(() => null);
-
-  const attachArchiveFlags = async (rows: any[]) => {
-    const archivedSetting = await archivedSettingPromise;
-    const archivedList: any[] = Array.isArray(archivedSetting?.value)
-      ? (archivedSetting?.value as any[])
-      : [];
-    const archivedMap = new Map(archivedList.map((a: any) => [a.id, a]));
-    return rows.map((s: any) => {
-      const archiveRecord =
-        archivedMap.get(s.id) || (s.userId ? archivedMap.get(s.userId) : null);
-      return {
-        ...s,
-        isArchived: Boolean(archiveRecord),
-        archivedAt: archiveRecord?.archivedAt || null,
-      };
-    });
-  };
 
   try {
     const students = await db.student.findMany({
@@ -1971,7 +1951,7 @@ export async function getStudents(
       skip: safeSkip,
       take: safeTake,
     });
-    return await attachArchiveFlags(students.map((student) => ({
+    return students.map((student) => ({
       ...student,
       departmentId: student.currentDepartmentId || student.currentCourse?.departmentId || null,
       departmentName:
@@ -1979,7 +1959,7 @@ export async function getStudents(
       courseName: student.currentCourse?.name || null,
       courseCode: student.currentCourse?.code || null,
       academicYearName: student.currentAcademicYear?.name || null,
-    })));
+    }));
   } catch (err: any) {
     console.warn("getStudents query fallback to raw SQL:", err.message);
     try {
@@ -2000,13 +1980,11 @@ export async function getStudents(
         LIMIT ${safeTake}
         OFFSET ${safeSkip};
       `;
-      return await attachArchiveFlags(
-        fallbackRows.map((row: any) => ({
+      return fallbackRows.map((row: any) => ({
           ...row,
           departmentId: row.currentDepartmentId || row.courseDepartmentId || null,
           departmentName: row.departmentName || row.courseDepartmentName || null,
-        })),
-      );
+        }));
     } catch {
       return [];
     }
@@ -13433,124 +13411,7 @@ export async function processApprovalRequest(
   return updatedReq;
 }
 
-export async function archiveOrDeleteStudent(
-  institutionId: string,
-  studentId: string,
-  mode: "ARCHIVE" | "DELETE" = "ARCHIVE"
-) {
-  const student = await db.student.findFirst({
-    where: { id: studentId, institutionId },
-  });
-
-  if (!student) {
-    throw new Error("Student not found or access denied.");
-  }
-
-  // Check for tenant-scoped dependent records without swallowing errors
-  const dependentChecks: Array<{ label: string; check: () => Promise<number> }> = [
-    { label: "attendance records", check: () => db.attendanceRecord.count({ where: { studentId, institutionId } }) },
-    { label: "fee payment records", check: () => db.feePayment.count({ where: { studentId, institutionId } }) },
-    { label: "fee invoice records", check: () => db.feeInvoice.count({ where: { studentId, institutionId } }) },
-    { label: "examination results", check: () => db.examResult.count({ where: { studentId, institutionId } }) },
-    { label: "enrollment records", check: () => db.enrollment.count({ where: { studentId, institutionId } }) },
-    { label: "assessment records", check: () => db.assessmentRecord.count({ where: { studentId, institutionId } }) },
-  ];
-
-  let hasHistoricalRecords = false;
-  let dependentReason = "";
-
-  for (const dep of dependentChecks) {
-    const count = await dep.check();
-    if (count > 0) {
-      hasHistoricalRecords = true;
-      dependentReason = dep.label;
-      break;
-    }
-  }
-
-  if (hasHistoricalRecords && mode === "DELETE") {
-    throw new Error(
-      `Cannot permanently delete student ${student.fullName}: dependent ${dependentReason} exist. Student must be ARCHIVED to preserve historical academic and financial integrity.`
-    );
-  }
-
-  const settingKey = `archived_students:${institutionId}`;
-  const nowIso = new Date().toISOString();
-
-  // Soft-delete / Archive using valid StudentStatus enum ("INACTIVE") + PlatformSetting registry
-  const updated = await db.$transaction(async (tx) => {
-    const setting = await tx.platformSetting
-      .findUnique({ where: { key: settingKey } })
-      .catch(() => null);
-    const archivedList: any[] = Array.isArray(setting?.value)
-      ? (setting?.value as any[])
-      : [];
-
-    const newArchivedRecord = {
-      id: student.id,
-      userId: student.userId || null,
-      rollNumber: student.rollNumber,
-      fullName: student.fullName,
-      archivedAt: nowIso,
-      mode,
-    };
-
-    const nextList = [
-      ...archivedList.filter(
-        (a: any) => a.id !== student.id && (!student.userId || a.id !== student.userId)
-      ),
-      newArchivedRecord,
-    ];
-
-    await tx.platformSetting.upsert({
-      where: { key: settingKey },
-      create: {
-        key: settingKey,
-        value: nextList,
-        description: `Archived students for institution ${institutionId}`,
-      },
-      update: {
-        value: nextList,
-      },
-    });
-
-    await tx.student.updateMany({
-      where: { id: studentId, institutionId },
-      data: {
-        status: "INACTIVE",
-      },
-    });
-
-    if (student.userId) {
-      await tx.user.updateMany({
-        where: { id: student.userId, institutionId },
-        data: { isActive: false, status: "INACTIVE" },
-      });
-    }
-
-    await recordAuditLog(tx, {
-      institutionId,
-      userId: student.userId || null,
-      actorUserId: null,
-      action: "STUDENT_ARCHIVED",
-      entityType: "STUDENT",
-      entityId: studentId,
-      newValuesJson: JSON.stringify({ status: "INACTIVE", isArchived: true, mode }),
-    });
-
-    const refreshed = await tx.student.findFirst({
-      where: { id: studentId, institutionId },
-    });
-    return {
-      ...(refreshed || { ...student, status: "INACTIVE" }),
-      isArchived: true,
-    };
-  });
-
-  return updated;
-}
-
-export async function restoreStudent(
+export async function deactivateStudent(
   institutionId: string,
   studentId: string,
   actorUserId?: string
@@ -13563,55 +13424,88 @@ export async function restoreStudent(
     throw new Error("Student not found or access denied.");
   }
 
-  const settingKey = `archived_students:${institutionId}`;
-  const setting = await db.platformSetting
-    .findUnique({ where: { key: settingKey } })
-    .catch(() => null);
-  const archivedList: any[] = Array.isArray(setting?.value)
-    ? (setting?.value as any[])
-    : [];
-
-  const isInArchiveList = archivedList.some(
-    (a: any) => a.id === student.id || (student.userId && a.id === student.userId)
-  );
-  const isInactiveStatus =
-    (student.status as string) === "INACTIVE" ||
-    (student.status as string) === "ARCHIVED" ||
-    (student.status as string) === "Archived";
-
-  if (!isInArchiveList && !isInactiveStatus) {
-    return {
-      success: true,
-      message: "Student is not archived.",
-      alreadyActive: true,
-      data: student,
-    };
+  if (String(student.status || "").trim().toUpperCase() !== "ACTIVE") {
+    const error: any = new Error(
+      `Cannot deactivate a student with status ${student.status || "UNKNOWN"}. Only ACTIVE students can be deactivated.`
+    );
+    error.statusCode = 409;
+    throw error;
   }
 
   const updated = await db.$transaction(async (tx) => {
-    if (isInArchiveList) {
-      const nextList = archivedList.filter(
-        (a: any) => a.id !== student.id && (!student.userId || a.id !== student.userId)
-      );
-      await tx.platformSetting.upsert({
-        where: { key: settingKey },
-        create: {
-          key: settingKey,
-          value: nextList,
-          description: `Archived students for institution ${institutionId}`,
-        },
-        update: {
-          value: nextList,
-        },
+    const studentUpdate = await tx.student.updateMany({
+      where: { id: studentId, institutionId, status: "ACTIVE" },
+      data: { status: "INACTIVE" },
+    });
+    if (studentUpdate.count !== 1) {
+      const error: any = new Error("Student status changed before deactivation. Refresh and try again.");
+      error.statusCode = 409;
+      throw error;
+    }
+
+    if (student.userId) {
+      await tx.user.updateMany({
+        where: { id: student.userId, institutionId },
+        data: { isActive: false, status: "INACTIVE" },
       });
     }
 
-    await tx.student.updateMany({
-      where: { id: studentId, institutionId },
-      data: {
-        status: "ACTIVE",
-      },
+    await recordAuditLog(tx, {
+      institutionId,
+      userId: student.userId || null,
+      actorUserId: actorUserId || null,
+      action: "STUDENT_DEACTIVATED",
+      entityType: "STUDENT",
+      entityId: studentId,
+      newValuesJson: JSON.stringify({ status: "INACTIVE" }),
     });
+
+    const refreshed = await tx.student.findFirst({
+      where: { id: studentId, institutionId },
+    });
+    return refreshed || { ...student, status: "INACTIVE" };
+  });
+
+  return {
+    success: true,
+    message: "Student deactivated successfully.",
+    data: updated,
+  };
+}
+
+export async function reactivateStudent(
+  institutionId: string,
+  studentId: string,
+  actorUserId?: string
+) {
+  const student = await db.student.findFirst({
+    where: { id: studentId, institutionId },
+  });
+
+  if (!student) {
+    throw new Error("Student not found or access denied.");
+  }
+
+  const currentStatus = String(student.status || "").trim().toUpperCase();
+  const normalizedStatus = currentStatus === "ARCHIVED" ? "INACTIVE" : currentStatus;
+  if (normalizedStatus !== "INACTIVE") {
+    const error: any = new Error(
+      `Cannot reactivate a student with status ${student.status || "UNKNOWN"}. Only INACTIVE students can be reactivated.`
+    );
+    error.statusCode = 409;
+    throw error;
+  }
+
+  const updated = await db.$transaction(async (tx) => {
+    const studentUpdate = await tx.student.updateMany({
+      where: { id: studentId, institutionId, status: student.status },
+      data: { status: "ACTIVE" },
+    });
+    if (studentUpdate.count !== 1) {
+      const error: any = new Error("Student status changed before reactivation. Refresh and try again.");
+      error.statusCode = 409;
+      throw error;
+    }
 
     if (student.userId) {
       await tx.user.updateMany({
@@ -13624,24 +13518,21 @@ export async function restoreStudent(
       institutionId,
       userId: student.userId || null,
       actorUserId: actorUserId || null,
-      action: "STUDENT_RESTORED",
+      action: "STUDENT_REACTIVATED",
       entityType: "STUDENT",
       entityId: studentId,
-      newValuesJson: JSON.stringify({
-        status: "ACTIVE",
-        restoredAt: new Date().toISOString(),
-        portalAccessRequiresSetup: true,
-      }),
+      newValuesJson: JSON.stringify({ status: "ACTIVE" }),
     });
 
-    return await tx.student.findFirst({
+    const refreshed = await tx.student.findFirst({
       where: { id: studentId, institutionId },
     });
+    return refreshed || { ...student, status: "ACTIVE" };
   });
 
   return {
     success: true,
-    message: `Student ${student.fullName} successfully restored to active directory.`,
+    message: "Student reactivated successfully.",
     data: updated,
   };
 }

@@ -9,7 +9,6 @@ import { computePasswordSignature, signToken, verifyToken } from "../lib/auth/jw
 import { authorizeStudentOrParentAccess } from "../lib/security/authorize";
 
 // Import Route Handlers
-import * as StudentsRoute from "../app/api/admin/students/route";
 import * as StaffRoute from "../app/api/admin/staff/route";
 import * as TimetableRoute from "../app/api/admin/timetable/route";
 import * as ExamsRoute from "../app/api/admin/examinations/route";
@@ -75,7 +74,7 @@ async function runPhase3ATests() {
   // --------------------------------------------------------------------------
   // TEST GROUP 1: Student Atomic Tenant Isolation
   // --------------------------------------------------------------------------
-  console.log("[TEST GROUP 1] Student Cross-Institution Atomic Update & Delete Protection");
+  console.log("[TEST GROUP 1] Student Cross-Institution Atomic Update Protection");
   {
     const originalFindFirst = db.student.findFirst;
     const originalUpdateMany = db.student.updateMany;
@@ -97,39 +96,12 @@ async function runPhase3ATests() {
     db.student.findFirst = (async (args: any) => {
       const { id, institutionId } = args.where;
       if (id === "stu_alpha" && institutionId === INST_ALPHA) {
-        return { id: "stu_alpha", institutionId: INST_ALPHA, fullName: "Alpha Student", status: "ARCHIVED" };
+        return { id: "stu_alpha", institutionId: INST_ALPHA, fullName: "Alpha Student", status: "INACTIVE" };
       }
       return null;
     }) as any;
 
-    // Test 1: Cross-institution DELETE is blocked atomically
-    await it("DELETE /api/admin/students strictly blocks deleting a student belonging to another institution (404 via atomic updateMany)", async () => {
-      updateManyCalledWith = null;
-      const req = makeReq("http://localhost:3000/api/admin/students?id=stu_beta", "DELETE", undefined, INST_ALPHA);
-      const res = await StudentsRoute.DELETE(req);
-      const json = await res.json();
-
-      assert.strictEqual(res.status, 404);
-      assert.strictEqual(json.success, false);
-      assert.strictEqual(json.error, "Student not found or access denied.");
-      assert.strictEqual(updateManyCalledWith?.where?.institutionId, INST_ALPHA, "UPDATE query must enforce institutionId in WHERE clause");
-    });
-
-    // Test 2: Same-institution DELETE succeeds atomically
-    await it("DELETE /api/admin/students atomically archives a student belonging to the same institution", async () => {
-      updateManyCalledWith = null;
-      const req = makeReq("http://localhost:3000/api/admin/students?id=stu_alpha", "DELETE", undefined, INST_ALPHA);
-      const res = await StudentsRoute.DELETE(req);
-      const json = await res.json();
-
-      assert.strictEqual(res.status, 200);
-      assert.strictEqual(json.success, true);
-      assert.strictEqual(updateManyCalledWith?.where?.id, "stu_alpha");
-      assert.strictEqual(updateManyCalledWith?.where?.institutionId, INST_ALPHA);
-      assert.strictEqual(updateManyCalledWith?.data?.status, "ARCHIVED");
-    });
-
-    // Test 3: updateStudent service blocks cross-institution update atomically
+    // Test 1: updateStudent service blocks cross-institution update atomically
     await it("updateStudent service throws error when student does not belong to administrator's institution (atomic updateMany)", async () => {
       let threw = false;
       try {

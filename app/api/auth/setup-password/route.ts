@@ -26,6 +26,15 @@ import { resolvePostSetupLoginRedirect } from "@/lib/security/onboarding-redirec
 import { resolveUserPermissionsFromDb } from "@/lib/security/rbac-server";
 import { assertUserRegistrationCapacity, UserCapacityError } from "@/lib/billing/user-capacity";
 
+async function isActiveStudentProfile(userId: string, institutionId: string | null) {
+  if (!institutionId) return false;
+  const student = await db.student.findFirst({
+    where: { userId, institutionId },
+    select: { status: true },
+  });
+  return student?.status?.toUpperCase() === "ACTIVE";
+}
+
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
@@ -71,6 +80,13 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    if (user.role?.toUpperCase() === "STUDENT" && !(await isActiveStudentProfile(user.id, user.institutionId))) {
+      return NextResponse.json(
+        { success: false, error: "This student account is inactive. Password setup is not permitted." },
+        { status: 403 }
+      );
+    }
+
     // Security Invariant: Suspended or archived accounts must not activate or configure password
     if (user.status === "LOCKED" || (user.status as string) === "SUSPENDED" || (user.status as string) === "ARCHIVED") {
       return NextResponse.json(
@@ -90,13 +106,13 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    if (user.institutionId) {
+    if (user.institutionId && (user.role || "").toUpperCase() !== "STUDENT") {
       try {
-        const archivedKey = user.role === "TEACHER" 
-          ? `archived_staff:${user.institutionId}` 
-          : user.role === "PARENT" 
-          ? `archived_guardians:${user.institutionId}` 
-          : `archived_students:${user.institutionId}`;
+        const archivedKey = user.role === "TEACHER"
+          ? `archived_staff:${user.institutionId}`
+          : user.role === "PARENT"
+            ? `archived_guardians:${user.institutionId}`
+            : `archived_students:${user.institutionId}`;
         const archivedSetting = await db.platformSetting.findUnique({ where: { key: archivedKey } }).catch(() => null);
         if (archivedSetting?.value && Array.isArray(archivedSetting.value)) {
           const isArchived = (archivedSetting.value as any[]).some((a: any) => a.id === user.id || a.userId === user.id);
@@ -215,6 +231,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (user.role?.toUpperCase() === "STUDENT" && !(await isActiveStudentProfile(user.id, user.institutionId))) {
+      return NextResponse.json(
+        { success: false, error: "This student account is inactive. Password setup is not permitted." },
+        { status: 403 }
+      );
+    }
+
     // Security Invariant: Suspended or archived accounts must not activate or configure password
     if (user.status === "LOCKED" || (user.status as string) === "SUSPENDED" || (user.status as string) === "ARCHIVED") {
       return NextResponse.json(
@@ -234,13 +257,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (user.institutionId) {
+    if (user.institutionId && (user.role || "").toUpperCase() !== "STUDENT") {
       try {
-        const archivedKey = user.role === "TEACHER" 
-          ? `archived_staff:${user.institutionId}` 
-          : user.role === "PARENT" 
-          ? `archived_guardians:${user.institutionId}` 
-          : `archived_students:${user.institutionId}`;
+        const archivedKey = user.role === "TEACHER"
+          ? `archived_staff:${user.institutionId}`
+          : user.role === "PARENT"
+            ? `archived_guardians:${user.institutionId}`
+            : `archived_students:${user.institutionId}`;
         const archivedSetting = await db.platformSetting.findUnique({ where: { key: archivedKey } }).catch(() => null);
         if (archivedSetting?.value && Array.isArray(archivedSetting.value)) {
           const isArchived = (archivedSetting.value as any[]).some((a: any) => a.id === user.id || a.userId === user.id);
@@ -304,6 +327,18 @@ export async function POST(req: NextRequest) {
         });
         if (!fresh) {
           throw new UserCapacityError("User account not found.", 404);
+        }
+        if (user.role?.toUpperCase() === "STUDENT") {
+          if (!fresh.institutionId) {
+            throw new UserCapacityError("This student account is inactive. Password setup is not permitted.", 403);
+          }
+          const student = await tx.student.findFirst({
+            where: { userId: user.id, institutionId: fresh.institutionId },
+            select: { status: true },
+          });
+          if (student?.status?.toUpperCase() !== "ACTIVE") {
+            throw new UserCapacityError("This student account is inactive. Password setup is not permitted.", 403);
+          }
         }
         const alreadyActive = fresh.status === "ACTIVE" && fresh.isActive === true;
         if (!alreadyActive && fresh.institutionId) {

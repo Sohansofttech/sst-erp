@@ -154,7 +154,7 @@ test("DB-040: prisma/seed.ts and prisma/seed-teacher.ts use PrismaPg adapter wit
   assert.match(teacherSeedSrc, /await seedPool\.end\(\)/);
 });
 
-test("DB-041: getStudents defaults to ACTIVE, assignFeeStructure excludes INACTIVE students, and archiveOrDeleteStudent fails closed on DB check error", async () => {
+test("DB-041: getStudents defaults to ACTIVE and exposes inactive students when status=ALL", async () => {
   const capturedWheres: any[] = [];
   const dbMock = {
     platformSetting: {
@@ -163,7 +163,9 @@ test("DB-041: getStudents defaults to ACTIVE, assignFeeStructure excludes INACTI
     student: {
       findMany: async (args: any) => {
         capturedWheres.push(args.where);
-        return [];
+        return args.where.status === "ACTIVE"
+          ? []
+          : [{ id: "stu-archived", institutionId: INST_ID, status: "INACTIVE", userId: "user-archived" }];
       },
       findFirst: async () => ({
         id: "stu-1",
@@ -188,8 +190,10 @@ test("DB-041: getStudents defaults to ACTIVE, assignFeeStructure excludes INACTI
     await svc.getStudents(INST_ID);
     assert.equal(capturedWheres[0].status, "ACTIVE");
 
-    await svc.getStudents(INST_ID, { includeArchived: true });
+    const allStatuses = await svc.getStudents(INST_ID, { status: "ALL" });
     assert.equal(capturedWheres[1].status, undefined);
+    assert.equal(allStatuses[0].status, "INACTIVE");
+    assert.equal("isArchived" in allStatuses[0], false);
 
     await assert.rejects(
       () =>
@@ -203,10 +207,6 @@ test("DB-041: getStudents defaults to ACTIVE, assignFeeStructure excludes INACTI
     );
     assert.equal(capturedWheres[2].status, "ACTIVE");
 
-    await assert.rejects(
-      () => svc.archiveOrDeleteStudent(INST_ID, "stu-1", "DELETE"),
-      /Simulated attendance count outage/
-    );
   } finally {
     restore();
   }

@@ -23,7 +23,7 @@ function loadRoute() {
   return require(resolved);
 }
 
-async function runCase(role: string, expectedRedirect: string) {
+async function runCase(role: string, expectedRedirect: string, studentStatus = "ACTIVE") {
   const jwt = require("../lib/auth/jwt");
   const passwordSecurity = require("../lib/auth/password-security");
 
@@ -41,6 +41,7 @@ async function runCase(role: string, expectedRedirect: string) {
       },
       count: async () => 1,
     },
+    student: { findFirst: async () => ({ status: studentStatus }) },
     institutionSubscription: { findFirst: async () => ({ plan: { maxUsers: 100 } }) },
     institutionStorageUsage: { findFirst: async () => null },
     $queryRaw: async () => [{ used: 0 }],
@@ -60,6 +61,7 @@ async function runCase(role: string, expectedRedirect: string) {
         institution: { id: "inst-1", name: "Inst", slug: "inst", code: "C", status: "ACTIVE", isActive: true },
       }),
     },
+    student: { findFirst: async () => ({ status: studentStatus }) },
     $transaction: async (fn: any) => fn(tx),
     platformSetting: { findUnique: async () => null },
     $queryRaw: async () => [{ slug: "inst", name: "Inst" }],
@@ -107,6 +109,15 @@ async function runCase(role: string, expectedRedirect: string) {
     })
   );
   const json = await res.json();
+  if (role === "STUDENT" && studentStatus !== "ACTIVE") {
+    const getRes = await route.GET(
+      new NextRequest(`http://localhost/api/auth/setup-password?token=${encodeURIComponent(token)}`)
+    );
+    assert.equal(getRes.status, 403, "deactivated student setup page is rejected");
+    assert.equal(res.status, 403, "deactivated student setup is rejected");
+    assert.equal(state.updated, false, "deactivated student user is not activated");
+    return;
+  }
   assert.equal(res.status, 200, `valid setup succeeds: ${JSON.stringify(json)}`);
   assert.equal(json.success, true);
   assert.equal(json.redirectUrl, expectedRedirect, `${role} redirect`);
@@ -130,6 +141,10 @@ async function runCase(role: string, expectedRedirect: string) {
 
 test("password setup e2e: student redirects to student login", async () => {
   await runCase("STUDENT", "/login?role=student");
+});
+
+test("password setup rejects a deactivated student with an old setup link", async () => {
+  await runCase("STUDENT", "/login?role=student", "INACTIVE");
 });
 
 test("password setup e2e: teacher redirects to teacher login", async () => {

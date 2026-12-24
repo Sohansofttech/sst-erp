@@ -68,14 +68,20 @@ test("Stage B pagination helper rejects invalid page/take and caps maxTake at 10
 test("Stage B: admin/students GET validates pagination, enforces maxTake=100, preserves filters & tenant isolation", async () => {
   const seenGetOpts: any[] = [];
   const seenCountOpts: any[] = [];
+  const seenLifecycleCalls: any[] = [];
+  const seenWriteScopes: string[] = [];
 
   const restore = mockModules({
     "@/lib/db": { __esModule: true, default: {}, db: {} },
     "@/lib/security/admin-auth": {
       resolveAdminContext: async () => ({ institutionId: INST_ID, userRole: "ADMIN" }),
+      requireActiveSubscription: async () => ({ institutionId: INST_ID, userId: "admin-1" }),
       handleAdminApiError: (e: any) => new Response(JSON.stringify({ error: e.message }), { status: 500 }),
     },
-    "@/lib/security/support-access": { requireReadReq: async () => {}, requireWriteReq: async () => {} },
+    "@/lib/security/support-access": {
+      requireReadReq: async () => {},
+      requireWriteReq: async (_req: any, institutionId: string) => { seenWriteScopes.push(institutionId); },
+    },
     "@/lib/security/rbac": { PERMISSIONS: { STUDENTS_READ: "STUDENTS_READ" }, isFullAdminRole: () => true },
     "@/lib/services/institution-admin.service": {
       getStudents: async (instId: string, opts: any) => {
@@ -86,16 +92,23 @@ test("Stage B: admin/students GET validates pagination, enforces maxTake=100, pr
         seenCountOpts.push({ instId, ...opts });
         return 0;
       },
+      deactivateStudent: async (...args: any[]) => {
+        seenLifecycleCalls.push({ action: "DEACTIVATE", args });
+        return { success: true, message: "Student deactivated", data: { status: "INACTIVE" } };
+      },
+      reactivateStudent: async (...args: any[]) => {
+        seenLifecycleCalls.push({ action: "REACTIVATE", args });
+        return { success: true, message: "Student reactivated", data: { status: "ACTIVE" } };
+      },
       createStudent: async () => ({}),
       updateStudent: async () => ({}),
-      archiveOrDeleteStudent: async () => ({}),
-      restoreStudent: async () => ({}),
       projectStudentDirectoryItem: (x: any) => x,
     },
   });
 
   try {
-    const { GET } = await import("../app/api/admin/students/route");
+    const route = await import("../app/api/admin/students/route");
+    const { GET, PATCH } = route;
 
     const invalid = await GET(new NextRequest("http://localhost/api/admin/students?take=-5"));
     assert.equal(invalid.status, 400);
@@ -121,6 +134,30 @@ test("Stage B: admin/students GET validates pagination, enforces maxTake=100, pr
       totalPages: 0,
       hasMore: false,
     });
+
+    const deactivate = await PATCH(new NextRequest("http://localhost/api/admin/students", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: "student-1", action: "DEACTIVATE" }),
+    }));
+    assert.equal(deactivate.status, 200);
+    assert.deepEqual(seenLifecycleCalls[0], {
+      action: "DEACTIVATE",
+      args: [INST_ID, "student-1", "admin-1"],
+    });
+
+    const reactivate = await PATCH(new NextRequest("http://localhost/api/admin/students", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: "student-1", action: "REACTIVATE" }),
+    }));
+    assert.equal(reactivate.status, 200);
+    assert.deepEqual(seenLifecycleCalls[1], {
+      action: "REACTIVATE",
+      args: [INST_ID, "student-1", "admin-1"],
+    });
+    assert.deepEqual(seenWriteScopes, [INST_ID, INST_ID]);
+    assert.equal((route as any).DELETE, undefined);
   } finally {
     restore();
   }

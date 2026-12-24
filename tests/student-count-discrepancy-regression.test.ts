@@ -51,7 +51,7 @@ test("student list defaults to ACTIVE status when no status param", () => {
   assert.match(
     serviceSrc,
     /: \{ status: "ACTIVE" \}/,
-    "buildStudentListWhere defaults to { status: 'ACTIVE' } when no status and no includeArchived"
+    "buildStudentListWhere defaults to { status: 'ACTIVE' } when no status is provided"
   );
 });
 
@@ -60,14 +60,6 @@ test("student list returns all statuses when status=ALL", () => {
     serviceSrc,
     /normalizedStatus === "ALL"/,
     "buildStudentListWhere treats 'ALL' as no status filter"
-  );
-});
-
-test("student list returns all statuses when includeArchived=true", () => {
-  assert.match(
-    serviceSrc,
-    /options\?.includeArchived/,
-    "buildStudentListWhere respects includeArchived flag"
   );
 });
 
@@ -194,13 +186,5 @@ test("students route defaults status to undefined when not provided", () => {
     studentsRouteSrc,
     /const status = req\.nextUrl\.searchParams\.get\("status"\) \|\| undefined/,
     "Students route defaults status to undefined"
-  );
-});
-
-test("students route defaults includeArchived to false", () => {
-  assert.match(
-    studentsRouteSrc,
-    /includeArchived.*=== "true"/,
-    "Students route defaults includeArchived to false"
   );
 });

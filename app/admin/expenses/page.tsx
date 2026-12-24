@@ -17,6 +17,7 @@ import {
 import { useAdminRole, useAdminPermissions } from "@/components/layout/AdminLayout";
 import { hasPermission, PERMISSIONS } from "@/lib/security/rbac";
 import { useRouter, useSearchParams } from "next/navigation";
+import { Download } from "lucide-react";
 
 type ExpenseStatus = "PENDING" | "APPROVED" | "REJECTED";
 type PaymentStatus = "UNPAID" | "PAID";
@@ -406,6 +407,7 @@ export default function ExpensesPage() {
             {canReport && (
               <a href={exportHref}>
                 <Button variant="outline" size="sm" className="h-9 px-3 rounded-[6px] text-xs font-semibold">
+                  <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   Export CSV
                 </Button>
               </a>

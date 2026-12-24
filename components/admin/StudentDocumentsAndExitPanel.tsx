@@ -381,7 +381,7 @@ export function StudentWithdrawalModal({
               Cancel
             </Button>
             <Button variant="primary" size="sm" onClick={() => void handleSubmit()} disabled={submitting || loading}>
-              {submitting ? "Processing..." : "Confirm Exit & Archive"}
+              {submitting ? "Processing..." : "Confirm Student Exit"}
             </Button>
           </>
         )
