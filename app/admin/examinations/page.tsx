@@ -252,9 +252,7 @@ export default function ExaminationsPage() {
   // -------------------------------------------------------------
   // Filter States
   // -------------------------------------------------------------
-  const [selectedAYId, setSelectedAYId] = useState<string>(
-    academicYears.find((ay) => ay.status === "ACTIVE")?.id || (academicYears[0]?.id ?? "")
-  );
+  const [selectedAYId, setSelectedAYId] = useState<string>("all");
   const [selectedCourseId, setSelectedCourseId] = useState<string>("all");
   const [selectedStatus, setSelectedStatus] = useState<string>("all");
   const [selectedUpcomingOnly, setSelectedUpcomingOnly] = useState(false);

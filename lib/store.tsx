@@ -1577,6 +1577,7 @@ export function InstitutionProvider({
     } else if (pathname.startsWith("/admin/attendance")) {
       needed.add("courses");
       needed.add("classes");
+      needed.add("subjects");
       needed.add("students");
     } else if (pathname.startsWith("/admin/timetable")) {
       needed.add("courses");
