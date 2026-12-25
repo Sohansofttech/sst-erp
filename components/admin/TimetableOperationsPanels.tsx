@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { getDayOfWeekFromDate } from "@/lib/academics/timetable-conflicts";
 import { TimetableSlot } from "@/types/institution";
+import { formatTimeRange12h } from "@/lib/time-utils";
 
 function escapeHtml(text: string): string {
   return text
@@ -45,7 +46,7 @@ export function openPrintableTimetableWindow(params: {
               .map(
                 (s) =>
                   `<div style="display:inline-block;margin:3px;padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;min-width:150px;vertical-align:top;">
-                    <div style="font-size:11px;font-weight:700;color:#123B5A;">${escapeHtml(s.startTime)} – ${escapeHtml(s.endTime)}</div>
+                    <div style="font-size:11px;font-weight:700;color:#123B5A;">${escapeHtml(formatTimeRange12h(s.startTime, s.endTime))}</div>
                     <div style="font-size:12px;font-weight:700;color:#0f172a;">${escapeHtml(s.subjectName)} (${escapeHtml(s.subjectCode)})</div>
                     <div style="font-size:11px;color:#475569;">${escapeHtml(s.teacherName || "Faculty")} • ${escapeHtml(s.roomNumber || "Room")}</div>
                   </div>`
@@ -245,7 +246,7 @@ export function TimetableSubstitutionsPanel({
                 ) : (
                   dayMatchingSlots.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.startTime}–{s.endTime} • {s.subject?.name || "Subject"} ({s.course?.name || "Class"} {s.sectionRel?.name || s.section || "A"}) — {s.teacher?.user?.name || "Unassigned"}
+                      {formatTimeRange12h(s.startTime, s.endTime)} • {s.subject?.name || "Subject"} ({s.course?.name || "Class"} {s.sectionRel?.name || s.section || "A"}) — {s.teacher?.user?.name || "Unassigned"}
                     </option>
                   ))
                 )}
@@ -328,7 +329,7 @@ export function TimetableSubstitutionsPanel({
                   {substitutions.map((sub) => (
                     <tr key={sub.id} className="hover:bg-slate-50">
                       <td className="py-2.5 px-3 font-mono font-semibold text-slate-800">
-                        {sub.timetableSlot?.startTime}–{sub.timetableSlot?.endTime}
+                        {formatTimeRange12h(sub.timetableSlot?.startTime, sub.timetableSlot?.endTime)}
                       </td>
                       <td className="py-2.5 px-3">
                         <span className="font-bold text-slate-900 block">

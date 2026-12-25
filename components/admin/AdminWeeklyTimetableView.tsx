@@ -26,7 +26,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { formatCompactTimeRange, formatShortPeriodName } from "@/lib/teacher/timetable-format";
+import { formatShortPeriodName } from "@/lib/teacher/timetable-format";
 import {
   DAYS_OF_WEEK,
   type TimetableCalendarConfig,
@@ -40,6 +40,7 @@ import {
   getWeekStartMonday,
   isoDateString,
   resolveAdminSlotPeriodNumber,
+  UNMATCHED_ADMIN_PERIOD_NUMBER,
   resolveDayHolidayInfo,
 } from "@/lib/teacher/timetable-view";
 import {
@@ -128,6 +129,7 @@ export function AdminWeeklyTimetableView({
     const map = new Map<string, TimetableSlot[]>();
     for (const s of slots) {
       const resolvedPeriod = resolveAdminSlotPeriodNumber(s, periodRows);
+      if (resolvedPeriod === UNMATCHED_ADMIN_PERIOD_NUMBER) continue;
       const key = `${s.dayOfWeek}-${resolvedPeriod}`;
       const existing = map.get(key) ?? [];
       existing.push(s);
@@ -135,6 +137,11 @@ export function AdminWeeklyTimetableView({
     }
     return map;
   }, [slots, periodRows]);
+
+  const unmatchedSlots = useMemo(
+    () => slots.filter((slot) => resolveAdminSlotPeriodNumber(slot, periodRows) === UNMATCHED_ADMIN_PERIOD_NUMBER),
+    [slots, periodRows]
+  );
 
   const exportEntries = useMemo<ExportableTimetableCellEntry[]>(() => {
     return slots.map((s) => ({
@@ -191,7 +198,7 @@ export function AdminWeeklyTimetableView({
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <CardTitle className="text-xl font-bold tracking-tight text-[#202936]">
-                Weekly Class Timetable
+                {subView === "day" ? "Daily Class Timetable" : "Weekly Class Timetable"}
               </CardTitle>
               {hasSelectedSection && (
                 <Badge variant="teal" className="text-xs">
@@ -254,16 +261,16 @@ export function AdminWeeklyTimetableView({
         </div>
       </CardHeader>
 
-      {/* Week Navigation & Print/PDF Toolbar */}
+      {/* Date Navigation & Print/PDF Toolbar */}
       <div className="flex flex-col gap-3 border-b border-[#E5E9EF] bg-[#F8FAFC] px-4 py-3 lg:flex-row lg:items-center lg:justify-between sm:px-6">
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             size="icon-sm"
             variant="outline"
-            onClick={() => onShiftWeek(-1)}
-            aria-label="Previous week"
-            title="Previous week"
+            onClick={() => subView === "day" ? onShiftDay(-1) : onShiftWeek(-1)}
+            aria-label={subView === "day" ? "Previous day" : "Previous week"}
+            title={subView === "day" ? "Previous day" : "Previous week"}
             className="rounded-lg border-[#D7DEE8] bg-white hover:bg-[#EEF2F6]"
           >
             <ChevronLeft className="size-4" />
@@ -272,36 +279,54 @@ export function AdminWeeklyTimetableView({
             <button
               type="button"
               data-button-style="preserve"
-              onClick={() => openNativePicker(weekPickerRef.current)}
+              onClick={() => openNativePicker(subView === "day" ? dayPickerRef.current : weekPickerRef.current)}
               className="inline-flex items-center gap-2 rounded-lg border border-[#D7DEE8] bg-white px-3 py-1.5 text-xs font-semibold text-[#1E293B] shadow-2xs transition-colors hover:border-[#123B5A]/40 hover:bg-[#F8FAFC] cursor-pointer"
             >
               <Calendar className="size-3.5 text-[#123B5A]" aria-hidden="true" />
-              <span>Week: {formatWeekRangeLabel(weekStart)}</span>
+              <span>{subView === "day" ? `${selectedDay}: ${formatShortMonthDay(selectedDate)}` : `Week: ${formatWeekRangeLabel(weekStart)}`}</span>
             </button>
-            <input
-              ref={weekPickerRef}
-              id="admin-timetable-week-picker"
-              type="date"
-              aria-label="Select week date"
-              value={isoDateString(weekStart)}
-              onChange={(event) => {
-                if (event.target.value) {
-                  const picked = new Date(`${event.target.value}T12:00:00`);
-                  onSelectWeekStart(getWeekStartMonday(picked));
-                  onSelectDay(getDefaultDay(picked) as TimetableDayOfWeek);
-                }
-              }}
-              className="pointer-events-none absolute inset-0 size-full opacity-0"
-              tabIndex={-1}
-            />
+            {subView === "day" ? (
+              <input
+                ref={dayPickerRef}
+                type="date"
+                aria-label="Select date for daily view"
+                value={isoDateString(selectedDate)}
+                onChange={(event) => {
+                  if (event.target.value) {
+                    const picked = new Date(`${event.target.value}T12:00:00`);
+                    onSelectWeekStart(getWeekStartMonday(picked));
+                    onSelectDay(getDefaultDay(picked) as TimetableDayOfWeek);
+                  }
+                }}
+                className="pointer-events-none absolute inset-0 size-full opacity-0"
+                tabIndex={-1}
+              />
+            ) : (
+              <input
+                ref={weekPickerRef}
+                id="admin-timetable-week-picker"
+                type="date"
+                aria-label="Select week date"
+                value={isoDateString(weekStart)}
+                onChange={(event) => {
+                  if (event.target.value) {
+                    const picked = new Date(`${event.target.value}T12:00:00`);
+                    onSelectWeekStart(getWeekStartMonday(picked));
+                    onSelectDay(getDefaultDay(picked) as TimetableDayOfWeek);
+                  }
+                }}
+                className="pointer-events-none absolute inset-0 size-full opacity-0"
+                tabIndex={-1}
+              />
+            )}
           </div>
           <Button
             type="button"
             size="icon-sm"
             variant="outline"
-            onClick={() => onShiftWeek(1)}
-            aria-label="Next week"
-            title="Next week"
+            onClick={() => subView === "day" ? onShiftDay(1) : onShiftWeek(1)}
+            aria-label={subView === "day" ? "Next day" : "Next week"}
+            title={subView === "day" ? "Next day" : "Next week"}
             className="rounded-lg border-[#D7DEE8] bg-white hover:bg-[#EEF2F6]"
           >
             <ChevronRight className="size-4" />
@@ -313,7 +338,7 @@ export function AdminWeeklyTimetableView({
             onClick={onGoToToday}
             className="rounded-lg border-[#D7DEE8] bg-white text-xs font-semibold text-[#123B5A] hover:bg-[#123B5A]/5"
           >
-            Today
+                  Today
           </Button>
         </div>
 
@@ -324,12 +349,14 @@ export function AdminWeeklyTimetableView({
             variant="outline"
             onClick={() =>
               openWeeklyTimetablePrintWindow({
-                heading: "Weekly Class Timetable",
+                heading: subView === "day" ? "Daily Timetable" : "Weekly Class Timetable",
                 subtitle: exportSubtitle,
                 weekStart,
                 periodRows,
                 entries: exportEntries,
                 calendarConfig,
+                subView: subView,
+                selectedDay: subView === "day" ? selectedDay : undefined,
               })
             }
             className="rounded-lg border-[#D7DEE8] bg-white text-xs font-semibold text-[#1E293B] hover:bg-[#EEF2F6]"
@@ -343,13 +370,15 @@ export function AdminWeeklyTimetableView({
             variant="outline"
             onClick={() =>
               downloadWeeklyTimetablePdf({
-                heading: "Weekly Class Timetable",
+                heading: subView === "day" ? "Daily Timetable" : "Weekly Class Timetable",
                 subtitle: exportSubtitle,
                 weekStart,
                 periodRows,
                 entries: exportEntries,
                 calendarConfig,
-                fileName: `class-timetable-${isoDateString(weekStart)}.pdf`,
+                subView: subView,
+                selectedDay: subView === "day" ? selectedDay : undefined,
+                fileName: `class-timetable-${isoDateString(weekStart)}${subView === "day" ? `-${selectedDay}` : ""}.pdf`,
               })
             }
             className="rounded-lg border-[#D7DEE8] bg-white text-xs font-semibold text-[#1E293B] hover:bg-[#EEF2F6]"
@@ -381,6 +410,20 @@ export function AdminWeeklyTimetableView({
           </div>
         ) : subView === "weekly" ? (
           <div>
+            {unmatchedSlots.length > 0 && (
+              <div className="m-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950" role="status">
+                <p className="font-semibold">
+                  {unmatchedSlots.length} session{unmatchedSlots.length === 1 ? "" : "s"} could not be matched to a teaching period and {unmatchedSlots.length === 1 ? "is" : "are"} not placed in the grid.
+                </p>
+                <ul className="mt-1 list-inside list-disc">
+                  {unmatchedSlots.map((slot) => (
+                    <li key={slot.id}>
+                      {slot.subjectName} · {slot.dayOfWeek} · {slot.startTime}–{slot.endTime}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {!hasError && slots.length === 0 && (
               <div className="m-4 flex flex-col gap-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/80 p-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
@@ -449,7 +492,7 @@ export function AdminWeeklyTimetableView({
                     const periodLabel = formatShortPeriodName(row.name, row.periodNumber);
                     const compactTime =
                       row.startTime && row.endTime
-                        ? formatCompactTimeRange(formatTimeRange12h(row.startTime, row.endTime))
+                        ? formatTimeRange12h(row.startTime, row.endTime)
                         : "Time not set";
 
                     return (
@@ -611,15 +654,11 @@ export function AdminWeeklyTimetableView({
           /* Daily View */
           <div className="space-y-4 p-4 sm:p-6">
             <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-              <div className="flex gap-2 overflow-x-auto pb-1.5 xl:flex-wrap xl:pb-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-[#64748B]">Select Day:</span>
+              <div className="flex flex-wrap gap-2">
                 {DAYS_OF_WEEK.map((day) => {
-                  const dayDate = getDateForWeekday(weekStart, day);
-                  const holidayInfo = resolveDayHolidayInfo(day, dayDate, calendarConfig);
-                  const count = holidayInfo.isHoliday
-                    ? 0
-                    : slots.filter((s) => s.dayOfWeek === day).length;
                   const active = selectedDay === day;
-
                   return (
                     <button
                       key={day}
@@ -627,102 +666,21 @@ export function AdminWeeklyTimetableView({
                       data-button-style="preserve"
                       onClick={() => onSelectDay(day as TimetableDayOfWeek)}
                       className={cn(
-                        "inline-flex shrink-0 items-center gap-2 rounded-xl border px-3 py-1.5 text-[12.5px] font-bold transition-all cursor-pointer",
+                        "rounded border px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer",
                         active
                           ? "border-[#123B5A] bg-[#123B5A] text-white shadow-xs"
-                          : holidayInfo.isHoliday
-                            ? "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-                            : "border-[#E5E9EF] bg-white text-[#202936] hover:bg-[#EEF1F5]"
+                          : "border-[#E5E9EF] bg-white text-[#202936] hover:bg-[#EEF1F5]"
                       )}
                     >
-                      <span>
-                        {day}{" "}
-                        <span
-                          className={cn(
-                            "text-[11px] font-normal",
-                            active ? "text-white/80" : "text-[#788391]"
-                          )}
-                        >
-                          {formatShortMonthDay(dayDate)}
-                        </span>
-                      </span>
-                      <span
-                        className={cn(
-                          "rounded-full px-1.5 py-0.5 text-[10.5px]",
-                          active
-                            ? "bg-white/20 text-white font-bold"
-                            : holidayInfo.isHoliday
-                              ? "bg-slate-200/80 text-slate-600 font-semibold"
-                              : "bg-[#EEF1F5] text-[#788391]"
-                        )}
-                      >
-                        {holidayInfo.isHoliday ? "HOLIDAY" : count}
-                      </span>
+                      {day}
                     </button>
                   );
                 })}
               </div>
-
-              {/* Daily Navigation: Previous Day / Date Picker / Next Day / Today */}
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => onShiftDay(-1)}
-                  aria-label="Previous day"
-                  className="rounded-lg border-[#D7DEE8] bg-white text-xs font-semibold"
-                >
-                  <ChevronLeft className="size-3.5" />
-                  Prev Day
-                </Button>
-                <div className="relative inline-flex items-center">
-                  <button
-                    type="button"
-                    data-button-style="preserve"
-                    onClick={() => openNativePicker(dayPickerRef.current)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#D7DEE8] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1E293B] hover:border-[#123B5A]/40 cursor-pointer"
-                  >
-                    <Calendar className="size-3.5 text-[#123B5A]" />
-                    <span>{formatShortMonthDay(selectedDate)}</span>
-                  </button>
-                  <input
-                    ref={dayPickerRef}
-                    type="date"
-                    aria-label="Select date for daily view"
-                    value={isoDateString(selectedDate)}
-                    onChange={(event) => {
-                      if (event.target.value) {
-                        const picked = new Date(`${event.target.value}T12:00:00`);
-                        onSelectWeekStart(getWeekStartMonday(picked));
-                        onSelectDay(getDefaultDay(picked) as TimetableDayOfWeek);
-                      }
-                    }}
-                    className="pointer-events-none absolute inset-0 size-full opacity-0"
-                    tabIndex={-1}
-                  />
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => onShiftDay(1)}
-                  aria-label="Next day"
-                  className="rounded-lg border-[#D7DEE8] bg-white text-xs font-semibold"
-                >
-                  Next Day
-                  <ChevronRight className="size-3.5" />
-                </Button>
-              </div>
+            </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
-              <span>
-                Showing schedule for{" "}
-                <strong className="text-[#202936]">
-                  {selectedDay}, {formatShortMonthDay(selectedDate)}
-                </strong>
-              </span>
               {selectedDayHoliday.isHoliday && (
                 <Badge className="rounded-full border border-slate-200 bg-slate-100 text-slate-700 font-bold uppercase tracking-wider">
                   HOLIDAY · {selectedDayHoliday.label}
@@ -743,140 +701,158 @@ export function AdminWeeklyTimetableView({
                 </p>
               </div>
             ) : (
-              <div className="space-y-3">
-                {periodRows.map((row) => {
-                  const dayPeriodSlots = slotLookup.get(`${selectedDay}-${row.periodNumber}`) ?? [];
-                  const compactTime =
-                    row.startTime && row.endTime
-                      ? formatTimeRange12h(row.startTime, row.endTime)
-                      : "Time not set";
-
-                  if (dayPeriodSlots.length === 0) {
-                    return (
-                      <div
-                        key={`daily-p-${row.periodNumber}`}
-                        className="flex flex-col justify-between gap-3 rounded-2xl border border-dashed border-slate-200 bg-slate-50/40 px-5 py-3.5 sm:flex-row sm:items-center"
+              <div className="overflow-x-auto">
+                <Table className="w-full table-fixed border-collapse">
+                  <TableHeader>
+                    <TableRow className="border-b border-[#E5E9EF] bg-[#EEF4FA]">
+                      <TableHead className="w-[74px] border-r border-[#DCE4EE] bg-[#E8F0F8] px-2 py-3 text-center text-xs font-bold uppercase tracking-wide text-[#123B5A]">
+                        Period
+                      </TableHead>
+                      <TableHead className="w-[124px] border-r border-[#DCE4EE] bg-[#E8F0F8] px-2 py-3 text-center text-xs font-bold uppercase tracking-wide text-[#123B5A]">
+                        Time
+                      </TableHead>
+                      <TableHead
+                        className="border-r border-[#DCE4EE] px-2 py-2.5 text-center text-xs font-bold uppercase tracking-wide text-[#123B5A]"
                       >
-                        <div className="flex items-center gap-4">
-                          <div className="flex size-11 shrink-0 flex-col items-center justify-center rounded-xl border border-[#E5E9EF] bg-white text-center font-bold text-[#64748B]">
-                            <span className="text-[10px] uppercase">Period</span>
-                            <span className="text-[15px] leading-none font-extrabold">
-                              {row.periodNumber}
-                            </span>
-                          </div>
-                          <div>
-                            <p className="text-sm font-semibold text-slate-500">Free Period</p>
-                            <p className="text-xs text-slate-400">{compactTime}</p>
-                          </div>
+                        <div className="text-xs font-bold">{selectedDay}</div>
+                        <div className="mt-0.5 text-[11px] font-medium text-[#64748B]">
+                          {formatShortMonthDay(selectedDate)}
                         </div>
-                        {canScheduleSlot && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => onAddSlot(selectedDay, row.sourceConfig)}
-                            className="self-start sm:self-center rounded-lg text-xs font-semibold"
-                          >
-                            <Plus className="size-3.5 mr-1" />
-                            Schedule Slot
-                          </Button>
-                        )}
-                      </div>
-                    );
-                  }
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {periodRows.filter((row) => !row.isBreak).map((row) => {
+                      const periodLabel = formatShortPeriodName(row.name, row.periodNumber);
+                      const compactTime =
+                        row.startTime && row.endTime
+                          ? formatTimeRange12h(row.startTime, row.endTime)
+                          : "Time not set";
 
-                  return dayPeriodSlots.map((slot) => {
-                    const { roomLabel } = getSlotLocationInfo({
-                      room: slot.roomNumber,
-                      isLab: Boolean(slot.subjectType?.includes("Lab")),
-                      subject: slot.subjectName,
-                    });
-                    const primarySubjectLabel = getPrimarySubjectLabel(
-                      slot.subjectCode,
-                      slot.subjectName
-                    );
-                    const isConflict =
-                      dayPeriodSlots.length > 1 || conflictingSlotIds.has(slot.id);
+                      const dayPeriodSlots = slotLookup.get(`${selectedDay}-${row.periodNumber}`) ?? [];
+                      const holidayInfo = resolveDayHolidayInfo(
+                        selectedDay as TimetableDay,
+                        selectedDate,
+                        calendarConfig
+                      );
 
-                    return (
-                      <Card
-                        key={slot.id}
-                        className={cn(
-                          "rounded-2xl border-[#E5E9EF] bg-white py-4 shadow-xs transition-all",
-                          isConflict && "border-rose-300 bg-rose-50/40"
-                        )}
-                      >
-                        <CardContent className="flex flex-col justify-between gap-3 px-5 sm:flex-row sm:items-center">
-                          <div className="flex items-start gap-4">
-                            <div className="flex size-11 shrink-0 flex-col items-center justify-center rounded-xl border border-[#E5E9EF] bg-[#EEF4FA] text-center font-bold text-[#123B5A]">
-                              <span className="text-[10px] font-bold uppercase">Period</span>
-                              <span className="text-[15px] leading-none font-extrabold">
-                                {row.periodNumber}
-                              </span>
-                            </div>
-                            <div className="space-y-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span
-                                  className="text-[15px] font-bold text-[#202936]"
-                                  title={`${slot.subjectName}${slot.subjectCode ? ` (${slot.subjectCode})` : ""}`}
+                      if (holidayInfo.isHoliday) {
+                        return (
+                          <TableRow key={`period-${row.periodNumber}`} className="border-b border-[#E5E9EF] last:border-b-0">
+                            <TableCell className="border-r border-[#E5E9EF] bg-[#F4F7FB] px-2 py-3 text-center align-middle" title={row.name}>
+                              <span className="inline-flex rounded-md bg-[#123B5A]/10 px-2 py-0.5 text-xs font-bold text-[#123B5A]">{periodLabel}</span>
+                            </TableCell>
+                            <TableCell className="border-r border-[#E5E9EF] bg-white px-2 py-3 text-center align-middle text-[11.5px] font-medium text-[#475569] whitespace-nowrap">{compactTime}</TableCell>
+                            <TableCell className="border-r border-[#E5E9EF] last:border-r-0 bg-slate-50/90 p-2 text-center align-middle">
+                              <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-[10.5px] font-bold tracking-wider text-slate-600 uppercase">HOLIDAY</span>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      }
+
+                      if (dayPeriodSlots.length === 0) {
+                        return (
+                          <TableRow key={`period-${row.periodNumber}`} className="border-b border-[#E5E9EF] last:border-b-0 hover:bg-transparent">
+                            <TableCell className="border-r border-[#E5E9EF] bg-[#F4F7FB] px-2 py-3 text-center align-middle" title={row.name}>
+                              <span className="inline-flex rounded-md bg-[#123B5A]/10 px-2 py-0.5 text-xs font-bold text-[#123B5A]">{periodLabel}</span>
+                            </TableCell>
+                            <TableCell className="border-r border-[#E5E9EF] bg-white px-2 py-3 text-center align-middle text-[11.5px] font-medium text-[#475569] whitespace-nowrap">{compactTime}</TableCell>
+                            <TableCell className="border-r border-[#E5E9EF] last:border-r-0 p-1.5 text-center align-middle">
+                              {canScheduleSlot ? (
+                                <button
+                                  type="button"
+                                  data-button-style="preserve"
+                                  onClick={() => onAddSlot(selectedDay as TimetableDayOfWeek, row.sourceConfig)}
+                                  title={`Schedule period for ${selectedDay} ${row.name}`}
+                                  className="group inline-flex w-full min-h-[56px] flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed border-slate-200 px-2 py-1.5 text-[11px] font-medium text-slate-400 transition hover:border-[#123B5A]/40 hover:bg-[#F8FAFC] hover:text-[#123B5A] cursor-pointer"
                                 >
-                                  {primarySubjectLabel}
-                                </span>
-                                {isConflict && (
-                                  <Badge className="rounded-full bg-rose-100 text-rose-800 font-bold">
-                                    Conflict
-                                  </Badge>
-                                )}
-                              </div>
-                              <div className="flex flex-wrap items-center gap-4 text-[13px] text-[#64748B]">
-                                <span className="inline-flex items-center gap-1">
-                                  <Clock className="size-3.5" />
-                                  {compactTime}
-                                </span>
-                                {slot.teacherName && (
-                                  <span className="inline-flex items-center gap-1">
-                                    <User className="size-3.5" />
-                                    {slot.teacherName}
-                                  </span>
-                                )}
-                                {roomLabel && (
-                                  <span className="inline-flex items-center gap-1">
-                                    <MapPin className="size-3.5" />
-                                    {roomLabel}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          </div>
+                                  <span className="group-hover:hidden">Free</span>
+                                  <span className="hidden items-center gap-1 font-semibold group-hover:inline-flex"><Plus className="size-3" /> Add</span>
+                                </button>
+                              ) : (
+                                <span className="inline-flex rounded-md border border-dashed border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-400">Free</span>
+                              )}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      }
 
-                          <div className="flex items-center gap-2 self-start sm:self-center">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => onEditSlot(slot)}
-                              className="rounded-lg text-xs font-semibold"
-                            >
-                              Edit
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="ghost"
-                              onClick={() =>
-                                onDeleteSlot(slot.id, slot.subjectCode, selectedDay)
-                              }
-                              aria-label={`Delete ${slot.subjectName}`}
-                              className="rounded-lg text-rose-600 hover:bg-rose-50 hover:text-rose-700"
-                            >
-                              <Trash2 className="size-3.5" />
-                            </Button>
-                          </div>
-                        </CardContent>
-                      </Card>
-                    );
-                  });
-                })}
+                      const hasMultipleInCell = dayPeriodSlots.length > 1;
+                      return (
+                        <TableRow key={`period-${row.periodNumber}`} className="border-b border-[#E5E9EF] last:border-b-0">
+                          <TableCell className="border-r border-[#E5E9EF] bg-[#F4F7FB] px-2 py-3 text-center align-middle" title={row.name}>
+                            <span className="inline-flex rounded-md bg-[#123B5A]/10 px-2 py-0.5 text-xs font-bold text-[#123B5A]">{periodLabel}</span>
+                          </TableCell>
+                          <TableCell className="border-r border-[#E5E9EF] bg-white px-2 py-3 text-center align-middle text-[11.5px] font-medium text-[#475569] whitespace-nowrap">{compactTime}</TableCell>
+                          <TableCell className="border-r border-[#E5E9EF] last:border-r-0 p-1.5 align-top">
+                            <div className="space-y-1.5">
+                              {hasMultipleInCell && (
+                                <div className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                  <AlertTriangle className="size-2.5 shrink-0" aria-hidden="true" />
+                                  <span>Conflict ({dayPeriodSlots.length})</span>
+                                </div>
+                              )}
+                              {dayPeriodSlots.map((slot) => {
+                                const isConflict = hasMultipleInCell || conflictingSlotIds.has(slot.id);
+                                const primarySubjectLabel = getPrimarySubjectLabel(slot.subjectCode, slot.subjectName);
+                                const { roomLabel } = getSlotLocationInfo({
+                                  room: slot.roomNumber,
+                                  isLab: Boolean(slot.subjectType?.includes("Lab")),
+                                  subject: slot.subjectName,
+                                });
+
+                                return (
+                                  <div key={slot.id} className="group relative">
+                                    <button
+                                      type="button"
+                                      data-button-style="preserve"
+                                      onClick={() => onEditSlot(slot)}
+                                      title={`Edit ${slot.subjectName}${slot.subjectCode ? ` (${slot.subjectCode})` : ""} · ${slot.teacherName}${roomLabel ? ` · ${roomLabel}` : ""}`}
+                                      className={cn(
+                                        "flex w-full flex-col items-start gap-1 rounded-xl border px-2.5 py-2 text-left transition-all cursor-pointer",
+                                        isConflict
+                                          ? "border-rose-300 bg-rose-50/70 hover:border-rose-500"
+                                          : "border-[#DCE4EE] bg-[#FAFBFD] hover:border-[#123B5A]/45 hover:bg-white hover:shadow-2xs"
+                                      )}
+                                    >
+                                      <div className="flex w-full items-center justify-between gap-1 pr-4">
+                                        <span className="line-clamp-1 text-[12.5px] font-bold leading-snug text-[#123B5A]">{primarySubjectLabel}</span>
+                                        {isConflict && (
+                                          <Badge className="h-4 shrink-0 rounded-full bg-rose-100 px-1.5 text-[9.5px] font-bold text-rose-800">Conflict</Badge>
+                                        )}
+                                      </div>
+                                      {slot.teacherName && (
+                                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#475569]">
+                                          <User className="size-2.5 shrink-0 text-[#94A3B8]" aria-hidden="true" />
+                                          <span className="line-clamp-1">{slot.teacherName}</span>
+                                        </span>
+                                      )}
+                                      {roomLabel && (
+                                        <span className="inline-flex items-center gap-1 text-[10.5px] text-[#64748B]">
+                                          <MapPin className="size-2.5 shrink-0 text-[#94A3B8]" aria-hidden="true" />
+                                          <span className="line-clamp-1">{roomLabel}</span>
+                                        </span>
+                                      )}
+                                    </button>
+                                    <button
+                                      data-icon-only="true"
+                                      type="button"
+                                      onClick={() => onDeleteSlot(slot.id, slot.subjectCode, selectedDay)}
+                                      className="absolute right-1.5 top-1.5 rounded p-1 text-slate-400 opacity-75 transition hover:bg-rose-50 hover:text-rose-600 group-hover:opacity-100 cursor-pointer"
+                                      aria-label={`Delete ${primarySubjectLabel} on ${selectedDay}`}
+                                    >
+                                      <Trash2 className="size-3" />
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
               </div>
             )}
           </div>

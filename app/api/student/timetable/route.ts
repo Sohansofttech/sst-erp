@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth/session";
 import { authorizeStudentOrParentAccess } from "@/lib/security/authorize";
 import db from "@/lib/db";
+import { buildStudentTimetableSlotWhere } from "@/lib/student/timetable-view";
+import {
+  buildStudentTimetableSubstitutionIndex,
+  getStudentTimetableWeekDates,
+  resolveStudentTimetableSubstitution,
+} from "@/lib/student/timetable-substitution";
 
 export async function GET(req: NextRequest) {
   try {
@@ -15,23 +21,42 @@ export async function GET(req: NextRequest) {
 
     const { studentId } = await authorizeStudentOrParentAccess(session, requestedStudentId);
 
-    const student = await db.student.findUnique({
-      where: { id: studentId },
-      select: { currentSemester: true, currentSection: true },
+    const student = await db.student.findFirst({
+      where: { id: studentId, institutionId: session.institutionId },
+      select: {
+        institutionId: true,
+        currentAcademicYearId: true,
+        currentCourseId: true,
+        currentSemester: true,
+        currentSectionId: true,
+        currentSection: true,
+      },
     });
 
     if (!student) {
       return NextResponse.json({ success: false, error: "Student not found" }, { status: 404 });
     }
 
-    const todayIso = new Date().toLocaleDateString("en-CA");
-    const [slots, activeSubstitutions] = await Promise.all([
+    if (!student.currentAcademicYearId || !student.currentCourseId || !student.currentSection.trim()) {
+      return NextResponse.json(
+        { success: false, error: "Student academic year, course, or section is not configured." },
+        { status: 409 }
+      );
+    }
+
+    const { weekStart, weekEnd, dateByDay, todayDay } = getStudentTimetableWeekDates();
+    const days = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
+    const slotWhere = buildStudentTimetableSlotWhere({
+      institutionId: student.institutionId,
+      academicYearId: student.currentAcademicYearId,
+      courseId: student.currentCourseId,
+      semester: student.currentSemester,
+      sectionId: student.currentSectionId,
+      section: student.currentSection,
+    });
+    const [slots, substitutions, periodConfigs] = await Promise.all([
       db.timetableSlot.findMany({
-        where: {
-          institutionId: session.institutionId,
-          semester: student.currentSemester,
-          section: student.currentSection,
-        },
+        where: slotWhere,
         include: {
           subject: true,
           teacher: { include: { user: { select: { fullName: true } } } },
@@ -39,40 +64,42 @@ export async function GET(req: NextRequest) {
         orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
         take: 100,
       }),
-      db.approvalRequest.findMany({
+      db.timetableSubstitution.findMany({
         where: {
-          institutionId: session.institutionId,
-          requestType: "TIMETABLE_SUBSTITUTION",
-          status: "ACTIVE",
+          institutionId: student.institutionId,
+          date: { gte: weekStart, lte: weekEnd },
+          status: { not: "CANCELLED" },
         },
+        include: {
+          substituteTeacher: {
+            select: {
+              user: { select: { fullName: true, name: true } },
+            },
+          },
+        },
+      }),
+      db.periodConfig.findMany({
+        where: {
+          institutionId: student.institutionId,
+          academicYearId: student.currentAcademicYearId,
+          isActive: true,
+        },
+        orderBy: [{ periodNumber: "asc" }, { startTime: "asc" }],
         select: {
-          requestedDataJson: true,
+          id: true,
+          periodNumber: true,
+          name: true,
+          startTime: true,
+          endTime: true,
+          type: true,
+          isBreak: true,
+          isActive: true,
         },
       }),
     ]);
 
-    const substituteByAbsentTeacher = new Map<
-      string,
-      { substituteTeacherName: string; handoverNotes?: string; fromDate?: string; toDate?: string }
-    >();
-    for (const req of activeSubstitutions) {
-      try {
-        const meta = req.requestedDataJson ? JSON.parse(req.requestedDataJson) : null;
-        if (!meta?.absentTeacherId || !meta?.substituteTeacherName) continue;
-        if (meta.fromDate && todayIso < meta.fromDate) continue;
-        if (meta.toDate && todayIso > meta.toDate) continue;
-        substituteByAbsentTeacher.set(meta.absentTeacherId, {
-          substituteTeacherName: meta.substituteTeacherName,
-          handoverNotes: meta.handoverNotes || undefined,
-          fromDate: meta.fromDate,
-          toDate: meta.toDate,
-        });
-      } catch {
-        // Ignore malformed metadata
-      }
-    }
+    const substitutionBySlotDate = buildStudentTimetableSubstitutionIndex(substitutions);
 
-    const days = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
     const weeklySchedule: Record<string, any[]> = {};
     const seenSlots = new Set<string>();
     days.forEach((d) => (weeklySchedule[d] = []));
@@ -82,10 +109,14 @@ export async function GET(req: NextRequest) {
         const dedupeKey = `${slot.dayOfWeek}|${slot.startTime}|${slot.endTime}|${slot.subject.code}|${slot.roomNumber || ""}`;
         if (seenSlots.has(dedupeKey)) return;
         seenSlots.add(dedupeKey);
-        const subInfo = slot.teacherId ? substituteByAbsentTeacher.get(slot.teacherId) : undefined;
+        const slotDate = dateByDay.get(slot.dayOfWeek);
+        const subInfo = slotDate
+          ? resolveStudentTimetableSubstitution(slot.id, slotDate, substitutionBySlotDate)
+          : undefined;
         const originalTeacherName = slot.teacher?.user.fullName || "Faculty";
         weeklySchedule[slot.dayOfWeek].push({
           id: slot.id,
+          periodConfigId: slot.periodConfigId,
           startTime: slot.startTime,
           endTime: slot.endTime,
           roomNumber: slot.roomNumber,
@@ -101,14 +132,27 @@ export async function GET(req: NextRequest) {
       }
     });
 
-    const todayDayName = ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"][new Date().getDay()];
-    const dailySchedule = weeklySchedule[todayDayName] || [];
+    const dailySchedule = weeklySchedule[todayDay] || [];
 
     return NextResponse.json({
       success: true,
       data: {
+        institutionId: student.institutionId,
+        academicYearId: student.currentAcademicYearId,
+        courseId: student.currentCourseId,
         semester: student.currentSemester,
         section: student.currentSection,
+        sectionId: student.currentSectionId,
+        periodConfigs: periodConfigs.map((period) => ({
+          id: period.id,
+          periodNumber: period.periodNumber,
+          label: period.name,
+          startTime: period.startTime,
+          endTime: period.endTime,
+          type: period.type,
+          isBreak: period.isBreak,
+          isActive: period.isActive,
+        })),
         dailySchedule,
         weeklySchedule,
       },

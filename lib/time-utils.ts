@@ -39,7 +39,7 @@ export function formatTime12h(raw?: string | null): string {
   const m = mins % 60
   const period = h24 >= 12 ? "PM" : "AM"
   const h12 = h24 % 12 || 12
-  return `${h12}:${String(m).padStart(2, "0")} ${period}`
+  return `${String(h12).padStart(2, "0")}:${String(m).padStart(2, "0")} ${period}`
 }
 
 export function formatTimeRange12h(startTime?: string | null, endTime?: string | null): string {
