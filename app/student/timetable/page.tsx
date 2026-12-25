@@ -10,6 +10,13 @@ import {
   formatTimeRange12h,
   parseTimeToMinutes,
 } from "@/lib/time-utils";
+import {
+  buildStudentTimetablePeriodRows,
+  hasUsableStudentTimetableData,
+  resolveStudentTimetablePeriod,
+  selectStudentTimetableData,
+} from "@/lib/student/timetable-view";
+import { createDailyTimetablePdf, createWeeklyTimetablePdf } from "@/lib/student/timetable-pdf";
 
 const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"] as const;
 const DAY_LABELS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -18,13 +25,13 @@ const DEMO_SEMESTER = 3;
 const DEMO_SECTION = "A";
 
 const DEMO_PERIODS = [
-  { period: "P1", startTime: "09:00", endTime: "09:50" },
-  { period: "P2", startTime: "09:55", endTime: "10:45" },
-  { period: "P3", startTime: "10:50", endTime: "11:40" },
-  { period: "P4", startTime: "11:45", endTime: "12:35" },
-  { period: "P5", startTime: "12:40", endTime: "13:30" },
-  { period: "P6", startTime: "14:00", endTime: "14:50" },
-  { period: "P7", startTime: "14:55", endTime: "15:45" },
+  { id: "demo-p1", period: "P1", periodNumber: 1, startTime: "09:00", endTime: "09:50" },
+  { id: "demo-p2", period: "P2", periodNumber: 2, startTime: "09:55", endTime: "10:45" },
+  { id: "demo-p3", period: "P3", periodNumber: 3, startTime: "10:50", endTime: "11:40" },
+  { id: "demo-p4", period: "P4", periodNumber: 4, startTime: "11:45", endTime: "12:35" },
+  { id: "demo-p5", period: "P5", periodNumber: 5, startTime: "12:40", endTime: "13:30" },
+  { id: "demo-p6", period: "P6", periodNumber: 6, startTime: "14:00", endTime: "14:50" },
+  { id: "demo-p7", period: "P7", periodNumber: 7, startTime: "14:55", endTime: "15:45" },
 ];
 
 const DEMO_SUBJECTS = [
@@ -45,6 +52,7 @@ function createDemoSlot(
 ) {
   return {
     id: `demo-${dayOfWeek}-${period.period}-${id}`,
+    periodConfigId: period.id,
     startTime: period.startTime,
     endTime: period.endTime,
     roomNumber: subject.room,
@@ -111,14 +119,19 @@ const DEMO_WEEKLY_SCHEDULE: Record<string, any[]> = {
 const DEMO_TIMETABLE = {
   semester: DEMO_SEMESTER,
   section: DEMO_SECTION,
+  periodConfigs: DEMO_PERIODS.map((period) => ({
+    id: period.id,
+    periodNumber: period.periodNumber,
+    label: period.period,
+    startTime: period.startTime,
+    endTime: period.endTime,
+    type: "TEACHING",
+    isBreak: false,
+    isActive: true,
+  })),
   weeklySchedule: DEMO_WEEKLY_SCHEDULE,
   dailySchedule: DEMO_WEEKLY_SCHEDULE.MONDAY,
 };
-
-function hasTimetableSlots(weeklySchedule: any): boolean {
-  if (!weeklySchedule || typeof weeklySchedule !== "object") return false;
-  return DAYS.some((d) => Array.isArray(weeklySchedule[d]) && weeklySchedule[d].length > 0);
-}
 
 export default function TimetablePage() {
   const [data, setData] = useState<any>(null);
@@ -132,14 +145,17 @@ export default function TimetablePage() {
       setLoading(true);
       const res = await fetch("/api/student/timetable", { credentials: "include" });
       const json = await res.json();
-      if (json.success && json.data && hasTimetableSlots(json.data.weeklySchedule)) {
-        setData(json.data);
-        setUseDemoData(false);
+      const selectedData = selectStudentTimetableData(
+        json.success && json.data ? json.data : null,
+        DEMO_TIMETABLE,
+        hasUsableStudentTimetableData
+      );
+      setData(selectedData.data);
+      setUseDemoData(selectedData.isDemo);
+      if (!selectedData.isDemo) {
         const currentDay = ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"][new Date().getDay()] as typeof DAYS[number];
         setSelectedDay(DAYS.includes(currentDay) ? currentDay : "MONDAY");
       } else {
-        setData(DEMO_TIMETABLE);
-        setUseDemoData(true);
         setSelectedDay("MONDAY");
       }
     } catch (e) {
@@ -186,129 +202,66 @@ export default function TimetablePage() {
   });
 
   const allSlots = DAYS.flatMap((d) => (timetableWeeklySchedule?.[d] || []));
-  const periodStartTimes = Array.from(new Set(allSlots.map((s) => s.startTime).filter(Boolean))).sort();
-  const periodRows = periodStartTimes.map((startTime, index) => {
-    const slot = allSlots.find((s) => s.startTime === startTime);
-    return {
-      period: `P${index + 1}`,
-      startTime,
-      endTime: slot?.endTime ?? null,
-    };
-  });
+  const periodRows = buildStudentTimetablePeriodRows(data?.periodConfigs || []);
+  const unmatchedSlots = allSlots.filter((slot: any) => !resolveStudentTimetablePeriod(slot, periodRows));
 
   const slotsByDayPeriod = new Map<string, any[]>();
   DAYS.forEach((d) => {
     (timetableWeeklySchedule?.[d] || []).forEach((s: any) => {
-      const key = `${d}|${s.startTime}`;
+      const period = resolveStudentTimetablePeriod(s, periodRows);
+      if (!period) return;
+      const key = `${d}|${period.id}`;
       const list = slotsByDayPeriod.get(key) || [];
       list.push(s);
       slotsByDayPeriod.set(key, list);
     });
   });
 
-  const startTimeToPeriod = new Map<string, string>();
-  periodRows.forEach((row) => {
-    startTimeToPeriod.set(row.startTime, row.period);
-  });
-
-  function pdfText(value: string): string {
-    return String(value)
-      .normalize("NFKD")
-      .replace(/[^\x20-\x7E]/g, "")
-      .replace(/[\\()]/g, "\\$&");
-  }
-
-  function downloadTimetablePdf() {
-    if (!data) return;
-    const pageWidth = 595;
-    const margin = 40;
-    const tableWidth = pageWidth - margin * 2;
-    const periodWidth = 44;
-    const timeWidth = 64;
-    const dayWidth = (tableWidth - periodWidth - timeWidth) / 7;
-    const headerHeight = 20;
-    const rowHeight = 24;
-    const top = 720;
-    const commands: string[] = [];
-    const dt = (text: string, x: number, y: number, size = 8) => {
-      commands.push(`BT /F1 ${size} Tf ${x.toFixed(2)} ${y.toFixed(2)} Td (${pdfText(text)}) Tj ET`);
-    };
-
-    dt("Weekly Class Timetable", margin, top + 42, 16);
-    dt(`Semester ${semester} · Section ${section}`, margin, top + 26, 9);
-    dt(`Weekly Timetable · Monday – Sunday`, margin, top + 14, 8);
-
-    const xPositions = [margin, margin + periodWidth, margin + periodWidth + timeWidth];
-    for (let i = 0; i <= 7; i++) xPositions.push(margin + periodWidth + timeWidth + dayWidth * i);
-    const tableBottom = top - headerHeight - rowHeight * Math.max(periodRows.length, 1);
-
-    commands.push("0.84 G 0.6 w");
-    commands.push(`${margin} ${top} m ${margin + tableWidth} ${top} l S`);
-    commands.push(`${margin} ${top - headerHeight} m ${margin + tableWidth} ${top - headerHeight} l S`);
-    commands.push(`${margin} ${tableBottom} m ${margin + tableWidth} ${tableBottom} l S`);
-    for (const x of xPositions) commands.push(`${x.toFixed(2)} ${top} m ${x.toFixed(2)} ${tableBottom} l S`);
-
-    dt("Period", margin + 4, top - 14, 7);
-    dt("Time", margin + periodWidth + 4, top - 14, 7);
-    DAYS.forEach((d, i) => dt(DAY_LABELS[i], margin + periodWidth + timeWidth + dayWidth * i + 4, top - 14, 7));
-
-    periodRows.forEach((row, ri) => {
-      const rt = top - headerHeight - rowHeight * ri;
-      const rb = rt - rowHeight;
-      commands.push(`${margin} ${rb} m ${margin + tableWidth} ${rb} l S`);
-      dt(row.period, margin + 4, rt - 13, 7);
-      dt(
-        row.startTime && row.endTime ? formatTimeRange12h(row.startTime, row.endTime) : "—",
-        margin + periodWidth + 3,
-        rt - 13,
-        6
-      );
-      DAYS.forEach((d, di) => {
-        const cellX = margin + periodWidth + timeWidth + dayWidth * di + 4;
-        const slots = slotsByDayPeriod.get(`${d}|${row.startTime}`) || [];
-        if (slots.length === 0) {
-          dt("Free", cellX, rt - 13, 6.5);
-          return;
-        }
-        slots.forEach((s, si) => {
-          const off = si * 11;
-          dt(`${s.subjectCode || ""} ${s.subjectName || ""}`.trim(), cellX, rt - 10 - off, 6.2);
-          dt(`Room ${s.roomNumber || "TBD"}`, cellX, rt - 19 - off, 5.8);
-          dt(
-            s.isSubstituted ? `Sub: ${s.substituteTeacherName || s.teacherName}` : s.teacherName || "Faculty",
-            cellX,
-            rt - 28 - off,
-            5.5
-          );
-        });
-      });
-    });
-
-    const stream = commands.join("\n");
-    const objects = [
-      "<< /Type /Catalog /Pages 2 0 R >>",
-      "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth} 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>`,
-      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-      `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
-    ];
-    let pdf = "%PDF-1.4\n";
-    const offsets = [0];
-    objects.forEach((object, index) => {
-      offsets.push(pdf.length);
-      pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
-    });
-    const xrefOffset = pdf.length;
-    pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
-    for (let i = 1; i < offsets.length; i++) pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
-    pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`;
-
-    const url = URL.createObjectURL(new Blob([pdf], { type: "application/pdf" }));
+  function savePdf(blob: Blob, filename: string) {
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `student-timetable-sem${semester}-sec${section}.pdf`;
+    link.download = filename;
     link.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function getSelectedDate() {
+    const today = new Date();
+    const monday = new Date(today);
+    monday.setDate(today.getDate() - ((today.getDay() + 6) % 7));
+    monday.setDate(monday.getDate() + Math.max(DAYS.indexOf(selectedDay as (typeof DAYS)[number]), 0));
+    return monday;
+  }
+
+  function downloadWeeklyTimetablePdf() {
+    if (!data) return;
+    const blob = createWeeklyTimetablePdf({
+      titleLines: ["Weekly Class Timetable", `Semester ${semester}  |  Section ${section}  |  Monday-Sunday`],
+      days: [...DAYS],
+      dayLabels: [...DAY_LABELS],
+      periods: periodRows.map((row) => ({ id: row.id, period: row.period, startTime: row.startTime, endTime: row.endTime })),
+      slotsByDayPeriod,
+      unmatchedByDay: new Map(DAYS.map((day) => [
+        day,
+        (timetableWeeklySchedule?.[day] || []).filter((slot: any) => !resolveStudentTimetablePeriod(slot, periodRows)),
+      ])),
+    });
+    savePdf(blob, "Student-Weekly-Timetable.pdf");
+  }
+
+  function downloadDailyTimetablePdf() {
+    if (!data) return;
+    const weekdayIndex = DAYS.indexOf(selectedDay as (typeof DAYS)[number]);
+    const weekday = DAY_LABELS[weekdayIndex] || selectedDay;
+    const dateLabel = getSelectedDate().toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+    const blob = createDailyTimetablePdf({
+      titleLines: [`${weekday} Timetable`, dateLabel, `Semester ${semester}  |  Section ${section}`],
+      periods: periodRows.map((row) => ({ id: row.id, period: row.period, startTime: row.startTime, endTime: row.endTime })),
+      slots: currentDaySlots,
+      resolvePeriodId: (slot) => resolveStudentTimetablePeriod(slot, periodRows)?.id || null,
+    });
+    savePdf(blob, `Student-Daily-Timetable-${weekday}.pdf`);
   }
 
   const printTimetable = () => window.print();
@@ -359,7 +312,7 @@ export default function TimetablePage() {
             </button>
             <button
               type="button"
-              onClick={downloadTimetablePdf}
+              onClick={downloadWeeklyTimetablePdf}
               className="flex items-center gap-2 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#1E293B] transition-all hover:bg-[#F5A000]/10"
             >
               <Download className="size-3.5" /> Download PDF
@@ -370,6 +323,20 @@ export default function TimetablePage() {
         {useDemoData && (
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold">
             DEMO DATA — Sample timetable displayed (no actual timetable data available from the API)
+          </div>
+        )}
+        {!useDemoData && unmatchedSlots.length > 0 && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900" role="status">
+            <p className="font-semibold">
+              {unmatchedSlots.length} session{unmatchedSlots.length === 1 ? "" : "s"} could not be matched to a saved teaching period. They are not placed in the weekly grid.
+            </p>
+            <ul className="mt-1 list-inside list-disc">
+              {unmatchedSlots.map((slot: any) => (
+                <li key={slot.id}>
+                  {slot.subjectCode} · {slot.dayOfWeek} · {slot.startTime}–{slot.endTime}
+                </li>
+              ))}
+            </ul>
           </div>
         )}
       </div>
@@ -410,7 +377,7 @@ export default function TimetablePage() {
                         {row.startTime && row.endTime ? formatTimeRange12h(row.startTime, row.endTime) : "—"}
                       </td>
                       {DAYS.map((d) => {
-                        const slots = slotsByDayPeriod.get(`${d}|${row.startTime}`) || [];
+                        const slots = slotsByDayPeriod.get(`${d}|${row.id}`) || [];
                         if (slots.length === 0) {
                           return (
                             <td key={d} className="border border-[#E2E8F0] p-2 text-center align-middle">
@@ -509,7 +476,7 @@ export default function TimetablePage() {
                 </button>
                 <button
                   type="button"
-                  onClick={downloadTimetablePdf}
+                  onClick={downloadDailyTimetablePdf}
                   className="flex items-center gap-2 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#1E293B] transition-all hover:bg-[#F5A000]/10"
                 >
                   <Download className="size-3.5" /> Download PDF
@@ -552,7 +519,7 @@ export default function TimetablePage() {
                     </tr>
                   ) : (
                     currentDaySlots.map((slot: any) => {
-                      const period = startTimeToPeriod.get(slot.startTime) || "—";
+                      const period = resolveStudentTimetablePeriod(slot, periodRows)?.period || "Unmatched";
                       return (
                         <tr key={slot.id} className="hover:bg-[#F5A000]/10 transition-colors border-b border-[#E2E8F0]/50">
                           <td className="border border-[#E2E8F0] px-3 py-3 text-xs font-bold text-[#123B5A] text-center w-[70px]" style={{ textAlign: 'center' }}>

@@ -321,9 +321,8 @@ test("Admin & Teacher Weekly Class Timetable views remove Short Break & preserve
 
   // Admin page uses AdminWeeklyTimetableView while preserving Faculty Workload & Schedule modals
   assert.match(adminPageSource, /AdminWeeklyTimetableView/)
-  assert.match(adminPageSource, /Faculty Workload View/)
+  assert.match(adminPageSource, /Faculty Workload/)
   assert.match(adminPageSource, /Faculty Schedule:/)
-  assert.match(adminPageSource, /Day-wise Master View/)
 
   for (const source of [adminViewSource, teacherClientSource]) {
     assert.match(source, /Weekly Class Timetable/)
@@ -467,8 +466,16 @@ test("getPrimarySubjectLabel prefers DB subjectCode, falls back to subjectName, 
   assert.match(html, /Mathematics/)
 })
 
-test("buildAdminTeachingPeriodRows and resolveAdminSlotPeriodNumber map slots by actual time without stacking into Period 1", () => {
-  const makeSlot = (id: string, dayOfWeek: "Monday" | "Saturday", startTime: string, endTime: string, subjectCode: string) => ({
+test("resolveAdminSlotPeriodNumber maps legacy sessions to the greatest overlapping teaching period", () => {
+  const makeSlot = (
+    id: string,
+    dayOfWeek: "Monday" | "Saturday",
+    startTime: string,
+    endTime: string,
+    subjectCode: string,
+    periodNumber = 0,
+    periodConfigId = ""
+  ) => ({
     id,
     academicYearId: "ay-1",
     academicYearName: "2026-27",
@@ -481,8 +488,8 @@ test("buildAdminTeachingPeriodRows and resolveAdminSlotPeriodNumber map slots by
     sectionId: "sec-1",
     sectionName: "Section A",
     dayOfWeek,
-    periodNumber: 0,
-    periodConfigId: "",
+    periodNumber,
+    periodConfigId,
     startTime,
     endTime,
     subjectId: `sub-${id}`,
@@ -496,39 +503,56 @@ test("buildAdminTeachingPeriodRows and resolveAdminSlotPeriodNumber map slots by
   })
 
   const institutionSlots = [
-    makeSlot("1", "Monday", "09:00", "09:45", "PHY-1PUC"),
-    makeSlot("2", "Saturday", "10:00", "10:45", "CHM-1PUC"),
-    makeSlot("3", "Monday", "11:00", "11:45", "CHM-1PUC"),
-    makeSlot("4", "Monday", "12:00", "12:45", "MAT-1PUC"),
+    makeSlot("physics", "Monday", "09:00", "09:45", "PHY-1PUC"),
+    makeSlot("saturday-chemistry", "Saturday", "10:00", "10:45", "CHM-1PUC"),
+    makeSlot("chemistry", "Monday", "11:00", "11:45", "CHM-1PUC"),
+    makeSlot("mathematics", "Monday", "12:00", "12:45", "MAT-1PUC"),
   ]
 
-  // Without DB period_configs, period rows come from distinct real slot time windows
-  const derivedRows = buildAdminTeachingPeriodRows(initialPeriodConfigs, institutionSlots, {
-    hasDbPeriodConfig: false,
-    institutionSlots,
-  })
-  assert.deepEqual(
-    derivedRows.map((r) => ({ p: r.periodNumber, start: r.startTime, end: r.endTime })),
-    [
-      { p: 1, start: "09:00", end: "09:45" },
-      { p: 2, start: "10:00", end: "10:45" },
-      { p: 3, start: "11:00", end: "11:45" },
-      { p: 4, start: "12:00", end: "12:45" },
-    ]
-  )
-  assert.deepEqual(
-    institutionSlots.map((s) => resolveAdminSlotPeriodNumber(s, derivedRows)),
-    [1, 2, 3, 4]
-  )
+  const teachingRows = buildAdminTeachingPeriodRows(initialPeriodConfigs, institutionSlots)
+  assert.deepEqual(teachingRows.map((row) => row.periodNumber), [1, 2, 3, 4, 5, 6, 7])
+  assert.equal(resolveAdminSlotPeriodNumber(institutionSlots[0], teachingRows), 1, "Physics 09:00–09:45 maps to P1")
+  assert.equal(resolveAdminSlotPeriodNumber(institutionSlots[1], teachingRows), 2, "Saturday Chemistry 10:00–10:45 maps to P2")
+  assert.equal(resolveAdminSlotPeriodNumber(institutionSlots[2], teachingRows), 3, "Chemistry 11:00–11:45 maps to P3")
+  assert.equal(resolveAdminSlotPeriodNumber(institutionSlots[3], teachingRows), 4, "Mathematics 12:00–12:45 maps to P4")
+})
 
-  // Even when DB period_configs has 50m intervals, 45m slots map by time overlap rather than collapsing to Period 1
-  const dbRows = buildAdminTeachingPeriodRows(initialPeriodConfigs, institutionSlots, {
-    hasDbPeriodConfig: true,
-    institutionSlots,
-  })
-  assert.deepEqual(
-    institutionSlots.map((s) => resolveAdminSlotPeriodNumber(s, dbRows)),
-    [1, 2, 3, 4]
+test("resolveAdminSlotPeriodNumber uses the saved period number only without usable times", () => {
+  const teachingRows = buildAdminTeachingPeriodRows(initialPeriodConfigs, [])
+  const slot = {
+    periodConfigId: "",
+    periodNumber: 4,
+    startTime: "",
+    endTime: "invalid",
+  }
+  assert.equal(resolveAdminSlotPeriodNumber(slot, teachingRows), 4)
+  assert.equal(resolveAdminSlotPeriodNumber({ ...slot, periodNumber: 99 }, teachingRows), 0)
+})
+
+test("resolveAdminSlotPeriodNumber never matches a break row or assigns a break-only session to a teaching row", () => {
+  const rows = buildAdminTeachingPeriodRows(initialPeriodConfigs, [])
+  const breakRow = {
+    periodNumber: 0,
+    name: "Lunch Break",
+    startTime: "12:40",
+    endTime: "13:30",
+    isBreak: true,
+    sourceConfig: initialPeriodConfigs.find((period) => period.isBreak),
+  }
+  const withBreak = [...rows, breakRow]
+  assert.equal(
+    resolveAdminSlotPeriodNumber(
+      { periodConfigId: breakRow.sourceConfig?.id || "", periodNumber: 0, startTime: "12:40", endTime: "13:30" },
+      withBreak
+    ),
+    0
+  )
+  assert.equal(
+    resolveAdminSlotPeriodNumber(
+      { periodConfigId: "", periodNumber: 4, startTime: "12:40", endTime: "13:30" },
+      withBreak
+    ),
+    0
   )
 })
 

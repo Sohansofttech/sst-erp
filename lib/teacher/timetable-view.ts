@@ -336,6 +336,7 @@ export function isoDateString(date: Date): string {
 }
 
 export type AdminPeriodRow = PeriodRowMeta & { sourceConfig?: PeriodConfig }
+export const UNMATCHED_ADMIN_PERIOD_NUMBER = 0
 
 export function buildAdminTeachingPeriodRows(
   periodConfigs: PeriodConfig[],
@@ -345,74 +346,32 @@ export function buildAdminTeachingPeriodRows(
     institutionSlots?: AdminTimetableSlot[]
   }
 ): AdminPeriodRow[] {
-  const slotSource =
-    options?.institutionSlots && options.institutionSlots.length > 0
-      ? options.institutionSlots
-      : slots
-  const hasDbPeriodConfig = Boolean(options?.hasDbPeriodConfig)
-
-  const seenWindows = new Map<string, { startTime: string; endTime: string }>()
-  for (const s of [...slotSource, ...slots]) {
-    if (!s.startTime || !s.endTime) continue
-    const startTime = s.startTime.trim()
-    const endTime = s.endTime.trim()
-    const key = `${startTime}-${endTime}`
-    if (!seenWindows.has(key)) {
-      seenWindows.set(key, { startTime, endTime })
-    }
-  }
-  const sortedSlotWindows = Array.from(seenWindows.values()).sort((a, b) => {
-    const aMin = parseTimeToMinutes(a.startTime) ?? 0
-    const bMin = parseTimeToMinutes(b.startTime) ?? 0
-    if (aMin !== bMin) return aMin - bMin
-    return (parseTimeToMinutes(a.endTime) ?? 0) - (parseTimeToMinutes(b.endTime) ?? 0)
-  })
-
-  if (!hasDbPeriodConfig && sortedSlotWindows.length > 0) {
-    return sortedSlotWindows.map((win, idx) => {
-      const periodNumber = idx + 1
-      const startMin = parseTimeToMinutes(win.startTime)
-      const endMin = parseTimeToMinutes(win.endTime)
-      const durationMinutes =
-        startMin !== null && endMin !== null && endMin > startMin ? endMin - startMin : 45
-      return {
-        periodNumber,
-        name: `Period ${periodNumber}`,
-        startTime: win.startTime,
-        endTime: win.endTime,
-        isBreak: false,
-        sourceConfig: {
-          id: `derived-p-${periodNumber}`,
-          periodNumber,
-          label: `Period ${periodNumber}`,
-          startTime: win.startTime,
-          endTime: win.endTime,
-          type: "Teaching",
-          durationMinutes,
-          isBreak: false,
-        },
-      }
-    })
-  }
-
+  // Always derive period definitions from periodConfigs (DB configs or defaults).
+  // Do not derive institution-wide period definitions from raw timetable slot windows.
   const byNumber = new Map<number, PeriodConfig>()
   for (const pc of periodConfigs) {
     if (!byNumber.has(pc.periodNumber)) byNumber.set(pc.periodNumber, pc)
   }
 
   const rows: AdminPeriodRow[] = Array.from(byNumber.values())
-    .map((cfg) => ({
-      periodNumber: cfg.periodNumber,
-      name: cfg.label || `Period ${cfg.periodNumber}`,
-      startTime: cfg.startTime || "",
-      endTime: cfg.endTime || "",
-      isBreak: isBreakTimetableEntry({
-        isBreak: cfg.isBreak,
-        type: cfg.type,
-        name: cfg.label,
-      }),
-      sourceConfig: cfg,
-    }))
+    .map((cfg) => {
+      // Use DB period configuration times as the authoritative source.
+      // Do not substitute times from unrelated timetable slots.
+      const startTime = cfg.startTime && cfg.startTime.trim() !== "" ? cfg.startTime : "";
+      const endTime = cfg.endTime && cfg.endTime.trim() !== "" ? cfg.endTime : "";
+      return {
+        periodNumber: cfg.periodNumber,
+        name: cfg.label || `Period ${cfg.periodNumber}`,
+        startTime,
+        endTime,
+        isBreak: isBreakTimetableEntry({
+          isBreak: cfg.isBreak,
+          type: cfg.type,
+          name: cfg.label,
+        }),
+        sourceConfig: cfg,
+      };
+    })
     .filter((row) => !row.isBreak)
     .sort((a, b) => {
       const aMin = parseTimeToMinutes(a.startTime)
@@ -420,50 +379,6 @@ export function buildAdminTeachingPeriodRows(
       if (aMin !== null && bMin !== null && aMin !== bMin) return aMin - bMin
       return a.periodNumber - b.periodNumber
     })
-
-  // Ensure any slot outside all configured bell-schedule windows gets its own time row
-  // rather than collapsing into Period 1.
-  let nextPeriodNumber = rows.reduce((max, r) => Math.max(max, r.periodNumber), 0) + 1
-  for (const s of slots) {
-    if (!s.startTime || !s.endTime) continue
-    const sStart = parseTimeToMinutes(s.startTime)
-    const sEnd = parseTimeToMinutes(s.endTime)
-    const matchesExisting = rows.some((r) => {
-      if (r.sourceConfig?.id && s.periodConfigId === r.sourceConfig.id) return true
-      if (r.startTime === s.startTime && r.endTime === s.endTime) return true
-      const rStart = parseTimeToMinutes(r.startTime)
-      const rEnd = parseTimeToMinutes(r.endTime)
-      if (sStart !== null && rStart !== null) {
-        if (sStart === rStart) return true
-        if (sEnd !== null && rEnd !== null && Math.min(sEnd, rEnd) - Math.max(sStart, rStart) > 0) {
-          return true
-        }
-      }
-      return false
-    })
-    if (!matchesExisting) {
-      const periodNumber = nextPeriodNumber++
-      const durationMinutes =
-        sStart !== null && sEnd !== null && sEnd > sStart ? sEnd - sStart : 45
-      rows.push({
-        periodNumber,
-        name: `Period ${periodNumber}`,
-        startTime: s.startTime,
-        endTime: s.endTime,
-        isBreak: false,
-        sourceConfig: {
-          id: `derived-p-${periodNumber}`,
-          periodNumber,
-          label: `Period ${periodNumber}`,
-          startTime: s.startTime,
-          endTime: s.endTime,
-          type: "Teaching",
-          durationMinutes,
-          isBreak: false,
-        },
-      })
-    }
-  }
 
   return rows.sort((a, b) => {
     const aMin = parseTimeToMinutes(a.startTime)
@@ -477,45 +392,64 @@ export function resolveAdminSlotPeriodNumber(
   slot: Pick<AdminTimetableSlot, "periodConfigId" | "periodNumber" | "startTime" | "endTime">,
   periodRows: AdminPeriodRow[]
 ): number {
-  if (periodRows.length === 0) return slot.periodNumber > 0 ? slot.periodNumber : 1
+  const teachingRows = periodRows.filter(
+    (row) =>
+      row.periodNumber > 0 &&
+      !isBreakTimetableEntry({
+        isBreak: row.isBreak,
+        type: row.sourceConfig?.type,
+        name: row.name,
+      })
+  )
+  if (teachingRows.length === 0) return UNMATCHED_ADMIN_PERIOD_NUMBER
 
-  const byConfig = periodRows.find(
+  const byConfig = teachingRows.find(
     (r) => r.sourceConfig?.id && slot.periodConfigId && slot.periodConfigId === r.sourceConfig.id
   )
   if (byConfig) return byConfig.periodNumber
 
-  const byExactTime = periodRows.find(
-    (r) => r.startTime === slot.startTime && r.endTime === slot.endTime
-  )
-  if (byExactTime) return byExactTime.periodNumber
-
   const sStart = parseTimeToMinutes(slot.startTime)
   const sEnd = parseTimeToMinutes(slot.endTime)
-  if (sStart !== null) {
-    const byExactStart = periodRows.find((r) => parseTimeToMinutes(r.startTime) === sStart)
+  const hasUsableSessionTimes = sStart !== null && sEnd !== null && sEnd > sStart
+
+  if (hasUsableSessionTimes) {
+    const byExactTime = teachingRows.find(
+      (row) =>
+        parseTimeToMinutes(row.startTime) === sStart &&
+        parseTimeToMinutes(row.endTime) === sEnd
+    )
+    if (byExactTime) return byExactTime.periodNumber
+
+    const byExactStart = teachingRows.find((row) => parseTimeToMinutes(row.startTime) === sStart)
     if (byExactStart) return byExactStart.periodNumber
 
-    if (sEnd !== null && sEnd > sStart) {
-      let bestRow: AdminPeriodRow | null = null
-      let bestOverlap = 0
-      for (const r of periodRows) {
-        const rStart = parseTimeToMinutes(r.startTime)
-        const rEnd = parseTimeToMinutes(r.endTime)
-        if (rStart === null || rEnd === null) continue
-        const overlap = Math.min(sEnd, rEnd) - Math.max(sStart, rStart)
-        if (overlap > bestOverlap) {
-          bestOverlap = overlap
-          bestRow = r
-        }
+    let greatestOverlap = 0
+    let greatestOverlapPeriod = UNMATCHED_ADMIN_PERIOD_NUMBER
+    let hasTiedGreatestOverlap = false
+    for (const row of teachingRows) {
+      const rowStart = parseTimeToMinutes(row.startTime)
+      const rowEnd = parseTimeToMinutes(row.endTime)
+      if (rowStart === null || rowEnd === null || rowEnd <= rowStart) continue
+
+      const overlap = Math.min(sEnd, rowEnd) - Math.max(sStart, rowStart)
+      if (overlap > greatestOverlap) {
+        greatestOverlap = overlap
+        greatestOverlapPeriod = row.periodNumber
+        hasTiedGreatestOverlap = false
+      } else if (overlap > 0 && overlap === greatestOverlap) {
+        hasTiedGreatestOverlap = true
       }
-      if (bestRow) return bestRow.periodNumber
     }
+    if (greatestOverlap > 0 && !hasTiedGreatestOverlap) return greatestOverlapPeriod
+
+    // A usable time range that does not map uniquely must remain explicitly unmatched.
+    return UNMATCHED_ADMIN_PERIOD_NUMBER
   }
 
   if (slot.periodNumber > 0) {
-    const byNumber = periodRows.find((r) => r.periodNumber === slot.periodNumber)
+    const byNumber = teachingRows.find((r) => r.periodNumber === slot.periodNumber)
     if (byNumber) return byNumber.periodNumber
   }
 
-  return periodRows[0]?.periodNumber ?? (slot.periodNumber > 0 ? slot.periodNumber : 1)
+  return UNMATCHED_ADMIN_PERIOD_NUMBER
 }

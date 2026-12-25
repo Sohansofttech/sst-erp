@@ -1,4 +1,4 @@
-import { formatCompactTimeRange, formatShortPeriodName } from "@/lib/teacher/timetable-format"
+import { formatShortPeriodName } from "@/lib/teacher/timetable-format"
 import {
   DAYS_OF_WEEK,
   type PeriodRowMeta,
@@ -32,6 +32,8 @@ export interface ExportTimetableOptions {
   entries: ExportableTimetableCellEntry[]
   calendarConfig?: TimetableCalendarConfig | null
   fileName?: string
+  subView?: "weekly" | "day"
+  selectedDay?: TimetableDay
 }
 
 function pdfText(value: string): string {
@@ -59,7 +61,12 @@ export function buildWeeklyTimetablePdfBytes(options: ExportTimetableOptions): U
     periodRows,
     entries,
     calendarConfig,
+    subView,
+    selectedDay,
   } = options
+
+  const isDailyView = subView === "day" && selectedDay
+  const activeDays = isDailyView ? [selectedDay] : DAYS_OF_WEEK
 
   const teachingRows = periodRows.filter((row) => !row.isBreak)
   const slotMap = new Map<string, ExportableTimetableCellEntry[]>()
@@ -75,7 +82,8 @@ export function buildWeeklyTimetablePdfBytes(options: ExportTimetableOptions): U
   const tableWidth = pageWidth - margin * 2
   const periodWidth = 48
   const timeWidth = 76
-  const dayWidth = (tableWidth - periodWidth - timeWidth) / 7
+  const dayCount = activeDays.length
+  const dayWidth = (tableWidth - periodWidth - timeWidth) / dayCount
   const headerHeight = 24
   const rowHeight = Math.max(28, Math.min(44, 420 / Math.max(teachingRows.length, 1)))
   const top = 516
@@ -84,17 +92,17 @@ export function buildWeeklyTimetablePdfBytes(options: ExportTimetableOptions): U
     commands.push(`BT /F1 ${size} Tf ${x.toFixed(2)} ${y.toFixed(2)} Td (${pdfText(text)}) Tj ET`)
   }
 
-  drawText(heading, margin, 565, 18)
+  const finalHeading = isDailyView ? "Daily Timetable" : heading
+  drawText(finalHeading, margin, 565, 18)
   const weekEnd = getDateForWeekday(weekStart, "Sunday")
-  drawText(
-    `${subtitle}  |  Week: ${isoDateString(weekStart)} - ${isoDateString(weekEnd)}`,
-    margin,
-    547,
-    9
-  )
+  const dayDate = getDateForWeekday(weekStart, selectedDay ?? "Monday")
+  const dayLabel = isDailyView
+    ? `${selectedDay}, ${isoDateString(dayDate)}`
+    : `${isoDateString(weekStart)} - ${isoDateString(weekEnd)}`
+  drawText(`${subtitle}  |  ${dayLabel}`, margin, 547, 9)
 
   const xPositions = [margin, margin + periodWidth, margin + periodWidth + timeWidth]
-  for (let i = 0; i <= 7; i++) xPositions.push(margin + periodWidth + timeWidth + dayWidth * i)
+  for (let i = 0; i <= dayCount; i++) xPositions.push(margin + periodWidth + timeWidth + dayWidth * i)
   const tableBottom = top - headerHeight - rowHeight * Math.max(teachingRows.length, 1)
   commands.push("0.84 G 0.6 w")
   commands.push(`${margin} ${top} m ${margin + tableWidth} ${top} l S`)
@@ -106,7 +114,7 @@ export function buildWeeklyTimetablePdfBytes(options: ExportTimetableOptions): U
 
   drawText("Period", margin + 4, top - 16, 7)
   drawText("Time", margin + periodWidth + 4, top - 16, 7)
-  DAYS_OF_WEEK.forEach((day, index) => {
+  activeDays.forEach((day, index) => {
     const cellX = margin + periodWidth + timeWidth + dayWidth * index + 4
     const dayDate = getDateForWeekday(weekStart, day)
     const holiday = resolveDayHolidayInfo(day, dayDate, calendarConfig)
@@ -123,14 +131,14 @@ export function buildWeeklyTimetablePdfBytes(options: ExportTimetableOptions): U
       drawText(formatShortPeriodName(row.name, row.periodNumber).slice(0, 10), margin + 4, rowTop - 15, 7)
       drawText(
         row.startTime && row.endTime
-          ? formatCompactTimeRange(formatTimeRange12h(row.startTime, row.endTime))
+          ? formatTimeRange12h(row.startTime, row.endTime)
           : "Not set",
         margin + periodWidth + 3,
         rowTop - 15,
         5.8
       )
 
-      DAYS_OF_WEEK.forEach((day, dayIndex) => {
+      activeDays.forEach((day, dayIndex) => {
         const cellLeft = margin + periodWidth + timeWidth + dayWidth * dayIndex
         const cellX = cellLeft + 4
         const dayDate = getDateForWeekday(weekStart, day)
@@ -225,7 +233,13 @@ export function buildWeeklyTimetablePrintHtml(options: ExportTimetableOptions): 
     periodRows,
     entries,
     calendarConfig,
+    subView,
+    selectedDay,
   } = options
+
+  const isDailyView = subView === "day" && selectedDay
+  const activeDays = isDailyView ? [selectedDay] : DAYS_OF_WEEK
+
   const teachingRows = periodRows.filter((row) => !row.isBreak)
   const weekEnd = getDateForWeekday(weekStart, "Sunday")
 
@@ -237,7 +251,13 @@ export function buildWeeklyTimetablePrintHtml(options: ExportTimetableOptions): 
     slotMap.set(key, list)
   }
 
-  const headerCells = DAYS_OF_WEEK.map((day) => {
+  const finalHeading = isDailyView ? "Daily Timetable" : heading
+  const dayDate = getDateForWeekday(weekStart, selectedDay ?? "Monday")
+  const dayLabel = isDailyView
+    ? `${selectedDay}, ${isoDateString(dayDate)}`
+    : `${isoDateString(weekStart)} – ${isoDateString(weekEnd)}`
+
+  const headerCells = activeDays.map((day) => {
     const dayDate = getDateForWeekday(weekStart, day)
     const holiday = resolveDayHolidayInfo(day, dayDate, calendarConfig)
     return `<th>${escapeHtml(day)}${holiday.isHoliday ? '<div class="sub-hol">HOLIDAY</div>' : ""}</th>`
@@ -245,16 +265,16 @@ export function buildWeeklyTimetablePrintHtml(options: ExportTimetableOptions): 
 
   const bodyRows =
     teachingRows.length === 0
-      ? `<tr><td colspan="9" class="empty">No timetable periods scheduled.</td></tr>`
+      ? `<tr><td colspan="${2 + activeDays.length}" class="empty">No timetable periods scheduled.</td></tr>`
       : teachingRows
           .map((row) => {
             const periodLabel = escapeHtml(formatShortPeriodName(row.name, row.periodNumber))
             const timeRange =
               row.startTime && row.endTime
-                ? escapeHtml(formatCompactTimeRange(formatTimeRange12h(row.startTime, row.endTime)))
+                ? escapeHtml(formatTimeRange12h(row.startTime, row.endTime))
                 : "Time not set"
 
-            const dayCells = DAYS_OF_WEEK.map((day) => {
+            const dayCells = activeDays.map((day) => {
               const dayDate = getDateForWeekday(weekStart, day)
               const holiday = resolveDayHolidayInfo(day, dayDate, calendarConfig)
               if (holiday.isHoliday) {
@@ -299,7 +319,7 @@ export function buildWeeklyTimetablePrintHtml(options: ExportTimetableOptions): 
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>${escapeHtml(heading)}</title>
+  <title>${escapeHtml(finalHeading)}</title>
   <style>
     @page { size: landscape; margin: 10mm; }
     body { font-family: Arial, Helvetica, sans-serif; margin: 0; padding: 16px; color: #0f172a; }
@@ -331,10 +351,10 @@ export function buildWeeklyTimetablePrintHtml(options: ExportTimetableOptions): 
 <body>
   <div class="hdr">
     <div>
-      <h1>${escapeHtml(heading)}</h1>
+      <h1>${escapeHtml(finalHeading)}</h1>
       <p class="sub">${escapeHtml(subtitle)}</p>
     </div>
-    <div class="wk">Week: ${escapeHtml(isoDateString(weekStart))} – ${escapeHtml(isoDateString(weekEnd))}</div>
+    <div class="wk">${escapeHtml(dayLabel)}</div>
   </div>
   <table>
     <thead>
