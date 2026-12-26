@@ -448,13 +448,13 @@ export function AdminWeeklyTimetableView({
             )}
 
             <div className="overflow-x-auto">
-              <Table className="w-full min-w-[940px] table-fixed border-collapse">
+              <Table className="w-full min-w-[1040px] table-fixed border-collapse">
                 <TableHeader>
                   <TableRow className="border-b border-[#E5E9EF] bg-[#EEF4FA] hover:bg-[#EEF4FA]">
-                    <TableHead className="w-[74px] border-r border-[#DCE4EE] bg-[#E8F0F8] px-2 py-3 text-center text-xs font-bold uppercase tracking-wide text-[#123B5A]">
+                    <TableHead className="w-[96px] min-w-[96px] border-r border-[#DCE4EE] bg-[#E8F0F8] px-2.5 py-3 text-center text-xs font-bold uppercase tracking-wide text-[#123B5A]">
                       Period
                     </TableHead>
-                    <TableHead className="w-[124px] border-r border-[#DCE4EE] bg-[#E8F0F8] px-2 py-3 text-center text-xs font-bold uppercase tracking-wide text-[#123B5A]">
+                    <TableHead className="w-[164px] min-w-[164px] border-r border-[#DCE4EE] bg-[#E8F0F8] px-3 py-3 text-center text-xs font-bold uppercase tracking-wide text-[#123B5A]">
                       Time
                     </TableHead>
                     {DAYS_OF_WEEK.map((day) => {
@@ -501,14 +501,17 @@ export function AdminWeeklyTimetableView({
                         className="border-b border-[#E5E9EF] last:border-b-0 hover:bg-transparent"
                       >
                         <TableCell
-                          className="border-r border-[#E5E9EF] bg-[#F4F7FB] px-2 py-3 text-center align-middle"
+                          className="w-[96px] overflow-hidden border-r border-[#E5E9EF] bg-[#F4F7FB] px-2.5 py-3 text-center align-middle"
                           title={row.name}
                         >
-                          <span className="inline-flex rounded-md bg-[#123B5A]/10 px-2 py-0.5 text-xs font-bold text-[#123B5A]">
+                          <span className="inline-flex max-w-full truncate rounded-md bg-[#123B5A]/10 px-2 py-0.5 text-xs font-bold text-[#123B5A]">
                             {periodLabel}
                           </span>
                         </TableCell>
-                        <TableCell className="border-r border-[#E5E9EF] bg-white px-2 py-3 text-center align-middle text-[11.5px] font-medium text-[#475569] whitespace-nowrap">
+                        <TableCell
+                          className="w-[164px] overflow-hidden text-ellipsis border-r border-[#E5E9EF] bg-white px-3 py-3 text-center align-middle text-[11.5px] font-medium tabular-nums text-[#475569] whitespace-nowrap"
+                          title={compactTime}
+                        >
                           {compactTime}
                         </TableCell>
 
@@ -702,13 +705,13 @@ export function AdminWeeklyTimetableView({
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <Table className="w-full table-fixed border-collapse">
+                <Table className="w-full min-w-[520px] table-fixed border-collapse">
                   <TableHeader>
                     <TableRow className="border-b border-[#E5E9EF] bg-[#EEF4FA]">
-                      <TableHead className="w-[74px] border-r border-[#DCE4EE] bg-[#E8F0F8] px-2 py-3 text-center text-xs font-bold uppercase tracking-wide text-[#123B5A]">
+                      <TableHead className="w-[96px] min-w-[96px] border-r border-[#DCE4EE] bg-[#E8F0F8] px-2.5 py-3 text-center text-xs font-bold uppercase tracking-wide text-[#123B5A]">
                         Period
                       </TableHead>
-                      <TableHead className="w-[124px] border-r border-[#DCE4EE] bg-[#E8F0F8] px-2 py-3 text-center text-xs font-bold uppercase tracking-wide text-[#123B5A]">
+                      <TableHead className="w-[164px] min-w-[164px] border-r border-[#DCE4EE] bg-[#E8F0F8] px-3 py-3 text-center text-xs font-bold uppercase tracking-wide text-[#123B5A]">
                         Time
                       </TableHead>
                       <TableHead
@@ -739,10 +742,10 @@ export function AdminWeeklyTimetableView({
                       if (holidayInfo.isHoliday) {
                         return (
                           <TableRow key={`period-${row.periodNumber}`} className="border-b border-[#E5E9EF] last:border-b-0">
-                            <TableCell className="border-r border-[#E5E9EF] bg-[#F4F7FB] px-2 py-3 text-center align-middle" title={row.name}>
-                              <span className="inline-flex rounded-md bg-[#123B5A]/10 px-2 py-0.5 text-xs font-bold text-[#123B5A]">{periodLabel}</span>
+                            <TableCell className="w-[96px] overflow-hidden border-r border-[#E5E9EF] bg-[#F4F7FB] px-2.5 py-3 text-center align-middle" title={row.name}>
+                              <span className="inline-flex max-w-full truncate rounded-md bg-[#123B5A]/10 px-2 py-0.5 text-xs font-bold text-[#123B5A]">{periodLabel}</span>
                             </TableCell>
-                            <TableCell className="border-r border-[#E5E9EF] bg-white px-2 py-3 text-center align-middle text-[11.5px] font-medium text-[#475569] whitespace-nowrap">{compactTime}</TableCell>
+                            <TableCell className="w-[164px] overflow-hidden text-ellipsis border-r border-[#E5E9EF] bg-white px-3 py-3 text-center align-middle text-[11.5px] font-medium tabular-nums text-[#475569] whitespace-nowrap" title={compactTime}>{compactTime}</TableCell>
                             <TableCell className="border-r border-[#E5E9EF] last:border-r-0 bg-slate-50/90 p-2 text-center align-middle">
                               <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-[10.5px] font-bold tracking-wider text-slate-600 uppercase">HOLIDAY</span>
                             </TableCell>
@@ -753,10 +756,10 @@ export function AdminWeeklyTimetableView({
                       if (dayPeriodSlots.length === 0) {
                         return (
                           <TableRow key={`period-${row.periodNumber}`} className="border-b border-[#E5E9EF] last:border-b-0 hover:bg-transparent">
-                            <TableCell className="border-r border-[#E5E9EF] bg-[#F4F7FB] px-2 py-3 text-center align-middle" title={row.name}>
-                              <span className="inline-flex rounded-md bg-[#123B5A]/10 px-2 py-0.5 text-xs font-bold text-[#123B5A]">{periodLabel}</span>
+                            <TableCell className="w-[96px] overflow-hidden border-r border-[#E5E9EF] bg-[#F4F7FB] px-2.5 py-3 text-center align-middle" title={row.name}>
+                              <span className="inline-flex max-w-full truncate rounded-md bg-[#123B5A]/10 px-2 py-0.5 text-xs font-bold text-[#123B5A]">{periodLabel}</span>
                             </TableCell>
-                            <TableCell className="border-r border-[#E5E9EF] bg-white px-2 py-3 text-center align-middle text-[11.5px] font-medium text-[#475569] whitespace-nowrap">{compactTime}</TableCell>
+                            <TableCell className="w-[164px] overflow-hidden text-ellipsis border-r border-[#E5E9EF] bg-white px-3 py-3 text-center align-middle text-[11.5px] font-medium tabular-nums text-[#475569] whitespace-nowrap" title={compactTime}>{compactTime}</TableCell>
                             <TableCell className="border-r border-[#E5E9EF] last:border-r-0 p-1.5 text-center align-middle">
                               {canScheduleSlot ? (
                                 <button
@@ -780,10 +783,10 @@ export function AdminWeeklyTimetableView({
                       const hasMultipleInCell = dayPeriodSlots.length > 1;
                       return (
                         <TableRow key={`period-${row.periodNumber}`} className="border-b border-[#E5E9EF] last:border-b-0">
-                          <TableCell className="border-r border-[#E5E9EF] bg-[#F4F7FB] px-2 py-3 text-center align-middle" title={row.name}>
-                            <span className="inline-flex rounded-md bg-[#123B5A]/10 px-2 py-0.5 text-xs font-bold text-[#123B5A]">{periodLabel}</span>
+                          <TableCell className="w-[96px] overflow-hidden border-r border-[#E5E9EF] bg-[#F4F7FB] px-2.5 py-3 text-center align-middle" title={row.name}>
+                            <span className="inline-flex max-w-full truncate rounded-md bg-[#123B5A]/10 px-2 py-0.5 text-xs font-bold text-[#123B5A]">{periodLabel}</span>
                           </TableCell>
-                          <TableCell className="border-r border-[#E5E9EF] bg-white px-2 py-3 text-center align-middle text-[11.5px] font-medium text-[#475569] whitespace-nowrap">{compactTime}</TableCell>
+                          <TableCell className="w-[164px] overflow-hidden text-ellipsis border-r border-[#E5E9EF] bg-white px-3 py-3 text-center align-middle text-[11.5px] font-medium tabular-nums text-[#475569] whitespace-nowrap" title={compactTime}>{compactTime}</TableCell>
                           <TableCell className="border-r border-[#E5E9EF] last:border-r-0 p-1.5 align-top">
                             <div className="space-y-1.5">
                               {hasMultipleInCell && (
