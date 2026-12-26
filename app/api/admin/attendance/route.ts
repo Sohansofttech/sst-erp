@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import db from "@/lib/db";
-import { resolveAdminContext, handleAdminApiError } from "@/lib/security/admin-auth";
+import { handleAdminApiError } from "@/lib/security/admin-auth";
 import { resolveAuthorizedDivisionFilter } from "@/lib/security/division-context";
 import { requireReadReq, requireWriteReq } from "@/lib/security/support-access";
 import { ForbiddenError } from "@/lib/auth/session";
@@ -11,6 +11,11 @@ import {
   getAttendanceRecords,
   markStudentAttendance,
 } from "@/lib/services/institution-admin.service";
+import {
+  applyAttendanceCorrectionWithDeps,
+  CorrectionValidationError,
+  defaultAttendanceCorrectionDeps,
+} from "@/lib/services/attendance-correction-audit.service";
 import {
   calculateAttendance,
   calculateSubjectWiseAttendance,
@@ -100,9 +105,10 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const { institutionId, userId, permissions, userRole, institutionType } = await resolveAdminContext(req, {
+    const { context, divisionId } = await resolveAuthorizedDivisionFilter(req, {
       requiredPermission: PERMISSIONS.ATTENDANCE_WRITE,
     });
+    const { institutionId, userId, permissions, userRole, institutionType } = context;
     await requireWriteReq(req, institutionId);
     const isSchool =
       institutionType !== undefined
@@ -115,62 +121,34 @@ export async function POST(req: NextRequest) {
 
     // 1. Direct Attendance Correction for a single record
     if (body.recordId && body.status) {
-      const existing = await db.attendanceRecord.findFirst({
-        where: { id: body.recordId, institutionId },
-        include: { student: { select: { fullName: true, firstName: true } } },
-      });
-
-      if (!existing) {
-        return NextResponse.json(
-          { success: false, error: "Attendance record not found in this institution." },
-          { status: 404 }
-        );
-      }
-
-      const updateResult = await db.attendanceRecord.updateMany({
-        where: { id: body.recordId, institutionId },
-        data: {
-          status: body.status,
-          remarks: body.remarks || body.reason || existing.remarks,
-        },
-      });
-      if (updateResult.count === 0) {
-        return NextResponse.json(
-          { success: false, error: "Attendance record not found in this institution." },
-          { status: 404 }
-        );
-      }
-      const updated = await db.attendanceRecord.findFirst({
-        where: { id: body.recordId, institutionId },
-      });
-
-      // Institutional Audit Log entry for attendance correction
       try {
-        await db.auditLog.create({
-          data: {
+        const updated = await applyAttendanceCorrectionWithDeps(
+          {
             institutionId,
+            divisionId,
             userId,
-            action: "ATTENDANCE_CORRECTED",
-            entityType: "ATTENDANCE_RECORD",
-            entityId: body.recordId,
-            newValuesJson: JSON.stringify({
-              oldStatus: existing.status,
-              newStatus: body.status,
-              reason: body.reason,
-              studentId: existing.studentId,
-              studentName: existing.student?.fullName || existing.student?.firstName,
-            }),
+            recordId: String(body.recordId),
+            status: String(body.status),
+            reason: body.reason,
+            remarks: body.remarks,
           },
-        });
-      } catch (auditErr: any) {
-        console.warn("[POST /api/admin/attendance] Audit log warning:", auditErr.message);
-      }
+          defaultAttendanceCorrectionDeps
+        );
 
-      return NextResponse.json({
-        success: true,
-        message: "Attendance record successfully corrected and logged in audit history.",
-        data: updated,
-      });
+        return NextResponse.json({
+          success: true,
+          message: "Attendance record successfully corrected and logged in audit history.",
+          data: updated,
+        });
+      } catch (err) {
+        if (err instanceof CorrectionValidationError) {
+          return NextResponse.json(
+            { success: false, error: err.message },
+            { status: err.statusCode }
+          );
+        }
+        throw err;
+      }
     }
 
     // 2. Batch Attendance Marking
