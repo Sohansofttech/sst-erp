@@ -77,6 +77,24 @@ interface ApiSubjectSummary {
   hasData: boolean;
 }
 
+interface LiveAttendanceAuditRecord {
+  id: string;
+  attendanceRecordId: string;
+  studentId: string;
+  studentName: string;
+  rollNumber: string;
+  attendanceDate: string;
+  subjectName: string;
+  subjectCode: string;
+  periodNumber: number | null;
+  previousStatus: string;
+  updatedStatus: string;
+  reason: string;
+  correctedBy: string;
+  correctedByUserId: string | null;
+  correctedAt: string;
+}
+
 const SESSIONS_LIST = [
   "Full Day",
   "Morning Session",
@@ -116,6 +134,13 @@ function mapUiStatusToRaw(status: AttendanceStatus): string {
   return "PRESENT";
 }
 
+function formatAuditStatusLabel(raw?: string): string {
+  const norm = String(raw || "").toUpperCase().replace(/\s+/g, "_");
+  if (norm === "ON_DUTY") return "On Duty";
+  if (norm === "HALF_DAY") return "Half Day";
+  return mapRawStatusToUi(raw);
+}
+
 function csvEscape(value: unknown): string {
   let str = String(value ?? "");
   const trimmedStart = str.replace(/^[\s\u0000-\u001F\u007F]+/, "");
@@ -144,7 +169,6 @@ export default function AttendancePage() {
     attendanceThreshold,
     updateAttendanceThreshold,
     attendanceRecords: storeAttendanceRecords,
-    attendanceAudits,
     saveBatchAttendance,
     institutionKind,
   } = useInstitution();
@@ -195,6 +219,105 @@ export default function AttendancePage() {
   const [isApplyingCorrection, setIsApplyingCorrection] = useState<boolean>(false);
   const requestSeqRef = useRef<number>(0);
   const abortControllerRef = useRef<AbortController | null>(null);
+
+  // Live Correction Audit Trail State
+  const [auditRecords, setAuditRecords] = useState<LiveAttendanceAuditRecord[]>([]);
+  const [auditTotal, setAuditTotal] = useState<number>(0);
+  const [auditPage, setAuditPage] = useState<number>(1);
+  const [auditTotalPages, setAuditTotalPages] = useState<number>(1);
+  const [loadingAudits, setLoadingAudits] = useState<boolean>(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditSearch, setAuditSearch] = useState<string>("");
+  const [debouncedAuditSearch, setDebouncedAuditSearch] = useState<string>("");
+  const [auditStartDate, setAuditStartDate] = useState<string>("");
+  const [auditEndDate, setAuditEndDate] = useState<string>("");
+  const [authenticatedAdminName, setAuthenticatedAdminName] = useState<string>("Authenticated Administrator");
+  const auditRequestSeqRef = useRef<number>(0);
+  const auditAbortControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedAuditSearch(auditSearch);
+      setAuditPage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [auditSearch]);
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/auth/me", { credentials: "include", cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (!active || !json?.success) return;
+        const s = json.data?.session;
+        const displayName = s?.fullName || s?.name || s?.email;
+        if (typeof displayName === "string" && displayName.trim()) {
+          setAuthenticatedAdminName(displayName.trim());
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const fetchAttendanceAudits = useCallback(async () => {
+    const seq = ++auditRequestSeqRef.current;
+    if (auditAbortControllerRef.current) {
+      auditAbortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    auditAbortControllerRef.current = controller;
+
+    setLoadingAudits(true);
+    setAuditError(null);
+    try {
+      const params = new URLSearchParams();
+      params.set("page", String(auditPage));
+      params.set("take", String(PAGE_SIZE));
+      if (activeDivisionId && activeDivisionId !== ALL_DIVISIONS_ID) {
+        params.set("divisionId", activeDivisionId);
+      }
+      if (debouncedAuditSearch.trim()) params.set("search", debouncedAuditSearch.trim());
+      if (auditStartDate) params.set("startDate", auditStartDate);
+      if (auditEndDate) params.set("endDate", auditEndDate);
+
+      const res = await fetch(`/api/admin/attendance/audits?${params.toString()}`, {
+        credentials: "include",
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      const json = await res.json().catch(() => null);
+      if (seq !== auditRequestSeqRef.current) return;
+
+      if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+        throw new Error(json?.error || `Failed to load correction audit trail (HTTP ${res.status}).`);
+      }
+
+      setAuditRecords(json.data as LiveAttendanceAuditRecord[]);
+      setAuditTotal(typeof json.pagination?.total === "number" ? json.pagination.total : json.data.length);
+      setAuditTotalPages(
+        typeof json.pagination?.totalPages === "number" ? Math.max(1, json.pagination.totalPages) : 1
+      );
+    } catch (err: any) {
+      if (err?.name === "AbortError" || seq !== auditRequestSeqRef.current) return;
+      console.warn("[AttendancePage] Audit fetch error:", err.message);
+      setAuditError(err.message || "Failed to load attendance correction audit trail.");
+    } finally {
+      if (seq === auditRequestSeqRef.current) {
+        setLoadingAudits(false);
+      }
+    }
+  }, [auditPage, debouncedAuditSearch, auditStartDate, auditEndDate, activeDivisionId]);
+
+  useEffect(() => {
+    void fetchAttendanceAudits();
+    return () => {
+      if (auditAbortControllerRef.current) {
+        auditAbortControllerRef.current.abort();
+      }
+    };
+  }, [fetchAttendanceAudits]);
 
   // Fetch live attendance records from GET /api/admin/attendance
   const fetchLiveAttendance = useCallback(async () => {
@@ -1069,7 +1192,6 @@ export default function AttendancePage() {
   const [correctionTarget, setCorrectionTarget] = useState<EnrichedAttendanceRecord | null>(null);
   const [correctionNewStatus, setCorrectionNewStatus] = useState<AttendanceStatus>("Present");
   const [correctionReason, setCorrectionReason] = useState<string>("");
-  const [correctionAuthor, setCorrectionAuthor] = useState<string>("Institution Admin");
   const [correctionError, setCorrectionError] = useState<string | null>(null);
 
   const openCorrectionModal = (rec: EnrichedAttendanceRecord) => {
@@ -1115,7 +1237,7 @@ export default function AttendancePage() {
         message: data.message || `Attendance for ${correctionTarget.studentName} updated to ${correctionNewStatus}.`,
       });
       setCorrectionTarget(null);
-      await fetchLiveAttendance();
+      await Promise.all([fetchLiveAttendance(), fetchAttendanceAudits()]);
     } catch (err: any) {
       console.error("[handleApplyCorrection] API error:", err);
       setCorrectionError(err.message || "Failed to update attendance record in database.");
@@ -1479,7 +1601,7 @@ export default function AttendancePage() {
             id: "audits" as const,
             label: "Correction Audit Trail",
             icon: UserCheck,
-            badge: hasHydrated && attendanceAudits.length > 0 ? attendanceAudits.length : 0,
+            badge: hasHydrated && auditTotal > 0 ? auditTotal : 0,
             badgeTone: "bg-[#14B8A6] text-white",
           },
           ...(isSchool
@@ -3245,7 +3367,7 @@ export default function AttendancePage() {
       {activeTab === "audits" && (
         <div className="space-y-5">
           <Card className="border-[#E2E8F0] shadow-xs rounded-xl bg-white overflow-hidden">
-            <CardHeader className="p-4 flex flex-row items-center justify-between border-b border-[#E2E8F0]">
+            <CardHeader className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#E2E8F0]">
               <div>
                 <CardTitle className="text-sm font-bold flex items-center gap-2 text-[#1E293B]">
                   <History className="w-4 h-4 text-[#F5A000]" />
@@ -3255,75 +3377,221 @@ export default function AttendancePage() {
                   Historical log of authorized attendance adjustments and compliance justifications
                 </p>
               </div>
-              <Badge variant="navy" size="md">
-                {attendanceAudits.length} Audit Entries
-              </Badge>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void fetchAttendanceAudits()}
+                  disabled={loadingAudits}
+                  leftIcon={<RefreshCw className={`w-3.5 h-3.5 ${loadingAudits ? "animate-spin" : ""}`} />}
+                >
+                  Refresh
+                </Button>
+                <Badge variant="navy" size="md">
+                  {auditTotal} Audit {auditTotal === 1 ? "Entry" : "Entries"}
+                </Badge>
+              </div>
             </CardHeader>
+
+            {/* Filter Controls */}
+            <div className="p-4 bg-[#F8FAFC] border-b border-[#E2E8F0] flex flex-wrap items-end gap-3">
+              <div className="flex-1 min-w-[200px]">
+                <label className="text-[11px] font-bold text-[#475569] uppercase tracking-wider block mb-1">
+                  Search Student, Roll No, Reason or Admin
+                </label>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={auditSearch}
+                    onChange={(e) => {
+                      setAuditSearch(e.target.value);
+                    }}
+                    placeholder="Filter by student, roll number, reason..."
+                    className="w-full text-xs pl-8 pr-3 py-2 border border-[#CBD5E1] rounded-lg bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="text-[11px] font-bold text-[#475569] uppercase tracking-wider block mb-1">
+                  Corrected From
+                </label>
+                <input
+                  type="date"
+                  value={auditStartDate}
+                  onChange={(e) => {
+                    setAuditStartDate(e.target.value);
+                    setAuditPage(1);
+                  }}
+                  className="text-xs px-2.5 py-2 border border-[#CBD5E1] rounded-lg bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-bold text-[#475569] uppercase tracking-wider block mb-1">
+                  Corrected To
+                </label>
+                <input
+                  type="date"
+                  value={auditEndDate}
+                  onChange={(e) => {
+                    setAuditEndDate(e.target.value);
+                    setAuditPage(1);
+                  }}
+                  className="text-xs px-2.5 py-2 border border-[#CBD5E1] rounded-lg bg-white text-[#1E293B] focus:border-[#F5A000] focus:outline-none"
+                />
+              </div>
+              {(auditSearch || auditStartDate || auditEndDate) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setAuditSearch("");
+                    setDebouncedAuditSearch("");
+                    setAuditStartDate("");
+                    setAuditEndDate("");
+                    setAuditPage(1);
+                  }}
+                >
+                  Clear Filters
+                </Button>
+              )}
+            </div>
+
             <CardContent className="p-0">
-              {attendanceAudits.length === 0 ? (
+              {auditError ? (
+                <div className="p-8 text-center">
+                  <AlertTriangle className="w-8 h-8 mx-auto text-[#DC2626] mb-2" />
+                  <p className="text-sm font-semibold text-[#991B1B]">{auditError}</p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="mt-3"
+                    onClick={() => void fetchAttendanceAudits()}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              ) : loadingAudits ? (
+                <div className="p-10 text-center text-[#64748B]">
+                  <RefreshCw className="w-6 h-6 mx-auto animate-spin text-[#123B5A] mb-2" />
+                  <p className="text-xs font-medium">Loading attendance correction audit trail...</p>
+                </div>
+              ) : auditRecords.length === 0 ? (
                 <div className="p-10 text-center text-[#64748B]">
                   <CheckCircle2 className="w-8 h-8 mx-auto text-[#CBD5E1] mb-2" />
                   <p className="text-sm font-semibold">No attendance corrections on record.</p>
-                  <p className="text-xs mt-1">All registers currently reflect original marking data.</p>
+                  <p className="text-xs mt-1">
+                    {auditSearch || auditStartDate || auditEndDate
+                      ? "No correction audit entries match your active filters."
+                      : "All registers currently reflect original marking data."}
+                  </p>
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-[#F8FAFC] text-[#475569] uppercase font-bold text-[11px] border-b border-[#E2E8F0]">
-                      <tr>
-                        <th className="py-3 px-4">Audit Timestamp</th>
-                        <th className="py-3 px-4">Student &amp; Roll No</th>
-                        <th className="py-3 px-4">Date &amp; Session</th>
-                        <th className="py-3 px-4">Status Transition</th>
-                        <th className="py-3 px-4">Institutional Reason</th>
-                        <th className="py-3 px-4">Authorized By</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#F1F5F9]">
-                      {attendanceAudits.map((a) => (
-                        <tr key={a.id} className="hover:bg-[#F8FAFC] transition-colors">
-                          <td className="py-3 px-4 whitespace-nowrap">
-                            <span className="font-bold text-[#1E293B] block">
-                              {new Date(a.correctedAt).toLocaleDateString("en-IN", {
-                                year: "numeric",
-                                month: "short",
-                                day: "numeric",
-                              })}
-                            </span>
-                            <span className="text-[10px] text-[#64748B]">
-                              {new Date(a.correctedAt).toLocaleTimeString("en-IN", {
-                                hour: "2-digit",
-                                minute: "2-digit",
-                              })}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className="font-bold text-[#123B5A] block">{a.studentName}</span>
-                            <span className="text-[10px] text-[#64748B]">Roll: {a.rollNumber}</span>
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className="font-medium text-[#1E293B] block">{a.date}</span>
-                            <span className="text-[10px] text-[#64748B]">{a.session}</span>
-                          </td>
-                          <td className="py-3 px-4">
-                            <div className="flex items-center gap-1.5 font-bold">
-                              <span className="text-[#DC2626] line-through">{a.previousStatus}</span>
-                              <span className="text-[#64748B]">-&gt;</span>
-                              <span className="text-[#16A34A]">{a.updatedStatus}</span>
-                            </div>
-                          </td>
-                          <td className="py-3 px-4 max-w-xs">
-                            <p className="text-[#1E293B] font-medium leading-relaxed">{a.reason}</p>
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className="font-semibold text-[#123B5A] block">{a.correctedBy}</span>
-                            <span className="text-[10px] text-[#14B8A6] font-bold">Verified Audit Record</span>
-                          </td>
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-[#F8FAFC] text-[#475569] uppercase font-bold text-[11px] border-b border-[#E2E8F0]">
+                        <tr>
+                          <th className="py-3 px-4">Audit Timestamp</th>
+                          <th className="py-3 px-4">Student &amp; Roll No</th>
+                          <th className="py-3 px-4">Date, Subject &amp; Period</th>
+                          <th className="py-3 px-4">Status Transition</th>
+                          <th className="py-3 px-4">Institutional Reason</th>
+                          <th className="py-3 px-4">Authorized By</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody className="divide-y divide-[#F1F5F9]">
+                        {auditRecords.map((a) => (
+                          <tr key={a.id} className="hover:bg-[#F8FAFC] transition-colors">
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <span className="font-bold text-[#1E293B] block">
+                                {new Date(a.correctedAt).toLocaleDateString("en-IN", {
+                                  year: "numeric",
+                                  month: "short",
+                                  day: "numeric",
+                                })}
+                              </span>
+                              <span className="text-[10px] text-[#64748B]">
+                                {new Date(a.correctedAt).toLocaleTimeString("en-IN", {
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                })}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4">
+                              <span className="font-bold text-[#123B5A] block">{a.studentName}</span>
+                              <span className="text-[10px] text-[#64748B]">Roll: {a.rollNumber}</span>
+                            </td>
+                            <td className="py-3 px-4">
+                              <span className="font-medium text-[#1E293B] block">
+                                {a.attendanceDate || "—"}
+                              </span>
+                              <span className="text-[10px] text-[#64748B]">
+                                {a.subjectCode || a.subjectName
+                                  ? `${a.subjectCode ? `${a.subjectCode} ` : ""}${a.subjectName}`.trim()
+                                  : "Session"}
+                                {a.periodNumber !== null ? ` · Period ${a.periodNumber}` : ""}
+                              </span>
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="flex items-center gap-1.5 font-bold">
+                                <span className="text-[#DC2626] line-through">
+                                  {formatAuditStatusLabel(a.previousStatus)}
+                                </span>
+                                <span className="text-[#64748B]">-&gt;</span>
+                                <span className="text-[#16A34A]">
+                                  {formatAuditStatusLabel(a.updatedStatus)}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 max-w-xs">
+                              <p className="text-[#1E293B] font-medium leading-relaxed">
+                                {a.reason || "—"}
+                              </p>
+                            </td>
+                            <td className="py-3 px-4">
+                              <span className="font-semibold text-[#123B5A] block">{a.correctedBy}</span>
+                              <span className="text-[10px] text-[#14B8A6] font-bold">
+                                Verified Audit Record
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {auditTotalPages > 1 && (
+                    <div className="px-4 py-3 border-t border-[#E2E8F0] flex items-center justify-between text-xs text-[#64748B]">
+                      <span>
+                        Page {auditPage} of {auditTotalPages} · {auditTotal} records
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={auditPage <= 1 || loadingAudits}
+                          onClick={() => setAuditPage((p) => Math.max(1, p - 1))}
+                        >
+                          Previous
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={auditPage >= auditTotalPages || loadingAudits}
+                          onClick={() => setAuditPage((p) => Math.min(auditTotalPages, p + 1))}
+                        >
+                          Next
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </>
               )}
             </CardContent>
           </Card>
@@ -3422,12 +3690,9 @@ export default function AttendancePage() {
               <label className="text-xs font-bold text-[#475569] uppercase tracking-wider block mb-1.5">
                 Authorizing Administrator
               </label>
-              <input
-                type="text"
-                value={correctionAuthor}
-                onChange={(e) => setCorrectionAuthor(e.target.value)}
-                className="w-full text-xs border border-[#CBD5E1] rounded-lg p-2 bg-white text-[#1E293B]"
-              />
+              <div className="w-full text-xs border border-[#E2E8F0] rounded-lg p-2 bg-[#F8FAFC] text-[#334155] font-semibold">
+                {authenticatedAdminName}
+              </div>
             </div>
 
             <div className="pt-2 flex items-center justify-end gap-2 border-t border-[#E2E8F0]">
