@@ -157,21 +157,90 @@ function CertificatesContent() {
           })
         );
         setIssuedCertificates(
-          (json.data.issued || []).map((c: any) => ({
-            id: c.id,
-            certificateNumber: c.certificateNumber,
-            verificationCode: c.verificationCode,
-            certificateType: c.certificateType,
-            templateId: c.templateId,
-            studentId: c.studentId,
-            studentName: c.student ? `${c.student.firstName} ${c.student.lastName}`.trim() : "Student",
-            rollNumber: c.student?.rollNumber || "—",
-            courseName: c.student?.currentCourse?.name || "—",
-            issuedDate: c.issuedAt ? new Date(c.issuedAt).toISOString().slice(0, 10) : "—",
-            issueDate: c.issuedAt ? new Date(c.issuedAt).toISOString().slice(0, 10) : "—",
-            status: normalizeIssuedCertificateStatus(c.status),
-            issuedBy: c.issuedByUserId || "Institution Admin",
-          }))
+          (json.data.issued || []).map((c: any) => {
+            const studentName =
+              c.student?.fullName ||
+              (c.student ? `${c.student.firstName || ""} ${c.student.lastName || ""}`.trim() : "") ||
+              "Student";
+            const rollNumber = c.student?.rollNumber || "—";
+            const courseName = c.student?.currentCourse?.name || "—";
+            const issueDate = c.issuedAt ? new Date(c.issuedAt).toISOString().slice(0, 10) : "—";
+
+            let snapshot: Record<string, any> = {};
+            let rawSnapshotText = "";
+            if (typeof c.contentSnapshot === "string") {
+              const trimmed = c.contentSnapshot.trim();
+              if (trimmed.startsWith("{")) {
+                try {
+                  const parsed = JSON.parse(trimmed);
+                  if (parsed && typeof parsed === "object") {
+                    snapshot = parsed;
+                  }
+                } catch {
+                  rawSnapshotText = trimmed;
+                }
+              } else if (trimmed) {
+                rawSnapshotText = trimmed;
+              }
+            } else if (c.contentSnapshot && typeof c.contentSnapshot === "object") {
+              snapshot = c.contentSnapshot;
+            }
+
+            const rawTemplateBody =
+              snapshot.bodyText ||
+              snapshot.content ||
+              snapshot.text ||
+              rawSnapshotText ||
+              c.template?.templateBody ||
+              c.template?.description ||
+              "";
+
+            const interpolatedBody = String(rawTemplateBody)
+              .replace(/\{\{\s*studentName\s*\}\}/gi, studentName)
+              .replace(/\{\{\s*rollNumber\s*\}\}/gi, rollNumber)
+              .replace(/\{\{\s*courseName\s*\}\}/gi, courseName)
+              .replace(/\{\{\s*issueDate\s*\}\}/gi, issueDate)
+              .replace(/\{\{\s*certificateNumber\s*\}\}/gi, c.certificateNumber || "");
+
+            const title =
+              c.title ||
+              snapshot.title ||
+              c.template?.name ||
+              c.certificateType ||
+              "Official Certificate";
+
+            const bodyText =
+              interpolatedBody.trim() ||
+              `This is to certify that ${studentName}${rollNumber !== "—" ? ` (Roll No: ${rollNumber})` : ""}${courseName !== "—" ? `, enrolled in ${courseName}` : ""}, has been issued this ${title} on ${issueDate}.`;
+
+            return {
+              id: c.id,
+              certificateNumber: c.certificateNumber,
+              verificationCode: c.verificationCode,
+              certificateType: c.certificateType,
+              templateId: c.templateId,
+              studentId: c.studentId,
+              studentName,
+              rollNumber,
+              courseName,
+              title,
+              bodyText,
+              purpose: snapshot.purpose || c.remarks || "",
+              institutionName: snapshot.institutionName || "",
+              institutionCode: snapshot.institutionCode || "",
+              institutionAddress: snapshot.institutionAddress || "",
+              institutionEmail: snapshot.institutionEmail || "",
+              institutionPhone: snapshot.institutionPhone || "",
+              affiliation: snapshot.affiliation || "",
+              accreditation: snapshot.accreditation || "",
+              signatoryName: snapshot.signatoryName || c.signatoryName || "Authorized Signatory",
+              signatoryTitle: snapshot.signatoryTitle || c.signatoryTitle || "Principal / Registrar",
+              issuedDate: issueDate,
+              issueDate,
+              status: normalizeIssuedCertificateStatus(c.status),
+              issuedBy: c.issuedByUserId || "Institution Admin",
+            };
+          })
         );
       } else {
         setLoadError(true);
@@ -211,6 +280,8 @@ function CertificatesContent() {
     city: string;
     state: string;
     postalCode: string;
+    email: string;
+    phone: string;
   }>({
     name: "Campus Institute",
     code: "CAMPUS",
@@ -218,6 +289,8 @@ function CertificatesContent() {
     city: "Bengaluru",
     state: "Karnataka",
     postalCode: "560001",
+    email: "",
+    phone: "",
   });
 
   React.useEffect(() => {
@@ -229,6 +302,8 @@ function CertificatesContent() {
             city?: string | null;
             state?: string | null;
             postalCode?: string | null;
+            email?: string | null;
+            phone?: string | null;
           };
           setProfile({
             name: inst.name || json.data.session.institutionName || "Campus Portal",
@@ -237,6 +312,8 @@ function CertificatesContent() {
             city: inst.city || "",
             state: inst.state || "",
             postalCode: inst.postalCode || "",
+            email: inst.email || "",
+            phone: inst.phone || "",
           });
         } else if (json.success && json.data?.session?.institutionName) {
           const instName = json.data.session.institutionName;
@@ -584,7 +661,10 @@ function CertificatesContent() {
   };
 
   const handlePrintCertificate = () => {
-    window.print();
+    if (!selectedCertForPreview) return;
+    window.requestAnimationFrame(() => {
+      window.print();
+    });
   };
 
   // ---------------------------------------------------------------------------
@@ -707,30 +787,76 @@ function CertificatesContent() {
   return (
     <div className="space-y-6">
       {/* Print Stylesheet Overrides */}
-      <style jsx global>{`
+      <style>{`
         @media print {
-          body * {
-            visibility: hidden;
+          @page {
+            size: A4 portrait;
+            margin: 12mm;
           }
-          #printable-certificate-area,
-          #printable-certificate-area * {
-            visibility: visible;
+          html,
+          body {
+            display: block !important;
+            background: #ffffff !important;
+            color: #000000 !important;
+            height: auto !important;
+            min-height: 0 !important;
+            max-height: none !important;
+            overflow: visible !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+          body > div,
+          body > div > div,
+          main,
+          main > div {
+            display: block !important;
+            height: auto !important;
+            min-height: 0 !important;
+            max-height: none !important;
+            overflow: visible !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            background: #ffffff !important;
+          }
+          aside,
+          header,
+          nav,
+          .no-print {
+            display: none !important;
+          }
+          .certificate-preview-modal-root,
+          .certificate-preview-modal-card,
+          .certificate-preview-sheet-wrap {
+            position: static !important;
+            display: block !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            height: auto !important;
+            max-height: none !important;
+            overflow: visible !important;
+            background: #ffffff !important;
+            border: none !important;
+            box-shadow: none !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            backdrop-filter: none !important;
           }
           #printable-certificate-area {
-            position: fixed;
-            left: 0;
-            top: 0;
-            width: 100vw;
-            height: 100vh;
-            margin: 0;
-            padding: 2.5cm 2cm;
-            background: white !important;
+            display: block !important;
+            visibility: visible !important;
+            position: static !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            margin: 0 auto !important;
             box-shadow: none !important;
-            border: none !important;
+            box-sizing: border-box !important;
           }
         }
       `}</style>
 
+      <div className="no-print space-y-6">
       {/* Top Banner & Header */}
       <div className="flex flex-col gap-4 border-b border-[#E2E8F0] pb-3 md:flex-row md:items-center md:justify-between">
         <div className="min-w-0 flex-1">
@@ -1837,6 +1963,7 @@ function CertificatesContent() {
           </div>
         </div>
       )}
+      </div>
 
       {/* ========================================================================= */}
       {/* MODAL 1: NEW CERTIFICATE APPLICATION MODAL                                */}
@@ -2251,10 +2378,10 @@ function CertificatesContent() {
       {/* MODAL 3: PRINTABLE CERTIFICATE DOCUMENT PREVIEW                          */}
       {/* ========================================================================= */}
       {selectedCertForPreview && (
-        <div className="fixed inset-0 z-50 bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-4xl w-full max-h-[96vh] overflow-y-auto border border-[#E2E8F0] shadow-2xl flex flex-col">
+        <div className="certificate-preview-modal-root fixed inset-0 z-50 bg-[#0F172A]/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="certificate-preview-modal-card bg-white rounded-2xl max-w-4xl w-full max-h-[96vh] overflow-y-auto border border-[#E2E8F0] shadow-2xl flex flex-col">
             {/* Modal Control Bar */}
-            <div className="p-4 border-b border-[#E2E8F0] flex items-center justify-between bg-[#F8FAFC]">
+            <div className="no-print p-4 border-b border-[#E2E8F0] flex items-center justify-between bg-[#F8FAFC] shrink-0">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-extrabold text-[#1E293B]">
                   Official Printable Certificate Preview
@@ -2304,10 +2431,10 @@ function CertificatesContent() {
             </div>
 
             {/* The Certificate A4 Sheet */}
-            <div className="p-8 sm:p-12 bg-slate-100 overflow-x-auto flex justify-center">
+            <div className="certificate-preview-sheet-wrap p-4 sm:p-8 bg-slate-100 overflow-x-auto">
               <div
                 id="printable-certificate-area"
-                className="w-full max-w-[800px] bg-white border-8 border-double border-[#123B5A] p-10 sm:p-14 shadow-lg relative text-[#1E293B] space-y-8"
+                className="mx-auto w-full max-w-[800px] bg-white border-8 border-double border-[#123B5A] p-8 sm:p-12 shadow-lg relative text-[#1E293B] space-y-8"
               >
                 {/* Institutional Header */}
                 <div className="text-center space-y-1.5 border-b-2 border-[#123B5A] pb-6">
@@ -2318,15 +2445,30 @@ function CertificatesContent() {
                     {selectedCertForPreview.institutionCode || profile?.code || (profile?.name ? profile.name.trim().split(/\s+/).filter(Boolean).slice(0, 3).map((p) => p[0]).join("").toUpperCase() : "SEAL")}
                   </div>
                   <h1 className="text-xl sm:text-2xl font-black uppercase tracking-wider text-[#123B5A]">
-                    {selectedCertForPreview.institutionName}
+                    {selectedCertForPreview.institutionName || profile.name}
                   </h1>
-                  <p className="text-xs font-bold text-[#64748B]">
-                    {selectedCertForPreview.affiliation} • {selectedCertForPreview.accreditation}
-                  </p>
+                  {(selectedCertForPreview.affiliation || selectedCertForPreview.accreditation) && (
+                    <p className="text-xs font-bold text-[#64748B]">
+                      {[selectedCertForPreview.affiliation, selectedCertForPreview.accreditation]
+                        .filter(Boolean)
+                        .join(" • ")}
+                    </p>
+                  )}
                   <p className="text-[11px] text-[#64748B] max-w-xl mx-auto">
-                    {selectedCertForPreview.institutionAddress} | Email:{" "}
-                    {selectedCertForPreview.institutionEmail} | Phone:{" "}
-                    {selectedCertForPreview.institutionPhone}
+                    {[
+                      selectedCertForPreview.institutionAddress ||
+                        [profile.addressLine1, profile.city, profile.state, profile.postalCode]
+                          .filter(Boolean)
+                          .join(", "),
+                      (selectedCertForPreview.institutionEmail || profile.email)
+                        ? `Email: ${selectedCertForPreview.institutionEmail || profile.email}`
+                        : "",
+                      (selectedCertForPreview.institutionPhone || profile.phone)
+                        ? `Phone: ${selectedCertForPreview.institutionPhone || profile.phone}`
+                        : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" | ")}
                   </p>
                 </div>
 
@@ -2343,14 +2485,17 @@ function CertificatesContent() {
                 {/* Document Title */}
                 <div className="text-center py-2">
                   <h2 className="text-lg sm:text-xl font-extrabold uppercase tracking-widest text-[#123B5A] underline underline-offset-8 decoration-2">
-                    {selectedCertForPreview.title}
+                    {selectedCertForPreview.title || selectedCertForPreview.certificateType}
                   </h2>
                 </div>
 
                 {/* Main Body Text */}
                 <div className="text-center px-4 sm:px-8 py-4 space-y-6">
                   <p className="text-sm sm:text-base leading-loose font-serif text-[#1E293B]">
-                    {selectedCertForPreview.bodyText}
+                    {(selectedCertForPreview.bodyText || "").replace(
+                      /\{\{\s*institutionName\s*\}\}/gi,
+                      selectedCertForPreview.institutionName || profile.name
+                    )}
                   </p>
 
                   {selectedCertForPreview.purpose && (

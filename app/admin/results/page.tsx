@@ -551,13 +551,16 @@ function ResultsManagementContent() {
 
   // Print Grade Card Trigger
   const handlePrintGradeCard = () => {
-    window.print();
+    if (!selectedStudentResult || !currentBatch) return;
+    window.requestAnimationFrame(() => {
+      window.print();
+    });
   };
 
   return (
     <div className="space-y-6">
       {resultsLoadError && (
-        <Alert variant="error" title="Results could not be loaded">
+        <Alert variant="error" title="Results could not be loaded" className="no-print">
           <div className="flex items-center justify-between gap-3">
             <span>{resultsLoadError}</span>
             <Button variant="outline" size="sm" onClick={loadResultsData}>Retry</Button>
@@ -565,7 +568,7 @@ function ResultsManagementContent() {
         </Alert>
       )}
       {/* Top Breadcrumb & Header Banner */}
-      <div className="flex flex-col gap-3 border-b border-[#E2E8F0] pb-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="no-print flex flex-col gap-3 border-b border-[#E2E8F0] pb-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl md:text-3xl font-extrabold text-[#1E293B] tracking-tight">
             Results
@@ -599,7 +602,7 @@ function ResultsManagementContent() {
 
       {/* Action Notification Alert */}
       {actionAlert && (
-        <div className="relative">
+        <div className="no-print relative">
           <Alert
             variant={actionAlert.type === "success" ? "success" : "error"}
             title={actionAlert.type === "success" ? "Operation Successful" : "Validation Error"}
@@ -616,7 +619,7 @@ function ResultsManagementContent() {
       )}
 
       {/* Interactive KPI summary */}
-      <div className="grid auto-rows-fr grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
+      <div className="no-print grid auto-rows-fr grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6">
         <InteractiveSummaryCard
           label="Total Batches"
           value={metrics.totalBatches}
@@ -672,19 +675,21 @@ function ResultsManagementContent() {
           onClick={() => handleSummaryCardClick("gradingScale")}
         />
       </div>
-      <AdminSectionTabs
-        ariaLabel="Results sections"
-        activeId={activeTab}
-        onSelect={setActiveTab}
-        tabs={[
-          { id: "dashboard", label: "Result Batches Directory", icon: <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />, badge: resultBatches.length },
-          { id: "processing", label: "Computation & Review Desk", icon: <GraduationCap className="h-3.5 w-3.5 shrink-0" /> },
-          { id: "gradecards", label: "Student Grade Cards & Transcripts", icon: <FileText className="h-3.5 w-3.5 shrink-0" /> },
-          { id: "reports", label: "Reports & Backlogs", icon: <Award className="h-3.5 w-3.5 shrink-0" /> },
-          { id: "config", label: "Grading Scale & Weightages", icon: <Sliders className="h-3.5 w-3.5 shrink-0" /> },
-          { id: "audit", label: "Publication & Audit Trail", icon: <ShieldCheck className="h-3.5 w-3.5 shrink-0" />, badge: resultAudits.length },
-        ]}
-      />
+      <div className="no-print">
+        <AdminSectionTabs
+          ariaLabel="Results sections"
+          activeId={activeTab}
+          onSelect={setActiveTab}
+          tabs={[
+            { id: "dashboard", label: "Result Batches Directory", icon: <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" />, badge: resultBatches.length },
+            { id: "processing", label: "Computation & Review Desk", icon: <GraduationCap className="h-3.5 w-3.5 shrink-0" /> },
+            { id: "gradecards", label: "Student Grade Cards & Transcripts", icon: <FileText className="h-3.5 w-3.5 shrink-0" /> },
+            { id: "reports", label: "Reports & Backlogs", icon: <Award className="h-3.5 w-3.5 shrink-0" /> },
+            { id: "config", label: "Grading Scale & Weightages", icon: <Sliders className="h-3.5 w-3.5 shrink-0" /> },
+            { id: "audit", label: "Publication & Audit Trail", icon: <ShieldCheck className="h-3.5 w-3.5 shrink-0" />, badge: resultAudits.length },
+          ]}
+        />
+      </div>
       {/* =========================================================================
           TAB 1: RESULT BATCHES DIRECTORY (DASHBOARD)
          ========================================================================= */}
@@ -1458,7 +1463,10 @@ function ResultsManagementContent() {
 
           {/* Printable Official Student Grade Card */}
           {selectedStudentResult && currentBatch ? (
-            <div className="print-container bg-white p-6 md:p-8 rounded-xl border border-[#CBD5E1] shadow-xs max-w-4xl mx-auto space-y-6">
+            <div
+              id="official-grade-card-print-area"
+              className="official-grade-card-print-area print-container bg-white p-6 md:p-8 rounded-xl border border-[#CBD5E1] shadow-xs max-w-4xl mx-auto space-y-6"
+            >
               {/* Institution Official Header */}
               <div className="border-b-2 border-[var(--admin-primary-btn)] pb-4 flex items-center justify-between">
                 <div className="flex items-center gap-3">
@@ -2437,24 +2445,60 @@ function ResultsManagementContent() {
       )}
 
       {/* Print Styles for Grade Card */}
-      <style jsx global>{`
+      <style>{`
         @media print {
+          @page {
+            size: A4 portrait;
+            margin: 12mm;
+          }
+          html,
           body {
-            background: white !important;
-            color: black !important;
+            display: block !important;
+            background: #ffffff !important;
+            color: #000000 !important;
+            height: auto !important;
+            min-height: 0 !important;
+            max-height: none !important;
+            overflow: visible !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
+          body > div,
+          body > div > div,
+          main,
+          main > div {
+            display: block !important;
+            height: auto !important;
+            min-height: 0 !important;
+            max-height: none !important;
+            overflow: visible !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            background: #ffffff !important;
           }
           aside,
           header,
+          nav,
           .no-print {
             display: none !important;
           }
-          .print-container {
+          #official-grade-card-print-area {
+            display: block !important;
+            visibility: visible !important;
+            position: static !important;
             border: none !important;
             box-shadow: none !important;
             margin: 0 !important;
             padding: 0 !important;
             width: 100% !important;
             max-width: 100% !important;
+            overflow: visible !important;
+            background: #ffffff !important;
+          }
+          #official-grade-card-print-area .overflow-x-auto {
+            overflow: visible !important;
           }
         }
       `}</style>
